@@ -17,6 +17,7 @@ import {
   ClipboardList,
   GraduationCap,
   Layers,
+  Monitor,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -161,7 +162,7 @@ import { BugAttachmentPanel } from './components/BugAttachmentPanel';
 import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
 import { TemplatePickerModal } from './components/TemplatePickerModal';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
-import { ElectronAuthHandoff } from './components/ElectronAuthHandoff';
+import { ElectronAuthHandoff, ElectronAuthWaitModal } from './components/ElectronAuthHandoff';
 import { BuildTemplate } from './data/templates';
 import {
   DISCORD_FORMAT_OPTS,
@@ -172,6 +173,7 @@ import {
 } from './utils/formatters';
 import {
   User,
+  cancelPendingElectronSignIn,
   consumeAuthRedirect,
   isElectronApp,
   signInWithGoogle,
@@ -297,13 +299,13 @@ const CONV_PRESETS: { name: string; input: ConventionalInput }[] = [
   },
 ];
 
-function getElectronAuthParams(): { sessionId: string; electronPort: number | null } | null {
+function getElectronAuthParams(): { sessionId: string; electronPort: number } | null {
   if (typeof window === 'undefined' || isElectronApp()) return null;
   const qs = new URLSearchParams(window.location.search);
   const rawSid = qs.get('electronAuth')?.trim() || '';
-  if (!/^[a-zA-Z0-9_-]{12,128}$/.test(rawSid)) return null;
+  if (!rawSid || !(rawSid === 'manual' || /^[a-zA-Z0-9_-]{12,128}$/.test(rawSid))) return null;
   const rawPort = qs.get('electronPort')?.trim() || '';
-  let electronPort: number | null = null;
+  let electronPort = 41735;
   if (/^\d{1,5}$/.test(rawPort)) {
     const parsed = Number.parseInt(rawPort, 10);
     if (parsed >= 1 && parsed <= 65535) electronPort = parsed;
@@ -318,6 +320,7 @@ export default function App() {
       <ElectronAuthHandoff
         sessionId={electronAuth.sessionId}
         electronPort={electronAuth.electronPort}
+        mode="page"
       />
     );
   }
@@ -837,10 +840,16 @@ function WorkbenchApp() {
     });
   }, [currentBuildMeta]);
 
+  const [electronAuthWaitUrl, setElectronAuthWaitUrl] = useState<string | null>(null);
+  const [connectDesktopOpen, setConnectDesktopOpen] = useState(false);
+  const runningInElectron = useMemo(() => isElectronApp(), []);
+
   // Save / Load / Sync / JSON Handlers
   const handleSignIn = async () => {
     try {
       const u = await signInWithGoogle({
+        onWaitingStart: (url) => setElectronAuthWaitUrl(url),
+        onWaitingEnd: () => setElectronAuthWaitUrl(null),
         onBrowserOpened: () =>
           showToast('Opened Google Sign-In in your browser — finish signing in there to connect.'),
       });
@@ -1654,6 +1663,18 @@ function WorkbenchApp() {
               <span className="max-w-[96px] truncate">{user ? user.email?.split('@')[0] : 'Sign In'}</span>
             </button>
 
+            {!runningInElectron && (
+              <button
+                type="button"
+                onClick={() => setConnectDesktopOpen(true)}
+                title="Connect your local PC Desktop App to your Google account"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+              >
+                <Monitor className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span className="hidden sm:inline">Connect Desktop</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setA11yLarge((a) => !a)}
@@ -2026,6 +2047,7 @@ function WorkbenchApp() {
             }}
             onSignIn={handleSignIn}
             onSignOut={handleSignOut}
+            onConnectDesktop={!runningInElectron ? () => setConnectDesktopOpen(true) : undefined}
             onRefreshCloud={async () => {
               if (user?.uid) await refreshCloud(user.uid);
             }}
@@ -2379,6 +2401,31 @@ function WorkbenchApp() {
         onSave={handleSaveBuild}
         onSignIn={handleSignIn}
       />
+
+      {/* Web App -> Connect Desktop Modal */}
+      {!runningInElectron && connectDesktopOpen && (
+        <ElectronAuthHandoff
+          sessionId="manual"
+          electronPort={41735}
+          mode="modal"
+          onClose={() => setConnectDesktopOpen(false)}
+        />
+      )}
+
+      {/* Electron Desktop -> Waiting for Browser Sign-In Modal */}
+      {electronAuthWaitUrl && (
+        <ElectronAuthWaitModal
+          authUrl={electronAuthWaitUrl}
+          onCancel={() => {
+            cancelPendingElectronSignIn();
+            setElectronAuthWaitUrl(null);
+          }}
+          onSignedIn={(u) => {
+            setElectronAuthWaitUrl(null);
+            if (u) showToast(`Signed in as ${u.email} — syncing cloud data...`);
+          }}
+        />
+      )}
 
       {/* Toast Feedback Banner */}
       {toast && (

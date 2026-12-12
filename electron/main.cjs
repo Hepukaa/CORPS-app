@@ -17,6 +17,10 @@ const BUNDLE_ASSET_NAME = 'corps-web-update.zip';
 const AUTH_SESSION_TTL_MS = 2 * 60 * 1000;
 const MAX_AUTH_BODY_BYTES = 32 * 1024;
 
+function isValidAuthSessionId(raw) {
+  return raw === 'manual' || SESSION_ID_REGEX.test(raw);
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -741,12 +745,13 @@ function startLocalStaticServer() {
         if (req.method === 'POST') {
           try {
             const body = await readJsonRequestBody(req);
-            const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+            const rawSid = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+            const sessionId = rawSid || 'manual';
             const idToken = typeof body.idToken === 'string' && body.idToken.trim() ? body.idToken.trim() : null;
             const accessToken =
               typeof body.accessToken === 'string' && body.accessToken.trim() ? body.accessToken.trim() : null;
 
-            if (!SESSION_ID_REGEX.test(sessionId)) {
+            if (!isValidAuthSessionId(sessionId)) {
               sendJson(res, 400, { ok: false, error: 'Invalid auth sessionId.' }, AUTH_CORS_HEADERS);
               return;
             }
@@ -778,13 +783,25 @@ function startLocalStaticServer() {
 
         if (req.method === 'GET') {
           const sessionId = (parsedUrl.searchParams.get('sessionId') || '').trim();
-          if (!SESSION_ID_REGEX.test(sessionId)) {
+          if (!isValidAuthSessionId(sessionId)) {
             sendJson(res, 400, { ready: false, error: 'Invalid sessionId.' }, AUTH_CORS_HEADERS);
             return;
           }
-          const entry = authSessions.get(sessionId);
-          if (entry && entry.expiresAt > Date.now()) {
-            authSessions.delete(sessionId); // Single-use consumption
+          const now = Date.now();
+          let matchedKey = null;
+          let entry = authSessions.get(sessionId);
+          if (entry && entry.expiresAt > now) {
+            matchedKey = sessionId;
+          } else {
+            const manualEntry = authSessions.get('manual');
+            if (manualEntry && manualEntry.expiresAt > now) {
+              matchedKey = 'manual';
+              entry = manualEntry;
+            }
+          }
+
+          if (matchedKey && entry) {
+            authSessions.delete(matchedKey); // Single-use consumption
             sendJson(
               res,
               200,
@@ -808,16 +825,17 @@ function startLocalStaticServer() {
       // Top-level GET fallback when HTTPS relay cannot fetch http://localhost due to mixed-content/PNA
       if (pathname === '/__electron-auth-callback' && req.method === 'GET') {
         pruneExpiredAuthSessions();
-        const sessionId = (parsedUrl.searchParams.get('sessionId') || '').trim();
+        const rawSid = (parsedUrl.searchParams.get('sessionId') || '').trim();
+        const sessionId = rawSid || 'manual';
         const idToken = (parsedUrl.searchParams.get('idToken') || '').trim() || null;
         const accessToken = (parsedUrl.searchParams.get('accessToken') || '').trim() || null;
 
-        if (!SESSION_ID_REGEX.test(sessionId)) {
+        if (!isValidAuthSessionId(sessionId)) {
           sendAuthCallbackHtml(
             res,
             400,
             'Desktop Sign-In Failed',
-            'Invalid or missing desktop sign-in session ID. Return to the desktop app and try signing in again.',
+            'Invalid desktop sign-in session ID. Return to the desktop app and try signing in again.',
             false
           );
           return;

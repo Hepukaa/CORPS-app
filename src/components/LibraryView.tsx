@@ -16,6 +16,7 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  Monitor,
   Pencil,
   Radio,
   RefreshCw,
@@ -47,6 +48,7 @@ interface LibraryViewProps {
   onOpenShareModal: (folder?: string) => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onConnectDesktop?: () => void;
   onRefreshCloud: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<void>;
   onLoadBuild: (build: SavedBuild) => void;
@@ -206,6 +208,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenShareModal,
   onSignIn,
   onSignOut,
+  onConnectDesktop,
   onRefreshCloud,
   onSyncLocalToCloud,
   onLoadBuild,
@@ -521,6 +524,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--border-strong)] text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" /> Sign in with Google
+                </button>
+              )}
+
+              {onConnectDesktop && (
+                <button
+                  type="button"
+                  onClick={onConnectDesktop}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer"
+                  title="Connect your local PC Desktop App to your Google account"
+                >
+                  <Monitor className="w-3.5 h-3.5 text-[var(--accent)]" /> Connect Desktop
                 </button>
               )}
 

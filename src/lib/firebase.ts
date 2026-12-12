@@ -6,6 +6,7 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   setPersistence,
   signInWithCredential,
   signInWithPopup,
@@ -151,14 +152,88 @@ function generateAuthSessionId(): string {
   return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
 }
 
-let cancelActiveElectronPoll: (() => void) | null = null;
+export const AUTH_RELAY_URL = (
+  import.meta.env.VITE_AUTH_RELAY_URL || 'https://corpscalculator.ai.studio'
+).replace(/\/+$/, '');
+
+export interface DesktopCredentialPayload {
+  idToken: string | null;
+  accessToken: string | null;
+}
+
+export function encodeDesktopLoginToken(payload: DesktopCredentialPayload): string {
+  const json = JSON.stringify({
+    idToken: payload.idToken ?? null,
+    accessToken: payload.accessToken ?? null,
+  });
+  try {
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return `CORPS1:${btoa(binary)}`;
+  } catch {
+    return json;
+  }
+}
+
+export function decodeDesktopLoginToken(rawInput: string): DesktopCredentialPayload {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Paste the Desktop Login Token copied from your browser.');
+  }
+
+  let jsonText = trimmed;
+  if (!trimmed.startsWith('{')) {
+    const b64 = trimmed.startsWith('CORPS1:') ? trimmed.slice('CORPS1:'.length).trim() : trimmed;
+    try {
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      jsonText = new TextDecoder().decode(bytes);
+    } catch {
+      throw new Error('Invalid Desktop Login Token format. Copy the full token from your browser and try again.');
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Invalid Desktop Login Token JSON. Copy the full token from your browser and try again.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid Desktop Login Token payload.');
+  }
+  const obj = parsed as { idToken?: unknown; accessToken?: unknown };
+  const idToken = typeof obj.idToken === 'string' && obj.idToken.trim() ? obj.idToken.trim() : null;
+  const accessToken =
+    typeof obj.accessToken === 'string' && obj.accessToken.trim() ? obj.accessToken.trim() : null;
+  if (!idToken && !accessToken) {
+    throw new Error('Desktop Login Token does not contain a Google credential.');
+  }
+  return { idToken, accessToken };
+}
+
+let cancelActiveElectronPoll: ((reason: 'cancelled' | 'replaced') => void) | null = null;
+
+export function cancelPendingElectronSignIn(): void {
+  if (cancelActiveElectronPoll) {
+    cancelActiveElectronPoll('cancelled');
+    cancelActiveElectronPoll = null;
+  }
+}
 
 async function pollElectronAuthHandoff(
   sessionId: string,
   timeoutMs = 180_000
-): Promise<{ idToken: string | null; accessToken: string | null }> {
+): Promise<DesktopCredentialPayload | null> {
   if (cancelActiveElectronPoll) {
-    cancelActiveElectronPoll();
+    cancelActiveElectronPoll('replaced');
     cancelActiveElectronPoll = null;
   }
 
@@ -174,11 +249,15 @@ async function pollElectronAuthHandoff(
       }
     };
 
-    const abortPoll = () => {
+    const abortPoll = (reason: 'cancelled' | 'replaced') => {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error('Previous desktop sign-in attempt was replaced by a new one.'));
+      if (reason === 'cancelled') {
+        resolve(null);
+      } else {
+        resolve(null);
+      }
     };
     cancelActiveElectronPoll = abortPoll;
 
@@ -230,13 +309,65 @@ async function pollElectronAuthHandoff(
   });
 }
 
+export async function openAuthRelayInBrowser(authUrl: string): Promise<void> {
+  const bridge = window.corpsDesktop || window.electronAPI;
+  if (bridge?.openExternal) {
+    const opened = await bridge.openExternal(authUrl);
+    if (!opened) {
+      throw new Error('Could not open your default web browser for Google Sign-In.');
+    }
+    return;
+  }
+  const openResp = await fetch(`/__electron-open-external?url=${encodeURIComponent(authUrl)}`, {
+    cache: 'no-store',
+  });
+  if (!openResp.ok) {
+    throw new Error('Could not open your default web browser for Google Sign-In.');
+  }
+}
+
+export async function signInWithDesktopToken(rawToken: string): Promise<User | null> {
+  const { idToken, accessToken } = decodeDesktopLoginToken(rawToken);
+  cancelPendingElectronSignIn();
+  try {
+    const credential = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
+    const res = await signInWithCredential(auth, credential);
+    void (window.corpsDesktop?.focusWindow?.() ?? window.electronAPI?.focusWindow?.());
+    return res.user ?? null;
+  } catch (err: unknown) {
+    throw formatGoogleAuthError(err);
+  }
+}
+
 export async function signInWithGooglePopupRaw(): Promise<{
   user: User | null;
   idToken: string | null;
   accessToken: string | null;
 }> {
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    let result;
+    if (auth.currentUser) {
+      try {
+        result = await reauthenticateWithPopup(auth.currentUser, googleProvider);
+      } catch (reauthErr: unknown) {
+        const reauthCode =
+          reauthErr && typeof reauthErr === 'object' && 'code' in reauthErr
+            ? String((reauthErr as { code?: unknown }).code || '')
+            : '';
+        if (
+          reauthCode === 'auth/popup-closed-by-user' ||
+          reauthCode === 'auth/cancelled-popup-request' ||
+          reauthCode === 'auth/popup-blocked'
+        ) {
+          throw reauthErr;
+        }
+        // Account mismatch or stale session: fall back to fresh signInWithPopup
+        result = await signInWithPopup(auth, googleProvider);
+      }
+    } else {
+      result = await signInWithPopup(auth, googleProvider);
+    }
+
     const cred = GoogleAuthProvider.credentialFromResult(result);
     return {
       user: result.user ?? null,
@@ -253,71 +384,53 @@ export async function signInWithGooglePopupRaw(): Promise<{
   }
 }
 
-const DEFAULT_AUTH_RELAY_URL = 'https://ais-pre-kyp6rptus5knyskrh4xehs-293963305593.us-west2.run.app';
-
-export function getAuthRelayOrigin(fallbackOrigin: string): string {
-  const rawEnv = import.meta.env.VITE_AUTH_RELAY_URL;
-  if (typeof rawEnv === 'string') {
-    const trimmed = rawEnv.trim().replace(/\/+$/, '');
-    if (!trimmed) return fallbackOrigin;
-    if (trimmed.includes('YOUR-PUBLISHED-URL')) return DEFAULT_AUTH_RELAY_URL || fallbackOrigin;
-    return trimmed;
-  }
-  return DEFAULT_AUTH_RELAY_URL || fallbackOrigin;
-}
-
 export async function signInWithGoogle(opts?: {
   onBrowserOpened?: () => void;
+  onWaitingStart?: (authUrl: string) => void;
+  onWaitingEnd?: () => void;
 }): Promise<User | null> {
   if (isElectronApp()) {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const localPort = typeof window !== 'undefined' ? window.location.port : '';
-    if (!origin.startsWith('http://localhost:') && !origin.startsWith('http://127.0.0.1:')) {
-      throw new Error(
-        `Desktop sign-in requires the local localhost server (current origin: ${origin || 'unknown'}).`
-      );
-    }
-    if (!/^\d{1,5}$/.test(localPort)) {
-      throw new Error('Could not determine local desktop server port for Google Sign-In handoff.');
-    }
+    const localPort =
+      typeof window !== 'undefined' && /^\d{1,5}$/.test(window.location.port)
+        ? window.location.port
+        : '41735';
 
     const sessionId = generateAuthSessionId();
-    const relayOrigin = getAuthRelayOrigin(origin);
     const params = new URLSearchParams({
       electronAuth: sessionId,
       electronPort: localPort,
     });
-    const authUrl = `${relayOrigin}/?${params.toString()}`;
-    const bridge = window.corpsDesktop || window.electronAPI;
+    const authUrl = `${AUTH_RELAY_URL}/?${params.toString()}`;
 
-    if (bridge?.openExternal) {
-      const opened = await bridge.openExternal(authUrl);
-      if (!opened) {
-        throw new Error('Could not open your default web browser for Google Sign-In.');
-      }
-    } else {
-      const openResp = await fetch(`/__electron-open-external?url=${encodeURIComponent(authUrl)}`, {
-        cache: 'no-store',
-      });
-      if (!openResp.ok) {
-        throw new Error('Could not open your default web browser for Google Sign-In.');
-      }
-    }
-
-    opts?.onBrowserOpened?.();
-
-    const { idToken, accessToken } = await pollElectronAuthHandoff(sessionId, 180_000);
-    if (!idToken && !accessToken) {
-      throw new Error('Browser sign-in returned no Google credential token. Please try again.');
-    }
+    opts?.onWaitingStart?.(authUrl);
 
     try {
-      const credential = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
-      const res = await signInWithCredential(auth, credential);
-      void (window.corpsDesktop?.focusWindow?.() ?? window.electronAPI?.focusWindow?.());
-      return res.user ?? null;
-    } catch (err: unknown) {
-      throw formatGoogleAuthError(err);
+      await openAuthRelayInBrowser(authUrl);
+      opts?.onBrowserOpened?.();
+
+      const payload = await pollElectronAuthHandoff(sessionId, 180_000);
+      if (!payload) {
+        // Cancelled or completed via manual paste token
+        return null;
+      }
+
+      if (!payload.idToken && !payload.accessToken) {
+        throw new Error('Browser sign-in returned no Google credential token. Please try again.');
+      }
+
+      try {
+        const credential = GoogleAuthProvider.credential(
+          payload.idToken ?? null,
+          payload.accessToken ?? null
+        );
+        const res = await signInWithCredential(auth, credential);
+        void (window.corpsDesktop?.focusWindow?.() ?? window.electronAPI?.focusWindow?.());
+        return res.user ?? null;
+      } catch (err: unknown) {
+        throw formatGoogleAuthError(err);
+      }
+    } finally {
+      opts?.onWaitingEnd?.();
     }
   }
 
