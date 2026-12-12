@@ -1,0 +1,241 @@
+I scoured the entire codebase and both CORPS rulebooks to catch every detail—including **every exact spot where inputs auto-insert `"0"`**, every skill across all three CORPS skill trees, the full Bestiary & Hazards lists, bleeding/ammo mechanics, UI/accessibility gaps, and a fresh bright blue color palette.
+
+### Quick Summary of the `"0"`-Auto-Input Bugs I Found in Your Code
+1. **`src/components/CharacterSheetView.tsx` (`BufferedNumInput`, lines 79–157):** Initializes every `0`-valued box to literal text `"0"` instead of a placeholder, and on blur forces `""` back to `"0"` (`fallback`). Clicking without replacing or tapping on mobile produces `"05"` / `"50"`.
+2. **`src/App.tsx` (`VehicleForm` Custom Rooms, lines 1249–1306):** Uses raw `<input type="number" value={rm.m3} onChange={(e) => ... Number(e.target.value) || 0} />` for **Qty, m³, kg, Cr, kW**—deleting the last digit immediately slams `"0"` back in on every keystroke.
+3. **`src/components/VehicleVisual.tsx` (`Dist (km)` trip simulator, line 369):** Uses raw `<input type="number" value={tripKm} onChange={(e) => setTripKm(Math.max(1, Number(e.target.value) || 1))} />`—snaps `"1"` back in whenever you try to clear it.
+4. **`src/components/FormFields.tsx` (`useNumericDraft` for `NumField` & `MiniNumField`, lines 40–170):** Initializes `0` as literal `"0"` even though `placeholder="0"` is set, doesn't strip leading zeros (`"05"` stays `"05"`), and snaps back whenever a parent component clamps `0` to `min`.
+
+---
+
+# Copy-Paste Prompt for Google AI Studio Build
+
+Copy everything below the line and paste it directly into your Build AI. Every formula, file location, and edge case is specified so it shouldn't make mistakes.
+
+---
+
+### Comprehensive Update Specification — CORPS Character Sheet, Reference Compendium, Ammo & Bleeding Trackers, Discord Export, Palette & Accessibility
+
+Implement all sections below cleanly across the app. Preserve full backwards compatibility when loading existing localStorage and Firestore saved characters, builds, and maps (always provide safe defaults for any newly added optional fields).
+
+---
+
+#### 1. Bright Blueish High-Contrast Color Palette & UI / Accessibility Overhaul
+- **Replace the muddy sandy/red/yellow/gray palette in `src/index.css`** with a crisp, bright, high-contrast **Azure / Ice-Slate** Light Mode (default) and a clean **Cobalt / Midnight-Slate** Dark Mode:
+  ```css
+  :root {
+    --bg-canvas: #eef4fb;
+    --bg-surface: #ffffff;
+    --bg-well: #e1ecf8;
+    --bg-hover: #d2e3f6;
+    --border-line: #b8cde6;
+    --border-strong: #1b3a63;
+    --ink-main: #0e1e33;
+    --ink-muted: #425b78;
+    --accent: #1d63dc;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(29, 99, 220, 0.11);
+    --accent-sec: #0284c7;
+    --accent-sec-soft: rgba(2, 132, 199, 0.12);
+    --ok: #0f766e;
+    --warn: #b45309;
+    --danger: #dc2626;
+  }
+
+  .dark {
+    --bg-canvas: #0b1424;
+    --bg-surface: #121f36;
+    --bg-well: #1a2c4a;
+    --bg-hover: #243a5e;
+    --border-line: #2d466d;
+    --border-strong: #6ea4e8;
+    --ink-main: #eef5ff;
+    --ink-muted: #9cb6d6;
+    --accent: #4c94ff;
+    --accent-fg: #071224;
+    --accent-soft: rgba(76, 148, 255, 0.15);
+    --accent-sec: #38bdf8;
+    --accent-sec-soft: rgba(56, 189, 248, 0.14);
+    --ok: #2dd4bf;
+    --warn: #fbbf24;
+    --danger: #f87171;
+  }
+  ```
+- **Remove hardcoded muddy/amber/zinc classes** in `src/components/BugAttachmentPanel.tsx`, `src/components/BasicInfoPanel.tsx`, `src/components/ErrorBoundary.tsx`, and `src/components/HexMapView.tsx` so all panels consistently use the theme CSS variables above (`--bg-surface`, `--bg-well`, `--border-line`, `--ink-main`, `--ink-muted`, `--accent`).
+- **Accessibility & UI Polish:**
+  1. **Eliminate micro-text (`9px` / `9.5px` / `10px`):** Raise minimum text size across `CharacterSheetView.tsx` to `12px` (`text-xs`) for inputs/tables/labels and `11px` (`text-[11px]`) minimum for compact tags/badges so everything is effortlessly readable and scales cleanly with the `A+` toggle.
+  2. **Add Destructive Action Confirmation:** Replace instant-wipe clicks on **`Reset Blank`** (`CharacterSheetView.tsx`), **`Del`** on saved characters (`Saved Roster`), and **`Clear`** (`HexMapView.tsx`) with a 2-step `"Confirm?"` inline toggle (auto-canceling after 3 seconds) so users can never accidentally delete a character or map.
+  3. **Accessible Icon Buttons & Live Announcements:** Add clear `aria-label` and `title` attributes to every icon/symbol button (`×`, `+2°`, `+3°`, `‹`, `›`, `↑↓←→½`, `-1` ammo, `+1 min` bleed). Add `aria-live="polite"` feedback regions for dice rolls (reaction/fear/alcohol), bleed ticks, and copy/save actions.
+  4. **Mobile Touch Targets & Cleaner Sheet Proportions:** Ensure interactive buttons have comfortable click/tap targets (`min-h-[30px]` desktop / `min-h-[36px]` mobile), and give the Character Sheet's **Equipment & Weapons** panel enough column width on desktop so weapon DV/RM/Init/Ammo/AV aren't crushed or truncated.
+
+---
+
+#### 2. Fix ALL Numeric Inputs That Auto-Insert `"0"` (Exact Locations)
+Fix **every** numeric input box in the app so clearing a field leaves it cleanly empty (showing a muted `placeholder="0"` instead of forcing a typed `"0"`), and typing into a zeroed box NEVER produces `"05"` or `"50"`:
+1. **`src/components/CharacterSheetView.tsx` — `BufferedNumInput`:**
+   - Add an optional prop `showZero?: boolean` (default `false` for optional/modifier/zero-default fields like NL, LT, Imp, ±Sk/BT, Exertion Used, Misc, Exp, Diff, AP/SP trait deltas, Journal deltas, Extra Savings, Misc Spent, Soak, B.T., Shot/Fall modifiers, etc.; `true` only where explicit `0` is desired).
+   - When `value === 0` and `!showZero` and `!focused`, display `raw = ""` with `placeholder="0"`.
+   - While typing (`handleChange`), **strip redundant leading zeros** (e.g., `"05"` → `"5"`, `"-05"` → `"-5"`, while keeping `"0."` / `"-0."` valid for decimals).
+   - When the user deletes all digits (`""`), leave the text box empty (`""`) and update underlying state to `fallback` (usually `0`) **without** writing `"0"` back into the visible text box.
+   - On `onBlur`: if `raw` is empty or `"-"` or `"."`, store `clampVal(fallback)` in state and leave the displayed text as `""` (if `fallback === 0 && !showZero`) or `String(clamped)` otherwise.
+2. **`src/components/FormFields.tsx` — `useNumericDraft` (`NumField` & `MiniNumField`):**
+   - Strip leading zeros while typing (`"05"` → `"5"`).
+   - When `value === 0` initially (and `min === undefined || min <= 0`), display `""` with `placeholder="0"` rather than a literal `"0"` that gets prepended to typed digits.
+   - Never overwrite `text` from the `useEffect` while the input is focused (`isFocusedRef.current === true`), so typing or clearing a field with `min={1}` never snaps `"1"` into the box mid-edit (clamp cleanly on `onBlur` instead).
+3. **`src/App.tsx` — `VehicleForm` Custom Rooms inputs (lines ~1249–1306: `Qty`, `m³`, `kg`, `Cr`, `kW`):**
+   - Replace those 5 raw `<input type="number" ... />` elements with the fixed draft-aware numeric input component so backspacing never snaps `"0"` back in.
+4. **`src/components/VehicleVisual.tsx` — Space Trip `Dist (km)` input (line ~369):**
+   - Replace the raw `<input type="number" min={1} ... />` with the fixed draft-aware numeric input so clearing it never snaps `"1"` back in mid-typing.
+
+---
+
+#### 3. Complete CORPS Skill Catalog (All 3 Official Skill Trees + Expansion Skills)
+Create `src/data/corpsSkills.ts` and add a searchable, filterable **"Skill Catalog"** drawer/panel directly inside the Skills section of `CharacterSheetView.tsx` (similar to the Trait Catalog).
+- Include **all 3 official CORPS 2nd Edition skill trees** (filterable by `2001 / Modern`, `Space Opera`, `High Fantasy / Medieval`, `Expansion`, or `All`):
+  1. **Space Opera (CORPS p. 9):**
+     - *Combat (AGL):* Projectile weapons (`Pistols`, `Longarms`, `Launchers`, `Crew-served weapons`), Autoweapons *(averaging)*, Melee weapons (`Knife`, `Sword`, `Club`), Thrown weapons (`Grenades`, `Knives`, `Other`), Unarmed combat (`Punch`, `Kick`, `Hold`, `Block`), Martial Arts `+1` (`Punch`, `Kick`, `Hold`, `Block`, `Dodge`, `Throw`, `Lethal blow`).
+     - *Vehicle Operation (AGL):* Land vehicles (`Cycles`, `Automobile/truck`, `Tracked vehicle`, `Ground effect vehicle`), Water vehicles (`Powerboat`, `Powerski`, `Minisub`), Air vehicles (`Winged vehicles`, `Helicopters +1`, `Grav vehicles`), Space vehicles (`Fighters +1`, `Cargo tugs`), Equestrian (`Particular beast type`).
+     - *Medical (AWR):* First aid (`Each alien race`), Medicine `+1` (`Biomechanics`, `Each alien race`).
+     - *Trades (AWR):* Mechanic, Cook (`Cuisine type`), Programmer, Electronics (`(Security systems)`).
+     - *Trades (AGL):* Entertainer (`Particular field`).
+     - *Academics (AWR):* Astronomy (`(Astrogation)`, `Astrophysics`), Art (`Particular art form`), Archaeology (`Alien ruins`), Biology (`Xenobiology`), Computer science (`Hacking`, `Artificial Intelligence`), Economics (`(Bribery)`), Foreign language (`Spoken/written only -1`, `Related language`), History (`(Secret societies +1)`), Investigative research (`Database research`, `Bureaucratics`, `Streetwise`), Law (`Nationality`), Mathematics (`(Cryptography)`), Military science (`Unit tactics`, `Starship tactics`), Philosophy (`Alien religions`), Physics (`(Starship maintenance)`), Psychology (`Xenopsychology`, `(Influence)`, `(Interrogation)`, `(Seduction)`), Theater (`(Disguise)`, `(Catfall)`, `(Pickpocket)`), Writing (`(Journalism)`).
+     - *Area Knowledge (AWR):* Very Large `+2` (Known space), Large `+1` (Subsector), Medium `0` (Planetary), Small `-1` (Country), Very Small `-2` (City).
+     - *Environment (AWR):* Survival (`Warm`, `Cold`, `Dry`, `Urban`, `Low gravity`, `High gravity`, `Vacuum w/suit`), Hunting (`(Stealth)`, `(Tracking)`).
+     - *Environment (HLT):* Drinking, Running, Swimming, Climbing.
+     - *Other:* Sports (`AGL`/`HLT`), Hobbies `-2` (`AWR`/`AGL`), Music (`Instrument`).
+  2. **2001 / Modern Adventure (CORPS p. 10):**
+     - *Combat (AGL):* Projectile weapons (`Pistols`, `Longarms`, `Crossbows`, `Launchers` → Tertiary: `Grenade launchers`, `Anti-tank missiles`, `Flamethrowers`), Autoweapons *(averaging)*, Melee weapons (`Knife`, `Club`, `Sword`, `Polearm`), Thrown weapons (`Grenades`, `Knives`, `Other`), Unarmed combat (`Punch`, `Kick`, `Hold`, `Block`), Martial Arts `+1` (`Punch`, `Kick`, `Hold`, `Block`, `Dodge`, `Throw`, `Lethal blow`).
+     - *Vehicle Operation (AGL):* Land vehicles (`Automobile`, `Motorcycle`, `Tracked vehicle`, `Hovercraft`), Water vehicles (`Sailboat`, `Speedboat`), Air vehicles (`Ultralight`, `Light`, `Commercial`, `High performance +1`, `Helicopter +1`), Equestrian (`Equestrian sports`).
+     - *Medical (AWR):* First aid, Medicine `+1`, Veterinary `+1`.
+     - *Trades (AGL):* Carpenter, Jeweler, Locksmith (`(Lockpicking)`), Machinist (`Weapon repair`).
+     - *Trades (AWR):* Cook (`Cuisine type`), Electrician (`(Security systems)`, `(Bomb disposal)`), Farmer, Mechanic (`Automobiles`).
+     - *Sciences (AWR):* Aerospace, Astronomy (`(Astrology)`), Chemistry (`(Explosives)`), Civil engineering (`Demolitions`), Computer science (`Hacking`), Electronics (`Electronic countermeasures`), Mechanical engineering, Nuclear engineering, Oceanics.
+     - *Liberal Arts (AWR):* Art (`Forgery`), Biology (`Pharmacy`), Economics (`(Bribery)`), Foreign language (`Spoken/written only -2`, `Related language -1`), History (`(Secret societies +1)`), Investigative research (`Forensics`, `Library use`, `(Streetwise)`), Law (`Nationality` → Tertiary: `Criminal law`), Mathematics (`Cryptography`), Military science (`Tactics`), Music (`Specific instrument`, `Composition`), Philosophy (`(Arcane religions)`), Psychology (`(Influence)`, `(Interrogation)`, `(Seduction)`), Theater (`(Disguise)`, `(Catfall)`, `(Pickpocket)`), Writing (`Journalism`).
+     - *Area Knowledge (AWR):* Very Large `+2` (World), Large `+1` (Nation/US), Medium `0` (State/Province), Small `-1` (Large city), Very Small `-2` (Small city).
+     - *Environment (AWR):* Survival (`Warm`, `Cold`, `Dry`, `Urban`), Hunting (`(Stealth)`, `(Tracking)`).
+     - *Environment (HLT):* Drinking, Running, Swimming, Climbing.
+     - *Other:* Sports, Hobbies `-2`.
+  3. **High Fantasy / Medieval (CORPS p. 11):**
+     - *Combat (AGL):* Projectile weapons (`Bows`, `Crossbows`, `Slings`), Melee weapons (`Knife`, `Sword`, `Mace/Club`, `Polearm`, `Staff`), Thrown weapons (`Axes`, `Knives`, `Spears`, `Other`), Unarmed combat (`Punch`, `Kick`, `Hold`, `Block`), Martial Arts `+1` (`Punch`, `Kick`, `Hold`, `Block`, `Dodge`, `Throw`, `Lethal blow`).
+     - *Vehicle Operation (AGL):* Land vehicles (`Wagon`), Water vehicles (`Sail ship`, `Oared ship`), Equestrian (`Particular beast type`).
+     - *Medical (AWR):* First aid, Medicine `+1`, Veterinary `+1`.
+     - *Trades (AWR):* Animal breeder (`Purpose/type`), Armorer (`Armor/weapon type`), Cook (`Nationality/cuisine`), Farmer, Mechanic, Shipwright.
+     - *Trades (AGL):* Blacksmith, Carpenter, Jeweler, Stonemason, Locksmith (`(Lockpicking)`).
+     - *Academics (AWR):* Alchemy (`Poisons`), Architecture (`Fortifications`), Art (`Painting`, `Sculpture`), Astronomy (`(Astrology)`), Biology (`(Herbalism)`), Economics (`(Bribery)`), Foreign language (`Spoken/written only -2`, `Related language -1`), History (`(Secret societies +1)`), Investigative research (`Library research`, `Bureaucratics`, `(Streetwise)`), Law (`Nationality`, `Religious law`), Mathematics (`(Cryptography)`), Military science (`Unit tactics`, `Siege tactics`), Music (`(Instrument)`), Philosophy (`Arcane religions`), Psychology (`(Influence)`, `(Interrogation)`, `(Seduction)`), Sorcery (`Sorcery type`), Theater (`(Disguise)`, `(Catfall)`, `(Pickpocket)`), Writing (`Illumination`).
+     - *Area Knowledge (AWR):* Very Large `+2` (Known world), Large `+1` (Continental), Medium `0` (Country), Small `-1` (City-state), Very Small `-2` (City).
+     - *Environment (AWR):* Survival (`Warm`, `Cold`, `Dry`, `Urban`), Hunting (`(Stealth)`, `(Tracking)`).
+     - *Environment (HLT):* Drinking, Running, Swimming, Climbing.
+     - *Other:* Sports, Hobbies `-2`.
+  4. **Rules Expansion Skills (pp. 19 & 23):**
+     - *Environment (AGL):* Zero Gravity Movement (`Delicate`, `Fast`), High Gravity Movement (`Delicate`, `Fast`), Zero Gravity Combat `+1` (`Projectile Weapon Use`, `Melee`, `Hand to hand`), High Gravity Combat `+1` (`Projectile Weapon Use`, `Melee`, `Hand to hand`).
+     - *Magical (WIL):* Religion (specify) (`Miracles` → Tertiary: `Blast`, `Teleport`, etc.).
+- **Smart Catalog Actions:**
+  - Clicking `+ Add Primary` adds the skill with its exact Attribute and Difficulty (`costShift`).
+  - Clicking `+ Add Secondary` / `+ Add Tertiary` automatically attaches it to the matching Primary (creating the Primary if not already present).
+  - For parenthesized skills like `(Lockpicking)`, `(Stealth)`, `(Tracking)`, `(Bribery)`, `(Disguise)`, `(Security systems)`, offer an option to add them **standalone as a Primary skill at `-1` Difficulty** per CORPS p. 8!
+  - Include a one-click **"Add Free Skills"** helper (Native Language at `AWR`, Native Culture at `ceil(AWR / 2)`, marked `isFree: true` so they cost `0 SP`, per CORPS p. 12), plus a **Familiarity (2 SP)** checkbox per skill (CORPS p. 7).
+
+---
+
+#### 4. Ammo, Magazine/Clip & Individual Bullet Tracker on Equipment
+Extend `CharEquipmentItem` (optional field `ammo?: WeaponAmmoState` for backwards compatibility):
+```ts
+export interface WeaponMag {
+  id: string;
+  label: string;        // e.g. "Mag 1", "Speedloader", "Belt"
+  loaded: number;       // current rounds inside this mag
+  capacity: number;     // max capacity of this mag
+  ammoType: string;     // e.g. "Ball", "HP", "AP", "Subsonic", "Buckshot"
+}
+
+export interface WeaponAmmoState {
+  enabled: boolean;
+  feedType: 'clip' | 'internal' | 'revolver' | 'belt' | 'single';
+  capacity: number;     // rounds in gun's active mag/cylinder/chamber
+  loaded: number;       // current rounds in active weapon
+  activeMagLabel: string;
+  ammoType: string;     // active ammo type
+  extraMags: WeaponMag[];
+  looseRounds: number;  // individual loose bullets carried
+  extraClipMassKg?: number;
+}
+```
+- **Auto-initialize** `ammo` whenever adding a ranged weapon from Core Book Gear or a saved Forge firearm/energy build (parsing clip capacity and feed type like `15c` → clip 15, `6i` → revolver/internal 6, `200e` → belt 200). Also allow enabling/editing Ammo Tracking on any custom item.
+- **Interactive Controls (available on BOTH `EquipmentItemCard` AND directly on the main Dossier Sheet's Equipped Weapons list so players can track combat shots without switching tabs!):**
+  - Visual bullet indicator (clickable pips when capacity ≤ 20, clean progress bar + `loaded / capacity` counter when > 20).
+  - Quick buttons: **`-1 Shot`**, **`-3 Burst`** (for autofire/ROF ≥ 3), **`+1 Round`** (loads 1 from Loose Rounds if available, or increments), **`Swap / Reload Mag`** (swaps active magazine with the fullest spare mag in `extraMags`, saving the partial mag's remaining bullets back into `extraMags`!), and **`Top Up Mags from Loose`**.
+  - Per-magazine management: **`+ Add Mag/Clip`**, edit individual mag bullet counts (`-1` / `+1` / direct input), set ammo type per mag (e.g., Mag 1 = Ball, Mag 2 = AP), delete empty/dropped mag, and **`+ / - Loose Bullets`** counter.
+  - Count `extraMags.length * extraClipMassKg` (when set) into Carried Weight automatically!
+
+---
+
+#### 5. Bleeding / Eventually Fatal & Wound / Broken Bone Tracker
+Add `bleedingWounds?: BleedingWound[]` to `CorpsCharacter` (default `[]`) and render a compact, always-accessible **Bleeding & Trauma Tracker** directly beneath Hit Locations on the Dossier Sheet (and linked to the Field Calculators):
+```ts
+export interface BleedingWound {
+  id: string;
+  location: string;           // e.g. "Chest", "L. Arm", "Throat"
+  damage: number;             // lethal damage that caused the bleed
+  evFatalTarget: number;      // 1d10 roll target (also First Aid / Medicine Diff)
+  rollIntervalMin: number;    // 1d10 roll that triggered eventually fatal (1..10 min)
+  nextTickMin: number;        // starts at rollIntervalMin, doubles every tick (3 -> 6 -> 12 -> 24 -> 48)
+  elapsedMin: number;         // minutes elapsed since wound
+  hltLost: number;            // HLT lost to this bleeder so far
+  status: 'bleeding' | 'bandaged' | 'stitched';
+  brokenBone: boolean;
+  notes?: string;
+}
+```
+- **Exact CORPS p. 49 Bleeding Mechanics:**
+  - When a character takes an eventually fatal wound with 1d10 roll `R`, they lose `1 HLT` at `R` minutes, then `2R`, `4R`, `8R`, `16R`... (each tick doubles the interval!).
+  - Provide **`+1 Min`**, **`+5 Min`**, and **`Next Bleed Tick`** buttons to advance combat/post-combat time, automatically deducting `1 HLT` whenever `elapsedMin` crosses `nextTickMin` and doubling `nextTickMin`!
+  - Display **total HLT lost to bleeding** (subtracting from Current HLT!), **minutes until unconscious (`Current HLT → 0`)**, and **minutes until death (`total lethal HLT loss >= Base HLT`)**.
+  - One-click status buttons: **`Bandage (First Aid Diff X, 1 min)`** (pauses bleeding, displays warning: *"Reopens if location takes any damage!"*), **`Stitch (Medicine Diff X, 10 min)`** (permanently seals), **`Reopen`**, and **`Remove`**.
+  - Include a quick **"Incoming Hit / Wound Calculator"** popover right next to Hit Locations (CORPS pp. 47–50 & Expansion p. 9, 12–13): enter incoming DV, Attack Type (Normal / Melee Thrust / Hollow-Point / AP), Hit Location (including Called Shots: Eye, Throat/Neck, Groin, Rear Chest/Stomach Spine), automatically subtracts that location's Soak/B.T. + character Toughness/Frailness + Pain Tolerance, computes exact **Impairment**, **Knockout/Stun Diff & WIL roll**, **Eventually Fatal & Autokill thresholds**, **Blowthrough/Blowoff check**, and offers a one-click **"Apply Wound + Start Bleeder"** button!
+
+---
+
+#### 6. Complete CORPS Bestiary & Hazards Compendium (Built Into the Sheet)
+Add a dedicated **`Reference & Bestiary`** sub-tab (or two clean sub-tabs: **`Bestiary`** and **`Reference / Hazards`**) inside the Character Sheet workspace so players never need to flip through the rulebooks during play:
+
+1. **Complete Bestiary (`src/data/corpsBestiary.ts` — from `CORPS_Rules_Expansion.txt` pp. 57–210):**
+   - Searchable & filterable by category (`Mounts & Pets`, `Real Beasts`, `Mythological`, `Creations`, `Other Worlds`, `Creatures of Horror`) and Habitat.
+   - Include **all creatures** with full statblocks (`STR`, `AGL`, `AWR (cognitive)`, `WIL (instinct)`, `HLT`, `POW`, `Mass`, `Length`, `Size Mod`, `Toughness/Frailness`, `AV`, `Movement speeds`, `Fear Rating`, `Attacks & DVs`, `Skills`, `Good / Neutral / Bad Reaction Rolls`, `Habitat`, `Special Abilities & Notes`):
+     - **Real Beasts (with Mounts & Pets highlighted):** Horse (Belgian Draft, Arabian, Welsh Pony — plus riding/saddling/maintenance/encumbrance rules!), Dog (German Shepherd), Cat (Domestic/Feral), Camel (Dromedary/Bactrian), Eagle, Alligator, Amphibian, Anaconda, Polar Bear, Kodiak Bear, Boar, Cape Buffalo, Chimpanzee, Deer, Dolphin, Elephant, Hippopotamus, Hyena, Lion, Mammoth, Marine Bird, Orca, Puma, Rat, Rhinoceros, Scorpion, Great White Shark, Lesser Shark, Skunk, Diamondback Rattlesnake, Cobra (incl. Spitting), Tiger, T-Rex, Velociraptor, Water Birds.
+     - **Mythological Beasts:** Alphyn, Amphiptere, Baewyn, Bonacon, Boreyne, Calopus, Cockatrice, Western Dragon, Eastern Dragon, Fastitocalon, Grendel, Gryphon, Harpy, Hippogriff, Hodag, Hugag, Hydra, Ibex, Ki Rin, Kraken, Lyon, Opinicus, Pegasus, Pordalis, Salamander, Roc, Theow, Tygre, Western Unicorn, Traditional Unicorn, Whirling Whumpus, Yeti.
+     - **Creations:** Golems (Mud/Clay/Wax), Caryatids (Granite/Pine/Oak/Bronze/Iron/Steel + size scaling), Homunculus, Radicals & Fundamentals.
+     - **Other Worlds:** Beetle-bombs, Buzz Cat, Electric Ray, Froon, Grendel (Heorot), Hellswarmers, Leaf Runner, Mantrap, Mimic, Mistroot, Plasmis, Skyhooks, Spear Acacia, Ur-burrs.
+     - **Creatures of Horror:** Bloodshrikes, Bodiless Terror, Charnel Mass, Dark Follower, Greater Demon, Minor Demon, Elder Thing, Ghouls, Gutworms, Gremlins, Gobblers, Hateful Ones, Hijackers, Mindbenders, Shapeless Horror, Zombies.
+   - **Interactive Bestiary Features:**
+     - One-click **Roll Reaction (1d10 vs Instinct WIL)** showing Good / Neutral / Bad outcome automatically!
+     - **Fear Check button** comparing the creature's Fear Rating (with campaign-world toggle: *Real World / Standard / High Magic*) against the active character's `WIL`!
+     - **`+ Add as Companion / Mount`** button to attach any creature (Horse, Dog, Cat, Camel, etc.) to `character.companions?: CharCompanion[]` so the player can track their mount/pet's name, wounds, carried saddlebags/rider encumbrance, and boarding/feed costs!
+
+2. **Complete Hazards, Drugs & Quick-Reference Compendium (All Searchable Book Tables in One Place):**
+   - **Hazards & Drugs Database (CORPS pp. 81–82 & Expansion pp. 15–21):**
+     - **Interactive Alcohol & Drug/Poison Calculator** with selectable presets for **Alcohol**, **Mace**, **Chloral Hydrate**, **LSD**, **Heroin**, **Venom 1 (Rattlesnake/Hemotoxic)**, **Venom 2 (Cobra/Neurotoxic)**, **TV Drug**, plus custom poison/disease.
+     - Automatically applies **Dosage Modifiers** (`-1 Diff` per Toughness or Increased Size level, `+1 Diff` per Frailness or Decreased Size level), **Drinking skill** (for alcohol), **Antidote (-2 Diff)**, **First Aid (-1 Diff)**, **Addiction & Withdrawal** penalties (`+1` per 2 addiction levels), and exact 1d10 success target!
+     - Interactive calculators/tables for **High Acceleration** (Expansion p. 15, +Acceleration Tolerance), **Radiation Exposure** (Expansion pp. 16–18: 10–400 rads → Sickness/Cancer/Mutation rolls & Therapy cost), **Zero/Low/High Gravity & Space Sickness** (Expansion pp. 18–21), and **Weapon & Creature Fear Checks** (CORPS pp. 114–115 & Expansion pp. 28–30).
+   - **Player Quick-Reference Cards (Zero Book-Flipping Needed):**
+     - **Auto-Computed Character Physical Limits Card** (on the sheet or reference panel): Max Run Speed (`9 m/s` minus exertion/encumbrance/lame), Standing & Running Jump (`2 × STR Apt` m), Max Throw (`STR² / (2 × massKg)` m), Arm Pull/Push & Leg Push capacity (CORPS p. 5), Daily Food/Water & Sleep (`12 - HLT` hrs) needs.
+     - **Task Difficulty & 1d10 Probability Chart** (`11 - 2*(Diff - Skill)`, Long Shot, Graze, Time Multipliers `0.25×`–`25×`, Out of Combat `-2`, Sample Task Difficulties p. 41).
+     - **Combat Quick Reference:** Initiative Modifiers, Action Penalties (`+0/+2/+4/+6`), Facing (`Front +0 / Side +1 / Rear +3`), Foot Turn Mode table, All Melee Maneuvers (Core pp. 55–57 + Expansion pp. 10–12: Bite, Flying Tackle, Scare, Shove, Slam, Slap/Rake, Sweep/Trip), Called Shots & Blowthrough/Blowoff Limits (Expansion pp. 9, 12–13), Cover Armor Values (p. 47).
+     - **Concealing / Hiding Items & Spotting Things Mini-Calc** (CORPS pp. 89–90: Clothing concealment levels 5–16 vs carried item sizes; Sight/Sound spotting Difficulty).
+     - **Law / Crime Influence, False ID Costs & Travel Fares Reference** (CORPS pp. 84–88, 92).
+     - **Optional Paranormal Powers & Cyberware Quick-Reference / Tracker** (for characters with `POW > 1` or Cyberware, referencing CORPS pp. 95–113 & Expansion pp. 22–49).
+
+---
+
+#### 7. Pretty Discord Export for the Entire Character Sheet
+Add a **"Copy Discord"** button + format selector + preview modal right in the `CharacterSheetView.tsx` top toolbar (implemented in `src/utils/formatters.ts` as `formatCharacterDiscord`):
+- **3 Export Modes:**
+  1. **Full Pretty Dossier** — Clean Discord Markdown with `## Character Name — Occupation`, compact quote header (`> **Age:** ... · **Height/Weight:** ... · **AP/SP/ASP:** ...`), neat narrow monospace code blocks (≤ 44 chars wide so they never wrap badly on mobile Discord!) for **Attributes**, **Combat & Defense**, **Hit Locations & Armor (Soak/BT)**, and **Carrying Capacity**, followed by cleanly bulleted sections for **Active Bleeding / Injuries**, **Skills** (with indented Secondary/Tertiary sub-skills), **Traits** (including notes if present), **Equipped Weapons** (showing DV, RM, Init, ROF, Clip/Ammo, AV) & **Gear**, **Companions/Mounts**, **Wealth & Monthly Upkeep**, and **Notes**.
+  2. **Compact Combat Card** — Short, battle-ready Discord block (Attributes, Defense, Punch/Kick, Hit Location Armor, Current HLT/Exertion, Bleeding, Equipped Weapons + Ammo, Key Combat Skills) guaranteed under 2,000 characters.
+  3. **Plain Text / Bio Sheet** — Clean non-Markdown plain text for forums, docs, or printing.
+- **Automatic Discord 2,000-Character Limit Handling:**
+  - In the export preview modal, display live character count (`e.g. 2,840 chars`).
+  - Whenever output exceeds **1,950 characters**, automatically split it cleanly on section headers (NEVER inside an open ```` ``` ```` code block!) and show one-click **`Copy Part 1`**, **`Copy Part 2`**, etc. buttons alongside **`Copy All`**, so players can paste long character sheets directly into Discord without triggering ugly file attachments.
+
+---
+
+If you want me to review the updated code right after the AI finishes this pass (especially the new `"0"`-input behavior, Discord output, and Bestiary/Skill data), just re-run that PowerShell command and drop the new `src_code.txt` here!

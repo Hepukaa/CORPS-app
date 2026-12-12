@@ -1,0 +1,3973 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Copy,
+  Check,
+  FileText,
+  RotateCcw,
+  Sun,
+  Moon,
+  Bug,
+  Info,
+  SlidersHorizontal,
+  Table2,
+  Save,
+  MapPin,
+  Cloud,
+  Type,
+  ClipboardList,
+  GraduationCap,
+  Layers,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import {
+  ACT_OPTS,
+  ARCHAIC_OPTS,
+  ConventionalInput,
+  DEFAULT_CONV,
+  DEFAULT_ENERGY,
+  DEFAULT_MELEE,
+  DEFAULT_REVERSE,
+  DEFAULT_SPECIAL,
+  DISPOSABLE_OPTS,
+  EnergyInput,
+  IGNITION_OPTS,
+  ILV,
+  KO_OPTS,
+  LW_OPTS,
+  MLV,
+  MNT,
+  MeleeInput,
+  OVERP_OPTS,
+  OutputRow,
+  ReverseInput,
+  SPEC,
+  SZ_OPTS,
+  SpecialInput,
+  UNDERBARREL_OPTS,
+  VISION_OPTS,
+  calcConventional,
+  calcEnergy,
+  calcMelee,
+  calcReverse,
+  calcSpecial,
+} from './engine/weaponMath';
+import {
+  CONTROL_QUAL_OPTS,
+  ControlQualKey,
+  CustomRoom,
+  DEFAULT_VEHICLE,
+  DRIVE_TYPES,
+  DriveTypeKey,
+  FUEL_TYPES,
+  FuelTypeKey,
+  MATERIAL_CLASSES,
+  MEDIUM_OPTS,
+  MaterialClassKey,
+  MediumKey,
+  PLANT_TIERS,
+  PlantTierKey,
+  RoomLayoutEntry,
+  SEAL_OPTS,
+  SEATING_GRADE_OPTS,
+  SEAT_LAYOUT_OPTS,
+  SLOPE_OPTS,
+  SPECIAL_PLANT_OPTS,
+  STANDARD_VDS_ROOMS,
+  STREAMLINE_OPTS,
+  SUSP_SHIFT_OPTS,
+  SealKey,
+  SeatLayoutKey,
+  SeatingGradeKey,
+  SpecialPlantKey,
+  THROTTLE_OPTS,
+  TOW_HITCH_OPTS,
+  TURRET_OPTS,
+  ThrottleKey,
+  TowHitchKey,
+  VDS_SHAPES,
+  VEHICLE_PRESETS,
+  VehicleInput,
+  VehicleVisualConfig,
+  VdsShapeKey,
+  calcVehicle,
+  reactionMaxFuelMult,
+} from './engine/vehicleMath';
+import {
+  CorpsCharacter,
+  makeDefaultCharacter,
+  sanitizeEquipmentAmmo,
+} from './engine/characterMath';
+import {
+  AI_COMP_PRESETS,
+  ARMOR_PRESETS,
+  ArmorInput,
+  AttachedBug,
+  BUILDING_PRESETS,
+  BuildingInput,
+  CRAFTING_PRESETS,
+  ComputerAiInput,
+  CraftingInput,
+  DEFAULT_AI_COMP,
+  DEFAULT_ARMOR,
+  DEFAULT_BUILDING,
+  DEFAULT_CRAFTING,
+  DEFAULT_EXPLOSION,
+  DEFAULT_POWER_PLANT,
+  DEFAULT_TRAIN,
+  DEFAULT_VEH_WEAPON,
+  EXPLOSION_PRESETS,
+  ExplosionInput,
+  POWER_PLANT_PRESETS,
+  PowerPlantInput,
+  SystemSubTab,
+  TRAIN_PRESETS,
+  TrainInput,
+  VEH_WEAPON_PRESETS,
+  VehicleWeaponInput,
+  calcArmor,
+  calcBuilding,
+  calcComputerAi,
+  calcCrafting,
+  calcExplosion,
+  calcPowerPlant,
+  calcTrain,
+  calcVehicleWeapon,
+} from './engine/systemsMath';
+import { WeaponVisual } from './components/WeaponVisual';
+import { VehicleVisual } from './components/VehicleVisual';
+import { BasicInfoPanel } from './components/BasicInfoPanel';
+import {
+  CheckField,
+  CollapsibleGroup,
+  CompactNumInput,
+  GroupHeader,
+  MiniNumField,
+  NumField,
+  SelField,
+} from './components/FormFields';
+import {
+  ArmorForm,
+  BuildingForm,
+  ComputerAiForm,
+  CraftingForm,
+  ExplosionForm,
+  PowerPlantForm,
+  SYSTEM_SUB_TABS,
+  TrainForm,
+  VehicleWeaponForm,
+} from './components/SystemsForm';
+import { BugAttachmentPanel } from './components/BugAttachmentPanel';
+import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
+import { TemplatePickerModal } from './components/TemplatePickerModal';
+import { ShareLibraryModal } from './components/ShareLibraryModal';
+import { BuildTemplate } from './data/templates';
+import {
+  DISCORD_FORMAT_OPTS,
+  DiscordFormatMode,
+  formatDebugSnapshot,
+  formatExportText,
+  formatRealisticPlainText,
+} from './utils/formatters';
+import {
+  User,
+  signInWithGoogle,
+  signOutAccount,
+  subscribeAuth,
+  testConnection,
+} from './lib/firebase';
+import {
+  BuildCategory,
+  BuildSummary,
+  HexToken,
+  SavedBuild,
+  SavedCharacterRecord,
+  SavedHexMap,
+  SharedCollection,
+  createSharedCollection,
+  deleteCloudBuild,
+  deleteCloudCharacter,
+  deleteCloudMap,
+  deleteLocalBuild,
+  deleteLocalCharacter,
+  deleteLocalMap,
+  deleteSharedCollection,
+  listCloudBuilds,
+  listCloudCharacters,
+  listCloudMaps,
+  listMyShares,
+  loadLocalBuilds,
+  loadLocalCharacters,
+  loadLocalMaps,
+  makeSafeId,
+  normalizeShareCode,
+  removeBuildFromMyShares,
+  resyncShareItems,
+  saveCloudBuild,
+  saveCloudCharacter,
+  saveCloudMap,
+  syncBuildToMyShares,
+  updateSharedCollection,
+  upsertLocalBuild,
+  upsertLocalCharacter,
+  upsertLocalMap,
+} from './lib/storage';
+import { SaveBuildModal } from './components/SaveBuildModal';
+import { LibraryView } from './components/LibraryView';
+import { HexMapView, buildToHexToken } from './components/HexMapView';
+import { StartWindow } from './components/StartWindow';
+import { CharacterSheetView } from './components/CharacterSheetView';
+
+type TabKey =
+  | 'conventional'
+  | 'energy'
+  | 'melee'
+  | 'special'
+  | 'vehicle'
+  | 'systems'
+  | 'reverse'
+  | 'library'
+  | 'hexmap';
+
+const TABS: { key: TabKey; label: string; shortLabel?: string }[] = [
+  { key: 'conventional', label: 'Conventional', shortLabel: 'Conv.' },
+  { key: 'energy', label: 'Energy' },
+  { key: 'melee', label: 'Melee' },
+  { key: 'special', label: 'Special' },
+  { key: 'vehicle', label: 'Vehicle VDS', shortLabel: 'Vehicle' },
+  { key: 'systems', label: 'Systems & Tools', shortLabel: 'Systems' },
+  { key: 'reverse', label: 'Reverse' },
+  { key: 'library', label: 'Library' },
+  { key: 'hexmap', label: 'Hex Map' },
+];
+
+const CONV_PRESETS: { name: string; input: ConventionalInput }[] = [
+  { name: '9mm Pistol', input: DEFAULT_CONV },
+  {
+    name: '5.56 Rifle',
+    input: { ...DEFAULT_CONV, tl: 11, d: 5.56, lw: 3, pm: 1.7, blPct: 0, bl: 45, act: 'AT+SA', rds: 30, sz: 0 },
+  },
+  {
+    name: '.50 Sniper (+42% Bbl)',
+    input: {
+      ...DEFAULT_CONV,
+      tl: 12,
+      d: 12.7,
+      lw: 3,
+      pm: 15,
+      blPct: 42,
+      bl: 0,
+      act: 'B',
+      rds: 5,
+      sz: 0,
+      ml: 3,
+      sc: 200,
+      mbrake: true,
+      bipod: true,
+    },
+  },
+  {
+    name: '9mm SMG (Stockless)',
+    input: { ...DEFAULT_CONV, tl: 11, d: 9, lw: 2, pm: 0.45, blPct: 0, bl: 20, act: 'AT+SA', rds: 30, sz: 0, noStk: true },
+  },
+  {
+    name: 'Flintlock Musket (TL6)',
+    input: {
+      ...DEFAULT_CONV,
+      tl: 6,
+      d: 17.5,
+      lw: 1,
+      sg: 11,
+      ammo: 'loose',
+      ign: 'F',
+      pm: 6.5,
+      bl: 105,
+      act: 'SS',
+      mag: 'none',
+      rds: 1,
+      sz: 0,
+      smth: true,
+      lowTechRel: true,
+    },
+  },
+];
+
+export default function App() {
+  const initialShareCode = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('share');
+    const code = raw ? normalizeShareCode(raw) : '';
+    return code || null;
+  }, []);
+
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge'>(() =>
+    initialShareCode ? 'forge' : 'start'
+  );
+  const [tab, setTab] = useState<TabKey>(() => (initialShareCode ? 'library' : 'conventional'));
+  const [lastCalcTab, setLastCalcTab] = useState<BuildCategory>('conventional');
+  const [sysSub, setSysSub] = useState<SystemSubTab>('armor');
+  const [mobilePane, setMobilePane] = useState<'params' | 'results'>('params');
+  const mobileScrollRef = useRef<{ params: number; results: number }>({ params: 0, results: 0 });
+  const isFirstPaneRender = useRef(true);
+
+  const [dark, setDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const [a11yLarge, setA11yLarge] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('3g3_a11y_large') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showText, setShowText] = useState(false);
+  const [resultDetailMode, setResultDetailMode] = useState<'detailed' | 'basic'>('detailed');
+  const [discordFormat, setDiscordFormat] = useState<DiscordFormatMode>('code_full');
+  const [copied, setCopied] = useState(false);
+  const [realCopied, setRealCopied] = useState(false);
+  const [debugCopied, setDebugCopied] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Guided Build-from-Scratch Tutorial & Optional Templates state
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardInitialTemplate, setWizardInitialTemplate] = useState<BuildTemplate | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+
+  // Firebase Auth + Local & Cloud Library + Characters + Live Campaign Shares State
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [localBuilds, setLocalBuilds] = useState<SavedBuild[]>(() => loadLocalBuilds());
+  const [cloudBuilds, setCloudBuilds] = useState<SavedBuild[]>([]);
+  const [localMaps, setLocalMaps] = useState<SavedHexMap[]>(() => loadLocalMaps());
+  const [cloudMaps, setCloudMaps] = useState<SavedHexMap[]>([]);
+  const [myShares, setMyShares] = useState<SharedCollection[]>([]);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareModalFolder, setShareModalFolder] = useState<string | undefined>(undefined);
+  const [activeShareCode, setActiveShareCode] = useState<string | null>(initialShareCode);
+
+  const [character, setCharacter] = useState<CorpsCharacter>(() => makeDefaultCharacter());
+  const [activeCharRecordId, setActiveCharRecordId] = useState<string | null>(null);
+  const [activeCharStorage, setActiveCharStorage] = useState<'local' | 'cloud' | null>(null);
+  const [localChars, setLocalChars] = useState<SavedCharacterRecord[]>(() => loadLocalCharacters());
+  const [cloudChars, setCloudChars] = useState<SavedCharacterRecord[]>([]);
+  const [charSaving, setCharSaving] = useState(false);
+  const [charSaveStatus, setCharSaveStatus] = useState('');
+
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [editingBuild, setEditingBuild] = useState<SavedBuild | null>(null);
+  const [loadedBuild, setLoadedBuild] = useState<SavedBuild | null>(null);
+  const [pendingDropToken, setPendingDropToken] = useState<Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> | null>(null);
+
+  const [conv, setConv] = useState<ConventionalInput>(DEFAULT_CONV);
+  const [en, setEn] = useState<EnergyInput>(DEFAULT_ENERGY);
+  const [mel, setMel] = useState<MeleeInput>(DEFAULT_MELEE);
+  const [spc, setSpc] = useState<SpecialInput>(DEFAULT_SPECIAL);
+  const [veh, setVeh] = useState<VehicleInput>(DEFAULT_VEHICLE);
+  const [rev, setRev] = useState<ReverseInput>(DEFAULT_REVERSE);
+
+  // 8 Official Rulebook Systems (incl. Personal Armor & Battlesuits)
+  const [arm, setArm] = useState<ArmorInput>(DEFAULT_ARMOR);
+  const [exp, setExp] = useState<ExplosionInput>(DEFAULT_EXPLOSION);
+  const [vw, setVw] = useState<VehicleWeaponInput>(DEFAULT_VEH_WEAPON);
+  const [crf, setCrf] = useState<CraftingInput>(DEFAULT_CRAFTING);
+  const [pp, setPp] = useState<PowerPlantInput>(DEFAULT_POWER_PLANT);
+  const [trn, setTrn] = useState<TrainInput>(DEFAULT_TRAIN);
+  const [ai, setAi] = useState<ComputerAiInput>(DEFAULT_AI_COMP);
+  const [bld, setBld] = useState<BuildingInput>(DEFAULT_BUILDING);
+
+  // Directly attached design/field bugs saved with the current item
+  const [attachedBugs, setAttachedBugs] = useState<AttachedBug[]>([]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
+  };
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+  }, [dark]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('a11y-large', a11yLarge);
+    try {
+      localStorage.setItem('3g3_a11y_large', a11yLarge ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [a11yLarge]);
+
+  // Keep ?share=CODE synced in browser URL without reloading
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (activeShareCode) {
+        url.searchParams.set('share', activeShareCode);
+      } else {
+        url.searchParams.delete('share');
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history errors in sandboxed iframes
+    }
+  }, [activeShareCode]);
+
+  // Startup Firestore connectivity check & auth listener
+  useEffect(() => {
+    void testConnection();
+    const unsub = subscribeAuth((u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load Cloud builds, maps, characters & shares whenever user signs in
+  const refreshCloud = async (uid: string) => {
+    setCloudLoading(true);
+    try {
+      let charErrMsg: string | null = null;
+      const [bList, mList, cList, sList] = await Promise.all([
+        listCloudBuilds(uid),
+        listCloudMaps(uid),
+        listCloudCharacters(uid).catch((err) => {
+          console.error('Failed loading cloud characters:', err);
+          charErrMsg = err instanceof Error ? err.message : 'Could not load cloud characters.';
+          return [] as SavedCharacterRecord[];
+        }),
+        listMyShares(uid).catch(() => [] as SharedCollection[]),
+      ]);
+      setCloudBuilds(bList);
+      setCloudMaps(mList);
+      setCloudChars(cList);
+      setMyShares(sList);
+      if (charErrMsg) {
+        showToast(charErrMsg);
+      }
+      return { bList, mList, cList, sList };
+    } catch (err) {
+      console.error('Failed loading cloud library:', err);
+      showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
+      return null;
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user?.uid) {
+      void refreshCloud(user.uid);
+    } else {
+      setCloudBuilds([]);
+      setCloudMaps([]);
+      setCloudChars([]);
+      setMyShares([]);
+    }
+  }, [authReady, user?.uid]);
+
+  // Track last calculator tab so Save/Map always know active build
+  useEffect(() => {
+    if (tab !== 'library' && tab !== 'hexmap') {
+      setLastCalcTab(tab);
+      mobileScrollRef.current = { params: 0, results: 0 };
+    }
+  }, [tab]);
+
+  // Mobile pane scroll memory (prevents jumping to bottom then animating up!)
+  const switchMobilePane = (next: 'params' | 'results') => {
+    if (next === mobilePane) return;
+    mobileScrollRef.current[mobilePane] = window.scrollY;
+    setMobilePane(next);
+  };
+
+  useLayoutEffect(() => {
+    if (isFirstPaneRender.current) {
+      isFirstPaneRender.current = false;
+      return;
+    }
+    const targetY = mobileScrollRef.current[mobilePane] || 0;
+    window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
+  }, [mobilePane]);
+
+  // Ctrl+S / Cmd+S shortcut to save current build
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && tab !== 'hexmap') {
+          e.preventDefault();
+          setEditingBuild(null);
+          setSaveModalOpen(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [workspaceMode, wizardOpen, tab]);
+
+  const allBuilds = useMemo(() => [...cloudBuilds, ...localBuilds], [cloudBuilds, localBuilds]);
+  const allMaps = useMemo(() => [...cloudMaps, ...localMaps], [cloudMaps, localMaps]);
+  const allChars = useMemo(() => [...cloudChars, ...localChars], [cloudChars, localChars]);
+
+  const activeCalcCategory: BuildCategory = tab === 'library' || tab === 'hexmap' ? lastCalcTab : tab;
+
+  const weaponResult = useMemo(() => {
+    if (activeCalcCategory === 'conventional') return calcConventional(conv);
+    if (activeCalcCategory === 'energy') return calcEnergy(en);
+    if (activeCalcCategory === 'melee') return calcMelee(mel);
+    if (activeCalcCategory === 'special') return calcSpecial(spc);
+    if (activeCalcCategory === 'reverse') return calcReverse(rev);
+    return null;
+  }, [activeCalcCategory, conv, en, mel, spc, rev]);
+
+  const vehicleResult = useMemo(() => {
+    if (activeCalcCategory === 'vehicle') return calcVehicle(veh);
+    return null;
+  }, [activeCalcCategory, veh]);
+
+  const systemsResult = useMemo(() => {
+    if (activeCalcCategory !== 'systems') return null;
+    if (sysSub === 'armor') return calcArmor(arm);
+    if (sysSub === 'explosion') return calcExplosion(exp);
+    if (sysSub === 'veh_weapon') return calcVehicleWeapon(vw);
+    if (sysSub === 'crafting') return calcCrafting(crf, attachedBugs);
+    if (sysSub === 'power_plant') return calcPowerPlant(pp);
+    if (sysSub === 'train') return calcTrain(trn);
+    if (sysSub === 'ai_comp') return calcComputerAi(ai);
+    if (sysSub === 'building') return calcBuilding(bld);
+    return null;
+  }, [activeCalcCategory, sysSub, arm, exp, vw, crf, pp, trn, ai, bld, attachedBugs]);
+
+  const activeResult = activeCalcCategory === 'vehicle' ? vehicleResult : activeCalcCategory === 'systems' ? systemsResult : weaponResult;
+
+  // Build metadata extractor for Saving, Reference Tables, and Hex Map placement
+  const currentBuildMeta = useMemo(() => {
+    const parseNum = (str: string): number => {
+      const cleaned = str.replace(/,/g, '');
+      const m = cleaned.match(/-?\d+(\.\d+)?/);
+      return m ? Number(m[0]) : 0;
+    };
+    const parseMassKg = (str: string): number => {
+      const n = parseNum(str);
+      if (/\bt\b/i.test(str)) return n * 1000;
+      if (/\bg\b/i.test(str) && !/kg/i.test(str)) return n / 1000;
+      return n;
+    };
+
+    const cat = activeCalcCategory;
+    const subTab = cat === 'systems' ? sysSub : '';
+    let tl = 11;
+    let payload: Record<string, unknown> = {};
+    const summary: BuildSummary = {
+      primaryStat: '',
+      secondaryStat: '',
+      massKg: 0,
+      costCr: 0,
+      rangeM: 0,
+      blastM: 0,
+      lengthM: 0,
+      widthM: 0,
+      speedMs: 0,
+      sizeMod: 0,
+      avSummary: '',
+      dvSummary: '',
+      speedSummary: '',
+    };
+
+    if (cat === 'conventional') {
+      tl = conv.tl;
+      payload = conv as unknown as Record<string, unknown>;
+    } else if (cat === 'energy') {
+      tl = en.tl;
+      payload = en as unknown as Record<string, unknown>;
+    } else if (cat === 'melee') {
+      tl = mel.tl;
+      payload = mel as unknown as Record<string, unknown>;
+    } else if (cat === 'special') {
+      tl = spc.tl;
+      payload = spc as unknown as Record<string, unknown>;
+    } else if (cat === 'reverse') {
+      tl = rev.tl;
+      payload = rev as unknown as Record<string, unknown>;
+    } else if (cat === 'vehicle') {
+      tl = veh.tl;
+      payload = veh as unknown as Record<string, unknown>;
+      if (vehicleResult?.visual) {
+        const vis = vehicleResult.visual;
+        summary.massKg = vis.totalMassKg;
+        summary.lengthM = vis.lengthM;
+        summary.widthM = vis.widthM;
+        summary.sizeMod = Number.isFinite(vis.corpsSizeMod) ? vis.corpsSizeMod : 0;
+        const vDbg = (vehicleResult.debug as { derived?: { totalCostCr?: number } } | undefined)?.derived;
+        summary.costCr = Number.isFinite(Number(vDbg?.totalCostCr)) ? Math.round(Number(vDbg?.totalCostCr)) : 0;
+        summary.speedMs = vis.driveId === 'reaction' ? Math.min(vis.topMs, 500) : vis.topMs;
+        summary.avSummary = `AV ${vis.effAv.F}/${vis.effAv.S}/${vis.effAv.R}`;
+        summary.speedSummary =
+          vis.driveId === 'reaction'
+            ? `Δv ${(vis.topMs / 1000).toFixed(1)} km/s`
+            : `${Math.round(vis.topKph)} km/h`;
+        summary.primaryStat = `${summary.avSummary} · ${summary.speedSummary}`;
+        summary.secondaryStat = `${vis.lengthM.toFixed(1)}m × ${vis.widthM.toFixed(1)}m · +${vis.accelMs2.toFixed(1)} m/s²`;
+        if (!summary.costCr) {
+          const costRow = vehicleResult.rows.find((rr) => rr.type === 'data' && rr.label.includes('Mass & Cost'));
+          if (costRow && costRow.type === 'data') {
+            const cm = costRow.value.match(/([\d,]+)\s*Cr/i);
+            if (cm) summary.costCr = Number(cm[1].replace(/,/g, '')) || 0;
+          }
+        }
+        const ramRow = vehicleResult.rows.find((rr) => rr.type === 'data' && rr.label.includes('Ramming'));
+        if (ramRow && ramRow.type === 'data') {
+          const dm = ramRow.value.match(/DV\s*(\d+)/i);
+          if (dm) summary.dvSummary = `Ram DV ${dm[1]}`;
+        }
+        if (veh.qwCount > 0 && veh.qwDv > 0) {
+          summary.dvSummary = `${veh.qwCount}× DV ${veh.qwDv} (RM ${veh.qwRm})`;
+          summary.rm = veh.qwRm;
+          summary.rangeM = Math.pow(veh.qwRm + 8, 2);
+        }
+      }
+    } else if (cat === 'systems') {
+      if (sysSub === 'armor') {
+        tl = arm.tl;
+        payload = arm as unknown as Record<string, unknown>;
+        const dbg = ((systemsResult?.debug as Record<string, unknown>)?.derived as Record<string, unknown>) || {};
+        summary.massKg = Number(dbg.totalMassKg || 0);
+        summary.costCr = Number(dbg.totalCostCr ?? dbg.totalCost ?? 0);
+        summary.sizeMod = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, summary.massKg)) * 3));
+        if (arm.mode === 'panel') {
+          const effAv = Number(dbg.effAv || arm.panelAv || 0);
+          summary.avSummary = `AV ${effAv}`;
+          summary.primaryStat = `AV ${effAv}${arm.slopeDeg > 0 ? ` (${arm.slopeDeg}° slope)` : ''} · ${summary.massKg.toFixed(1)} kg`;
+        } else {
+          summary.avSummary = `Torso AV ${arm.avTorso} / Head ${arm.avHead}`;
+          summary.primaryStat = `${summary.avSummary} · ${summary.massKg.toFixed(1)} kg${arm.powered ? ` · +${arm.strBonus} STR` : ''}`;
+        }
+      } else if (sysSub === 'explosion') {
+        tl = exp.tl;
+        payload = exp as unknown as Record<string, unknown>;
+        const dbg = ((systemsResult?.debug as Record<string, unknown>)?.derived as Record<string, unknown>) || {};
+        const coreDv = Number(dbg.corpsContact || 0);
+        const maxBlastM = Number(dbg.maxBlastDistM || 0);
+        summary.blastM = Math.max(maxBlastM, 2);
+        summary.massKg = exp.massKg;
+        summary.sizeMod = Math.max(1, Math.round(Math.sqrt(Math.max(0.2, exp.massKg)) * 3));
+        summary.dvSummary = `Core DV ${Math.round(coreDv)}`;
+        summary.primaryStat = `Core DV ${Math.round(coreDv)} · Blast ${summary.blastM.toFixed(1)}m`;
+        summary.secondaryStat = `${exp.massKg} kg ${exp.explosiveType.toUpperCase()}${exp.fragEnabled ? ` · ${exp.fragSizeMm}mm frags` : ''}`;
+      } else if (sysSub === 'veh_weapon') {
+        tl = vw.tl;
+        payload = vw as unknown as Record<string, unknown>;
+        const dbg = ((systemsResult?.debug as Record<string, unknown>)?.derived as Record<string, unknown>) || {};
+        summary.rm = vw.rm;
+        summary.rof = String(vw.rof);
+        summary.sizeMod = Number.isFinite(Number(dbg.corpsSize)) ? Number(dbg.corpsSize) : 0;
+        summary.rangeM = Math.pow((vw.rm || 5) + 8, 2);
+        summary.dvSummary = `DV ${vw.dv} (RM ${vw.rm})`;
+        summary.primaryStat = `DV ${vw.dv} · Eff ${summary.rangeM}m · RoF ${vw.rof}`;
+      } else if (sysSub === 'crafting') {
+        tl = crf.itemTl;
+        payload = crf as unknown as Record<string, unknown>;
+      } else if (sysSub === 'power_plant') {
+        tl = pp.tl;
+        payload = pp as unknown as Record<string, unknown>;
+      } else if (sysSub === 'train') {
+        tl = trn.tl;
+        payload = trn as unknown as Record<string, unknown>;
+      } else if (sysSub === 'ai_comp') {
+        tl = ai.tl;
+        payload = ai as unknown as Record<string, unknown>;
+      } else if (sysSub === 'building') {
+        tl = bld.tl;
+        payload = bld as unknown as Record<string, unknown>;
+        const dbg = ((systemsResult?.debug as Record<string, unknown>)?.derived as Record<string, unknown>) || {};
+        summary.sizeMod = Number.isFinite(Number(dbg.sizeMod)) ? Number(dbg.sizeMod) : 0;
+        summary.lengthM = bld.lengthM;
+        summary.widthM = bld.widthM;
+      }
+      // Fill fallback mass/cost/primary from systemsResult rows
+      if (systemsResult) {
+        const accents = systemsResult.rows.filter((rr) => rr.type === 'data' && rr.accent);
+        if (!summary.primaryStat && accents[0] && accents[0].type === 'data') {
+          summary.primaryStat = accents[0].value.slice(0, 110);
+        }
+        if (!summary.secondaryStat && accents[1] && accents[1].type === 'data') {
+          summary.secondaryStat = accents[1].value.slice(0, 110);
+        }
+        for (const rr of systemsResult.rows) {
+          if (rr.type !== 'data') continue;
+          if (!summary.massKg && /mass|weight/i.test(rr.label)) summary.massKg = parseMassKg(rr.value);
+          if (!summary.costCr && /cost/i.test(rr.label)) {
+            const cm = rr.value.match(/([\d,]+)\s*Cr/i);
+            if (cm) summary.costCr = Number(cm[1].replace(/,/g, '')) || 0;
+          }
+          if (!summary.avSummary && /AV/i.test(rr.label)) summary.avSummary = rr.value.slice(0, 48);
+        }
+      }
+    }
+
+    // Weapon tabs HUD & structured CORPS extraction
+    if (cat !== 'vehicle' && cat !== 'systems' && weaponResult) {
+      const der = ((weaponResult.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+      if (weaponResult.hud) {
+        const h = weaponResult.hud;
+        summary.dvSummary = `CORPS DV ${h.dvc} (3G3 ${h.dv3})`;
+        summary.rangeM = h.effRangeM || Number(der.effRangeM) || 0;
+        summary.massKg = parseMassKg(h.mass);
+        summary.costCr = parseNum(h.cost);
+        summary.primaryStat = `DV ${h.dvc} · ${h.rm} · ROF ${h.rof}`;
+        summary.secondaryStat = `Init ${h.ini} · Size ${h.sz}`;
+        summary.sizeMod = Number.isFinite(Number(der.corpsSize)) ? Number(der.corpsSize) : parseNum(h.sz);
+        summary.rm = Number.isFinite(Number(der.corpsRm)) ? Number(der.corpsRm) : parseNum(h.rm);
+        summary.initMod = Number.isFinite(Number(der.corpsIni)) ? Number(der.corpsIni) : parseNum(h.ini);
+        summary.rof = typeof der.rofStr === 'string' && der.rofStr ? der.rofStr : h.rof;
+        if (typeof der.clipCode === 'string' && der.clipCode) summary.clip = der.clipCode;
+        if (Number.isFinite(Number(der.extraClipMassKg)) && Number(der.extraClipMassKg) > 0) {
+          summary.extraClipMassKg = Math.round(Number(der.extraClipMassKg) * 1000) / 1000;
+        }
+        if (Number.isFinite(Number(der.roundMassG)) && Number(der.roundMassG) > 0) {
+          summary.roundMassG = Math.round(Number(der.roundMassG) * 100) / 100;
+        }
+        if (Number.isFinite(Number(der.corpsAv))) summary.weaponAv = Number(der.corpsAv);
+      } else {
+        const acc = weaponResult.rows.filter((rr) => rr.type === 'data' && rr.accent);
+        summary.primaryStat = acc.map((a) => (a.type === 'data' ? `${a.label}: ${a.value}` : '')).join(' · ').slice(0, 115);
+        for (const rr of weaponResult.rows) {
+          if (rr.type !== 'data') continue;
+          if (!summary.dvSummary && /CORPS DV|Damage Value/i.test(rr.label)) summary.dvSummary = `DV ${rr.value}`;
+          if (!summary.massKg && /mass/i.test(rr.label)) summary.massKg = parseMassKg(rr.value);
+          if (!summary.costCr && /cost/i.test(rr.label)) summary.costCr = parseNum(rr.value);
+          if (!summary.blastM && /blast|radius/i.test(rr.label)) summary.blastM = parseNum(rr.value);
+          if (!summary.rangeM && /Eff\. Range|Effective Range/i.test(rr.label)) {
+            const rmM = rr.value.match(/(\d+)\s*m/i);
+            if (rmM) summary.rangeM = Number(rmM[1]) || 0;
+          }
+        }
+        if (Number.isFinite(Number(der.cSize))) summary.sizeMod = Number(der.cSize);
+        else if (Number.isFinite(Number(der.corpsSize))) summary.sizeMod = Number(der.corpsSize);
+        if (Number.isFinite(Number(der.cIni))) summary.initMod = Number(der.cIni);
+        if (Number.isFinite(Number(der.cAv))) summary.weaponAv = Number(der.cAv);
+        else if (Number.isFinite(Number(der.corpsAv))) summary.weaponAv = Number(der.corpsAv);
+        if (Number.isFinite(Number(der.cLen))) summary.meleeLength = Number(der.cLen);
+        if (typeof der.meleeHands === 'string') summary.meleeHands = der.meleeHands;
+        if (Number.isFinite(Number(der.meleeSkillMod))) summary.meleeSkillMod = Number(der.meleeSkillMod);
+        if (typeof der.damageType === 'string') summary.damageType = der.damageType;
+        if (Number.isFinite(Number(der.throwRm))) summary.rm = Number(der.throwRm);
+        else if (Number.isFinite(Number(der.corpsRm))) summary.rm = Number(der.corpsRm);
+        if (!summary.rangeM && Number.isFinite(Number(der.throwMaxM))) summary.rangeM = Number(der.throwMaxM);
+      }
+    }
+
+    const finalPayload: Record<string, unknown> =
+      attachedBugs.length > 0 ? { ...payload, attachedBugs } : payload;
+
+    return {
+      title: activeResult?.title || `${cat.toUpperCase()} Build`,
+      category: cat,
+      subTab,
+      tl,
+      summary,
+      payload: finalPayload,
+    };
+  }, [activeCalcCategory, sysSub, conv, en, mel, spc, veh, rev, arm, exp, vw, crf, pp, trn, ai, bld, attachedBugs, activeResult, weaponResult, vehicleResult, systemsResult]);
+
+  const matchingLoadedBuild = useMemo(() => {
+    if (!loadedBuild) return null;
+    if (loadedBuild.category !== currentBuildMeta.category) return null;
+    if (loadedBuild.category === 'systems' && loadedBuild.subTab !== currentBuildMeta.subTab) return null;
+    return loadedBuild;
+  }, [loadedBuild, currentBuildMeta.category, currentBuildMeta.subTab]);
+
+  const activeBuildToken = useMemo<Omit<HexToken, 'id' | 'q' | 'r' | 'facing'>>(() => {
+    return buildToHexToken({
+      id: 'active_calc',
+      ownerId: 'local',
+      name: currentBuildMeta.title,
+      category: currentBuildMeta.category,
+      subTab: currentBuildMeta.subTab,
+      folder: 'Active',
+      notes: currentBuildMeta.summary.secondaryStat,
+      tl: currentBuildMeta.tl,
+      summary: currentBuildMeta.summary,
+      payload: currentBuildMeta.payload,
+      imageData: '',
+      storage: 'local',
+      createdAtMs: 0,
+      updatedAtMs: 0,
+    });
+  }, [currentBuildMeta]);
+
+  // Save / Load / Sync / JSON Handlers
+  const handleSignIn = async () => {
+    const u = await signInWithGoogle();
+    if (u) showToast(`Signed in as ${u.email}`);
+  };
+
+  const handleSignOut = async () => {
+    await signOutAccount();
+    showToast('Signed out (local builds remain available).');
+  };
+
+  const handleSaveBuild = async (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => {
+    let savedResult = build;
+    if (target === 'cloud') {
+      if (!user) throw new Error('Sign in with Google first to save to Cloud.');
+      const saved = await saveCloudBuild(user.uid, build, isUpdate);
+      savedResult = saved;
+      setCloudBuilds((prev) =>
+        isUpdate ? prev.map((b) => (b.id === saved.id ? saved : b)) : [saved, ...prev]
+      );
+      if (myShares.length > 0) {
+        void syncBuildToMyShares(user.uid, saved, myShares).catch((err) =>
+          console.error('Live share sync error:', err)
+        );
+      }
+      showToast(isUpdate ? `Updated "${saved.name}" in your Cloud Account.` : `Saved "${saved.name}" to your Cloud Account.`);
+    } else {
+      const next = upsertLocalBuild(build);
+      setLocalBuilds(next);
+      savedResult = { ...build, storage: 'local' };
+      showToast(isUpdate ? `Updated "${build.name}" in Local Browser storage.` : `Saved "${build.name}" to Local Browser storage.`);
+    }
+    if (!editingBuild || (loadedBuild && loadedBuild.id === savedResult.id)) {
+      setLoadedBuild(savedResult);
+    }
+  };
+
+  const handleSaveSharedCopy = async (b: SavedBuild) => {
+    const copy: SavedBuild = {
+      ...b,
+      id: makeSafeId(b.category.slice(0, 3)),
+      ownerId: user ? user.uid : 'local',
+      storage: user ? 'cloud' : 'local',
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+    await handleSaveBuild(copy, user ? 'cloud' : 'local', false);
+  };
+
+  const handleCreateShare = async (opts: {
+    ownerName: string;
+    title: string;
+    description: string;
+    scope: 'folder' | 'all';
+    folder: string;
+  }): Promise<SharedCollection | null> => {
+    if (!user) return null;
+    const created = await createSharedCollection(
+      user.uid,
+      opts.ownerName,
+      { title: opts.title, description: opts.description, scope: opts.scope, folder: opts.folder },
+      cloudBuilds
+    );
+    setMyShares((prev) => [created, ...prev]);
+    showToast(`Live share "${created.title}" created (${created.id}).`);
+    return created;
+  };
+
+  const handleToggleShareActive = async (share: SharedCollection) => {
+    if (!user) return;
+    const updated = await updateSharedCollection(user.uid, share, { active: !share.active });
+    setMyShares((prev) => prev.map((s) => (s.id === share.id ? updated : s)));
+    showToast(share.active ? `Paused share "${share.title}".` : `Resumed live share "${share.title}".`);
+  };
+
+  const handleResyncShare = async (share: SharedCollection) => {
+    if (!user) return;
+    const count = await resyncShareItems(user.uid, share, cloudBuilds);
+    setMyShares((prev) =>
+      prev.map((s) => (s.id === share.id ? { ...s, updatedAtMs: Date.now() } : s))
+    );
+    showToast(`Synced ${count} item(s) to live share "${share.title}".`);
+  };
+
+  const handleDeleteShare = async (share: SharedCollection) => {
+    if (!user) return;
+    await deleteSharedCollection(user.uid, share.id);
+    setMyShares((prev) => prev.filter((s) => s.id !== share.id));
+    if (activeShareCode === share.id) setActiveShareCode(null);
+    showToast(`Deleted share "${share.title}".`);
+  };
+
+  const mergeTypedPayload = <T extends object>(defaults: T, raw: Record<string, unknown>): T => {
+    const out = { ...defaults } as Record<string, unknown>;
+    for (const key of Object.keys(defaults)) {
+      if (!(key in raw)) continue;
+      const defVal = (defaults as Record<string, unknown>)[key];
+      const val = raw[key];
+      if (val === undefined || val === null) continue;
+      if (key === 'customRooms' && Array.isArray(val)) {
+        out[key] = val
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .slice(0, 40)
+          .map((item, idx) => ({
+            id: typeof item.id === 'string' && item.id ? item.id.slice(0, 40) : `rm_${idx}`,
+            name: typeof item.name === 'string' ? item.name.slice(0, 60) : 'Custom Room',
+            qty: Number.isFinite(Number(item.qty)) ? Math.max(0, Number(item.qty)) : 1,
+            m3: Number.isFinite(Number(item.m3)) ? Math.max(0, Number(item.m3)) : 0,
+            kg: Number.isFinite(Number(item.kg)) ? Math.max(0, Number(item.kg)) : 0,
+            cr: Number.isFinite(Number(item.cr)) ? Math.max(0, Number(item.cr)) : 0,
+            kw: Number.isFinite(Number(item.kw)) ? Math.max(0, Number(item.kw)) : 0,
+            zone:
+              item.zone === 'fwd' || item.zone === 'mid' || item.zone === 'aft' || item.zone === 'top'
+                ? item.zone
+                : 'mid',
+          }));
+        continue;
+      }
+      if (key === 'visualCfg' && typeof val === 'object' && !Array.isArray(val)) {
+        const vc = val as Record<string, unknown>;
+        const defVc = (defVal || {}) as Record<string, unknown>;
+        const eng = vc.enginePos;
+        const wz = vc.windowZone;
+        let roomLayout: Record<string, RoomLayoutEntry> | undefined;
+        if (vc.roomLayout && typeof vc.roomLayout === 'object' && !Array.isArray(vc.roomLayout)) {
+          const cleanLayout: Record<string, RoomLayoutEntry> = {};
+          for (const [rmId, entry] of Object.entries(vc.roomLayout as Record<string, unknown>).slice(0, 60)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const eObj = entry as Record<string, unknown>;
+            cleanLayout[rmId.slice(0, 64)] = {
+              deck: eObj.deck === 'upper' || eObj.deck === 'lower' ? eObj.deck : 'main',
+              order: Number.isFinite(Number(eObj.order)) ? Number(eObj.order) : 0,
+              split: Boolean(eObj.split),
+            };
+          }
+          roomLayout = cleanLayout;
+        }
+        out[key] = {
+          enginePos:
+            eng === 'rear' || eng === 'front' || eng === 'bottom' || eng === 'top' || eng === 'wings'
+              ? eng
+              : defVc.enginePos || 'rear',
+          windowZone:
+            wz === 'front' || wz === 'canopy' || wz === 'sides' || wz === 'all'
+              ? wz
+              : defVc.windowZone || 'front',
+          loadedLabel:
+            typeof vc.loadedLabel === 'string' && vc.loadedLabel.trim()
+              ? vc.loadedLabel.slice(0, 48)
+              : String(defVc.loadedLabel || 'Loaded Space'),
+          ...(roomLayout ? { roomLayout } : {}),
+        };
+        continue;
+      }
+      if (typeof defVal === 'number') {
+        const n = typeof val === 'number' ? val : Number(val);
+        if (Number.isFinite(n)) out[key] = n;
+      } else if (typeof defVal === 'boolean') {
+        out[key] = Boolean(val);
+      } else if (typeof defVal === 'string') {
+        if (typeof val === 'string') out[key] = val;
+      } else {
+        out[key] = val;
+      }
+    }
+    return out as T;
+  };
+
+  const handleLoadBuild = (b: SavedBuild) => {
+    const p = b.payload || {};
+    if (b.category === 'conventional') setConv(mergeTypedPayload(DEFAULT_CONV, p));
+    else if (b.category === 'energy') setEn(mergeTypedPayload(DEFAULT_ENERGY, p));
+    else if (b.category === 'melee') setMel(mergeTypedPayload(DEFAULT_MELEE, p));
+    else if (b.category === 'special') setSpc(mergeTypedPayload(DEFAULT_SPECIAL, p));
+    else if (b.category === 'vehicle') setVeh(mergeTypedPayload(DEFAULT_VEHICLE, p));
+    else if (b.category === 'reverse') setRev(mergeTypedPayload(DEFAULT_REVERSE, p));
+    else if (b.category === 'systems') {
+      const sub = (b.subTab as SystemSubTab) || 'explosion';
+      setSysSub(sub);
+      if (sub === 'armor') setArm(mergeTypedPayload(DEFAULT_ARMOR, p));
+      else if (sub === 'explosion') setExp(mergeTypedPayload(DEFAULT_EXPLOSION, p));
+      else if (sub === 'veh_weapon') setVw(mergeTypedPayload(DEFAULT_VEH_WEAPON, p));
+      else if (sub === 'crafting') setCrf(mergeTypedPayload(DEFAULT_CRAFTING, p));
+      else if (sub === 'power_plant') setPp(mergeTypedPayload(DEFAULT_POWER_PLANT, p));
+      else if (sub === 'train') setTrn(mergeTypedPayload(DEFAULT_TRAIN, p));
+      else if (sub === 'ai_comp') setAi(mergeTypedPayload(DEFAULT_AI_COMP, p));
+      else if (sub === 'building') setBld(mergeTypedPayload(DEFAULT_BUILDING, p));
+    }
+    // Restore directly attached bugs saved with the item
+    const rawBugs = Array.isArray((p as Record<string, unknown>).attachedBugs)
+      ? ((p as Record<string, unknown>).attachedBugs as AttachedBug[])
+      : [];
+    setAttachedBugs(
+      rawBugs.filter(
+        (x) => x && typeof x.id === 'string' && typeof x.text === 'string' && typeof x.table === 'string'
+      )
+    );
+    setWizardOpen(false);
+    // Only mark as directly editable loadedBuild if owned by current user or local (never a GM's shared doc)
+    setLoadedBuild(b.storage === 'local' || (user && b.ownerId === user.uid) ? b : null);
+    setTab(b.category);
+    setWorkspaceMode('forge');
+    showToast(`Loaded "${b.name}"${rawBugs.length > 0 ? ` (${rawBugs.length} attached bug${rawBugs.length === 1 ? '' : 's'})` : ''}.`);
+  };
+
+  const handleSaveCharacter = async (mode: 'local' | 'cloud', saveAsNew = false) => {
+    setCharSaving(true);
+    setCharSaveStatus('');
+    try {
+      const recId = saveAsNew || !activeCharRecordId ? makeSafeId('chr') : activeCharRecordId;
+      const charPayload: CorpsCharacter = {
+        ...character,
+        id: recId,
+        name: saveAsNew && character.name.trim() ? `${character.name.trim()} (Copy)` : character.name,
+      };
+      const existing = saveAsNew ? undefined : allChars.find((c) => c.id === recId && c.storage === mode);
+      const rec: SavedCharacterRecord = {
+        id: recId,
+        ownerId: mode === 'cloud' && user ? user.uid : 'local',
+        name: charPayload.name.trim() || 'Unnamed Operative',
+        occupation: charPayload.occupation.trim(),
+        age: Math.max(0, Math.min(10000, Math.round(Number(charPayload.age) || 20))),
+        payloadJson: JSON.stringify(charPayload),
+        storage: mode,
+        createdAtMs: existing?.createdAtMs || Date.now(),
+        updatedAtMs: Date.now(),
+      };
+      if (mode === 'cloud') {
+        if (!user) throw new Error('Sign in with Google first to save operatives to Cloud.');
+        const isExistingCloudDoc = !saveAsNew && cloudChars.some((c) => c.id === recId);
+        const saved = await saveCloudCharacter(user.uid, rec, isExistingCloudDoc);
+        setCloudChars((prev) =>
+          prev.some((c) => c.id === saved.id)
+            ? prev.map((c) => (c.id === saved.id ? saved : c))
+            : [saved, ...prev]
+        );
+        setActiveCharRecordId(saved.id);
+        setActiveCharStorage('cloud');
+        setCharacter(charPayload);
+        const msg = saveAsNew
+          ? `Saved new copy "${saved.name}" to Cloud.`
+          : isExistingCloudDoc
+            ? `Updated "${saved.name}" in Cloud.`
+            : `Saved "${saved.name}" to Cloud.`;
+        setCharSaveStatus(msg);
+        showToast(msg);
+      } else {
+        const next = upsertLocalCharacter(rec);
+        setLocalChars(next);
+        setActiveCharRecordId(rec.id);
+        setActiveCharStorage('local');
+        setCharacter(charPayload);
+        const msg = saveAsNew
+          ? `Saved new copy "${rec.name}" to Browser storage.`
+          : `Saved "${rec.name}" to Browser storage.`;
+        setCharSaveStatus(msg);
+        showToast(msg);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save operative.';
+      setCharSaveStatus(msg);
+      showToast(msg);
+    } finally {
+      setCharSaving(false);
+    }
+  };
+
+  const handleSyncLocalCharToCloud = async (rec: SavedCharacterRecord) => {
+    if (!user) {
+      showToast('Sign in with Google first to sync to Cloud.');
+      return;
+    }
+    setCharSaving(true);
+    try {
+      const alreadyInCloud = cloudChars.some((c) => c.id === rec.id);
+      const saved = await saveCloudCharacter(
+        user.uid,
+        { ...rec, ownerId: user.uid, storage: 'cloud' },
+        alreadyInCloud
+      );
+      setCloudChars((prev) =>
+        prev.some((c) => c.id === saved.id)
+          ? prev.map((c) => (c.id === saved.id ? saved : c))
+          : [saved, ...prev]
+      );
+      if (activeCharRecordId === rec.id) {
+        setActiveCharStorage('cloud');
+      }
+      showToast(`Synced "${saved.name}" to Cloud.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to sync character to Cloud.');
+    } finally {
+      setCharSaving(false);
+    }
+  };
+
+  const handleLoadCharacter = (rec: SavedCharacterRecord) => {
+    try {
+      const parsed = JSON.parse(rec.payloadJson) as Partial<CorpsCharacter>;
+      const base = makeDefaultCharacter();
+      const loadedHitLocs = { ...base.hitLocs };
+      if (parsed.hitLocs) {
+        for (const k of Object.keys(base.hitLocs) as (keyof typeof base.hitLocs)[]) {
+          const rawLoc = parsed.hitLocs[k];
+          if (rawLoc) {
+            loadedHitLocs[k] = {
+              ...base.hitLocs[k],
+              ...rawLoc,
+              modSoak: rawLoc.modSoak !== undefined ? rawLoc.modSoak : (rawLoc.manualArmor || 0),
+              modBt: rawLoc.modBt !== undefined ? rawLoc.modBt : 0,
+            };
+          }
+        }
+      }
+      const loaded: CorpsCharacter = {
+        ...base,
+        ...parsed,
+        id: rec.id,
+        attrs: { ...base.attrs, ...(parsed.attrs || {}) },
+        attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
+        hitLocs: loadedHitLocs,
+        bankMultiplier: Number.isFinite(Number(parsed.bankMultiplier)) ? Number(parsed.bankMultiplier) : 1,
+        customStats: Array.isArray(parsed.customStats)
+          ? parsed.customStats.map((x) => String(x || ''))
+          : base.customStats,
+        injuries: Array.isArray(parsed.injuries) ? parsed.injuries : base.injuries,
+        advDisads: Array.isArray(parsed.advDisads)
+          ? parsed.advDisads.map((a) => ({ ...a, note: typeof a.note === 'string' ? a.note : '' }))
+          : base.advDisads,
+        skills: Array.isArray(parsed.skills)
+          ? parsed.skills.map((sk) => ({
+              ...sk,
+              isFree: Boolean(sk.isFree),
+              familiarity: Boolean(sk.familiarity),
+              costMultMode:
+                sk.costMultMode === 'aptitude' || sk.costMultMode === 'debility'
+                  ? sk.costMultMode
+                  : 'normal',
+              secondary: Array.isArray(sk.secondary) ? sk.secondary : [],
+            }))
+          : base.skills,
+        journal: Array.isArray(parsed.journal) ? parsed.journal : base.journal,
+        bleedingWounds: Array.isArray(parsed.bleedingWounds) ? parsed.bleedingWounds : [],
+        companions: Array.isArray(parsed.companions) ? parsed.companions : [],
+        equipment: Array.isArray(parsed.equipment)
+          ? sanitizeEquipmentAmmo(
+              parsed.equipment.map((it) => ({
+                ...it,
+                chargeTo: it.chargeTo || 'free',
+                monthlyCostCr: Number.isFinite(Number(it.monthlyCostCr)) ? Number(it.monthlyCostCr) : 0,
+                chargeMonthlyTo: it.chargeMonthlyTo === 'income' ? 'income' : 'none',
+                soak: it.soak !== undefined ? it.soak : it.av || 0,
+                bt: it.bt !== undefined ? it.bt : 0,
+                weaponAv: Number.isFinite(Number(it.weaponAv)) ? Number(it.weaponAv) : 0,
+              })),
+              allBuilds
+            )
+          : base.equipment,
+        photos: Array.isArray(parsed.photos) ? parsed.photos : base.photos,
+        activePhotoIdx:
+          Number.isFinite(Number(parsed.activePhotoIdx)) && Array.isArray(parsed.photos) && parsed.photos.length > 0
+            ? Math.max(0, Math.min(Math.round(Number(parsed.activePhotoIdx)), parsed.photos.length - 1))
+            : 0,
+      };
+      setCharacter(loaded);
+      setActiveCharRecordId(rec.id);
+      setActiveCharStorage(rec.storage);
+      setWorkspaceMode('character');
+      setCharSaveStatus(`Loaded "${rec.name}" (${rec.storage === 'cloud' ? 'Cloud' : 'Local'}).`);
+      showToast(`Loaded operative "${rec.name}".`);
+    } catch {
+      showToast('Could not parse saved character data.');
+    }
+  };
+
+  const handleDeleteCharacter = async (rec: SavedCharacterRecord) => {
+    if (rec.storage === 'cloud' && user) {
+      await deleteCloudCharacter(user.uid, rec.id);
+      setCloudChars((prev) => prev.filter((c) => c.id !== rec.id));
+    } else {
+      setLocalChars(deleteLocalCharacter(rec.id));
+    }
+    if (activeCharRecordId === rec.id && activeCharStorage === rec.storage) {
+      setActiveCharRecordId(null);
+      setActiveCharStorage(null);
+    }
+    showToast(`Deleted "${rec.name}".`);
+  };
+
+  const handleNewCharacter = (tpl: CorpsCharacter) => {
+    setCharacter({ ...tpl, id: makeSafeId('chr') });
+    setActiveCharRecordId(null);
+    setActiveCharStorage(null);
+    setCharSaveStatus('New blank operative started.');
+    setWorkspaceMode('character');
+  };
+
+  const commitWizardPayload = (data: WizardCompletePayload) => {
+    setLoadedBuild(null);
+    setAttachedBugs([]);
+    if (data.category === 'conventional') {
+      setConv(data.input as ConventionalInput);
+      setTab('conventional');
+    } else if (data.category === 'energy') {
+      setEn(data.input as EnergyInput);
+      setTab('energy');
+    } else if (data.category === 'vehicle') {
+      setVeh(data.input as VehicleInput);
+      setTab('vehicle');
+    } else if (data.category === 'melee') {
+      setMel(data.input as MeleeInput);
+      setTab('melee');
+    } else if (data.category === 'systems') {
+      const sub = data.subTab || 'armor';
+      setSysSub(sub);
+      if (sub === 'armor') setArm(data.input as ArmorInput);
+      else if (sub === 'explosion') setExp(data.input as ExplosionInput);
+      setTab('systems');
+    }
+  };
+
+  const applyTemplateToCalculator = (tpl: BuildTemplate) => {
+    setLoadedBuild(null);
+    setAttachedBugs([]);
+    if (tpl.category === 'systems' && tpl.subTab === 'building') {
+      setSysSub('building');
+      setBld(tpl.input as BuildingInput);
+      setTab('systems');
+    } else {
+      commitWizardPayload({
+        category: tpl.category,
+        subTab: tpl.subTab,
+        input: tpl.input as WizardCompletePayload['input'],
+      });
+    }
+    setTemplatesOpen(false);
+    setWizardOpen(false);
+    showToast(`Loaded starter template: "${tpl.name}".`);
+  };
+
+  const handleDuplicateBuild = async (b: SavedBuild) => {
+    const copy: SavedBuild = {
+      ...b,
+      id: makeSafeId(b.category.slice(0, 3)),
+      name: `${b.name} (Copy)`.slice(0, 100),
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+    await handleSaveBuild(copy, b.storage === 'cloud' && user ? 'cloud' : 'local', false);
+  };
+
+  const handleDeleteBuild = async (b: SavedBuild) => {
+    if (b.storage === 'cloud' && user) {
+      await deleteCloudBuild(user.uid, b.id);
+      setCloudBuilds((prev) => prev.filter((x) => x.id !== b.id));
+      if (myShares.length > 0) {
+        void removeBuildFromMyShares(user.uid, b.id, myShares).catch((err) =>
+          console.error('Live share delete sync error:', err)
+        );
+      }
+    } else {
+      setLocalBuilds(deleteLocalBuild(b.id));
+    }
+    if (loadedBuild?.id === b.id) setLoadedBuild(null);
+    showToast(`Deleted "${b.name}".`);
+  };
+
+  const handleSyncLocalToCloud = async () => {
+    if (!user || localBuilds.length === 0) return;
+    setCloudLoading(true);
+    try {
+      let synced = 0;
+      for (const lb of localBuilds) {
+        const existsInCloud = cloudBuilds.some((cb) => cb.id === lb.id);
+        await saveCloudBuild(user.uid, { ...lb, ownerId: user.uid, storage: 'cloud' }, existsInCloud);
+        synced++;
+      }
+      const refreshed = await refreshCloud(user.uid);
+      if (refreshed && refreshed.sList.length > 0) {
+        await Promise.all(
+          refreshed.sList
+            .filter((s) => s.active)
+            .map((s) => resyncShareItems(user.uid, s, refreshed.bList).catch(() => 0))
+        );
+      }
+      showToast(`Synced ${synced} local build(s) to ${user.email}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cloud sync failed.');
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  const handleExportJson = (subset: SavedBuild[]) => {
+    const blob = new Blob([JSON.stringify({ app: '3G3-CORPS-Library', version: 1, builds: subset }, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `3g3-corps-builds-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${subset.length} build(s) to JSON.`);
+  };
+
+  const handleImportJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list: SavedBuild[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.builds) ? parsed.builds : [];
+      if (list.length === 0) {
+        showToast('No builds found in that JSON file.');
+        return;
+      }
+      let next = localBuilds;
+      for (const item of list) {
+        if (!item || typeof item.name !== 'string' || !item.category) continue;
+        const imported: SavedBuild = {
+          ...item,
+          id: makeSafeId('imp'),
+          ownerId: 'local',
+          storage: 'local',
+          updatedAtMs: Date.now(),
+          createdAtMs: item.createdAtMs || Date.now(),
+        };
+        next = upsertLocalBuild(imported);
+      }
+      setLocalBuilds(next);
+      showToast(`Imported ${list.length} build(s) to Local storage.`);
+    } catch {
+      showToast('Invalid JSON backup file.');
+    }
+  };
+
+  const handleSaveMap = async (map: SavedHexMap, target: 'local' | 'cloud', isUpdate: boolean) => {
+    if (target === 'cloud' && user) {
+      const saved = await saveCloudMap(user.uid, map, isUpdate);
+      setCloudMaps((prev) =>
+        isUpdate ? prev.map((m) => (m.id === saved.id ? saved : m)) : [saved, ...prev]
+      );
+    } else {
+      setLocalMaps(upsertLocalMap(map));
+    }
+  };
+
+  const handleDeleteMap = async (map: SavedHexMap) => {
+    if (map.storage === 'cloud' && user) {
+      await deleteCloudMap(user.uid, map.id);
+      setCloudMaps((prev) => prev.filter((m) => m.id !== map.id));
+    } else {
+      setLocalMaps(deleteLocalMap(map.id));
+    }
+    showToast(`Deleted map "${map.name}".`);
+  };
+
+  const existingFolders = useMemo(
+    () => Array.from(new Set(allBuilds.map((b) => b.folder || 'General'))),
+    [allBuilds]
+  );
+
+  const displayResult = useMemo(() => {
+    if (!activeResult || attachedBugs.length === 0) return activeResult;
+    const activeCount = attachedBugs.filter((b) => !b.fixed).length;
+    const bugRows: OutputRow[] = [
+      {
+        type: 'section',
+        label: `Attached Design Bugs & Flaws (${activeCount} active / ${attachedBugs.length} total · VDS pp. 109–111)`,
+      },
+      ...attachedBugs.map((bug) => ({
+        type: 'data' as const,
+        label: bug.fixed ? `[FIXED] ${bug.table}` : `[${bug.severity.toUpperCase()}] ${bug.table}`,
+        value: bug.text,
+        accent: !bug.fixed && (bug.severity === 'major' || bug.severity === 'catastrophic'),
+      })),
+    ];
+    return { ...activeResult, rows: [...activeResult.rows, ...bugRows] };
+  }, [activeResult, attachedBugs]);
+
+  const defaultBugTable = useMemo(() => {
+    if (tab === 'systems') {
+      if (sysSub === 'ai_comp') return 'AI & Software (VDS pp. 74–76, 111)';
+      if (sysSub === 'power_plant') return 'Power Plant (p. 109)';
+      if (sysSub === 'train') return 'Power Train (p. 109)';
+      if (sysSub === 'armor' || sysSub === 'building') return 'Structure & Surface (p. 110)';
+      if (sysSub === 'veh_weapon' || sysSub === 'explosion') return 'Weaponry (p. 110)';
+      return 'Power Plant (p. 109)';
+    }
+    if (tab === 'vehicle') return 'Power Train (p. 109)';
+    return 'Weaponry (p. 110)';
+  }, [tab, sysSub]);
+
+  const discordText = useMemo(
+    () => formatExportText(displayResult, discordFormat),
+    [displayResult, discordFormat]
+  );
+
+  const debugText = useMemo(
+    () =>
+      formatDebugSnapshot({
+        tab,
+        subTab: tab === 'systems' ? sysSub : undefined,
+        result: displayResult,
+      }),
+    [tab, sysSub, displayResult]
+  );
+
+  // Real Specs deliberately uses raw activeResult so zero game rules or bug tags leak into physical specs
+  const realisticText = useMemo(
+    () => formatRealisticPlainText(activeResult),
+    [activeResult]
+  );
+
+  const rows: OutputRow[] = displayResult?.rows || [];
+  const outliers: string[] = displayResult?.outliers || [];
+  const warningCount = rows.filter((r) => r.type === 'error').length;
+
+  const mobileSummaryChip = useMemo(() => {
+    if (tab === 'vehicle' && vehicleResult?.visual) {
+      const v = vehicleResult.visual;
+      return `${(v.totalMassKg / 1000).toFixed(1)}t · ${v.driveId === 'reaction' ? `${(v.topMs / 1000).toFixed(1)}km/s` : `${Math.round(v.topKph)}km/h`}`;
+    }
+    if (tab !== 'vehicle' && tab !== 'systems' && weaponResult?.hud) {
+      return `DV ${weaponResult.hud.dvc} · ${weaponResult.hud.mass}`;
+    }
+    const firstAccent = rows.find((r) => r.type === 'data' && r.accent);
+    if (firstAccent && firstAccent.type === 'data') {
+      return firstAccent.value.split('·')[0].trim().slice(0, 18);
+    }
+    return 'Specs';
+  }, [tab, vehicleResult, weaponResult, rows]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(discordText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setShowText(true);
+    }
+  };
+
+  const handleCopyDebug = async () => {
+    try {
+      await navigator.clipboard.writeText(debugText);
+      setDebugCopied(true);
+      setTimeout(() => setDebugCopied(false), 1800);
+    } catch {
+      setShowText(true);
+    }
+  };
+
+  const handleCopyRealistic = async () => {
+    try {
+      await navigator.clipboard.writeText(realisticText);
+      setRealCopied(true);
+      showToast('Copied realistic physical specs (plain text, no game stats).');
+      setTimeout(() => setRealCopied(false), 1800);
+    } catch {
+      setDiscordFormat('realistic_plain');
+      setShowText(true);
+    }
+  };
+
+  const handleReset = () => {
+    if (tab === 'conventional') setConv(DEFAULT_CONV);
+    if (tab === 'energy') setEn(DEFAULT_ENERGY);
+    if (tab === 'melee') setMel(DEFAULT_MELEE);
+    if (tab === 'special') setSpc(DEFAULT_SPECIAL);
+    if (tab === 'vehicle') setVeh(DEFAULT_VEHICLE);
+    if (tab === 'reverse') setRev(DEFAULT_REVERSE);
+    if (tab === 'systems') {
+      if (sysSub === 'armor') setArm(DEFAULT_ARMOR);
+      if (sysSub === 'explosion') setExp(DEFAULT_EXPLOSION);
+      if (sysSub === 'veh_weapon') setVw(DEFAULT_VEH_WEAPON);
+      if (sysSub === 'crafting') setCrf(DEFAULT_CRAFTING);
+      if (sysSub === 'power_plant') setPp(DEFAULT_POWER_PLANT);
+      if (sysSub === 'train') setTrn(DEFAULT_TRAIN);
+      if (sysSub === 'ai_comp') setAi(DEFAULT_AI_COMP);
+      if (sysSub === 'building') setBld(DEFAULT_BUILDING);
+    }
+    setAttachedBugs([]);
+    if (matchingLoadedBuild) setLoadedBuild(null);
+  };
+
+  const presetBtnClass =
+    'px-2.5 py-1 sm:px-2 sm:py-0.5 min-h-[34px] sm:min-h-0 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] transition-colors whitespace-nowrap shrink-0 cursor-pointer touch-manipulation';
+
+  const renderSystemPresets = () => {
+    if (tab !== 'systems') return null;
+    if (sysSub === 'armor') {
+      return ARMOR_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setArm(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'explosion') {
+      return EXPLOSION_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setExp(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'veh_weapon') {
+      return VEH_WEAPON_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setVw(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'crafting') {
+      return CRAFTING_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setCrf(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'power_plant') {
+      return POWER_PLANT_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setPp(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'train') {
+      return TRAIN_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setTrn(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    if (sysSub === 'ai_comp') {
+      return AI_COMP_PRESETS.map((p) => (
+        <button key={p.name} type="button" onClick={() => setAi(p.input)} className={presetBtnClass}>
+          {p.name}
+        </button>
+      ));
+    }
+    return BUILDING_PRESETS.map((p) => (
+      <button key={p.name} type="button" onClick={() => setBld(p.input)} className={presetBtnClass}>
+        {p.name}
+      </button>
+    ));
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-main)]">
+      {/* Top Field Workbench Header */}
+      <header className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)]">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('start')}
+              className="text-sm sm:text-base font-bold tracking-tight text-[var(--ink-main)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
+            >
+              3G3 &amp; CORPS Workbench
+            </button>
+
+            {/* 3-Way Workspace Switcher */}
+            <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
+              {(
+                [
+                  ['start', 'Start'],
+                  ['character', 'Character Sheet'],
+                  ['forge', 'Item & Vehicle Forge'],
+                ] as const
+              ).map(([mode, lbl]) => {
+                const active = workspaceMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setWorkspaceMode(mode)}
+                    className={`px-2.5 py-1 text-xs font-medium cursor-pointer border-r last:border-r-0 border-[var(--border-line)] whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (user) {
+                  setWorkspaceMode('forge');
+                  setTab('library');
+                } else {
+                  void handleSignIn();
+                }
+              }}
+              title={user ? `Signed in as ${user.email} — open Library` : 'Sign in with Google to sync characters & builds'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+            >
+              <Cloud className={`w-3.5 h-3.5 ${user ? 'text-[var(--ok)]' : 'text-[var(--ink-muted)]'}`} />
+              <span className="max-w-[96px] truncate">{user ? user.email?.split('@')[0] : 'Sign In'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setA11yLarge((a) => !a)}
+              aria-label="Toggle larger readable text"
+              aria-pressed={a11yLarge}
+              title="Toggle larger text for easier reading"
+              className={`px-2 py-1.5 text-xs border flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                a11yLarge
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Type className="w-3.5 h-3.5" />
+              A+
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              aria-label="Toggle color theme"
+              className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {dark ? 'Light' : 'Dark'}
+            </button>
+
+            {workspaceMode === 'forge' && (
+              <div className="flex items-stretch">
+                <select
+                  aria-label="Discord export format"
+                  value={discordFormat}
+                  onChange={(e) => setDiscordFormat(e.target.value as DiscordFormatMode)}
+                  className="hidden xl:block px-2 py-1.5 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] border-r-0 text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] max-w-[145px]"
+                >
+                  {DISCORD_FORMAT_OPTS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Copied' : 'Copy Discord'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Forge Section Navigation — Wrapped so Hex Map & all 9 tabs remain visible without horizontal scrolling */}
+        {workspaceMode === 'forge' && (
+          <nav
+            aria-label="Forge sections"
+            className="border-t border-[var(--border-line)] bg-[var(--bg-well)]"
+          >
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-1 flex flex-wrap items-center gap-1">
+              {TABS.map((t) => {
+                const active = !wizardOpen && tab === t.key;
+                const baseLbl = t.shortLabel || t.label;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => {
+                      setWizardOpen(false);
+                      setTab(t.key);
+                    }}
+                    className={`px-2.5 py-1.5 text-xs whitespace-nowrap shrink-0 border transition-colors cursor-pointer touch-manipulation ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {t.key === 'library'
+                      ? `${t.label}${allBuilds.length > 0 ? ` (${allBuilds.length})` : ''}`
+                      : baseLbl}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+      </header>
+
+      {/* Main Workspace */}
+      <main className={`max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
+        {workspaceMode === 'start' ? (
+          <StartWindow
+            onSelectWorkspace={(mode) => setWorkspaceMode(mode)}
+            onOpenLibrary={() => {
+              setWorkspaceMode('forge');
+              setWizardOpen(false);
+              setTab('library');
+            }}
+            onLoadCharacter={handleLoadCharacter}
+            onLoadBuild={handleLoadBuild}
+            characters={allChars}
+            builds={allBuilds}
+            activeCharacter={character}
+            activeRecordId={activeCharRecordId}
+            activeRecordStorage={activeCharStorage}
+          />
+        ) : workspaceMode === 'character' ? (
+          <CharacterSheetView
+            character={character}
+            setCharacter={setCharacter}
+            allBuilds={allBuilds}
+            savedCharacters={allChars}
+            activeRecordId={activeCharRecordId}
+            activeRecordStorage={activeCharStorage}
+            user={user}
+            onSaveCharacter={handleSaveCharacter}
+            onSyncCharToCloud={handleSyncLocalCharToCloud}
+            onLoadCharacter={handleLoadCharacter}
+            onDeleteCharacter={handleDeleteCharacter}
+            onNewCharacter={handleNewCharacter}
+            onOpenForge={() => {
+              setWorkspaceMode('forge');
+              setWizardOpen(false);
+            }}
+            savingBusy={charSaving}
+            saveStatus={charSaveStatus}
+          />
+        ) : wizardOpen ? (
+          <BuildWizard
+            initialTemplate={wizardInitialTemplate}
+            onExit={() => {
+              setWizardOpen(false);
+              setWizardInitialTemplate(null);
+            }}
+            onSaveBuiltItem={(data) => {
+              commitWizardPayload(data);
+              setWizardOpen(false);
+              setWizardInitialTemplate(null);
+              setEditingBuild(null);
+              setSaveModalOpen(true);
+            }}
+            onOpenInCalculator={(data) => {
+              commitWizardPayload(data);
+              setWizardOpen(false);
+              setWizardInitialTemplate(null);
+              showToast('Opened your guided build in the full calculator.');
+            }}
+            onSendToMap={(data) => {
+              commitWizardPayload(data);
+              setWizardOpen(false);
+              setWizardInitialTemplate(null);
+              setTimeout(() => {
+                setTab('hexmap');
+              }, 0);
+              showToast('Ready on Tactical Hex Map — click "Drop Active Build" to place it.');
+            }}
+            onNotify={showToast}
+          />
+        ) : (
+        <>
+        {/* Systems Sub-Tab Bar */}
+        {tab === 'systems' && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-2.5 mb-3 border-b border-[var(--border-line)]">
+            {SYSTEM_SUB_TABS.map((s) => {
+              const active = sysSub === s.key;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSysSub(s.key)}
+                  className={`px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 touch-manipulation ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Compact Workspace Utility Toolbar */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pb-2.5 mb-3 border-b border-[var(--border-line)]">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+            <span className="hidden sm:inline font-mono-num whitespace-nowrap">3G3 v1.1 · CORPS &amp; VDS 1.0</span>
+            {tab === 'conventional' && (
+              <>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                <span className="shrink-0">Presets:</span>
+                {CONV_PRESETS.map((p) => (
+                  <button key={p.name} type="button" onClick={() => setConv(p.input)} className={presetBtnClass}>
+                    {p.name}
+                  </button>
+                ))}
+              </>
+            )}
+            {tab === 'vehicle' && (
+              <>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                <span className="shrink-0">Presets:</span>
+                {VEHICLE_PRESETS.map((p) => (
+                  <button key={p.name} type="button" onClick={() => setVeh(p.input)} className={presetBtnClass}>
+                    {p.name}
+                  </button>
+                ))}
+              </>
+            )}
+            {tab === 'systems' && (
+              <>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                <span className="shrink-0">Presets:</span>
+                {renderSystemPresets()}
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setWizardInitialTemplate(null);
+                setWizardOpen(true);
+              }}
+              title="Guided step-by-step tutorial starting from Step 0 explaining every setting"
+              className="px-2.5 py-1.5 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation transition-colors"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              Build from Scratch
+            </button>
+            <button
+              type="button"
+              onClick={() => setTemplatesOpen(true)}
+              title="Optional starter templates (Pistol, Rifle, Racing Car, Kevlar Vest, Battlesuit, etc.)"
+              className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+            >
+              <Layers className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Templates
+            </button>
+            {tab !== 'library' && tab !== 'hexmap' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingBuild(null);
+                    setSaveModalOpen(true);
+                  }}
+                  title="Save current build locally or to your Google Account (Ctrl+S)"
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-[var(--ok)] bg-[var(--ok)] text-white hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {matchingLoadedBuild ? 'Update / Save' : 'Save Build'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingDropToken(activeBuildToken);
+                    setTab('hexmap');
+                  }}
+                  title="Place this build onto the Tactical Hex Map"
+                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--ok)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-[var(--ok)]" />
+                  Map
+                </button>
+                <select
+                  aria-label="Discord export format"
+                  value={discordFormat}
+                  onChange={(e) => setDiscordFormat(e.target.value as DiscordFormatMode)}
+                  className="xl:hidden flex-1 min-w-[130px] px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                >
+                  {DISCORD_FORMAT_OPTS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleCopyRealistic}
+                  title="Copy plain-text real-world physical specs (dimensions, weights, energy, performance — no game stats)"
+                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  {realCopied ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <ClipboardList className="w-3.5 h-3.5" />}
+                  {realCopied ? 'Copied' : 'Real Specs'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyDebug}
+                  title="Copy full JSON inputs, intermediate formulas, and outputs to paste for debugging"
+                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  {debugCopied ? <Check className="w-3.5 h-3.5 text-[var(--accent)]" /> : <Bug className="w-3.5 h-3.5" />}
+                  {debugCopied ? 'Copied' : 'Debug'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowText((s) => !s)}
+                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {showText ? 'Hide Text' : 'Text'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Collapsible Discord Plain Text Export */}
+        {showText && tab !== 'library' && tab !== 'hexmap' && (
+          <div className="mb-4 border border-[var(--border-line)] bg-[var(--bg-well)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] mb-1.5">
+              <span>
+                Export Preview ({DISCORD_FORMAT_OPTS.find((o) => o.id === discordFormat)?.label})
+              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleCopyRealistic}
+                  className="text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  {realCopied ? 'Real specs copied' : 'Copy Real Specs (Plain Text)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyDebug}
+                  className="text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  {debugCopied ? 'Debug JSON copied' : 'Copy Debug JSON'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
+                >
+                  {copied ? 'Copied to clipboard' : 'Copy formatted text'}
+                </button>
+              </div>
+            </div>
+            <textarea
+              readOnly
+              value={discordText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full h-48 p-2 font-mono-num text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] resize-y"
+            />
+          </div>
+        )}
+
+        {/* Saved Library & Live Shared Campaign View */}
+        {tab === 'library' && (
+          <LibraryView
+            builds={allBuilds}
+            user={user}
+            cloudLoading={cloudLoading}
+            myShares={myShares}
+            activeShareCode={activeShareCode}
+            onOpenShareCode={(code) => setActiveShareCode(code)}
+            onOpenShareModal={(folder) => {
+              setShareModalFolder(folder);
+              setShareModalOpen(true);
+            }}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onRefreshCloud={async () => {
+              if (user?.uid) await refreshCloud(user.uid);
+            }}
+            onSyncLocalToCloud={handleSyncLocalToCloud}
+            onLoadBuild={handleLoadBuild}
+            onEditBuildMeta={(b) => {
+              setEditingBuild(b);
+              setSaveModalOpen(true);
+            }}
+            onDuplicateBuild={handleDuplicateBuild}
+            onSaveSharedCopy={handleSaveSharedCopy}
+            onDeleteBuild={handleDeleteBuild}
+            onSendToMap={(b) => {
+              setPendingDropToken(buildToHexToken(b));
+              setTab('hexmap');
+            }}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+          />
+        )}
+
+        {/* Interactive CORPS Hexagonal Tactical Map View */}
+        {tab === 'hexmap' && (
+          <HexMapView
+            savedBuilds={allBuilds}
+            savedMaps={allMaps}
+            activeBuildToken={activeBuildToken}
+            pendingDropToken={pendingDropToken}
+            onConsumePendingDrop={() => setPendingDropToken(null)}
+            user={user}
+            onSaveMap={handleSaveMap}
+            onDeleteMap={handleDeleteMap}
+          />
+        )}
+
+        {/* Loaded Build Editing Banner */}
+        {tab !== 'library' && tab !== 'hexmap' && matchingLoadedBuild && (
+          <div className="mb-3 px-3 py-2 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[var(--ink-muted)] shrink-0">Editing loaded build:</span>
+              <span className="font-semibold text-[var(--ink-main)] truncate">
+                {matchingLoadedBuild.name}
+              </span>
+              <span className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] shrink-0">
+                {matchingLoadedBuild.storage === 'cloud' ? 'Cloud' : 'Local'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingBuild(null);
+                  setSaveModalOpen(true);
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer"
+              >
+                Save / Overwrite
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoadedBuild(null)}
+                className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Detach
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Asymmetric 2-Column Split Console (desktop side-by-side; mobile pane-switched) */}
+        {tab !== 'library' && tab !== 'hexmap' && (
+        <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-5 items-start">
+          {/* Left Parameter Controls */}
+          <section
+            className={`${
+              mobilePane === 'params' ? 'block' : 'hidden lg:block'
+            } border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 sm:p-4`}
+          >
+            <div className="flex items-baseline justify-between gap-2 pb-2 mb-3 border-b border-[var(--border-line)]">
+              <h2 className="text-sm font-semibold text-[var(--ink-main)]">
+                {tab === 'conventional' && 'Conventional Firearm Parameters'}
+                {tab === 'energy' && 'Energy, Maser, Plasma & Railgun'}
+                {tab === 'melee' && 'Melee Weapon Parameters'}
+                {tab === 'special' && 'Special Munitions, Rockets & Archaic'}
+                {tab === 'vehicle' && 'CORPS VDS 1.0 Vehicle Parameters'}
+                {tab === 'reverse' && 'Reverse Engineering & Conversion'}
+                {tab === 'systems' && SYSTEM_SUB_TABS.find((s) => s.key === sysSub)?.label}
+              </h2>
+              <span className="text-[10px] text-[var(--ink-muted)] whitespace-nowrap shrink-0">
+                <span className="hidden sm:inline">Hover 1s for formula</span>
+                <span className="sm:hidden">Tap ? for formula</span>
+              </span>
+            </div>
+
+            {tab === 'conventional' && <ConventionalForm v={conv} setV={setConv} />}
+            {tab === 'energy' && <EnergyForm v={en} setV={setEn} />}
+            {tab === 'melee' && <MeleeForm v={mel} setV={setMel} />}
+            {tab === 'special' && <SpecialForm v={spc} setV={setSpc} />}
+            {tab === 'vehicle' && <VehicleForm v={veh} setV={setVeh} />}
+            {tab === 'reverse' && <ReverseForm v={rev} setV={setRev} />}
+            {tab === 'systems' && sysSub === 'armor' && <ArmorForm v={arm} setV={setArm} />}
+            {tab === 'systems' && sysSub === 'explosion' && <ExplosionForm v={exp} setV={setExp} />}
+            {tab === 'systems' && sysSub === 'veh_weapon' && <VehicleWeaponForm v={vw} setV={setVw} />}
+            {tab === 'systems' && sysSub === 'crafting' && (
+              <CraftingForm
+                v={crf}
+                setV={setCrf}
+                attachedBugCount={attachedBugs.filter((b) => !b.fixed).length}
+              />
+            )}
+            {tab === 'systems' && sysSub === 'power_plant' && <PowerPlantForm v={pp} setV={setPp} />}
+            {tab === 'systems' && sysSub === 'train' && <TrainForm v={trn} setV={setTrn} />}
+            {tab === 'systems' && sysSub === 'ai_comp' && <ComputerAiForm v={ai} setV={setAi} />}
+            {tab === 'systems' && sysSub === 'building' && <BuildingForm v={bld} setV={setBld} />}
+
+            {/* Universal Direct Bug Attachment Panel (Saved inside the Item!) */}
+            <BugAttachmentPanel
+              bugs={attachedBugs}
+              onChange={setAttachedBugs}
+              defaultTable={defaultBugTable}
+              itemLabel={currentBuildMeta.title}
+              defaultOpen={tab === 'systems' && (sysSub === 'crafting' || sysSub === 'ai_comp')}
+              onSendToCrafting={
+                !(tab === 'systems' && sysSub === 'crafting')
+                  ? () => {
+                      const vehDer = (vehicleResult?.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined;
+                      const massKg = Math.max(
+                        0.1,
+                        activeCalcCategory === 'vehicle' && vehDer?.emptyMassKg
+                          ? Number(vehDer.emptyMassKg)
+                          : currentBuildMeta.summary.massKg || 10
+                      );
+                      const activeCount = attachedBugs.filter((b) => !b.fixed).length;
+                      setCrf((prev) => ({
+                        ...prev,
+                        itemTl: currentBuildMeta.tl || prev.itemTl,
+                        techTl: currentBuildMeta.tl || prev.techTl,
+                        massKg: Math.round(massKg * 100) / 100,
+                        baseCostCr: Math.max(0, Math.round(currentBuildMeta.summary.costCr || prev.baseCostCr)),
+                        complexity:
+                          activeCalcCategory === 'melee'
+                            ? 'non_mech'
+                            : activeCalcCategory === 'energy' || activeCalcCategory === 'vehicle'
+                              ? 'complex'
+                              : 'normal',
+                        bugCount: activeCount > 0 ? activeCount : prev.bugCount,
+                      }));
+                      setTab('systems');
+                      setSysSub('crafting');
+                      showToast(`Loaded "${currentBuildMeta.title}" into Crafting & Bugs.`);
+                    }
+                  : undefined
+              }
+            />
+          </section>
+
+          {/* Right Live Schematic HUD + Benchmark Notices + Output Specification Table */}
+          <section className={`${mobilePane === 'results' ? 'block' : 'hidden lg:block'} min-w-0`}>
+            {tab === 'vehicle' && vehicleResult?.visual && (
+              <VehicleVisual
+                vis={vehicleResult.visual}
+                onChangeVisualCfg={(patch) =>
+                  setVeh((prev) => ({
+                    ...prev,
+                    visualCfg: {
+                      ...(prev.visualCfg || DEFAULT_VEHICLE.visualCfg),
+                      ...patch,
+                    },
+                  }))
+                }
+              />
+            )}
+            {tab !== 'vehicle' && tab !== 'systems' && weaponResult?.hud && <WeaponVisual hud={weaponResult.hud} />}
+
+            {outliers.length > 0 && (
+              <div className="mb-3 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] p-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-sec)] mb-1">
+                  <Info className="w-3.5 h-3.5 shrink-0" />
+                  <span>Benchmark / Outlier Notice (Not an Error)</span>
+                </div>
+                <ul className="space-y-1 text-xs text-[var(--ink-main)]">
+                  {outliers.map((note, idx) => (
+                    <li key={idx} className="leading-snug break-words">
+                      • {note}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Basic Info vs Detailed Info Segmented Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2 border border-[var(--border-line)] bg-[var(--bg-well)] px-3 py-1.5">
+              <div className="text-xs font-semibold text-[var(--ink-main)]">
+                Specification Readout
+                <span className="ml-2 font-normal text-[11px] text-[var(--ink-muted)]">
+                  {resultDetailMode === 'basic' ? 'Plain-English player summary' : 'Full technical VDS / 3G3 sheet'}
+                </span>
+              </div>
+              <div className="flex items-stretch border border-[var(--border-line)]">
+                <button
+                  type="button"
+                  onClick={() => setResultDetailMode('basic')}
+                  className={`px-2.5 py-1 text-xs cursor-pointer border-r border-[var(--border-line)] transition-colors ${
+                    resultDetailMode === 'basic'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  Basic Info
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResultDetailMode('detailed')}
+                  className={`px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                    resultDetailMode === 'detailed'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  Detailed Info
+                </button>
+              </div>
+            </div>
+
+            {resultDetailMode === 'basic' ? (
+              <BasicInfoPanel
+                tab={tab}
+                rows={rows}
+                vehicleResult={vehicleResult}
+                weaponResult={weaponResult}
+                title={displayResult?.title || ''}
+                onSwitchToDetailed={() => setResultDetailMode('detailed')}
+              />
+            ) : (
+            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-hidden">
+              <table className="w-full border-collapse text-sm">
+                <tbody>
+                  {rows.map((row, i) => {
+                    if (row.type === 'section') {
+                      const isCorps = row.label.includes('CORPS');
+                      return (
+                        <tr key={i} className="block sm:table-row bg-[var(--bg-well)]">
+                          <td
+                            colSpan={2}
+                            className={`block sm:table-cell px-3 py-2 text-xs font-semibold border-b border-[var(--border-line)] ${
+                              isCorps ? 'text-[var(--accent)]' : 'text-[var(--ink-main)]'
+                            }`}
+                          >
+                            {row.label}
+                          </td>
+                        </tr>
+                      );
+                    }
+                    if (row.type === 'error') {
+                      return (
+                        <tr key={i} className="block sm:table-row">
+                          <td
+                            colSpan={2}
+                            className="block sm:table-cell px-3 py-2 text-xs font-medium text-[var(--danger)] bg-[var(--danger)]/10 border-b border-[var(--border-line)] break-words"
+                          >
+                            Warning: {row.message}
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return (
+                      <tr
+                        key={i}
+                        className="block sm:table-row border-b border-[var(--border-line)] last:border-b-0"
+                      >
+                        <td className="block sm:table-cell px-3 pt-2 pb-0.5 sm:py-1.5 text-xs sm:text-sm text-[var(--ink-muted)] sm:w-[44%] align-top break-words">
+                          {row.label}
+                        </td>
+                        <td
+                          className={`block sm:table-cell px-3 pt-0 pb-2 sm:py-1.5 font-mono-num text-xs sm:text-sm align-top break-words ${
+                            row.accent ? 'font-semibold text-[var(--accent)]' : 'text-[var(--ink-main)]'
+                          }`}
+                        >
+                          {row.value}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            )}
+          </section>
+        </div>
+        )}
+        </>
+        )}
+      </main>
+
+      {/* Optional Starter Templates Picker Modal */}
+      <TemplatePickerModal
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        onApplyTemplate={applyTemplateToCalculator}
+        onStartTutorialWithTemplate={(tpl) => {
+          setTemplatesOpen(false);
+          setWizardInitialTemplate(tpl);
+          setWizardOpen(true);
+        }}
+        onStartBlankTutorial={() => {
+          setTemplatesOpen(false);
+          setWizardInitialTemplate(null);
+          setWizardOpen(true);
+        }}
+      />
+
+      {/* Live Campaign Folder / Library Sharing Modal */}
+      <ShareLibraryModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        user={user}
+        builds={allBuilds}
+        shares={myShares}
+        initialFolder={shareModalFolder}
+        onSignIn={handleSignIn}
+        onSyncLocalToCloud={handleSyncLocalToCloud}
+        onCreateShare={handleCreateShare}
+        onToggleShareActive={handleToggleShareActive}
+        onResyncShare={handleResyncShare}
+        onDeleteShare={handleDeleteShare}
+        onPreviewShare={(code) => {
+          setShareModalOpen(false);
+          setWorkspaceMode('forge');
+          setTab('library');
+          setActiveShareCode(code);
+        }}
+      />
+
+      {/* Save / Edit Build Modal */}
+      <SaveBuildModal
+        open={saveModalOpen}
+        onClose={() => {
+          setSaveModalOpen(false);
+          setEditingBuild(null);
+        }}
+        user={user}
+        defaultName={editingBuild ? editingBuild.name : currentBuildMeta.title}
+        category={editingBuild ? editingBuild.category : currentBuildMeta.category}
+        subTab={editingBuild ? editingBuild.subTab : currentBuildMeta.subTab}
+        tl={editingBuild ? editingBuild.tl : currentBuildMeta.tl}
+        summary={editingBuild ? editingBuild.summary : currentBuildMeta.summary}
+        payload={editingBuild ? editingBuild.payload : currentBuildMeta.payload}
+        existingFolders={existingFolders}
+        editingBuild={editingBuild}
+        loadedBuild={editingBuild ? null : matchingLoadedBuild}
+        onSave={handleSaveBuild}
+        onSignIn={handleSignIn}
+      />
+
+      {/* Toast Feedback Banner */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 lg:bottom-4 right-4 z-50 px-3.5 py-2 text-xs font-medium bg-[var(--ink-main)] text-[var(--bg-surface)] shadow-lg border border-[var(--border-strong)] max-w-sm"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Mobile / Tablet Thumb-Zone Pane Switcher (hidden outside Forge Calculator) */}
+      {workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && tab !== 'hexmap' && (
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-sm pb-safe">
+        <div className="grid grid-cols-[1fr_1fr_auto] items-stretch h-13">
+          <button
+            type="button"
+            onClick={() => switchMobilePane('params')}
+            className={`flex items-center justify-center gap-2 text-xs font-semibold border-r border-[var(--border-line)] transition-colors cursor-pointer touch-manipulation ${
+              mobilePane === 'params'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-[var(--ink-main)]'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>Parameters</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchMobilePane('results')}
+            className={`flex flex-col items-center justify-center px-2 border-r border-[var(--border-line)] transition-colors cursor-pointer touch-manipulation min-w-0 ${
+              mobilePane === 'results'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-[var(--ink-main)]'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-xs font-semibold leading-tight">
+              <Table2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Results{warningCount > 0 ? ` (${warningCount}!)` : ''}</span>
+            </span>
+            <span
+              className={`text-[10px] font-mono-num truncate max-w-full leading-tight ${
+                mobilePane === 'results' ? 'opacity-85' : 'text-[var(--ink-muted)]'
+              }`}
+            >
+              {mobileSummaryChip}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="Copy formatted Discord output"
+            className="px-4 flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--accent)] active:bg-[var(--bg-hover)] cursor-pointer touch-manipulation whitespace-nowrap"
+          >
+            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+      </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Tab Forms ---------- */
+
+const ConventionalForm: React.FC<{
+  v: ConventionalInput;
+  setV: React.Dispatch<React.SetStateAction<ConventionalInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof ConventionalInput>(k: K, val: ConventionalInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  return (
+    <div>
+      <GroupHeader title="Cartridge & Ballistics" />
+      <NumField label="Tech Level (1–19)" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
+      <NumField label="Bore diameter (mm)" value={v.d} onChange={(x) => upd('d', x)} step={0.1} min={2} />
+      <SelField label="Bullet l/w ratio" value={v.lw} options={LW_OPTS} onChange={(x) => upd('lw', +x)} />
+      <SelField
+        label="Projectile specific gravity"
+        value={v.sg}
+        options={[
+          [1, '1 (plastic / rubber)'],
+          [3, '3 (aluminum / ceramic)'],
+          [7, '7 (iron / steel)'],
+          [11, '11 (lead)'],
+          [19, '19 (tungsten / DU)'],
+        ]}
+        onChange={(x) => upd('sg', +x)}
+      />
+      <SelField
+        label="Propellant / casing type"
+        value={v.ammo}
+        options={[
+          ['cased', 'Cased (TL4+)'],
+          ['disp', 'Disposable casing (TL4+)'],
+          ['caseless', 'Caseless (TL10+)'],
+          ['loose', 'Loose powder (TL1+)'],
+          ['binary', 'Binary liquid (TL11+)'],
+          ['air', 'Compressed air (TL6+)'],
+        ]}
+        onChange={(x) => upd('ammo', x)}
+      />
+      <NumField label="Propellant mass (g)" value={v.pm} onChange={(x) => upd('pm', x)} step={0.05} min={0} />
+      <NumField label="Target DV (0 = use powder)" value={v.tdv} onChange={(x) => upd('tdv', x)} min={0} />
+      <SelField
+        label="Special ammo"
+        value={v.sp}
+        options={Object.entries(SPEC).map(([k, val]) => [k, val[3]])}
+        onChange={(x) => upd('sp', x)}
+      />
+      <SelField label="Overpressure load" value={v.overp} options={OVERP_OPTS} onChange={(x) => upd('overp', +x)} />
+
+      <GroupHeader title="Action, Barrel & Feed" />
+      <SelField label="Action" value={v.act} options={ACT_OPTS} onChange={(x) => upd('act', x)} />
+      <SelField label="Ignition system" value={v.ign} options={IGNITION_OPTS} onChange={(x) => upd('ign', x)} />
+      <NumField
+        label="Barrel length mod (%)"
+        value={v.blPct}
+        onChange={(x) => setV((prev) => ({ ...prev, blPct: x, bl: 0 }))}
+        step={5}
+        min={-90}
+        max={300}
+      />
+      <NumField
+        label="Barrel exact cm (0 = use %)"
+        value={v.bl}
+        onChange={(x) => upd('bl', x)}
+        step={1}
+        min={0}
+      />
+      <SelField
+        label="Magazine / feed"
+        value={v.mag}
+        options={[
+          ['none', 'None (single load)'],
+          ['I', 'Internal'],
+          ['C', 'Detachable clip'],
+          ['E', 'External belt/mag'],
+          ['R', 'Revolver cylinder'],
+        ]}
+        onChange={(x) => upd('mag', x)}
+      />
+      <NumField label="Rounds in magazine" value={v.rds} onChange={(x) => upd('rds', x)} min={0} />
+      <SelField label="Weapon class" value={v.sz} options={SZ_OPTS} onChange={(x) => upd('sz', +x)} />
+      <SelField
+        label="Mount"
+        value={v.mt}
+        options={MNT.map((m, i) => [i, m[1]])}
+        onChange={(x) => upd('mt', +x)}
+      />
+      <CheckField label="Bullpup (saves 30cm, shouldered)" checked={v.bpup} onChange={(x) => upd('bpup', x)} />
+      <CheckField label="Stockless / folded stock" checked={v.noStk} onChange={(x) => upd('noStk', x)} />
+      <CheckField label="Folding / collapsible stock" checked={Boolean(v.foldStk)} onChange={(x) => upd('foldStk', x)} />
+      <CheckField label="Heavy / quick-change barrel" checked={Boolean(v.heavyBbl)} onChange={(x) => upd('heavyBbl', x)} />
+      <CheckField label="Smoothbore barrel" checked={v.smth} onChange={(x) => upd('smth', x)} />
+
+      <CollapsibleGroup title="Quality, Reliability & Barrels" defaultOpen={true}>
+        <SelField
+          label="Mass / cost trade"
+          value={v.ml}
+          options={MLV.map((m, i) => [i, m[2]])}
+          onChange={(x) => upd('ml', +x)}
+        />
+        <SelField
+          label="Inherent Accuracy / cost"
+          value={v.il}
+          options={ILV.map((m, i) => [i, m[2]])}
+          onChange={(x) => upd('il', +x)}
+        />
+        <SelField
+          label="Autofire ROF used"
+          value={v.rofs}
+          options={[
+            [0, 'Normal / <60% ROF'],
+            [1, '60–79% Max ROF (+1)'],
+            [2, '80–99% Max ROF (+2)'],
+            [3, '100% Max ROF (+3)'],
+          ]}
+          onChange={(x) => upd('rofs', +x)}
+        />
+        <SelField
+          label="Disposable level (3G3 p.29)"
+          value={v.dispLvl}
+          options={DISPOSABLE_OPTS}
+          onChange={(x) => upd('dispLvl', +x)}
+        />
+        <NumField label="User STR (recoil)" value={v.str} onChange={(x) => upd('str', x)} min={1} />
+        <NumField label="Barrels (nb > 1: −1 IA)" value={v.nb} onChange={(x) => upd('nb', x)} min={1} />
+        <NumField label="Extra ammo feeds" value={v.feeds} onChange={(x) => upd('feeds', x)} min={1} />
+        <NumField label="Energy-enhance extra J" value={v.ee} onChange={(x) => upd('ee', x)} min={0} />
+        <NumField label="Reliability row shift (±)" value={v.rs} onChange={(x) => upd('rs', x)} min={-3} max={5} />
+        <CheckField label="Low-tech reliability floor (3G3 p.27)" checked={v.lowTechRel} onChange={(x) => upd('lowTechRel', x)} />
+        <CheckField label="Auto on SA receiver (+1 row)" checked={v.ats} onChange={(x) => upd('ats', x)} />
+        <CheckField label="Recoilless rifle" checked={v.rl} onChange={(x) => upd('rl', x)} />
+        <CheckField label="Gyrostabilized (TL9+)" checked={v.gyro} onChange={(x) => upd('gyro', x)} />
+        <CheckField label="Multi-caliber (+10% Cr)" checked={v.mcal} onChange={(x) => upd('mcal', x)} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="Sights, Suppressors & More Guns! Enhancements">
+        <SelField
+          label="Telescopic sight"
+          value={v.sc}
+          options={[
+            [0, 'None'],
+            [50, 'Low (50 Cr)'],
+            [100, 'Medium (100 Cr)'],
+            [200, 'High (200 Cr)'],
+          ]}
+          onChange={(x) => upd('sc', +x)}
+        />
+        <SelField
+          label="Vision / NV / Thermal sight"
+          value={v.vision}
+          options={VISION_OPTS.map((o) => [o[0], o[1]])}
+          onChange={(x) => upd('vision', +x)}
+        />
+        <SelField
+          label="Suppressor / silencer"
+          value={v.supp}
+          options={[
+            [0, 'None'],
+            [1, 'Detachable (+250 Cr)'],
+            [2, 'Integral (+500 Cr)'],
+          ]}
+          onChange={(x) => upd('supp', +x)}
+        />
+        <CheckField label="Laser sight (TL11+)" checked={v.ls} onChange={(x) => upd('ls', x)} />
+        <CheckField label="Tritium night sights (TL8+, +75 Cr)" checked={v.nightSights} onChange={(x) => upd('nightSights', x)} />
+        <CheckField label="Aiming light (TL8+, +100 Cr)" checked={v.aimLight} onChange={(x) => upd('aimLight', x)} />
+        <CheckField label="Muzzle brake / compensator" checked={v.mbrake} onChange={(x) => upd('mbrake', x)} />
+        <CheckField label="Folding bipod (+400g)" checked={v.bipod} onChange={(x) => upd('bipod', x)} />
+        <CheckField label="Smartgun / HUD link (TL11+)" checked={Boolean(v.smartgun)} onChange={(x) => upd('smartgun', x)} />
+        <SelField
+          label="Underbarrel attachment"
+          value={v.underbarrel || 'none'}
+          options={UNDERBARREL_OPTS.map((u) => [u[0], u[1]])}
+          onChange={(x) => upd('underbarrel', x as ConventionalInput['underbarrel'])}
+        />
+        <CheckField label="Custom gunsmithing (+20% Cr, −1 rel)" checked={v.gunsmith} onChange={(x) => upd('gunsmith', x)} />
+        <CheckField label="Aftermarket bullpup (+40% Cr)" checked={v.afterBullpup} onChange={(x) => upd('afterBullpup', x)} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="Optional Manual Modifiers">
+        <NumField label="CORPS Range Mod bonus (±)" value={v.rmBonus} onChange={(x) => upd('rmBonus', x)} step={1} />
+        <NumField label="CORPS Size modifier (±)" value={v.sizeMod} onChange={(x) => upd('sizeMod', x)} step={1} />
+        <NumField label="Custom cost multiplier (×)" value={v.costMult} onChange={(x) => upd('costMult', x)} step={0.1} min={0.1} />
+      </CollapsibleGroup>
+    </div>
+  );
+};
+
+const EnergyForm: React.FC<{
+  v: EnergyInput;
+  setV: React.Dispatch<React.SetStateAction<EnergyInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof EnergyInput>(k: K, val: EnergyInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  return (
+    <div>
+      <GroupHeader title="Core Emitter / Accelerator" />
+      <SelField
+        label="Weapon type"
+        value={v.kind}
+        options={[
+          ['laser', 'Laser (TL8+)'],
+          ['pb', 'Particle Beam (TL12+)'],
+          ['maser', 'Maser (TL12+)'],
+          ['plasma', 'Plasma Bolt / Beam (TL13+)'],
+          ['rail', 'Railgun (TL8+)'],
+        ]}
+        onChange={(x) => upd('kind', x as EnergyInput['kind'])}
+      />
+      <NumField label="Tech Level" value={v.tl} onChange={(x) => upd('tl', x)} min={8} max={19} />
+      <NumField label="Beam / projectile energy (J)" value={v.e} onChange={(x) => upd('e', x)} step={50} min={1} />
+      <NumField label="Beam / bore mm (0 = min)" value={v.bd} onChange={(x) => upd('bd', x)} step={0.5} min={0} />
+      <SelField
+        label="Environment"
+        value={v.env}
+        options={[
+          [0, 'Atmosphere'],
+          [1, 'Vacuum'],
+        ]}
+        onChange={(x) => upd('env', +x)}
+      />
+
+      <GroupHeader title="Power & Configuration" />
+      <NumField label="Shots in magazine" value={v.shots} onChange={(x) => upd('shots', x)} min={1} />
+      <SelField
+        label="Power pack / magazine"
+        value={v.mag}
+        options={[
+          [0, 'Internal'],
+          [1, 'Detachable'],
+          [2, 'External'],
+        ]}
+        onChange={(x) => upd('mag', +x)}
+      />
+      <SelField label="Action" value={v.act} options={ACT_OPTS} onChange={(x) => upd('act', x)} />
+      <SelField label="Weapon class" value={v.sz} options={SZ_OPTS} onChange={(x) => upd('sz', +x)} />
+      <SelField label="Mount" value={v.mt} options={MNT.map((m, i) => [i, m[1]])} onChange={(x) => upd('mt', +x)} />
+      <NumField label="Barrels / emitters (nb)" value={v.nb} onChange={(x) => upd('nb', x)} min={1} max={10} />
+      <NumField label="Folds / take-down (0–3)" value={v.fold} onChange={(x) => upd('fold', x)} min={0} max={3} />
+      <NumField label="Tube / barrel length mod (%)" value={v.lenPct} onChange={(x) => upd('lenPct', x)} step={5} min={-50} max={150} />
+      <CheckField label="Bullpup (saves 30cm)" checked={v.bpup} onChange={(x) => upd('bpup', x)} />
+      <CheckField label="Stockless / folded stock" checked={v.noStk} onChange={(x) => upd('noStk', x)} />
+      <CheckField label="Folding / collapsible stock" checked={Boolean(v.foldStk)} onChange={(x) => upd('foldStk', x)} />
+      {v.kind !== 'rail' && (
+        <CheckField label="Continuous beam (×100 power)" checked={v.cont} onChange={(x) => upd('cont', x)} />
+      )}
+      {v.kind === 'laser' && (
+        <>
+          <CheckField label="Chemical laser" checked={v.chem} onChange={(x) => upd('chem', x)} />
+          <SelField
+            label="Freq. bands (laser TL12+)"
+            value={v.vfreq}
+            options={[
+              [0, 'Single'],
+              [1, '2 bands (×1.5)'],
+              [2, '3 bands (×2.0)'],
+            ]}
+            onChange={(x) => upd('vfreq', +x)}
+          />
+        </>
+      )}
+      {(v.kind === 'laser' || v.kind === 'pb') && (
+        <CheckField label="Stunner mode (+10% mass/cost)" checked={v.stun} onChange={(x) => upd('stun', x)} />
+      )}
+      <CheckField label="Adjustable output" checked={v.adj} onChange={(x) => upd('adj', x)} />
+      <CheckField label="Gyrostabilized (TL9+)" checked={v.gyro} onChange={(x) => upd('gyro', x)} />
+      <CheckField label="Show max solar panel" checked={v.solar} onChange={(x) => upd('solar', x)} />
+
+      {(v.kind === 'rail' || v.kind === 'plasma') && (
+        <>
+          <GroupHeader title={v.kind === 'rail' ? 'Railgun Projectile & Recoil' : 'Plasma Recoil'} />
+          {v.kind === 'rail' && (
+            <>
+              <SelField label="Projectile l/w" value={v.lw} options={LW_OPTS} onChange={(x) => upd('lw', +x)} />
+              <SelField
+                label="Projectile sg"
+                value={v.sg}
+                options={[
+                  [1, '1'],
+                  [3, '3'],
+                  [7, '7 (steel)'],
+                  [11, '11 (lead)'],
+                  [19, '19 (tungsten / DU)'],
+                ]}
+                onChange={(x) => upd('sg', +x)}
+              />
+              <SelField
+                label="Railgun ammo type"
+                value={v.rsp}
+                options={[
+                  [0, 'Standard'],
+                  [1, 'Inert AP (×2)'],
+                  [2, 'Tungsten AP (×3)'],
+                  [3, 'DU AP (×4)'],
+                ]}
+                onChange={(x) => upd('rsp', +x)}
+              />
+            </>
+          )}
+          <NumField label="User STR (recoil)" value={v.str} onChange={(x) => upd('str', x)} min={1} />
+        </>
+      )}
+
+      <CollapsibleGroup title="Quality & Optional Modifiers" defaultOpen={true}>
+        <SelField label="Mass / cost" value={v.ml} options={MLV.map((m, i) => [i, m[2]])} onChange={(x) => upd('ml', +x)} />
+        <SelField label="IA / cost" value={v.il} options={ILV.map((m, i) => [i, m[2]])} onChange={(x) => upd('il', +x)} />
+        <SelField
+          label="Disposable level (3G3 p.29)"
+          value={v.dispLvl || 0}
+          options={DISPOSABLE_OPTS}
+          onChange={(x) => upd('dispLvl', +x)}
+        />
+        <NumField label="Reliability row shift (±)" value={v.rs || 0} onChange={(x) => upd('rs', x)} min={-3} max={5} />
+        <NumField label="CORPS Range Mod bonus (±)" value={v.rmBonus} onChange={(x) => upd('rmBonus', x)} step={1} />
+        <NumField label="CORPS Size modifier (±)" value={v.sizeMod} onChange={(x) => upd('sizeMod', x)} step={1} />
+        <NumField label="Custom cost multiplier (×)" value={v.costMult} onChange={(x) => upd('costMult', x)} step={0.1} min={0.1} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="Sights & More Guns! Enhancements">
+        <SelField
+          label="Telescopic sight"
+          value={v.sc || 0}
+          options={[
+            [0, 'None'],
+            [50, 'Low (50 Cr)'],
+            [100, 'Medium (100 Cr)'],
+            [200, 'High (200 Cr)'],
+          ]}
+          onChange={(x) => upd('sc', +x)}
+        />
+        <SelField
+          label="Vision / NV / Thermal sight"
+          value={v.vision || 0}
+          options={VISION_OPTS.map((o) => [o[0], o[1]])}
+          onChange={(x) => upd('vision', +x)}
+        />
+        <CheckField label="Laser sight (TL11+)" checked={Boolean(v.ls)} onChange={(x) => upd('ls', x)} />
+        <CheckField label="Tritium night sights (TL8+, +75 Cr)" checked={Boolean(v.nightSights)} onChange={(x) => upd('nightSights', x)} />
+        <CheckField label="Aiming light (TL8+, +100 Cr)" checked={Boolean(v.aimLight)} onChange={(x) => upd('aimLight', x)} />
+        <CheckField label="Folding bipod (+400g)" checked={Boolean(v.bipod)} onChange={(x) => upd('bipod', x)} />
+        <CheckField label="Smartgun / HUD link (TL11+)" checked={Boolean(v.smartgun)} onChange={(x) => upd('smartgun', x)} />
+        <CheckField label="Custom gunsmithing (+20% Cr, −1 rel)" checked={Boolean(v.gunsmith)} onChange={(x) => upd('gunsmith', x)} />
+      </CollapsibleGroup>
+    </div>
+  );
+};
+
+const MeleeForm: React.FC<{
+  v: MeleeInput;
+  setV: React.Dispatch<React.SetStateAction<MeleeInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof MeleeInput>(k: K, val: MeleeInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  return (
+    <div>
+      <GroupHeader title="Dimensions & Attack Profile" />
+      <NumField label="Tech Level" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
+      <NumField label="Overall length (cm)" value={v.len} onChange={(x) => upd('len', x)} min={5} />
+      <NumField label="Mass (kg)" value={v.m} onChange={(x) => upd('m', x)} step={0.1} min={0.1} />
+      <SelField label="Primary attack" value={v.k1} options={KO_OPTS} onChange={(x) => upd('k1', +x)} />
+      <SelField
+        label="Secondary attack"
+        value={v.k2}
+        options={[[-1, 'None'], ...KO_OPTS]}
+        onChange={(x) => upd('k2', +x)}
+      />
+      <SelField
+        label="Balance / mass concentration"
+        value={v.conc}
+        options={[
+          [0, 'Handle (+0 Init)'],
+          [1, 'Even (−1 Init)'],
+          [2, 'Toward end (−2 Init)'],
+          [3, 'Very end (−3 Init)'],
+        ]}
+        onChange={(x) => upd('conc', +x)}
+      />
+      <SelField
+        label="Quality / IA"
+        value={v.qual}
+        options={[
+          [0, 'Tool / cheap (IA 0)'],
+          [1, 'Standard (IA +1)'],
+          [2, 'Fine ×4 cost (IA +2)'],
+        ]}
+        onChange={(x) => upd('qual', +x)}
+      />
+      <NumField label="TL cost diff (−4 to +3)" value={v.tld} onChange={(x) => upd('tld', x)} />
+      <NumField label="User STR (CORPS DV / throw)" value={v.str ?? 4} onChange={(x) => upd('str', x)} min={1} max={30} />
+      <SelField
+        label="Energy-enhanced"
+        value={v.en}
+        options={[
+          [0, 'None'],
+          [1, 'Stun charge (×4 Cr)'],
+          [2, 'Vibroblade (AP ½ AV, ×4 Cr)'],
+          [3, 'Monofilament Edge (TL13+, AP ½ AV, ×8 Cr)'],
+          [4, 'Thermal / Plasma Edge (TL14+, ×10 Cr)'],
+        ]}
+        onChange={(x) => upd('en', +x)}
+      />
+      <CheckField label="Balanced for throwing" checked={Boolean(v.thrown)} onChange={(x) => upd('thrown', x)} />
+      <CheckField label="Defensive parry guard (+1)" checked={Boolean(v.parry)} onChange={(x) => upd('parry', x)} />
+      <CheckField label="Mostly wood (+2 CORPS Size)" checked={v.wood} onChange={(x) => upd('wood', x)} />
+    </div>
+  );
+};
+
+const SpecialForm: React.FC<{
+  v: SpecialInput;
+  setV: React.Dispatch<React.SetStateAction<SpecialInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof SpecialInput>(k: K, val: SpecialInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  return (
+    <div>
+      <GroupHeader title="Munition / System Mode" />
+      <SelField
+        label="Mode"
+        value={v.mode}
+        options={[
+          ['sg', 'Shotgun / multi-projectile'],
+          ['sb', 'Discarding sabot'],
+          ['hp', 'Payload: HE / shaped / frag / gas'],
+          ['gd', 'Guided weapon (TL9+)'],
+          ['rk', 'Rocket / Torpedo'],
+          ['ar', 'Archaic: Bow / Crossbow / Siege'],
+        ]}
+        onChange={(x) => upd('mode', x as SpecialInput['mode'])}
+      />
+      <NumField label="Tech Level" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
+
+      {(v.mode === 'sg' || v.mode === 'sb') && (
+        <>
+          <GroupHeader title="Barrel & Slug Baseline" />
+          <NumField label="Slug muzzle energy (J)" value={v.se} onChange={(x) => upd('se', x)} step={100} min={1} />
+          <NumField label="Bore diameter (mm)" value={v.bo} onChange={(x) => upd('bo', x)} step={0.5} min={2} />
+          <SelField label="Slug l/w" value={v.slw} options={LW_OPTS} onChange={(x) => upd('slw', +x)} />
+          <NumField label="Pellet / penetrator dia (mm)" value={v.pd} onChange={(x) => upd('pd', x)} step={0.5} min={0.5} />
+        </>
+      )}
+      {v.mode === 'sg' && (
+        <>
+          <SelField
+            label="Pellet type"
+            value={v.pt}
+            options={[
+              [0, 'Lead sphere (sg 11)'],
+              [1, 'Steel sphere (sg 7)'],
+              [2, 'Steel flechette 10:1'],
+            ]}
+            onChange={(x) => upd('pt', +x)}
+          />
+          <SelField
+            label="Shotgun choke"
+            value={v.sgChoke ?? 0}
+            options={[
+              [0, 'Cylinder / Open (×1.0 spread)'],
+              [1, 'Improved Cylinder (×1.25 range)'],
+              [2, 'Modified Choke (×1.50 range)'],
+              [3, 'Full Choke (×2.00 range)'],
+            ]}
+            onChange={(x) => upd('sgChoke', +x)}
+          />
+        </>
+      )}
+      {v.mode === 'sb' && (
+        <SelField
+          label="Penetrator sg"
+          value={v.ps}
+          options={[
+            [7, 'Steel (sg 7)'],
+            [11, 'Tungsten / DU (sg 11)'],
+          ]}
+          onChange={(x) => upd('ps', +x)}
+        />
+      )}
+      {v.mode === 'hp' && (
+        <>
+          <GroupHeader title="Warhead Charge" />
+          <SelField
+            label="Payload type"
+            value={v.pk}
+            options={[
+              [0, 'High Explosive (HE)'],
+              [1, 'Shaped charge (HEAT)'],
+              [2, 'HE + Fragmentation'],
+              [3, 'Smoke / Gas'],
+              [4, 'Incendiary / Thermite'],
+              [5, 'EMP / E-Bomb (TL11+)'],
+            ]}
+            onChange={(x) => upd('pk', +x)}
+          />
+          <NumField label="Filler volume (cc)" value={v.pv} onChange={(x) => upd('pv', x)} min={1} />
+          <NumField label="Charge diameter (mm)" value={v.pvd} onChange={(x) => upd('pvd', x)} min={0} />
+          {v.pk === 2 && (
+            <>
+              <NumField label="Fragment count" value={v.nf} onChange={(x) => upd('nf', x)} min={1} />
+              <NumField label="Fragment diameter (mm)" value={v.fd} onChange={(x) => upd('fd', x)} step={0.5} min={0.5} />
+            </>
+          )}
+        </>
+      )}
+      {v.mode === 'gd' && (
+        <>
+          <GroupHeader title="Guidance Package (TL9+)" />
+          <NumField label="Guidance bonus (+2,+4…)" value={v.gb} onChange={(x) => upd('gb', x)} step={2} min={2} />
+          <SelField
+            label="Guidance type"
+            value={v.gt}
+            options={[
+              [0, 'User-guided'],
+              [1, 'Self-guided'],
+              [2, 'Smart weapon'],
+            ]}
+            onChange={(x) => upd('gt', +x)}
+          />
+          <NumField label="Control range (m)" value={v.gr} onChange={(x) => upd('gr', x)} step={100} min={50} />
+          <NumField label="Weapon DV (for cost)" value={v.gdv} onChange={(x) => upd('gdv', x)} min={1} />
+          <CheckField label="Smart: console" checked={v.gc} onChange={(x) => upd('gc', x)} />
+          <CheckField label="Smart: tracking array" checked={v.gk} onChange={(x) => upd('gk', x)} />
+        </>
+      )}
+      {v.mode === 'rk' && (
+        <>
+          <GroupHeader title="Rocket Motor & Body" />
+          <NumField label="Rocket diameter (mm)" value={v.rd} onChange={(x) => upd('rd', x)} min={5} />
+          <SelField label="Rocket l/w" value={v.rlw} options={LW_OPTS} onChange={(x) => upd('rlw', +x)} />
+          <NumField label="Propellant (g)" value={v.rp} onChange={(x) => upd('rp', x)} min={1} />
+          <NumField label="Payload / guidance (cc)" value={v.rw} onChange={(x) => upd('rw', x)} min={0} />
+          <CheckField label="Torpedo / underwater (vel ÷50)" checked={v.rkTorp} onChange={(x) => upd('rkTorp', x)} />
+          <CheckField label="Two-stage booster (+40% vel)" checked={v.rkTwoStage} onChange={(x) => upd('rkTwoStage', x)} />
+          <CheckField label="Illumination flare / parachute" checked={v.rkFlare} onChange={(x) => upd('rkFlare', x)} />
+        </>
+      )}
+      {v.mode === 'ar' && (
+        <>
+          <GroupHeader title="Archaic Projectile (3G3 p. 37)" />
+          <SelField
+            label="Launcher type"
+            value={v.arType}
+            options={ARCHAIC_OPTS.map((a) => [a[0], a[1]])}
+            onChange={(x) => upd('arType', +x)}
+          />
+          <NumField label="Draw / counterweight (kg)" value={v.arDrawKg} onChange={(x) => upd('arDrawKg', x)} step={5} min={1} />
+          <SelField
+            label="Loading mechanism"
+            value={v.arAct}
+            options={[
+              ['SS', 'Single Shot (hand/windlass)'],
+              ['B', 'Repeating / Magazine (B)'],
+              ['LA', 'Lever Repeating (LA)'],
+            ]}
+            onChange={(x) => upd('arAct', x)}
+          />
+          <SelField
+            label="Arrowhead / point type"
+            value={v.arHead ?? 0}
+            options={[
+              [0, 'Standard / Field point'],
+              [1, 'Bodkin AP (×1.5 vs AV, ×0.75 flesh)'],
+              [2, 'Broadhead (×0.75 vs AV, ×1.5 flesh)'],
+              [3, 'Blunt / Stun head'],
+            ]}
+            onChange={(x) => upd('arHead', +x)}
+          />
+        </>
+      )}
+    </div>
+  );
+};
+
+type VehFormSection = 'hull' | 'power' | 'drive' | 'armor' | 'rooms' | 'cargo' | 'all';
+
+const VEH_FORM_SECTIONS: { id: VehFormSection; label: string }[] = [
+  { id: 'hull', label: '1. Hull' },
+  { id: 'power', label: '2. Power' },
+  { id: 'drive', label: '3. Drive' },
+  { id: 'armor', label: '4. Armor & Win' },
+  { id: 'rooms', label: '5. Rooms & Crew' },
+  { id: 'cargo', label: '6. Cargo & Sys' },
+  { id: 'all', label: 'All' },
+];
+
+const VehicleForm: React.FC<{
+  v: VehicleInput;
+  setV: React.Dispatch<React.SetStateAction<VehicleInput>>;
+}> = ({ v, setV }) => {
+  const [section, setSection] = useState<VehFormSection>('hull');
+
+  const upd = <K extends keyof VehicleInput>(k: K, val: VehicleInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  const updVisual = <K extends keyof VehicleVisualConfig>(k: K, val: VehicleVisualConfig[K]) =>
+    setV((prev) => ({
+      ...prev,
+      visualCfg: {
+        ...(prev.visualCfg || DEFAULT_VEHICLE.visualCfg),
+        [k]: val,
+      },
+    }));
+
+  const addCustomRoom = (tpl?: Omit<CustomRoom, 'id' | 'qty'>) => {
+    const newRoom: CustomRoom = {
+      id: `rm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: tpl ? tpl.name : 'Custom Room',
+      qty: 1,
+      m3: tpl ? tpl.m3 : 8,
+      kg: tpl ? tpl.kg : 200,
+      cr: tpl ? tpl.cr : 2000,
+      kw: tpl ? tpl.kw || 0 : 0.5,
+      zone: tpl?.zone || 'mid',
+    };
+    setV((prev) => ({
+      ...prev,
+      customRooms: [...(prev.customRooms || []), newRoom],
+    }));
+  };
+
+  const updateCustomRoom = (id: string, patch: Partial<CustomRoom>) => {
+    setV((prev) => ({
+      ...prev,
+      customRooms: (prev.customRooms || []).map((rm) => (rm.id === id ? { ...rm, ...patch } : rm)),
+    }));
+  };
+
+  const removeCustomRoom = (id: string) => {
+    setV((prev) => ({
+      ...prev,
+      customRooms: (prev.customRooms || []).filter((rm) => rm.id !== id),
+    }));
+  };
+
+  const isAirFixed =
+    v.drive === 'air_prop' ||
+    v.drive === 'jet' ||
+    v.secondaryDrive === 'air_prop' ||
+    v.secondaryDrive === 'jet';
+
+  const show = (id: Exclude<VehFormSection, 'all'>) => section === 'all' || section === id;
+
+  const visCfg = v.visualCfg || DEFAULT_VEHICLE.visualCfg;
+  const customRooms = v.customRooms || [];
+
+  return (
+    <div>
+      {/* Compact Sub-Section Tabs (Solid Square UI) */}
+      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1 pb-3 mb-3 border-b border-[var(--border-line)]">
+        {VEH_FORM_SECTIONS.map((s) => {
+          const active = section === s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setSection(s.id)}
+              className={`min-h-[36px] sm:min-h-0 px-2 py-1 text-[11px] font-medium border text-center cursor-pointer transition-colors touch-manipulation ${
+                active
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+              }`}
+            >
+              {s.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {show('hull') && (
+        <div>
+          <GroupHeader title="1. Hull Shape & Geometry (VDS pp. 36, 138)" />
+          <NumField label="Tech Level (1–19)" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
+          <SelField
+            label="VDS Hull Shape (13 std)"
+            value={v.shape}
+            options={Object.values(VDS_SHAPES).map((s) => [s.key, s.name])}
+            onChange={(x) => upd('shape', x as VdsShapeKey)}
+          />
+          <NumField label="Base hull length (m)" value={v.lengthM} onChange={(x) => upd('lengthM', x)} step={0.2} min={0.5} />
+          <CheckField label="Transpose Width / Height (W ↔ D)" checked={v.transposeWD} onChange={(x) => upd('transposeWD', x)} />
+          <NumField label="Width adjustment (%)" value={v.wPct} onChange={(x) => upd('wPct', x)} step={5} min={-65} max={200} />
+          <NumField label="Height adjustment (%)" value={v.dPct} onChange={(x) => upd('dPct', x)} step={5} min={-65} max={200} />
+          {(() => {
+            const sh = VDS_SHAPES[v.shape] || VDS_SHAPES.box1;
+            const wF = v.transposeWD ? sh.d : sh.w;
+            const dF = v.transposeWD ? sh.w : sh.d;
+            const bL = Math.max(0.5, v.lengthM || 4.5);
+            const wM = bL * wF * Math.max(0.3, 1 + (v.wPct || 0) / 100);
+            const dM = bL * dF * Math.max(0.3, 1 + (v.dPct || 0) / 100);
+            const slp = SLOPE_OPTS.find((s) => s.id === v.slope);
+            const extraL = v.slope > 0 && slp ? dM * slp.extraPerH : 0;
+            return (
+              <div className="text-[11px] text-[var(--ink-muted)] pb-1 font-mono-num">
+                Base hull: {bL.toFixed(2)}m L × {wM.toFixed(2)}m W × {dM.toFixed(2)}m H
+                {extraL > 0.005 ? ` · w/ ${v.slope}° slope: ${(bL + extraL).toFixed(2)}m (+${extraL.toFixed(2)}m)` : ''}
+              </div>
+            );
+          })()}
+          <SelField
+            label="Streamlining"
+            value={v.streamline}
+            options={STREAMLINE_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('streamline', +x)}
+          />
+          <SelField
+            label="Operating Medium"
+            value={v.medium}
+            options={MEDIUM_OPTS.map((m) => [m.id, m.label])}
+            onChange={(x) => upd('medium', x as MediumKey)}
+          />
+          <SelField
+            label="Turret / Superstructure"
+            value={v.turret}
+            options={TURRET_OPTS.map((t) => [t.id, t.label])}
+            onChange={(x) => upd('turret', +x)}
+          />
+          <SelField
+            label="Engine mount position (visual)"
+            value={visCfg.enginePos}
+            options={[
+              ['rear', 'Rear / Stern Exhaust'],
+              ['front', 'Front / Tractor Nose'],
+              ['bottom', 'Belly / VTOL Down-Thrusters'],
+              ['top', 'Dorsal / Spine Nacelles'],
+              ['wings', 'Wing-Mounted Pods'],
+            ]}
+            onChange={(x) => updVisual('enginePos', x as VehicleVisualConfig['enginePos'])}
+          />
+        </div>
+      )}
+
+      {show('power') && (
+        <div>
+          <GroupHeader title="2. Power Plant & Fuel (VDS pp. 13–28)" />
+          <NumField label="Power plant count (identical)" value={v.plantCount} onChange={(x) => upd('plantCount', x)} min={1} max={16} />
+          <SelField
+            label="Power plant tier"
+            value={v.plantTier}
+            options={PLANT_TIERS.map((p) => [p.id, p.label])}
+            onChange={(x) => upd('plantTier', x as PlantTierKey)}
+          />
+          <SelField
+            label="Special plant / energy"
+            value={v.specialPlant}
+            options={SPECIAL_PLANT_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => {
+              const sp = x as SpecialPlantKey;
+              setV((prev) => ({
+                ...prev,
+                specialPlant: sp,
+                plantTier:
+                  (sp === 'fission' || sp === 'fusion' || sp === 'antimatter') && prev.plantTier === 'biologic'
+                    ? 'normal'
+                    : prev.plantTier,
+                fuelType:
+                  sp === 'fission'
+                    ? 'ext_dangerous'
+                    : sp === 'fusion'
+                      ? 'exotic'
+                      : sp === 'antimatter'
+                        ? 'suicidal'
+                        : prev.fuelType,
+              }));
+            }}
+          />
+          {(v.specialPlant === 'sails' || v.specialPlant === 'solar') && (
+            <NumField
+              label={v.specialPlant === 'sails' ? 'Sail area (m², 0=auto)' : 'Solar collector (m², 0=top)'}
+              value={v.sailOrSolarM2}
+              onChange={(x) => upd('sailOrSolarM2', x)}
+              step={5}
+              min={0}
+            />
+          )}
+          <SelField
+            label="Fuel grade"
+            value={v.fuelType}
+            options={FUEL_TYPES.map((f) => [f.id, f.label])}
+            onChange={(x) => upd('fuelType', x as FuelTypeKey)}
+          />
+          <NumField label="Engine output kW (0 = auto)" value={v.powerKw} onChange={(x) => upd('powerKw', x)} step={10} min={0} />
+          <NumField
+            label={v.drive === 'reaction' ? 'Reaction burn time (hours)' : 'Fuel endurance (hours)'}
+            value={v.enduranceH}
+            onChange={(x) => upd('enduranceH', x)}
+            step={v.drive === 'reaction' ? 0.25 : 0.5}
+            min={0}
+          />
+          <SelField
+            label="Throttle profile"
+            value={v.throttle}
+            options={THROTTLE_OPTS.map((t) => [t.id, t.label])}
+            onChange={(x) => upd('throttle', x as ThrottleKey)}
+          />
+          {v.drive === 'reaction' && (() => {
+            const maxMult = reactionMaxFuelMult(Math.max(1, Math.round(v.tl || 10)));
+            const usedMult = Math.max(1, Math.round(maxMult * Math.max(0.0001, Math.min(1, (v.reactThrottlePct || 100) / 100))));
+            const pctFor = (target: number) => Math.max(0.0001, Math.min(100, Number(((target / maxMult) * 100).toFixed(4))));
+            return (
+              <div className="space-y-1">
+                <NumField
+                  label={`Rocket fuel mult % (×${usedMult.toLocaleString()} / ×${maxMult.toLocaleString()})`}
+                  value={v.reactThrottlePct}
+                  onChange={(x) => upd('reactThrottlePct', x)}
+                  step={0.1}
+                  min={0.0001}
+                  max={100}
+                />
+                <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">
+                  {[
+                    { lbl: 'Ion ×60', pct: pctFor(60) },
+                    { lbl: '×1,000', pct: pctFor(1000) },
+                    { lbl: '5%', pct: 5 },
+                    { lbl: '100%', pct: 100 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.lbl}
+                      type="button"
+                      onClick={() => upd('reactThrottlePct', opt.pct)}
+                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      {opt.lbl}
+                    </button>
+                  ))}
+                </div>
+                {(v.specialPlant === 'fission' || v.specialPlant === 'fusion' || v.specialPlant === 'antimatter') && (
+                  <NumField
+                    label="Reaction mass dilution % H₂ (VDS p. 20)"
+                    value={v.reactDilutionPct || 0}
+                    onChange={(x) => upd('reactDilutionPct', x)}
+                    step={5}
+                    min={0}
+                    max={99}
+                  />
+                )}
+              </div>
+            );
+          })()}
+          <NumField label="Durability steps (−3 to +3)" value={v.durabilityShift} onChange={(x) => upd('durabilityShift', x)} min={-3} max={3} />
+          <CheckField label="Boost (+1 tier output, ×1.5 Cr)" checked={v.plantBoost} onChange={(x) => upd('plantBoost', x)} />
+          <CheckField label="Tweak (+1 TL output, ×1.5 Cr)" checked={v.plantTweak} onChange={(x) => upd('plantTweak', x)} />
+          <CheckField label="Cramped plant (2000 kg/m³)" checked={v.plantCramped} onChange={(x) => upd('plantCramped', x)} />
+          {(v.drive === 'jet' || v.drive === 'thin_wingless' || v.secondaryDrive === 'jet' || v.secondaryDrive === 'thin_wingless') && (
+            <CheckField label="Afterburner (×1.2 mass/Cr, +50% burst)" checked={v.afterburner} onChange={(x) => upd('afterburner', x)} />
+          )}
+          <CheckField label="External / drop fuel tanks" checked={v.extFuel} onChange={(x) => upd('extFuel', x)} />
+          <SelField
+            label="Fuel tank armor (VDS p. 69)"
+            value={v.fuelTankArmor || 'standard'}
+            options={[
+              ['standard', 'Standard Tanks'],
+              ['self_sealing', 'Self-Sealing (+10% fuel mass, +50 Cr/m³)'],
+              ['armored', 'Armored / Baffled (+25% fuel mass, +500 Cr/m³)'],
+            ]}
+            onChange={(x) => upd('fuelTankArmor', x as VehicleInput['fuelTankArmor'])}
+          />
+          <CheckField label="IR exhaust baffles (VDS p. 24)" checked={Boolean(v.irBaffles)} onChange={(x) => upd('irBaffles', x)} />
+          <NumField
+            label="External radiator panels m² (VDS p. 24)"
+            value={v.extRadiatorM2 || 0}
+            onChange={(x) => upd('extRadiatorM2', x)}
+            step={5}
+            min={0}
+          />
+          <NumField
+            label="Thermal heat sink kg (VDS p. 24)"
+            value={v.heatSinkKg || 0}
+            onChange={(x) => upd('heatSinkKg', x)}
+            step={50}
+            min={0}
+          />
+
+          <CollapsibleGroup title="2B. Auxiliary / Secondary Power Plant (VDS p. 125)" defaultOpen={v.auxPlantEnabled}>
+            <CheckField label="Enable auxiliary power plant" checked={v.auxPlantEnabled} onChange={(x) => upd('auxPlantEnabled', x)} />
+            {v.auxPlantEnabled && (
+              <>
+                <SelField
+                  label="Aux plant tier"
+                  value={v.auxPlantTier}
+                  options={PLANT_TIERS.map((p) => [p.id, p.label])}
+                  onChange={(x) => upd('auxPlantTier', x as PlantTierKey)}
+                />
+                <SelField
+                  label="Aux special plant"
+                  value={v.auxSpecialPlant}
+                  options={SPECIAL_PLANT_OPTS.map((s) => [s.id, s.label])}
+                  onChange={(x) => {
+                    const sp = x as SpecialPlantKey;
+                    setV((prev) => ({
+                      ...prev,
+                      auxSpecialPlant: sp,
+                      auxPlantTier:
+                        (sp === 'fission' || sp === 'fusion' || sp === 'antimatter') && prev.auxPlantTier === 'biologic'
+                          ? 'normal'
+                          : prev.auxPlantTier,
+                      auxFuelType:
+                        sp === 'fission'
+                          ? 'ext_dangerous'
+                          : sp === 'fusion'
+                            ? 'exotic'
+                            : sp === 'antimatter'
+                              ? 'suicidal'
+                              : prev.auxFuelType,
+                    }));
+                  }}
+                />
+                <SelField
+                  label="Aux fuel grade"
+                  value={v.auxFuelType}
+                  options={FUEL_TYPES.map((f) => [f.id, f.label])}
+                  onChange={(x) => upd('auxFuelType', x as FuelTypeKey)}
+                />
+                <NumField label="Aux plant output (kW)" value={v.auxPowerKw} onChange={(x) => upd('auxPowerKw', x)} step={10} min={1} />
+                <NumField label="Aux endurance (hours)" value={v.auxEnduranceH} onChange={(x) => upd('auxEnduranceH', x)} step={1} min={0} />
+                <CheckField label="Aux electrical generator (25/TL kg/kW)" checked={v.auxHasGenerator} onChange={(x) => upd('auxHasGenerator', x)} />
+              </>
+            )}
+          </CollapsibleGroup>
+        </div>
+      )}
+
+      {show('drive') && (
+        <div>
+          <GroupHeader title="3. Drivetrain / Power Train, Controls & Jump (VDS pp. 6–12, 29–35)" />
+          <SelField
+            label="Primary drivetrain / power train"
+            value={v.drive}
+            options={DRIVE_TYPES.map((d) => [d.id, d.label])}
+            onChange={(x) => {
+              const drv = DRIVE_TYPES.find((d) => d.id === x);
+              setV((prev) => ({
+                ...prev,
+                drive: x as DriveTypeKey,
+                medium: drv ? drv.defaultMedium : prev.medium,
+                reactThrottlePct:
+                  x === 'reaction' && prev.drive !== 'reaction' && prev.reactThrottlePct >= 100 && prev.tl >= 12
+                    ? Math.max(0.0001, Math.min(100, Number(((1000 / reactionMaxFuelMult(prev.tl)) * 100).toFixed(4))))
+                    : prev.reactThrottlePct,
+              }));
+            }}
+          />
+          <SelField
+            label="Secondary / backup drivetrain"
+            value={v.secondaryDrive}
+            options={[
+              ['none', 'None'],
+              ['amphib', 'Indirect to Dense — Amphibious Water-Jet'],
+              ['wheels', 'Direct — Auxiliary Wheels / Landing Gear'],
+              ['hover', 'Indirect to Thin — Auxiliary Hover Skirt'],
+              ['thin_wingless', 'Indirect to Thin — Wingless Air-Prop / Fan / Jet'],
+              ['antigrav', 'Indirect to Thin — Auxiliary Antigrav (TL13+)'],
+              ['air_prop', 'Indirect to Thin — Secondary Air Propeller (Winged)'],
+              ['jet', 'Indirect to Thin — Secondary Jet / Turbofan (Winged)'],
+              ['reaction_booster', 'Indirect to Thin — Reaction Rocket Booster (VDS p. 126)'],
+            ]}
+            onChange={(x) => upd('secondaryDrive', x as VehicleInput['secondaryDrive'])}
+          />
+          {v.secondaryDrive !== 'none' && (
+            <NumField label="Secondary drive kW (0 = main)" value={v.secDriveKw} onChange={(x) => upd('secDriveKw', x)} step={25} min={0} />
+          )}
+          {v.secondaryDrive === 'reaction_booster' && (
+            <NumField label="Booster reaction fuel (kg)" value={v.boosterFuelKg} onChange={(x) => upd('boosterFuelKg', x)} step={100} min={0} />
+          )}
+          <SelField
+            label="Suspension rating shift"
+            value={v.suspShift}
+            options={SUSP_SHIFT_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('suspShift', +x)}
+          />
+          <SelField
+            label="Controls quality"
+            value={v.controlQual}
+            options={CONTROL_QUAL_OPTS.map((c) => [c.id, c.label])}
+            onChange={(x) => upd('controlQual', x as ControlQualKey)}
+          />
+          <NumField label="Ground contact mod (−3 to +3)" value={v.groundContact} onChange={(x) => upd('groundContact', x)} min={-3} max={3} />
+          <CheckField label="Cramped power train (1000 kg/m³)" checked={v.ptCramped} onChange={(x) => upd('ptCramped', x)} />
+          <CheckField label="Wide tracks / off-road tires" checked={v.wideTracks} onChange={(x) => upd('wideTracks', x)} />
+          <CheckField label="Wheel / track armored skirts (×1.2 PT)" checked={v.wheelSkirts} onChange={(x) => upd('wheelSkirts', x)} />
+          <CheckField label="Turn in place (+2 Cr/kg PT)" checked={v.turnInPlace} onChange={(x) => upd('turnInPlace', x)} />
+          <CheckField label="Rail-guided drive (×2 top speed)" checked={v.railDrive} onChange={(x) => upd('railDrive', x)} />
+          <CheckField label="Muscle-powered drive (×3 mass, ×2 Cr)" checked={v.muscleDrive} onChange={(x) => upd('muscleDrive', x)} />
+          <CheckField label="FTL Jump Drive (TL13+, mass/TL)" checked={v.jumpDrive} onChange={(x) => upd('jumpDrive', x)} />
+          {v.jumpDrive && (
+            <CheckField
+              label="Jump Drive shares main plant (VDS p. 35)"
+              checked={v.jumpSharesMainPower !== false}
+              onChange={(x) => upd('jumpSharesMainPower', x)}
+            />
+          )}
+          <SelField
+            label="Marine hull form (VDS p. 60)"
+            value={v.marineHull || 'displacement'}
+            options={[
+              ['displacement', 'Displacement Hull (standard)'],
+              ['planing', 'Planing Hull (×1.25 water spd, ×1.05 PT)'],
+              ['hydrofoil', 'Hydrofoil (×1.50 water spd, ×1.10 PT, +1 Turn)'],
+            ]}
+            onChange={(x) => upd('marineHull', x as VehicleInput['marineHull'])}
+          />
+          <SelField
+            label="Landing gear / floats (VDS p. 57)"
+            value={v.landingGear || 'none'}
+            options={[
+              ['none', 'None / Skids'],
+              ['fixed', 'Fixed Wheels (1% mass, −1 streamlining)'],
+              ['retractable', 'Retractable Wheels (2% mass, +5k Cr)'],
+              ['floats', 'Seaplane Floats (3% mass, −1 stream, water ops)'],
+            ]}
+            onChange={(x) => upd('landingGear', x as VehicleInput['landingGear'])}
+          />
+          <SelField
+            label="LTA lifting gas (VDS p. 59)"
+            value={v.ltaGas || 'none'}
+            options={[
+              ['none', 'None (heavier-than-air / surface)'],
+              ['hot_air', 'Hot Air (0.25 kg/m³ lift)'],
+              ['helium', 'Helium (1.0 kg/m³ lift, inert)'],
+              ['hydrogen', 'Hydrogen (1.1 kg/m³ lift, flammable)'],
+            ]}
+            onChange={(x) => upd('ltaGas', x as VehicleInput['ltaGas'])}
+          />
+          {v.ltaGas && v.ltaGas !== 'none' && (
+            <NumField
+              label="LTA gas volume m³ (0 = free hull)"
+              value={v.ltaGasM3 || 0}
+              onChange={(x) => upd('ltaGasM3', x)}
+              step={50}
+              min={0}
+            />
+          )}
+        </div>
+      )}
+
+      {show('armor') && (
+        <div>
+          <GroupHeader title="4. Structure, Armor, Windows & Wings (VDS pp. 38–62)" />
+          <SelField
+            label="Structure material"
+            value={v.structMat}
+            options={MATERIAL_CLASSES.map((m) => [m.id, m.label])}
+            onChange={(x) => upd('structMat', x as MaterialClassKey)}
+          />
+          <NumField label="Struct AV override (0 = auto req)" value={v.structAvOverride} onChange={(x) => upd('structAvOverride', x)} min={0} />
+          <NumField label="Struct outdated TL (−5 to 0)" value={v.structTlOffset} onChange={(x) => upd('structTlOffset', x)} min={-5} max={0} />
+          <CheckField label="Armor used as structure (×4 Cr)" checked={v.armorAsStruct} onChange={(x) => upd('armorAsStruct', x)} />
+
+          <SelField
+            label="Armor material"
+            value={v.armorMat}
+            options={MATERIAL_CLASSES.map((m) => [m.id, m.label])}
+            onChange={(x) => upd('armorMat', x as MaterialClassKey)}
+          />
+          <NumField label="Armor outdated TL (−5 to 0)" value={v.armorTlOffset} onChange={(x) => upd('armorTlOffset', x)} min={-5} max={0} />
+          <CheckField label="Structure used as armor (×0.25 Cr, 2× mass)" checked={v.structAsArmor} onChange={(x) => upd('structAsArmor', x)} />
+          <SelField
+            label="Armor slope angle"
+            value={v.slope}
+            options={SLOPE_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('slope', +x)}
+          />
+          <SelField
+            label="Hardened armor"
+            value={v.hardened}
+            options={[
+              [0, 'Standard'],
+              [1, 'Hardened ×1 (×2 Cr, beats AP ≤ TL)'],
+              [2, 'Hardened ×2 (×4 Cr, beats AP ≤ TL+1)'],
+            ]}
+            onChange={(x) => upd('hardened', +x as 0 | 1 | 2)}
+          />
+          <SelField
+            label="Special purpose armor"
+            value={v.specialArmor}
+            options={[
+              ['none', 'None'],
+              ['sp', 'Special Purpose (×3 vs threat, ×3 Cr)'],
+              ['ablative', 'Ablative (×3 vs threat, ×1 Cr)'],
+              ['era', 'ERA Explosive Reactive (×2 vs HEAT, +20% mass, ×1.5 Cr)'],
+            ]}
+            onChange={(x) => upd('specialArmor', x as VehicleInput['specialArmor'])}
+          />
+          <CheckField
+            label="Super-plastic armor (anti-spall, ×3 Cr)"
+            checked={Boolean(v.superPlastic)}
+            onChange={(x) => upd('superPlastic', x)}
+          />
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-1.5 py-1.5">
+            <MiniNumField label="Front AV" value={v.avF} onChange={(x) => upd('avF', x)} />
+            <MiniNumField label="Side AV" value={v.avS} onChange={(x) => upd('avS', x)} />
+            <MiniNumField label="Rear AV" value={v.avR} onChange={(x) => upd('avR', x)} />
+            <MiniNumField label="Top AV" value={v.avT} onChange={(x) => upd('avT', x)} />
+            <MiniNumField label="Bottom AV" value={v.avB} onChange={(x) => upd('avB', x)} />
+            <MiniNumField label="Turret AV" value={v.avTurret} disabled={v.turret === 0} onChange={(x) => upd('avTurret', x)} />
+          </div>
+
+          <GroupHeader title="Windows, Canopy & Viewports (Transparent Armor)" />
+          <NumField label="Window / viewport area (m²)" value={v.windowAreaM2 || 0} onChange={(x) => upd('windowAreaM2', x)} step={0.25} min={0} />
+          {(v.windowAreaM2 || 0) > 0 && (
+            <>
+              <NumField label="Window AV (transparent armor)" value={v.windowAv || 0} onChange={(x) => upd('windowAv', x)} step={1} min={0} />
+              <SelField
+                label="Window placement zone"
+                value={visCfg.windowZone}
+                options={[
+                  ['front', 'Front Windshield / Bow Cutout'],
+                  ['canopy', 'Fighter / Bridge Canopy (Front + Top)'],
+                  ['sides', 'Cabin Side Windows + Front'],
+                  ['all', 'All-Round Observation Glazing'],
+                ]}
+                onChange={(x) => updVisual('windowZone', x as VehicleVisualConfig['windowZone'])}
+              />
+            </>
+          )}
+
+          <GroupHeader title="Stealth, Sealing & Aerodynamics" />
+          <SelField
+            label="Stealth shaping / RAM"
+            value={v.stealthLevel}
+            options={[
+              [0, 'None (×1 cost)'],
+              [1, '−1 Size Mod vs sensors (×2 armor Cr)'],
+              [2, '−2 Size Mod vs sensors (×4 armor Cr)'],
+              [3, '−3 Size Mod vs sensors (×8 armor Cr)'],
+              [4, '−4 Size Mod vs sensors (×16 armor Cr)'],
+            ]}
+            onChange={(x) => upd('stealthLevel', +x)}
+          />
+          <SelField
+            label="Hull sealing"
+            value={v.sealing}
+            options={SEAL_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('sealing', x as SealKey)}
+          />
+          {v.sealing === 'sub' && (
+            <NumField label="Sub depth doublings (10m×2ⁿ)" value={v.subDepthDoublings} onChange={(x) => upd('subDepthDoublings', x)} min={0} max={10} />
+          )}
+          <NumField label="Watertight bulkheads (0–10)" value={v.bulkheads} onChange={(x) => upd('bulkheads', x)} min={0} max={10} />
+
+          <NumField
+            label={isAirFixed ? 'Wing area m² (0 = auto)' : 'Wing area m² (0 = none)'}
+            value={v.wingAreaM2}
+            onChange={(x) => upd('wingAreaM2', x)}
+            step={2}
+            min={0}
+          />
+          {(isAirFixed || v.wingAreaM2 > 0 || (v.wingConfig && v.wingConfig !== 'standard')) && (
+            <SelField
+              label="Wing / VTOL configuration (VDS pp. 55–57)"
+              value={v.wingConfig || (v.foldingWings ? 'folding' : 'standard')}
+              options={[
+                ['standard', 'Fixed / Standard Wings'],
+                ['folding', 'Folding Wings (+10% wing mass/Cr)'],
+                ['swing', 'Swing-Wing (+20% wing mass/Cr, ½ stall & runway)'],
+                ['vtol', 'VTOL Vectored Thrust (+25% PT mass/Cr, 0 m runway)'],
+              ]}
+              onChange={(x) =>
+                setV((prev) => ({
+                  ...prev,
+                  wingConfig: x as VehicleInput['wingConfig'],
+                  foldingWings: x === 'folding',
+                }))
+              }
+            />
+          )}
+          {v.drive === 'heli' && (
+            <>
+              <NumField label="Rotor blade count (2–8)" value={v.rotorBlades} onChange={(x) => upd('rotorBlades', x)} min={2} max={8} />
+              <NumField label="Rotor tip velocity (m/s)" value={v.rotorTipVel} onChange={(x) => upd('rotorTipVel', x)} step={10} min={100} max={280} />
+            </>
+          )}
+        </div>
+      )}
+
+      {show('rooms') && (
+        <div>
+          <GroupHeader title="5. Crew, Rooms, Loaded Space & Life Support" />
+          <NumField label="Crew" value={v.crew} onChange={(x) => upd('crew', x)} min={0} />
+          <NumField label="Passengers" value={v.passengers} onChange={(x) => upd('passengers', x)} min={0} />
+          <SelField
+            label="Seating grade"
+            value={v.seating}
+            options={SEATING_GRADE_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('seating', x as SeatingGradeKey)}
+          />
+          <SelField
+            label="Seating density"
+            value={v.seatLayout}
+            options={SEAT_LAYOUT_OPTS.map((s) => [s.id, s.label])}
+            onChange={(x) => upd('seatLayout', x as SeatLayoutKey)}
+          />
+          <NumField label="Stacked bunks (2 m³ ea)" value={v.bunks} onChange={(x) => upd('bunks', x)} min={0} />
+          <NumField label="Min quarters (10 m³ ea)" value={v.minQuarters} onChange={(x) => upd('minQuarters', x)} min={0} />
+          <NumField label="Basic quarters (20 m³ ea)" value={v.basicQuarters} onChange={(x) => upd('basicQuarters', x)} min={0} />
+          <NumField label="Full quarters (40 m³ ea)" value={v.fullQuarters} onChange={(x) => upd('fullQuarters', x)} min={0} />
+          <NumField label="Sanitary / showers (2 m³)" value={v.sanitary} onChange={(x) => upd('sanitary', x)} min={0} />
+          <NumField label="Galleys (2 m³)" value={v.galley} onChange={(x) => upd('galley', x)} min={0} />
+          <NumField label="Sick bays (10 m³)" value={v.sickBay} onChange={(x) => upd('sickBay', x)} min={0} />
+          <NumField label="Airlocks (1000 kg / 2 m³)" value={v.airlocks} onChange={(x) => upd('airlocks', x)} min={0} />
+
+          <GroupHeader title="Custom Rooms & Standard Ship Modules" />
+          <div className="flex flex-wrap gap-1 pb-2">
+            {STANDARD_VDS_ROOMS.map((tpl) => (
+              <button
+                key={tpl.name}
+                type="button"
+                onClick={() => addCustomRoom(tpl)}
+                className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                + {tpl.name.split('/')[0].trim()}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => addCustomRoom()}
+              className="px-2 py-1 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)] flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" /> Blank Custom Room
+            </button>
+          </div>
+
+          {customRooms.length > 0 && (
+            <div className="space-y-2 pb-2">
+              {customRooms.map((rm) => (
+                <div key={rm.id} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={rm.name}
+                      onChange={(e) => updateCustomRoom(rm.id, { name: e.target.value })}
+                      placeholder="Room Name"
+                      className="flex-1 min-w-0 px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                    />
+                    <select
+                      value={rm.zone || 'mid'}
+                      onChange={(e) => updateCustomRoom(rm.id, { zone: e.target.value as CustomRoom['zone'] })}
+                      aria-label="Room zone"
+                      className="px-1.5 py-1 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                    >
+                      <option value="fwd">Bow/Fwd</option>
+                      <option value="mid">Mid</option>
+                      <option value="aft">Stern/Aft</option>
+                      <option value="top">Upper</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => removeCustomRoom(rm.id)}
+                      aria-label={`Delete ${rm.name}`}
+                      className="w-7 h-7 flex items-center justify-center border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 text-[11px]">
+                    <label className="block">
+                      <span className="text-[var(--ink-muted)]">Qty</span>
+                      <CompactNumInput
+                        ariaLabel={`${rm.name} quantity`}
+                        min={1}
+                        value={rm.qty}
+                        onChange={(n) => updateCustomRoom(rm.id, { qty: Math.max(0, Math.round(n)) })}
+                        className="w-full px-1 py-0.5 font-mono-num text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[var(--ink-muted)]">m³</span>
+                      <CompactNumInput
+                        ariaLabel={`${rm.name} volume in cubic meters`}
+                        min={0}
+                        step={0.5}
+                        allowFloat
+                        value={rm.m3}
+                        onChange={(n) => updateCustomRoom(rm.id, { m3: Math.max(0, n) })}
+                        className="w-full px-1 py-0.5 font-mono-num text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[var(--ink-muted)]">kg</span>
+                      <CompactNumInput
+                        ariaLabel={`${rm.name} mass in kilograms`}
+                        min={0}
+                        step={10}
+                        allowFloat
+                        value={rm.kg}
+                        onChange={(n) => updateCustomRoom(rm.id, { kg: Math.max(0, n) })}
+                        className="w-full px-1 py-0.5 font-mono-num text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[var(--ink-muted)]">Cr</span>
+                      <CompactNumInput
+                        ariaLabel={`${rm.name} cost in credits`}
+                        min={0}
+                        step={100}
+                        value={rm.cr}
+                        onChange={(n) => updateCustomRoom(rm.id, { cr: Math.max(0, Math.round(n)) })}
+                        className="w-full px-1 py-0.5 font-mono-num text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[var(--ink-muted)]">kW</span>
+                      <CompactNumInput
+                        ariaLabel={`${rm.name} power draw in kilowatts`}
+                        min={0}
+                        step={0.1}
+                        allowFloat
+                        value={rm.kw || 0}
+                        onChange={(n) => updateCustomRoom(rm.id, { kw: Math.max(0, n) })}
+                        className="w-full px-1 py-0.5 font-mono-num text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <GroupHeader title="Loaded Space / Designated Mission Bay" />
+          <div className="flex items-center justify-between gap-2 py-1 text-xs">
+            <span className="text-[var(--ink-main)]">Bay / space label</span>
+            <input
+              type="text"
+              value={visCfg.loadedLabel || 'Loaded Space'}
+              onChange={(e) => updVisual('loadedLabel', e.target.value)}
+              placeholder="Loaded Space"
+              className="w-44 px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+            />
+          </div>
+          <NumField label="Loaded space / mission bay (m³)" value={v.loadedSpaceM3 || 0} onChange={(x) => upd('loadedSpaceM3', x)} step={0.5} min={0} />
+          <NumField label="Loaded space payload (kg)" value={v.loadedSpaceKg || 0} onChange={(x) => upd('loadedSpaceKg', x)} step={50} min={0} />
+
+          <GroupHeader title="Climate, Life Support & Drone Control" />
+          <NumField label="Climate control (±20°C/lvl)" value={v.climateLvl} onChange={(x) => upd('climateLvl', x)} min={0} max={4} />
+          <SelField
+            label="Life support"
+            value={v.lifeSupport}
+            options={[
+              ['none', 'None'],
+              ['normal', 'Normal (open-loop)'],
+              ['regen', 'Regenerative (closed-loop)'],
+            ]}
+            onChange={(x) => upd('lifeSupport', x as VehicleInput['lifeSupport'])}
+          />
+          <SelField
+            label="Escape systems"
+            value={v.escapeSys}
+            options={[
+              ['none', 'None'],
+              ['min', 'Minimal (10 Cr/seat)'],
+              ['basic', 'Basic / Ejection (10 kg, 1k Cr)'],
+              ['adv', 'Advanced Pod (50 kg, 100k Cr)'],
+            ]}
+            onChange={(x) => upd('escapeSys', x as VehicleInput['escapeSys'])}
+          />
+          <CheckField label="Disaster / fire suppression system" checked={v.disasterSys} onChange={(x) => upd('disasterSys', x)} />
+          <SelField
+            label="Crew / drone control mode (VDS p. 74)"
+            value={v.remoteControl || 'crewed'}
+            options={[
+              ['crewed', 'Crewed Cockpit / Bridge'],
+              ['remote_drone', 'Remote-Controlled Drone (needs Comms R1+)'],
+              ['ai_autonomous', 'AI Autonomous Drone (needs Computer R1+)'],
+            ]}
+            onChange={(x) => upd('remoteControl', x as VehicleInput['remoteControl'])}
+          />
+          <NumField
+            label="Gravity compensators (G, TL13+)"
+            value={v.gravCompG || 0}
+            onChange={(x) => upd('gravCompG', x)}
+            step={1}
+            min={0}
+            max={50}
+          />
+        </div>
+      )}
+
+      {show('cargo') && (
+        <div>
+          <GroupHeader title="6. Sensors, Accessories, Cargo & Weapons (VDS pp. 67–90)" />
+          <NumField label="Sensor rating (0–6, TL9+)" value={v.sensorRating} onChange={(x) => upd('sensorRating', x)} min={0} max={6} />
+          {v.sensorRating > 0 && (
+            <>
+              <SelField
+                label="Sensor arc"
+                value={v.sensorArc}
+                options={[
+                  [15, '15° Narrow (×1)'],
+                  [60, '60° Wide (×2)'],
+                  [360, '360° Full Array (×4)'],
+                ]}
+                onChange={(x) => upd('sensorArc', +x as 15 | 60 | 360)}
+              />
+              <CheckField label="Passive sensor (×0.1 pwr, ×2 Cr)" checked={v.sensorPassive} onChange={(x) => upd('sensorPassive', x)} />
+              <div className="text-[11px] text-[var(--ink-muted)] pb-1">
+                Note: Each +1 Rating multiplies mass &amp; power ×16; 360° multiplies by ×4.
+              </div>
+            </>
+          )}
+          <NumField label="Comms rating (0–6)" value={v.commsRating} onChange={(x) => upd('commsRating', x)} min={0} max={6} />
+          <NumField label="ECM / Chaff rating (0–4)" value={v.ecmRating} onChange={(x) => upd('ecmRating', x)} min={0} max={4} />
+          <NumField label="Computer rating (0–6, TL9+)" value={v.computerRating} onChange={(x) => upd('computerRating', x)} min={0} max={6} />
+          <NumField label="Weapon stabilizers (0–5)" value={v.stabilizers} onChange={(x) => upd('stabilizers', x)} min={0} max={5} />
+          <NumField label="Redundant systems (0–3)" value={v.redundancy} onChange={(x) => upd('redundancy', x)} min={0} max={3} />
+          <NumField label="Force field AV (0 = none)" value={v.forceFieldAv} onChange={(x) => upd('forceFieldAv', x)} step={10} min={0} />
+          <NumField label="Manipulator arms mass (kg)" value={v.manipulatorKg} onChange={(x) => upd('manipulatorKg', x)} step={25} min={0} />
+          <CheckField label="Onboard maintenance tools" checked={v.maintTools} onChange={(x) => upd('maintTools', x)} />
+
+          <GroupHeader title="Towing Hitch & Towed Load (VDS pp. 34, 66)" />
+          <SelField
+            label="Tow hitch / coupling"
+            value={v.towHitch}
+            options={TOW_HITCH_OPTS.map((h) => [h.id, h.label])}
+            onChange={(x) => upd('towHitch', x as TowHitchKey)}
+          />
+          {v.towHitch !== 'none' && (
+            <NumField
+              label="Hitch rated capacity kg (0 = auto)"
+              value={v.towRatingKg}
+              onChange={(x) => upd('towRatingKg', x)}
+              step={250}
+              min={0}
+            />
+          )}
+          <NumField
+            label="Towed trailer / craft mass kg (0 = solo)"
+            value={v.towedMassKg}
+            onChange={(x) => upd('towedMassKg', x)}
+            step={250}
+            min={0}
+          />
+          {v.towedMassKg > 0 && (
+            <>
+              <NumField
+                label="Towed load length m (0 = auto)"
+                value={v.towedLengthM}
+                onChange={(x) => upd('towedLengthM', x)}
+                step={0.5}
+                min={0}
+              />
+              <SelField
+                label="Towed load streamlining"
+                value={v.towedStreamline}
+                options={STREAMLINE_OPTS.map((s) => [s.id, s.label.replace(/\s*\(.*\)/, '')])}
+                onChange={(x) => upd('towedStreamline', +x)}
+              />
+              <CheckField
+                label="Towed load has own brakes (uncheck = dead tow)"
+                checked={v.towedHasBrakes}
+                onChange={(x) => upd('towedHasBrakes', x)}
+              />
+            </>
+          )}
+
+          <GroupHeader title="Cargo & Weapons" />
+          <NumField label="Cargo mass (kg)" value={v.cargoKg} onChange={(x) => upd('cargoKg', x)} step={50} min={0} />
+          <NumField label="Cargo volume (m³)" value={v.cargoM3} onChange={(x) => upd('cargoM3', x)} step={0.1} min={0} />
+          <NumField
+            label="External cargo racks kg (VDS p. 68)"
+            value={v.extCargoKg || 0}
+            onChange={(x) => upd('extCargoKg', x)}
+            step={50}
+            min={0}
+          />
+          <NumField label="Custom weapons mass (kg)" value={v.weaponsKg} onChange={(x) => upd('weaponsKg', x)} step={25} min={0} />
+          <NumField label="Custom weapons vol (m³)" value={v.weaponsM3} onChange={(x) => upd('weaponsM3', x)} step={0.1} min={0} />
+          <NumField label="Custom weapons cost (Cr)" value={v.weaponsCost} onChange={(x) => upd('weaponsCost', x)} step={1000} min={0} />
+
+          <GroupHeader title="VDS Quick Direct-Fire Gun Builder (pp. 89–90)" />
+          <NumField label="Quick gun count (0 = off)" value={v.qwCount} onChange={(x) => upd('qwCount', x)} min={0} />
+          {v.qwCount > 0 && (
+            <>
+              <SelField
+                label="Quick gun type"
+                value={v.qwKind}
+                options={[
+                  ['conv', 'Conventional Gun (×1 vol)'],
+                  ['siege', 'Siege / Artillery (×2 vol)'],
+                  ['laser', 'Laser Cannon (×2 vol, DV²×10 W)'],
+                  ['railgun', 'Railgun (×1 vol, DV²×10 W)'],
+                  ['pb', 'Particle Beam (×2 vol, TL12+)'],
+                  ['rocket', 'Rocket / Missile Launcher (×4 vol)'],
+                ]}
+                onChange={(x) => upd('qwKind', x as VehicleInput['qwKind'])}
+              />
+              <NumField label="Quick gun CORPS DV" value={v.qwDv} onChange={(x) => upd('qwDv', x)} min={1} />
+              <NumField label="Quick gun Range Mod" value={v.qwRm} onChange={(x) => upd('qwRm', x)} min={0} />
+              <NumField label="Quick gun ROF (/s)" value={v.qwRof} onChange={(x) => upd('qwRof', x)} step={0.5} min={0.1} />
+              <NumField label="Quick gun Reload (turns)" value={v.qwReload} onChange={(x) => upd('qwReload', x)} step={0.5} min={0.1} />
+              <NumField label="Quick gun Ammo / Stored Shots" value={v.qwAmmoShots} onChange={(x) => upd('qwAmmoShots', x)} step={10} min={0} />
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ReverseForm: React.FC<{
+  v: ReverseInput;
+  setV: React.Dispatch<React.SetStateAction<ReverseInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof ReverseInput>(k: K, val: ReverseInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  const RACT = ACT_OPTS.filter(([k]) => k !== 'AT+SA' && k !== 'AB+SA');
+
+  return (
+    <div>
+      <GroupHeader title="Conversion Direction" />
+      <SelField
+        label="Convert from"
+        value={v.rmode}
+        options={[
+          ['real', 'Real-world gun → 3G3 & CORPS'],
+          ['corps', 'CORPS stats → 3G3 & RPGs'],
+          ['dv3', '3G3 DV → Energy & All RPGs'],
+        ]}
+        onChange={(x) => upd('rmode', x as ReverseInput['rmode'])}
+      />
+      <NumField label="Tech Level" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
+
+      {v.rmode === 'real' && (
+        <>
+          <GroupHeader title="Real-World Specifications" />
+          <NumField label="Bore diameter (mm)" value={v.rdia} onChange={(x) => upd('rdia', x)} step={0.1} min={2} />
+          <NumField label="Muzzle energy J (0 = vel+mass)" value={v.re} onChange={(x) => upd('re', x)} step={10} min={0} />
+          <NumField label="Muzzle velocity m/s (opt.)" value={v.rvel} onChange={(x) => upd('rvel', x)} step={10} min={0} />
+          <NumField label="Bullet mass g (opt.)" value={v.rpm} onChange={(x) => upd('rpm', x)} step={0.5} min={0} />
+          <SelField label="Bullet l/w" value={v.rlw} options={LW_OPTS} onChange={(x) => upd('rlw', +x)} />
+          <NumField label="Loaded gun mass (kg)" value={v.rmass} onChange={(x) => upd('rmass', x)} step={0.1} min={0.1} />
+          <NumField label="Total length (cm)" value={v.rlen} onChange={(x) => upd('rlen', x)} min={5} />
+          <NumField label="Barrel length cm (0 = auto)" value={v.rbar} onChange={(x) => upd('rbar', x)} min={0} />
+          <SelField label="Weapon class" value={v.rsz} options={SZ_OPTS} onChange={(x) => upd('rsz', +x)} />
+          <SelField label="Action" value={v.ract} options={RACT} onChange={(x) => upd('ract', x)} />
+          <NumField label="ROF (/sec)" value={v.rrof} onChange={(x) => upd('rrof', x)} step={0.5} min={0.1} />
+          <SelField label="Quality / IA" value={v.ril} options={ILV.map((m, i) => [i, m[2]])} onChange={(x) => upd('ril', +x)} />
+          <NumField label="Real cost (0 = auto)" value={v.rcost} onChange={(x) => upd('rcost', x)} min={0} />
+        </>
+      )}
+
+      {v.rmode === 'corps' && (
+        <>
+          <GroupHeader title="CORPS Weapon Stats" />
+          <NumField label="CORPS DV" value={v.cdv} onChange={(x) => upd('cdv', x)} min={1} />
+          <NumField label="CORPS Range Mod" value={v.crm} onChange={(x) => upd('crm', x)} min={0} />
+          <NumField label="CORPS Initiative" value={v.cini} onChange={(x) => upd('cini', x)} />
+          <NumField label="CORPS Size" value={v.csz} onChange={(x) => upd('csz', x)} min={0} />
+          <NumField label="CORPS Mass (kg)" value={v.cmass} onChange={(x) => upd('cmass', x)} step={0.1} min={0.1} />
+          <NumField label="CORPS AV" value={v.cav} onChange={(x) => upd('cav', x)} min={0} />
+          <NumField label="Estimated bore (mm)" value={v.cdia} onChange={(x) => upd('cdia', x)} step={0.5} min={2} />
+          <SelField label="Action" value={v.cact} options={RACT} onChange={(x) => upd('cact', x)} />
+          <CheckField label="Shoulder-fired / stock" checked={v.cstk} onChange={(x) => upd('cstk', x)} />
+        </>
+      )}
+
+      {v.rmode === 'dv3' && (
+        <>
+          <GroupHeader title="3G3 Baseline" />
+          <NumField label="3G3 Damage Value" value={v.gdv3} onChange={(x) => upd('gdv3', x)} min={1} />
+          <NumField label="Bore diameter (mm)" value={v.gdia} onChange={(x) => upd('gdia', x)} step={0.5} min={2} />
+          <SelField label="Action" value={v.gact} options={RACT} onChange={(x) => upd('gact', x)} />
+        </>
+      )}
+
+      <GroupHeader title="User Context" />
+      <NumField label="User STR (CORPS recoil)" value={v.rstr} onChange={(x) => upd('rstr', x)} min={1} />
+    </div>
+  );
+};

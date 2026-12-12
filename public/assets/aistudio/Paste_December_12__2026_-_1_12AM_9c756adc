@@ -1,0 +1,234 @@
+I went through **every single file** in `src/`, `firestore.rules`, `firebase-blueprint.json`, both CORPS rulebooks, and Lu Hon-Wo’s sheet. You caught several real bugs—and there are **quite a few major hidden bugs** underneath them that would have tripped up the AI if we didn’t pinpoint the exact code causes.
+
+Below are two parts:
+1. **Full Audit & Corrections** (what I found in the code + a couple of important checks on your draft prompt).
+2. **Copy-Paste Master Prompt** ready to submit directly to the AI Studio Build agent, with all the finicky edge cases and exact formulas spelled out so it doesn't break anything.
+
+---
+
+# Part 1: Full Audit of Bugs & Things You Missed
+
+### A. Confirmed Bugs From Your List (With Exact Code Causes)
+1. **Item Size always shows `0`, and RM / Init / AV / ROF / Melee stats are missing:**
+   - In `src/App.tsx` (`currentBuildMeta`), `summary.sizeMod` is initialized to `0` and **never assigned** for *any* weapon, armor, or vehicle!
+   - In `src/engine/characterMath.ts` (`savedBuildToEquipment`), `rof` is hardcoded to `''`, `initMod` is hardcoded to `0`, and `av` is hardcoded to `0` for all weapons (it only populates `av` for armor).
+   - Also in `App.tsx` line 378, Armor reads `dbg.totalCost` instead of `dbg.totalCostCr` (so its fallback regex grabs `"Armor Shell Mass & Cost"` instead of `"Total Suit Cost"` on powered/sealed suits!).
+2. **Exertion says `"B.T."` instead of `"HLT"`:**
+   - In `CharacterSheetView.tsx` (lines 667 & 1179) and `characterMath.ts` (`exertionBt`), the AI misread the `"B.T."` (Blunt Trauma) column header above it and labeled **Current HLT remaining** as `"B.T."`! *(Good news: the triangular math itself—e.g. 21 pts at HLT 6, dropping to HLT 5 after 6 pts—is actually exact! Only the label and missing exertion action penalty readout are wrong.)*
+3. **Material Goods Math (`characterMath.ts` lines 576–585):**
+   - Right now `baseMaterialGoodsCr = baseBankCr * 2`, which **ignores `extraSavingsCr`** (if a character has 0 work years and 5,000 Cr Extra Savings, Bank = 5,000 Cr while Material Goods = 0 Cr!).
+   - Also, **CORPS Rules Expansion (pp. 7–8)** separates **Social Class** (multiplies *both* Bank & Salary) from **Wealth** (multiplies *only* Bank by ×10 / ×100 / ×1,000 / ×10,000). Right now there is only one `moneyMultiplier` for both.
+4. **Arbitrary 3-row limit on Stats / Custom Attacks:**
+   - `characterMath.ts` hardcodes `customStats: [string, string, string]`, `CharacterSheetView.tsx` loops `[0, 1, 2]`, and `App.tsx` rejects any saved array whose length isn't `3`.
+5. **Cloud Save & "Update Save" HAS MULTIPLE REAL BUGS!**
+   - **Bug 5a (Stale `isExistingCloudDoc` → `PERMISSION_DENIED` or `NOT_FOUND`):** `firestore.rules` enforces `incoming().createdAt == existing().createdAt` on updates. `saveCloudBuild`, `saveCloudCharacter`, and `saveCloudMap` blindly trust a React state boolean (`isExistingCloudDoc`) instead of checking `getDoc(ref)` (even though `upsertSingleSharedItem` already uses `getDoc`!). If a doc already exists in Cloud and the client calls `setDoc` with `createdAt: serverTimestamp()`, Firestore rejects it with `PERMISSION_DENIED`.
+   - **Bug 5b (Silent Character Load Failure):** `App.tsx` line 284 does `listCloudCharacters(uid).catch(() => [])`, silently swallowing any cloud load error so cloud characters vanish without warning.
+   - **Bug 5c (Local vs Cloud ID Collision & Wrong Button Label):** `CharacterSheetView.tsx` shows `"Update Cloud"` whenever `activeRecordId` is non-null—even if the character was only saved Locally! And saving a Local character to Cloud leaves the same `id` in both `localChars` and `cloudChars`, causing duplicate React keys (`key={rec.id}`) in Saved Roster. There is also no **"Save as New Copy"** button for characters.
+   - **Bug 5d (Shared Build Inspection Bug):** `App.tsx` line 590 checks `b.ownerId === 'shared'`, but `parseSharedItemDoc` stores the GM's real UID—not `'shared'`. So inspecting a GM's shared build and clicking Save tries to `updateDoc` a non-existent doc in the player's own collection.
+   - **Bug 5e (`firestore.rules` Limits About to Break!):**
+     - `isValidCharacter` enforces `data.age >= 10 && data.age <= 500`, which breaks child characters (CORPS p. 16), **Short Lifespan** characters (Expansion p. 6, ages < 10), and ancient Immortals.
+     - `isValidBuild` limits `data.payload.keys().size() <= 140` (and `DEFAULT_VEHICLE` is *already* at **136 keys**!) and `data.summary.keys().size() <= 20` (which will break as soon as we add RM/Init/ROF/AV/Melee fields to `BuildSummary`!).
+   - **Bug 5f (Base64 Photo Bloat):** Equipping Forge builds copies their 140 KB base64 images straight into `character.equipment`, which plus 6 portraits can blow past the 790 KB Firestore character payload limit.
+
+---
+
+### B. Major Hidden Bugs I Found That Weren't On Your List Yet
+1. **ALL 5 Field Calculators (`characterMath.ts` lines 740–891) Use Invented Non-CORPS Math!**
+   - **Ranged Shot** uses `Math.log2(dist / rm)` and treats `RM` as meters instead of CORPS 2nd Ed p. 61 (`Base Diff = ceil(sqrt(dist)) + 2`, integer `RM` cancels range diff, `Target Speed = half of ceil(sqrt(speed))`, `Aim = -min(RM, ceil(sqrt(sec)))`, `-1 DV per 6 range bands`). *(Hilariously, `corpsRangeCheck` in `weaponMath.ts` already had the real formula and wasn't used!)*
+   - **Fall Damage** invents `sqrt(h * g) * 2.5` as 1 hit minus full torso armor, instead of CORPS p. 93 (`DV = ceil(sqrt(height * g))` minus STR/AGL Aptitude if controlled; inflicts **DV separate hits** of DV combination damage; armor only stops up to `STR Aptitude` per hit).
+   - **Felt Temperature** uses a made-up `armorWeightKg * 0.45` formula instead of CORPS p. 83 (comfort `16–30°C`, wind `-1°C per m/s` up to 5 m/s [×3 if wet], water `21–35°C`, armor adds **Blunt Trauma (B.T.)** ×1 torso / ×2 torso+head or limbs / ×3 full body; winter insulation × `TL/2`).
+   - **Exertion** uses made-up per-minute costs instead of CORPS p. 83 Levels 0–4 (`1m/s = 1pt/10min`, `2–4m/s = 1pt/1min`, `5–9m/s = 1pt/10sec`, `10–16m/s = 1pt/1sec`, +1 Level per encumbrance multiple past full load, +1..+4 for Thin/Too Thick/Vacuum/Liquid pressure), and has no recovery-during-activity simulation or toggle.
+   - **Combat Recovery** uses made-up formulas instead of CORPS p. 51 (Exertion = `Current HLT/hr`, Non-Lethal = `Current HLT/day`, Lethal = `Effective HLT/30 days`, Care level `-4` to `+6` capped at largest single lethal impairment, Broken Bones need 4 healing points before the first point heals, plus Expansion Enhanced Regeneration tiers).
+2. **Multi-Zone Armor Copy Bug (`characterMath.ts` lines 544–569 & 660–710):**
+   - If you import a Tactical Armor build (e.g. Torso AV 14, Head AV 8, Arms AV 4, Legs AV 4) onto a character, `savedBuildToEquipment` sets `slot: 'full_suit'` and applies `maxAv` (**14!**) to **every body location**, giving your arms, legs, and head Torso-level armor!
+3. **Martial Arts vs. Brawling Damage Bug (`characterMath.ts` line 521):**
+   - The code regex `/martial|unarmed|brawl/i` adds *Unarmed Combat / Brawling* skill to STR for punch/kick damage. In CORPS p. 45 & 55, **only Martial Arts** adds skill to STR; Brawling/Unarmed Combat is strictly `STR/4` (punch) and `STR/3` (kick)!
+   - Also, the Tactical Specialist template (`characterMath.ts` line 292) sets Martial Arts `costShift: -1` instead of `+1` (normal Martial Arts is `+1` difficulty; `-1` is only for *Competitive* Martial Arts from CORPS p. 7).
+4. **Dead `Misc` Column in Skills (`characterMath.ts` line 488):**
+   - Typing a number in `Misc` on a skill adds it to `skillMiscSum`, **but never affects `remainingSp` OR effective skill level**. It needs to be clearly defined (e.g., an extra SP cost / Familiarity toggle that actually counts against `remainingSp`, or a skill bonus that shows Effective Skill).
+5. **Dodge + Block (`Plus Both`) Missing `-2` Consecutive Action Penalty:**
+   - Per CORPS p. 57, combining Dodge + Block in one turn applies `-2` to the second action (`plusDodge / (plusDodge + blockVal - 2)` when both > 0).
+6. **Trait Catalog Sign Convention Trap (CRITICAL WARNING FOR THE AI):**
+   - In this app, **positive AP/SP = Cost (Advantage)** and **negative AP/SP = Bonus Points (Disadvantage)** (verified against Lu Hon-Wo's sheet: `Pain Tolerance +5`, `Enemies -5`, `Natural Debility -20`).
+   - In the CORPS Rules Expansion PDF, the tables use the **opposite** signs (`+15` for Disads, `-15` for Ads)! We must explicitly warn the AI so it doesn't invert all the new traits.
+7. **Minor Misc Bugs:**
+   - `CORPS_TRAITS_CATALOG`: `Pain Tolerance` is labeled `"Pain Tolerance-1"` (in CORPS p. 23 it's a single flat 5 AP advantage, not leveled), and `Size -1 (Small)` has a confused `"?"` in its summary text.
+   - `weaponMath.ts` line 630 checks `v.act === 'G' || v.act === 'E'` instead of `'GAT'`.
+   - `HexMapView.tsx` defaults `hexScaleM` to `2` labeled `"CORPS Standard"`, whereas CORPS 2nd Ed p. 44 is `1 m / hex` (worth noting; keep 1m/2m selectable).
+
+---
+
+# Part 2: Copy-Paste Master Prompt for the Build AI
+
+You can copy everything inside the divider below and paste it directly into Google AI Studio Build mode (along with `CORPS_Rules_Expansion.txt` and `CORPS_v1.0.txt` if you want it to reference them directly):
+
+---
+
+### Master Update Specification — 3G3 & CORPS Workbench
+
+Please implement all of the following fixes and features carefully across the codebase (`src/engine/characterMath.ts`, `src/components/CharacterSheetView.tsx`, `src/App.tsx`, `src/lib/storage.ts`, `firestore.rules`, `firebase-blueprint.json`, `src/engine/weaponMath.ts`, and any new data files such as `src/data/corpsCoreItems.ts`). Maintain full backwards compatibility when loading previously saved local or cloud JSON characters and builds.
+
+---
+
+#### 1. Traits Catalog (CORPS 2nd Ed + CORPS Rules Expansion) & Collapsible Trait Notes
+- **CRITICAL SIGN CONVENTION (DO NOT INVERT):** In `characterMath.ts`, `remainingAp = totalApBudget - attrApSpent - advApSum` and `remainingSp = totalSpBudget - advSpSum - skillCostSum`. Therefore:
+  - **Advantages (cost points) = POSITIVE numbers** (e.g., `Pain Tolerance` = `+5 AP`, `Appearance +2` = `+10 AP`).
+  - **Disadvantages (grant points) = NEGATIVE numbers** (e.g., `Dark Secret Lvl 2` = `-10 AP` or `-10 SP`, `Appearance -2` = `-10 AP`).
+  - *(Warning: the printed CORPS Rules Expansion tables show opposite signs—always convert to this app's Positive = Cost / Negative = Bonus convention!)*
+- **Fix existing catalog entries in `CORPS_TRAITS_CATALOG`:**
+  - Fix `Pain Tolerance` to be a single flat `+5 AP` advantage (not leveled; ignores non-lethal impairment up to WIL Aptitude).
+  - Fix `Size -1 (Small)` summary (remove the `"?"`): `"+5 AP/lvl. ×0.5 mass, −1 reach, −1 max move, +1 Difficulty to be hit with any weapon."`
+  - Update Psych Lim summaries to note the Rules Expansion p. 6 rule: overcoming a Psych Lim is a WIL test at Difficulty `WIL + Level`, and Phobias add `+1` to Fear Rating.
+- **Add all missing CORPS Rules Expansion (pp. 1–8) traits to `CORPS_TRAITS_CATALOG`** (with category/search support):
+  - **Acceleration Tolerance** (`+2 AP` — add WIL Aptitude to HLT vs high-G acceleration).
+  - **Appearance** (`-3` to `+3`: `-15 / -10 / -5 / 0 / +5 / +10 / +15 AP`; `-3` to `+3` WIL for sex appeal).
+  - **Criminal Record** (`-10 AP/SP` Enemy Lvl 2 max if time served; `-15+` Enemy Lvl 3+ if escaped/wanted).
+  - **Dark Secret** (Lvl 1–4: `-5 / -10 / -15 / -20 AP/SP`).
+  - **Enhanced Regeneration** (Normal `+20 AP`, Super `+40 AP`, Meta `+60 AP`, Semi-Divine `+80 AP`, Divine `+100 AP`).
+  - **Flashbacks** (Minor `-5`, Major `-10`, Severe `-15 AP/SP`; resist Difficulty `WIL+1 / WIL+3 / WIL+5`).
+  - **Height & Weight (Additional)** (Obese `+200%` `-80 AP/-20 SP`, Huge `+100%` `-40/-10`, Fat `+50%` `-20/-5`, Plump `+30%` `-12/-3`, Slim `-20%` `-8/-2`, Thin `-30%` `-12/-3`, Skinny `-40%` `-16/-4`, Anorexic `-50%` `-20/-5`; Toughness/Frailness bought separately).
+  - **Immunity** (`+5 AP` common viral/influenza/specific poison/alcohol; `+10 AP` rabies/rare nasty disease).
+  - **Longevity / Slowed Aging** (`+25 AP` — age at half rate, lose half AP/SP on failed aging rolls).
+  - **Metaphysical Advantages** (`+5 AP` each: Lucid Dreams, Guardian Angel, Animal Empathy, Sensitive, Aura of Power).
+  - **Metaphysical Limitations** (`-2 AP/SP` per lvl, max 5: Creepy, Tainted, Haunted, Attractor; Marked is double `-4 AP/SP` per lvl).
+  - **Physical Advantages (Additional)** (`+5 AP` each: Night Vision, Directional Hearing, Double Jointed, Combat Reflexes, Good Peripheral Vision, Direction Sense, Distance Sense, Perfect Pitch, Time Sense, Rapid Healing).
+  - **Physical Limitations (Additional)** (Loss of finger/toe `-1`, Albino `-5`, Color Blindness `-5`, Epilepsy Petite Mal `-5` / Grand Mal `-10`, Hemophilia `-10`, No sense of smell/taste `-5`, Paraplegic `-25`, Quadriplegic `-50`, Lame `-2` per 1m/s lost).
+  - **Psychological Advantages** (`+5 AP` each: Artistic, Calculator, Code Breaker, Computer, Natural Pilot, Engineer, Stylish, Cool).
+  - **Psychological Limitations (Additional & Cultural)** (`-2 AP/SP` per lvl: Homophobia, Panzaism, Quixotism, Slave Mentality, Human Rights [cultural]).
+  - **Short Lifespan** (`-10 AP` per lvl, Lvl 1–10; halves aging roll start age & doubles roll frequency).
+  - **Social Class** (Levels `-4` to `+15`: `+10 AP/SP` per positive level, `-10 AP/SP` per negative level; e.g., Lvl `-4` = `-40`, Lvl `+1` = `+10`, Lvl `+2` = `+20`; modifies both Bank and Salary multipliers `×1/8, ×1/6, ×1/4, ×1/2, ×1, ×2, ×4, ×8, ×16...`, positive levels count as Influence).
+  - **Vulnerability — Fast Effect** (doubles points: `-4 AP/SP` per lvl Non-Lethal, `-10 AP/SP` per lvl Lethal; triggers after a few seconds and every minute).
+  - **Wealth (Expansion p. 8)** (Affluent `+10 AP` = `×10` Bank, Wealthy `+20 AP` = `×100` Bank, Rich `+30 AP` = `×1,000` Bank, Very Rich `+40 AP` = `×10,000` Bank; multiplies Bank only, not Salary).
+- **Collapsible / Expandable Notes on Every Trait (`CharAdvDisad`):**
+  - Add `note?: string` to `CharAdvDisad` (default `''` on load for old saves).
+  - On each trait row in `CharacterSheetView.tsx`, add a compact note toggle button (highlighted when a note exists) that expands/collapses a small textarea directly under that trait row so the player can explain triggers, contacts, enemies, phobias, etc.
+
+---
+
+#### 2. Wealth, Material Goods & Dual Purchase + Monthly Upkeep Math
+- **Fix Material Goods formula (`characterMath.ts`):**
+  - Per CORPS 2nd Ed p. 28, starting Material Goods MUST be **double starting "In the Bank"** (including `extraSavingsCr` and any Bank multiplier):
+    - Add an optional separate `bankMultiplier` (for Expansion **Wealth** advantage ×10..×10,000) in addition to `moneyMultiplier` (Social Class multiplier that scales both Bank and Salary; default `bankMultiplier = 1` for backwards compatibility).
+    - `baseBankCr = Math.round(wLvl * wLvl * 20 * years * wMult * bankMult)`
+    - `startingBankCr = baseBankCr + (Number(ch.extraSavingsCr) || 0)`
+    - `baseMaterialGoodsCr = Math.round(startingBankCr * 2)`
+    - `inTheBankCr = startingBankCr + journalBankDelta - (Number(ch.spentCr) || 0) - chargedToBankCr`
+    - `materialGoodsCr = baseMaterialGoodsCr + journalGoodsDelta - chargedToGoodsCr`
+    - `baseMonthlyIncomeCr = Math.round(wLvl * wLvl * (50 + Math.min(10, years) * 5) * wMult)`
+    - `monthlyIncomeCr = baseMonthlyIncomeCr + journalIncomeDelta - chargedToIncomeCr - totalMonthlyUpkeepCr`
+  - Also display optional **Max Loaned Goods** (`materialGoodsCr * 10`, CORPS p. 28) as a compact helper line.
+- **Dual Upfront Purchase + Monthly Upkeep on Equipment/Assets:**
+  - Add `monthlyCostCr?: number` and `chargeMonthlyTo?: 'none' | 'income'` to `CharEquipmentItem`.
+  - Allow ANY item (especially Vehicles, Buildings/Housing, Horses, Subscriptions, or Custom Assets) to be **bought outright** (`costCr` charged to Bank, Material Goods, or Income) **AND/OR** carry a **recurring monthly cost** (`monthlyCostCr` deducted from Monthly Income) **at the same time** (e.g., buying a 100,000 Cr building from Bank/Goods AND paying 1,000 Cr/mo maintenance from Monthly Income).
+  - Show `totalMonthlyUpkeepCr` clearly in the Wealth & Funding strips.
+
+---
+
+#### 3. Character Sheet Core Fixes (Exertion Label, Unlimited Attacks/Stats, Martial Arts & Defense Math)
+- **Fix `"B.T."` → `"HLT"` on Exertion:**
+  - In `CharacterSheetView.tsx` (Hit Locations box and Field Calculators) and `characterMath.ts`, change the Exertion remaining-threshold label from `"B.T."` to **`"HLT"`** (e.g., `HLT 6/6`, and show the active exertion penalty `-X` whenever `currentHlt < attrs.HLT`). Rename/alias `exertionBt` to `currentHlt` so nothing breaks.
+- **Remove the 3-row limit on Stats / Custom Attacks:**
+  - Replace the hardcoded 3-element `customStats: [string, string, string]` tuple with a dynamic list (`customStats: string[]`, or structured attack/stat entries with `+ Add Stat / Attack` and `×` remove buttons).
+  - Keep backwards compatibility when loading old saves with 3-string tuples (filter out blank legacy placeholders only if desired, or preserve all strings).
+- **Fix CORPS Combat / Skill Math Bugs in `characterMath.ts`:**
+  - **Punch/Kick Damage (CORPS p. 45 & 55):** ONLY **Martial Arts** skills add their skill level to STR for Punch/Kick damage. Remove `unarmed` and `brawl` from the damage-bonus regex so Brawling/Unarmed Combat uses pure `STR/4` and `STR/3`.
+  - **Tactical Specialist Template:** Fix `Martial Arts` `costShift` from `-1` to `+1` (normal Martial Arts is a `+1` difficulty skill; `-1` is only for Competitive Martial Arts).
+  - **Plus Block / Plus Both (CORPS p. 57):** Display `Plus Block` as `${baseDefense}/${baseDefense + blockVal}` (or `baseDefense` when 0), and apply the `-2` consecutive action penalty to `Plus Both` when combining Dodge + Block (`${plusDodge}/${Math.max(plusDodge, plusDodge + blockVal - 2)}`).
+  - **Skill `Misc` Column:** Clarify and wire up `Misc` (e.g., add a Familiarity `2 SP` toggle or make `Misc` SP count toward `remainingSp` so it isn't a dead input).
+
+---
+
+#### 4. Equipment Stats Fix (Item Size, RM, Init, AV, Cost, ROF, Melee Stats) & Core Book Items Tab
+- **Fix Item Size = `0` & Missing Weapon/Melee/Armor Stats Across `App.tsx`, `storage.ts`, and `characterMath.ts`:**
+  - Expand `BuildSummary` in `storage.ts` and populate it in `App.tsx` (`currentBuildMeta`) with:
+    - `sizeMod` (actual CORPS Size integer for weapons, armor, vehicles, buildings—NO LONGER left at `0`!),
+    - `rm` (CORPS Range Mod integer, e.g., `1`, `2`, `4`, `5`),
+    - `initMod` (CORPS Initiative modifier),
+    - `rof` (Rate of Fire string/number),
+    - `clip` (e.g., `15c`, `6i`, `30c`),
+    - `weaponAv` (CORPS Armor Value of the item itself for Breaking Things),
+    - `meleeLength` (CORPS Length 1–6), `meleeHands` (`1H` / `2H`), `meleeSkillMod`, `damageType` (e.g., `Lethal (c/p)`, `Comb (b)`, `Non-Lethal`).
+  - Fix `App.tsx` Armor `summary.costCr` bug: read `dbg.totalCostCr` instead of `dbg.totalCost`.
+  - Update `savedBuildToEquipment` in `characterMath.ts`:
+    - Populate `size`, `rm`, `rmM`, `initMod`, `rof`, `clip`, `weaponAv`, `costCr`, `dvSummary`, and melee fields (`meleeLength`, `meleeHands`, `meleeSkillMod`, `damageType`).
+    - **Backwards compatibility for already-saved Forge builds:** If `build.summary` is missing those fields (saved before this update), recompute them on the fly from `build.payload` using `calcConventional` / `calcEnergy` / `calcMelee` / `calcArmor` / `calcVehicle`!
+    - **Fix multi-zone Armor import bug:** Store per-location armor values (`locArmor?: Partial<Record<HitLocKey, { soak: number; bt: number }>>`) on `CharEquipmentItem` when importing multi-zone armor builds (or Core Book armors like Level IV Vest or Motorcycle Helmet) so Torso AV doesn't accidentally overwrite Head/Arms/Legs AV!
+    - **Keep `weaponAv` separate from worn body armor `soak`/`bt`** so equipping a gun with AV 5 displays its own AV without pretending to be body armor.
+  - Display **Size, DV, RM, Init, ROF, Clip, AV, Cost, and Monthly Upkeep** (plus **Length, Skill Mod, Hands, Damage Type** for melee weapons) clearly on `EquipmentItemCard`, in the Custom Item form, AND in a clean readable layout in the main Dossier Sheet's Equipment block.
+- **Add "Core Book Items" Sub-Tab / Window inside the Equipment Tab (`src/data/corpsCoreItems.ts`):**
+  - Include a searchable, categorized catalog of **all official CORPS 2nd Edition gear** with one-click `+ Equip` / `+ Own` (with chosen payment source and optional monthly upkeep):
+    - **All Ranged Weapons (CORPS pp. 128–129):** All Pistols (16), Machine Pistols (7), Submachineguns (9), Civilian & Military Shotguns (8, noting both Slug and 00 Buckshot stats), Civilian & Military Rifles (22), Machineguns (6), Heavy Weapons (5), and Archaic Bows/Crossbows (5) — with Caliber, DV, Init mod, RM, Size, TL, Mass, Extra clip, ROF, Clip, AV, Cost.
+    - **All Melee Weapons (CORPS p. 130):** All 15 melee weapons (Small knife through Sap glove) — with Skill mod, Damage type, DV bonus, Init mod, Length, Size, TL, Mass, Skill hierarchy, AV, Cost.
+    - **All Armor (CORPS p. 130):** All 16 armors (Heavy clothing, Padded cloth, Hardened leather, Mail, Plate [including full & piecewise torso/arms/legs], Flak jacket, Level I–IV vests, Motorcycle/Metal/PAGST helmets, Vacc suits, Battle dress) — with exact Soak/BT, Hardened flag, covered Hit Locations, Mass, Size, Cost, Special notes.
+    - **All General Equipment (CORPS p. 131):** All 37 equipment items (Packs, Camping sundries, Waterskin, Trail food, Lamps/Flashlight/Lightstick, Blankets/Sleeping bags, Mess kits, Tents, Portable computer, Tool kits, Lockpicks, First aid/Disguise kits, Multi-tool, Rope, Books, Writing tools, Saddle/tack/saddlebags, Clothing, Personal sundries, Binoculars, Rifle scope, NVG/NV glasses, Electronic gadgets, Suitcase, Steamer trunk) — with TL, Mass, Size, AV, Cost, Notes.
+    - **Vehicles, Buildings/Housing & Lifestyle Assets (CORPS p. 29 & p. 72):**
+      - Cars (`10,000 / 20,000 / 30,000 / 40,000 Cr` purchase OR `250 / 500 / 750 / 1,000 Cr/mo` payment+insurance; paid-off insurance-only `×0.25`; Sports car / Bad record / High-accident `×1.5`; Normal Car stats from p. 72).
+      - Housing / Buildings (`Apartment 400 Cr/mo`, `Townhouse 700 Cr/mo`, `House 1,000 Cr/mo`, `Mansion 2,000 Cr/mo` + customizable purchase price AND monthly maintenance/mortgage, with Quality Cheap `×0.75`/Avg/Luxury `×1.5` & Location Bad `×0.5`/Avg/Good `×2`/Prime `×5`/Major City `×2` multipliers).
+      - Food Lifestyle tiers (`Home 150 Cr/mo` up to `Restaurant all the time 750 Cr/mo`) & Horse Boarding (`750 Cr/mo`).
+
+---
+
+#### 5. Field Calculators Overhaul (CORPS RAW Math + Presets + Exertion Recovery Toggle + Hazards/Alcohol)
+Fix the 5 Field Calculators in `characterMath.ts` & `CharacterSheetView.tsx` to follow **actual CORPS 2nd Edition & Expansion rules**, and add presets + new calculators:
+1. **Ranged Distance & Velocity (CORPS pp. 61–65):**
+   - Use actual CORPS Range Difficulty (`ceil(sqrt(distanceM)) + 2`), integer Weapon Range Mod (canceling Range Diff down to 0, effective max band `RM + 8`, `+1` extra Diff per band past effective max), Firer Move `+ceil(sqrt(firerSpeed))`, Target Move `+ceil(ceil(sqrt(targetSpeed)) / 2)`, Aim/Set bonus `-min(RM, ceil(sqrt(aimSec)))` (+1 RM if braced), DV drop `-1` per 6 range bands, and display exact **1d10 success roll** (`Auto` or `11 - 2*(Diff - Skill)` or `Long Shot`).
+2. **Fall Damage & Impact (CORPS p. 93):**
+   - Equivalent height `heightM * gravityG`; Base DV = `ceil(sqrt(eqHeight))` (capped at 10 terminal velocity in 1G air). Subtract `max(STR Apt, AGL Apt)` if controlled (with acrobatic skill added before Aptitude). Show **DV separate Combination hits** (not 1 hit!), hard surface modifier, and armor cap of `STR Aptitude` per hit.
+3. **Felt Temperature + Hunger / Thirst / Sleep (CORPS pp. 83, 93–94) WITH PRESETS:**
+   - Use CORPS p. 83 brackets (`16–30°C` normal; `+1/+2/+3` exertion per 5°/10° step hot or cold; wind `-1°C per m/s` up to 5 m/s, `×3` if wet; water safe range `21–35°C`; armor adds **Blunt Trauma (B.T.)** `×1` torso / `×2` torso+head or limbs / `×3` full body; winter insulation `× TL/2`).
+   - Add **one-click Condition Presets** (e.g., *Temperate Room 22°C*, *Hot Desert 42°C*, *Humid Jungle 36°C*, *Freezing Rain 2°C Wet + Wind*, *Arctic Blizzard -25°C*, *Cold Ocean 10°C*).
+   - Add **Hunger, Thirst & Sleep** tracker/calculator (CORPS pp. 93–94):
+     - **Hunger:** 1 unrecoverable exertion pt/day (half if resting); days until collapse/death = `exertionMax` (or `×2` resting).
+     - **Thirst:** 1 unrecoverable exertion pt/hour after first 6h (3h if hot/humid); hours until coma/death.
+     - **Sleep:** Needs `12 - HLT` hours/night; cumulative `+1` penalty to all actions starting `HLT` hours past normal sleep time.
+4. **Exertion Duration WITH Recovery-During-Activity + Disable Recovery Checkbox (CORPS pp. 82–84):**
+   - Use CORPS Exertion Levels: Level 1 Walk (`1m/s`, 1 pt/10m), Level 2 Jog (`2–4m/s`, 1 pt/1m), Level 3 Sprint (`5–9m/s`, 1 pt/10s), Level 4 Super-Sprint (`10–16m/s`, 1 pt/1s), plus Encumbrance (`+1` Level per load multiple past `STR²`), Atmosphere/Pressure (`Normal`, `Thin/Thick +1`, `Very Thin/Thick +2`, `Too Thin/Too Thick/Breath-Holding +3`, `Vacuum/Liquid +4`), and Felt Temperature exertion modifier.
+   - **Recovery toggle:** By default, simulate continuous/hourly exertion recovery (`Current HLT` points recovered per hour as HLT changes; clearly report `"Sustainable indefinitely"` if recovery ≥ burn rate!). Include a clear checkbox: **"Disable exertion recovery (e.g., drowning, holding breath, vacuum, or breathless exertion)"**. When disabled (or in Too Thick / Vacuum / Liquid / extreme exposure), show both **Time to Pass Out (`HLT → 0`)** and **Time to Death (`HLT → -Base HLT`)**.
+   - Add quick **Activity / Condition Presets** (e.g., *Standard Jog*, *Full Sprint*, *4-Min Mile*, *Holding Breath / Drowning*, *Freezing Huddle*, *Heavy Pack March*).
+5. **Combat Recovery (CORPS p. 51 + Expansion p. 2):**
+   - Implement exact CORPS recovery rates: Exertion (`Current HLT/hr`), Non-Lethal (`Current HLT/day`), Lethal (`Effective HLT/30 days`), Care Level selector (`-4` Extremely Poor up to `+6` Intensive Care, capped at largest single lethal impairment), Broken Bone flag (`4` points needed for first healed point), and optional **Enhanced Regeneration** tier selector (Normal / Super / Meta / Semi-Divine / Divine).
+6. **NEW: Hazards & Alcohol Calculator (CORPS pp. 81–82 & Rules Expansion pp. 15–21):**
+   - **Alcohol Calculator (CORPS p. 81):**
+     - Inputs: Number of drinks/doses in an hour, Character HLT (auto-filled from sheet), Drinking skill (auto-detected if present or editable), **Toughness levels** (`-1` Difficulty per level), **Frailness levels** (`+1` Difficulty per level), **Size Modifier levels** (`-1` Diff per Increased Size level, `+1` Diff per Decreased Size level), plus First Aid / Antidote modifiers.
+     - Math: `Base Difficulty = doses * 2`; `Effective Difficulty = max(0, Base Difficulty - toughnessLvls - incSizeLvls + frailnessLvls + decSizeLvls)`; `Effective HLT = HLT + Drinking skill`.
+     - Output: Exact 1d10 target (`Auto` or `11 - 2*(EffDiff - EffHLT)`), AGL/AWR penalty on failure, Pass-out threshold (when AWR hits `0`), and sober-up recovery time (`HLT` pts/hr).
+   - **Other Hazards & Drugs Reference / Calculators (selectable tabs/presets):**
+     - Core Drugs & Poisons (CORPS pp. 81–82: Mace, Chloral Hydrate, LSD, Heroin, Venom 1, Venom 2, TV Drug — with Dosage Toughness/Size adjustment & Addiction/Withdrawal summary).
+     - High Acceleration (Expansion p. 15 — Gs, 10s interval escalation, Acceleration Tolerance WIL Apt bonus).
+     - Radiation Exposure (Expansion pp. 16–18 — Rads 10–400 → HLT Difficulty for Sickness, Cancer, Mutation).
+     - Zero / Low / High Gravity (Expansion pp. 18–21 — action penalties & permanent encumbrance from `Weight × (G - 1)`).
+
+---
+
+#### 6. Fix Cloud Save, Update Save & Firestore Rules (`storage.ts`, `App.tsx`, `firestore.rules`, `firebase-blueprint.json`)
+- **Fix `updateDoc` vs `setDoc` race/permission bugs in `storage.ts`:**
+  - In `saveCloudBuild`, `saveCloudCharacter`, and `saveCloudMap`, always check `const snap = await getDoc(ref); const exists = snap.exists();` before writing (just like `upsertSingleSharedItem` already does):
+    - If `exists === true` → call `updateDoc` (do NOT overwrite `createdAt`; only update mutable fields + `updatedAt: serverTimestamp()`).
+    - If `exists === false` → call `setDoc` with `createdAt: serverTimestamp()` and `updatedAt: serverTimestamp()`.
+  - Surface clear, human-readable error messages if `auth.currentUser?.emailVerified === false` or Firestore rejects a write (do NOT dump raw `JSON.stringify(errInfo)` into user-facing toast text).
+- **Update `firestore.rules` & `firebase-blueprint.json`:**
+  - In `isValidCharacter`: allow `data.age >= 0 && data.age <= 10000` (fixes child / Short Lifespan / Immortal characters; also update the clamp in `storage.ts` & `App.tsx`).
+  - In `isValidBuild` & `isValidSharedItem`: increase `data.summary.keys().size() <= 30` and `data.payload.keys().size() <= 250` (Vehicles are already at 136 keys out of 140!).
+- **Fix Character & Build Save UX in `App.tsx` & `CharacterSheetView.tsx`:**
+  - Stop silently swallowing `listCloudCharacters(uid)` errors in `App.tsx` `refreshCloud`—log and show a toast if loading fails.
+  - Track active character storage separately (`activeCharStorage: 'local' | 'cloud' | null`) so the button accurately says `"Update Cloud"` ONLY when the active ID is actually in `cloudChars`, and add a **"Save as New Copy"** button + **"Sync Local → Cloud"** for characters.
+  - Use `key={`${rec.storage}:${rec.id}`}` in the Saved Roster list so local & cloud copies with the same ID never collide.
+  - Fix `App.tsx` shared-build check (`b.ownerId !== user?.uid` instead of `b.ownerId === 'shared'`).
+  - Avoid bloating `character.payloadJson` past 790 KB: when attaching a Forge build to a character, compress or reference its thumbnail via `sourceBuildId` (keeping `CharEquipmentItem.imageData` small or resolved from `allBuilds`).
+
+---
+
+#### 7. Add Character Sheet Debug Copy Button & Fix Minor Code Bugs
+- **Character Sheet "Copy Debug" Button:**
+  - Add a **"Debug"** copy button in the `CharacterSheetView.tsx` top toolbar (matching the Forge's Debug button).
+  - Clicking it copies a formatted JSON block containing:
+    - `character` (with any `data:image/...` base64 strings replaced by `"[base64 image: X KB]"` so it stays compact and pasteable!),
+    - `derived` (all computed AP/SP totals, attributes, carrying capacity, stats, hit locations, current HLT, wealth/bank/goods/income/upkeep, skill costs & warnings),
+    - Active Field Calculator inputs & outputs (Ranged, Fall, Temperature, Exertion, Recovery, Alcohol/Hazards),
+    - Storage & Cloud sync state (`activeCharRecordId`, `activeCharStorage`, `userSignedIn`, `emailVerified`, `payloadJsonBytes`).
+- **Minor Code Cleanup:**
+  - In `src/engine/weaponMath.ts` line 630, fix `v.act === 'G' || v.act === 'E'` to `v.act === 'GAT'`.
+
+---
+
+If you want to tweak any detail in that spec (for example, whether you want `Hit Locations` to stay on Lu Hon-Wo's `L.Arm(2)/R.Arm(5)/L.Leg(7-8)/R.Leg(9-10)` layout or switch to CORPS 2nd Ed p. 47's `R.Arm(2)/L.Arm(5)/Upper Legs(7-8)/Lower Legs(9-10)`), let me know and I'll adjust that line right away!

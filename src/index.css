@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Barlow', 'Public Sans', system-ui, sans-serif;
+    --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Crisp Azure & Ice-Slate (Light) */
+    --bg-canvas: #eef4fb;
+    --bg-surface: #ffffff;
+    --bg-well: #e1ecf8;
+    --bg-hover: #d2e3f6;
+    --border-line: #b8cde6;
+    --border-strong: #1b3a63;
+    --ink-main: #0e1e33;
+    --ink-muted: #425b78;
+    --accent: #1d63dc;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(29, 99, 220, 0.11);
+    --accent-sec: #0284c7;
+    --accent-sec-soft: rgba(2, 132, 199, 0.12);
+    --ok: #0f766e;
+    --warn: #b45309;
+    --danger: #dc2626;
+  }
+
+  .dark {
+    /* Cobalt & Midnight-Slate (Dark) */
+    --bg-canvas: #0b1424;
+    --bg-surface: #121f36;
+    --bg-well: #1a2c4a;
+    --bg-hover: #243a5e;
+    --border-line: #2d466d;
+    --border-strong: #6ea4e8;
+    --ink-main: #eef5ff;
+    --ink-muted: #9cb6d6;
+    --accent: #4c94ff;
+    --accent-fg: #071224;
+    --accent-soft: rgba(76, 148, 255, 0.15);
+    --accent-sec: #38bdf8;
+    --accent-sec-soft: rgba(56, 189, 248, 0.14);
+    --ok: #2dd4bf;
+    --warn: #fbbf24;
+    --danger: #f87171;
+  }
+
+  html,
+  body {
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--bg-canvas);
+    color: var(--ink-main);
+  }
+  html.a11y-large {
+    font-size: 17.5px;
+  }
+  body {
+    font-family: var(--font-sans);
+  }
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

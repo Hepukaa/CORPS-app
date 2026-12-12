@@ -1,0 +1,2881 @@
+import type { SavedBuild } from '../lib/storage';
+import { ArmorInput, DEFAULT_ARMOR, calcArmor, calcBuilding, DEFAULT_BUILDING, BuildingInput, calcVehicleWeapon, DEFAULT_VEH_WEAPON, VehicleWeaponInput } from './systemsMath';
+import { MATERIAL_CLASSES, vdsArmorAv10mm, calcVehicle, DEFAULT_VEHICLE, VehicleInput } from './vehicleMath';
+import {
+  r,
+  calcConventional,
+  DEFAULT_CONV,
+  ConventionalInput,
+  calcEnergy,
+  DEFAULT_ENERGY,
+  EnergyInput,
+  calcMelee,
+  DEFAULT_MELEE,
+  MeleeInput,
+  calcSpecial,
+  DEFAULT_SPECIAL,
+  SpecialInput,
+  calcReverse,
+  DEFAULT_REVERSE,
+  ReverseInput,
+} from './weaponMath';
+
+export type CharAttrKey = 'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW';
+
+export const CHAR_ATTR_KEYS: CharAttrKey[] = ['STR', 'AGL', 'AWR', 'WIL', 'HLT', 'POW'];
+
+export interface CharPhoto {
+  id: string;
+  imageData: string;
+  caption: string;
+}
+
+export interface CharAdvDisad {
+  id: string;
+  name: string;
+  ap: number;
+  sp: number;
+  note?: string;
+}
+
+export interface CorpsTraitPreset {
+  id: string;
+  name: string;
+  kind: 'advantage' | 'disadvantage' | 'variable';
+  category: 'core' | 'expansion';
+  group: string;
+  defaultAp: number;
+  defaultSp: number;
+  summary: string;
+}
+
+/**
+ * CRITICAL SIGN CONVENTION (matches CORPS Sheet & Lu Hon-Wo):
+ *   remainingAp = totalApBudget - attrApSpent - advApSum
+ *   remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum
+ * Therefore:
+ *   POSITIVE AP/SP = COST (Advantage)
+ *   NEGATIVE AP/SP = BONUS POINTS GRANTED (Disadvantage)
+ */
+export const CORPS_TRAITS_CATALOG: CorpsTraitPreset[] = [
+  // ── CORPS 2ND ED CORE BOOK TRAITS ──────────────────────────────────────────
+  { id: 'tr_auth_res', name: 'Authority (Reasonable)', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 1, summary: 'Legal/official sanction with cause (requires Duty).' },
+  { id: 'tr_auth_unres', name: 'Authority (Unreasonable)', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 2, summary: 'Broad warrantless authority (requires Duty).' },
+  { id: 'tr_background', name: 'Background (Written History)', kind: 'disadvantage', category: 'core', group: 'Background', defaultAp: 0, defaultSp: -5, summary: '1 AP or SP per 100 words + 2 for character sketch (negative = bonus).' },
+  { id: 'tr_contact_1', name: 'Contact-1', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 5, summary: 'Acquaintance willing to do minor low-risk favors (+5 SP/lvl).' },
+  { id: 'tr_contact_2', name: 'Contact-2', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 10, summary: 'Friend willing to take moderate reprimand risk (+5 SP/lvl).' },
+  { id: 'tr_contact_3', name: 'Contact-3', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 15, summary: 'Close friend risking job for rare major favors (+5 SP/lvl).' },
+  { id: 'tr_dep_1', name: 'Dependence (Physical/Psych)', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: 0, defaultSp: -5, summary: 'Need/addiction granting 5 AP or SP (−10 if +2/day).' },
+  { id: 'tr_destiny', name: 'Destiny', kind: 'disadvantage', category: 'core', group: 'Background', defaultAp: -25, defaultSp: 0, summary: 'Inescapable appointment with fate (−25 AP or SP gained).' },
+  { id: 'tr_duty', name: 'Duty Package', kind: 'variable', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 0, summary: 'Balanced organizational obligations & perks.' },
+  { id: 'tr_enemy_1', name: 'Enemies-1', kind: 'disadvantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: -5, summary: 'Group keeping a file on you (−5 AP or SP/lvl).' },
+  { id: 'tr_enemy_2', name: 'Enemies-2', kind: 'disadvantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: -10, summary: 'Active hostile foe seeking to hinder you (−5 AP or SP/lvl).' },
+  { id: 'tr_enemy_3', name: 'Enemies-3', kind: 'disadvantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: -15, summary: 'Capture-on-sight priority enemy (−5 AP or SP/lvl).' },
+  { id: 'tr_fame_pos', name: 'Fame (+1)', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 2, defaultSp: 0, summary: 'Public recognition (+1 Influence, +2 AP or SP/lvl).' },
+  { id: 'tr_fame_neg', name: 'Fame (-1 Infamy)', kind: 'disadvantage', category: 'core', group: 'Social & Duty', defaultAp: -2, defaultSp: 0, summary: 'Bad reputation (−2 AP or SP/lvl gained).' },
+  { id: 'tr_frail_1', name: 'Frailness-1 (×1.1)', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: -5, defaultSp: 0, summary: '+0.1 damage taken multiplier & +1 Drug/Alcohol Diff per lvl (−5 AP or SP/lvl).' },
+  { id: 'tr_habit', name: 'Habitual Behavior', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -3, summary: 'Unconscious tell (+2 Diff to blend/disguise, −3 SP).' },
+  { id: 'tr_immort_lim', name: 'Immortality (Limited)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 50, defaultSp: 0, summary: 'No aging & slow limb regen; requires renewal (+50 AP).' },
+  { id: 'tr_luck_good', name: 'Good Luck', kind: 'advantage', category: 'core', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Rounding, ties & random luck go your way (+5 AP).' },
+  { id: 'tr_luck_bad', name: 'Bad Luck', kind: 'disadvantage', category: 'core', group: 'Metaphysical', defaultAp: -5, defaultSp: 0, summary: 'Rounding & random disasters hit you first (−5 AP gained).' },
+  { id: 'tr_nat_apt', name: 'Natural Aptitude', kind: 'advantage', category: 'core', group: 'Attributes & Skills', defaultAp: 10, defaultSp: 0, summary: 'Halves cost (round up) of 1 Attribute or Primary skill (+10 AP).' },
+  { id: 'tr_nat_deb', name: 'Natural Debility', kind: 'disadvantage', category: 'core', group: 'Attributes & Skills', defaultAp: -20, defaultSp: 0, summary: 'Doubles cost of 1 Attribute or Primary skill (−20 AP or SP gained).' },
+  { id: 'tr_noncombat', name: 'Non-combatant', kind: 'disadvantage', category: 'core', group: 'Attributes & Skills', defaultAp: 0, defaultSp: -5, summary: 'No weapon/combat skills above Aptitude at start (−5 SP gained).' },
+  { id: 'tr_pain_tol', name: 'Pain Tolerance', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Single flat advantage (+5 AP). Ignore non-lethal impairment per hit up to WIL Aptitude.' },
+  { id: 'tr_papers', name: 'False Papers / Permits', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 4, summary: 'Forged ID/passport/permit costing Influence level in SP.' },
+  { id: 'tr_phys_ad', name: 'Physical Advantage', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+2 bonus in one specific aspect of an Attribute (+5 AP).' },
+  { id: 'tr_phys_lim_2', name: 'Physical Limitation-2', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: -4, defaultSp: 0, summary: 'Partial impairment subtracting from specific tasks (−2 AP or SP/lvl).' },
+  { id: 'tr_psych_1', name: 'Psych Lim-1 (Personality)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Minor quirk (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
+  { id: 'tr_psych_2', name: 'Psych Lim-2 (Bias)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -4, summary: 'Strong bias/compulsion (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
+  { id: 'tr_psych_3', name: 'Psych Lim-3 (Phobia/Fixation)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -6, summary: 'Borderline psychosis (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
+  { id: 'tr_size_inc', name: 'Size +1 (Large)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×1.5 mass, +1 reach, −1 Diff vs Alcohol/Drugs, −1 Diff to be hit per lvl.' },
+  { id: 'tr_size_dec', name: 'Size -1 (Small)', kind: 'variable', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×0.5 mass, −1 reach, −1 max move, +1 Difficulty to be hit with any weapon.' },
+  { id: 'tr_tough_1', name: 'Toughness-1 (×0.9)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '−0.1 damage taken multiple & −1 Drug/Alcohol Diff per lvl (+5 AP/SP first lvl, doubles).' },
+  { id: 'tr_trick', name: 'Trick', kind: 'advantage', category: 'core', group: 'Attributes & Skills', defaultAp: 0, defaultSp: 5, summary: 'Reliable minor talent (+1 situational mod, +5 AP or SP).' },
+  { id: 'tr_vuln_1', name: 'Vulnerability-1 (NL)', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: -2, defaultSp: 0, summary: 'Allergy/susceptibility causing NL damage (−2 AP/SP per lvl, −5 for Lethal).' },
+  { id: 'tr_wealth_pos', name: 'Social Status / Extra Savings', kind: 'advantage', category: 'core', group: 'Wealth & Social', defaultAp: 5, defaultSp: 0, summary: 'Core book extra savings or social status bump.' },
+
+  // ── CORPS RULES EXPANSION (pp. 1–8) ────────────────────────────────────────
+  { id: 'exp_accel_tol', name: 'Acceleration Tolerance', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 2, defaultSp: 0, summary: 'Exp p.1: Add WIL Aptitude to HLT when resisting high-G acceleration blackouts (+2 AP).' },
+
+  { id: 'exp_app_n3', name: 'Appearance (-3 Hideous)', kind: 'disadvantage', category: 'expansion', group: 'Social & Duty', defaultAp: -15, defaultSp: 0, summary: 'Exp p.1: −3 WIL for sex appeal / attractiveness tests (−15 AP).' },
+  { id: 'exp_app_n2', name: 'Appearance (-2 Ugly)', kind: 'disadvantage', category: 'expansion', group: 'Social & Duty', defaultAp: -10, defaultSp: 0, summary: 'Exp p.1: −2 WIL for sex appeal / attractiveness tests (−10 AP).' },
+  { id: 'exp_app_n1', name: 'Appearance (-1 Plain)', kind: 'disadvantage', category: 'expansion', group: 'Social & Duty', defaultAp: -5, defaultSp: 0, summary: 'Exp p.1: −1 WIL for sex appeal / attractiveness tests (−5 AP).' },
+  { id: 'exp_app_p1', name: 'Appearance (+1 Attractive)', kind: 'advantage', category: 'expansion', group: 'Social & Duty', defaultAp: 5, defaultSp: 0, summary: 'Exp p.1: +1 WIL for sex appeal / attractiveness tests (+5 AP).' },
+  { id: 'exp_app_p2', name: 'Appearance (+2 Striking)', kind: 'advantage', category: 'expansion', group: 'Social & Duty', defaultAp: 10, defaultSp: 0, summary: 'Exp p.1: +2 WIL for sex appeal / attractiveness tests (+10 AP).' },
+  { id: 'exp_app_p3', name: 'Appearance (+3 Gorgeous)', kind: 'advantage', category: 'expansion', group: 'Social & Duty', defaultAp: 15, defaultSp: 0, summary: 'Exp p.1: +3 WIL for sex appeal / attractiveness tests (+15 AP).' },
+
+  { id: 'exp_crim_served', name: 'Criminal Record (Served Time)', kind: 'disadvantage', category: 'expansion', group: 'Social & Duty', defaultAp: 0, defaultSp: -10, summary: 'Exp p.1: Law enforcement Enemy Lvl 2 max; background checks flag felony (−10 AP/SP).' },
+  { id: 'exp_crim_wanted', name: 'Criminal Record (Wanted/Escaped)', kind: 'disadvantage', category: 'expansion', group: 'Social & Duty', defaultAp: 0, defaultSp: -15, summary: 'Exp p.1: Law enforcement Enemy Lvl 3+ active manhunt (−15+ AP/SP).' },
+
+  { id: 'exp_secret_1', name: 'Dark Secret (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Background', defaultAp: 0, defaultSp: -5, summary: 'Exp p.1: Embarrassing/minor blackmail secret (−5 AP/SP).' },
+  { id: 'exp_secret_2', name: 'Dark Secret (Lvl 2)', kind: 'disadvantage', category: 'expansion', group: 'Background', defaultAp: 0, defaultSp: -10, summary: 'Exp p.1: Career-ruining or criminal secret (−10 AP/SP).' },
+  { id: 'exp_secret_3', name: 'Dark Secret (Lvl 3)', kind: 'disadvantage', category: 'expansion', group: 'Background', defaultAp: 0, defaultSp: -15, summary: 'Exp p.1: Imprisonment or life-threatening secret (−15 AP/SP).' },
+  { id: 'exp_secret_4', name: 'Dark Secret (Lvl 4)', kind: 'disadvantage', category: 'expansion', group: 'Background', defaultAp: 0, defaultSp: -20, summary: 'Exp p.1: Immediate death/execution if revealed (−20 AP/SP).' },
+
+  { id: 'exp_regen_1', name: 'Enhanced Regeneration (Normal)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 20, defaultSp: 0, summary: 'Exp p.2: Recover Exertion HLT/10m, NL HLT/hr, Lethal HLT/day; regrow minor parts (+20 AP).' },
+  { id: 'exp_regen_2', name: 'Enhanced Regeneration (Super)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 40, defaultSp: 0, summary: 'Exp p.2: Recover Exertion HLT/min, NL HLT/10m, Lethal HLT/hr; regrow limbs (+40 AP).' },
+  { id: 'exp_regen_3', name: 'Enhanced Regeneration (Meta)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 60, defaultSp: 0, summary: 'Exp p.2: Recover Exertion HLT/10s, NL HLT/min, Lethal HLT/10m (+60 AP).' },
+  { id: 'exp_regen_4', name: 'Enhanced Regeneration (Semi-Divine)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 80, defaultSp: 0, summary: 'Exp p.2: Recover Exertion HLT/sec, NL HLT/10s, Lethal HLT/min (+80 AP).' },
+  { id: 'exp_regen_5', name: 'Enhanced Regeneration (Divine)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 100, defaultSp: 0, summary: 'Exp p.2: Near-instant recovery every second; survives massive trauma (+100 AP).' },
+
+  { id: 'exp_flash_1', name: 'Flashbacks (Minor)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -5, summary: 'Exp p.2: Triggered vivid memory; resist WIL test at Diff WIL + 1 (−5 AP/SP).' },
+  { id: 'exp_flash_2', name: 'Flashbacks (Major)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -10, summary: 'Exp p.2: Disruptive episode; resist WIL test at Diff WIL + 3 (−10 AP/SP).' },
+  { id: 'exp_flash_3', name: 'Flashbacks (Severe)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -15, summary: 'Exp p.2: Incapacitating hallucination; resist WIL test at Diff WIL + 5 (−15 AP/SP).' },
+
+  { id: 'exp_hw_obese', name: 'Height & Weight: Obese (+200%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -80, defaultSp: -20, summary: 'Exp p.3: +200% normal weight (−80 AP / −20 SP). Buy Toughness/Frailness separately.' },
+  { id: 'exp_hw_huge', name: 'Height & Weight: Huge (+100%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -40, defaultSp: -10, summary: 'Exp p.3: +100% normal weight (−40 AP / −10 SP). Buy Toughness/Frailness separately.' },
+  { id: 'exp_hw_fat', name: 'Height & Weight: Fat (+50%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -20, defaultSp: -5, summary: 'Exp p.3: +50% normal weight (−20 AP / −5 SP). Buy Toughness/Frailness separately.' },
+  { id: 'exp_hw_plump', name: 'Height & Weight: Plump (+30%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -12, defaultSp: -3, summary: 'Exp p.3: +30% normal weight (−12 AP / −3 SP).' },
+  { id: 'exp_hw_slim', name: 'Height & Weight: Slim (-20%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -8, defaultSp: -2, summary: 'Exp p.3: −20% normal weight (−8 AP / −2 SP).' },
+  { id: 'exp_hw_thin', name: 'Height & Weight: Thin (-30%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -12, defaultSp: -3, summary: 'Exp p.3: −30% normal weight (−12 AP / −3 SP).' },
+  { id: 'exp_hw_skinny', name: 'Height & Weight: Skinny (-40%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -16, defaultSp: -4, summary: 'Exp p.3: −40% normal weight (−16 AP / −4 SP).' },
+  { id: 'exp_hw_anorexic', name: 'Height & Weight: Anorexic (-50%)', kind: 'disadvantage', category: 'expansion', group: 'Height & Weight', defaultAp: -20, defaultSp: -5, summary: 'Exp p.3: −50% normal weight (−20 AP / −5 SP).' },
+
+  { id: 'exp_imm_common', name: 'Immunity (Common / Poison / Alcohol)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.3: Immune to common viral/influenza, alcohol, or one specific poison (+5 AP).' },
+  { id: 'exp_imm_rare', name: 'Immunity (Rare / Deadly Disease)', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 10, defaultSp: 0, summary: 'Exp p.3: Immune to rabies or rare deadly disease/toxin (+10 AP).' },
+
+  { id: 'exp_longevity', name: 'Longevity / Slowed Aging', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 25, defaultSp: 0, summary: 'Exp p.3: Age at half normal rate; lose half AP/SP on failed aging rolls (+25 AP).' },
+
+  { id: 'exp_meta_lucid', name: 'Metaphysical Adv: Lucid Dreams', kind: 'advantage', category: 'expansion', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Conscious control of dreams & dream-plane resistance (+5 AP).' },
+  { id: 'exp_meta_guardian', name: 'Metaphysical Adv: Guardian Angel', kind: 'advantage', category: 'expansion', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Subtle protective providence in lethal crises (+5 AP).' },
+  { id: 'exp_meta_animal', name: 'Metaphysical Adv: Animal Empathy', kind: 'advantage', category: 'expansion', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Intuitive rapport and calming presence with animals (+5 AP).' },
+  { id: 'exp_meta_sensitive', name: 'Metaphysical Adv: Sensitive', kind: 'advantage', category: 'expansion', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Sense supernatural/psychic presences and echoes (+5 AP).' },
+  { id: 'exp_meta_aura', name: 'Metaphysical Adv: Aura of Power', kind: 'advantage', category: 'expansion', group: 'Metaphysical', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Commanding metaphysical presence noticed by sensitives (+5 AP).' },
+
+  { id: 'exp_mlim_creepy', name: 'Metaphysical Lim: Creepy (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Metaphysical', defaultAp: 0, defaultSp: -2, summary: 'Exp p.4: Unnerving aura around animals/people (−2 AP/SP per lvl, max 5).' },
+  { id: 'exp_mlim_tainted', name: 'Metaphysical Lim: Tainted (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Metaphysical', defaultAp: 0, defaultSp: -2, summary: 'Exp p.4: Dark/corrupted resonance detected by sensitives (−2 AP/SP per lvl, max 5).' },
+  { id: 'exp_mlim_haunted', name: 'Metaphysical Lim: Haunted (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Metaphysical', defaultAp: 0, defaultSp: -2, summary: 'Exp p.4: Followed by minor spirits/phenomena (−2 AP/SP per lvl, max 5).' },
+  { id: 'exp_mlim_attractor', name: 'Metaphysical Lim: Attractor (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Metaphysical', defaultAp: 0, defaultSp: -2, summary: 'Exp p.4: Draws weirdness and supernatural encounters (−2 AP/SP per lvl, max 5).' },
+  { id: 'exp_mlim_marked', name: 'Metaphysical Lim: Marked (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Metaphysical', defaultAp: 0, defaultSp: -4, summary: 'Exp p.4: Unmistakable mystical mark/brand; double value (−4 AP/SP per lvl, max 5).' },
+
+  { id: 'exp_padv_night', name: 'Physical Adv: Night Vision', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Reduced low-light penalties (+2 effective vision in dim light, +5 AP).' },
+  { id: 'exp_padv_hear', name: 'Physical Adv: Directional Hearing', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Pinpoint sound origin accurately (+5 AP).' },
+  { id: 'exp_padv_joint', name: 'Physical Adv: Double Jointed', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: +2 escape/contortion/tight spaces (+5 AP).' },
+  { id: 'exp_padv_reflex', name: 'Physical Adv: Combat Reflexes', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Fast combat reaction/initiative edge (+5 AP).' },
+  { id: 'exp_padv_periph', name: 'Physical Adv: Good Peripheral Vision', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Wide field of view against flanking/ambush (+5 AP).' },
+  { id: 'exp_padv_dir', name: 'Physical Adv: Direction Sense', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Intuitive sense of north and orientation (+5 AP).' },
+  { id: 'exp_padv_dist', name: 'Physical Adv: Distance Sense', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Accurately judge ranges and dimensions (+5 AP).' },
+  { id: 'exp_padv_pitch', name: 'Physical Adv: Perfect Pitch', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Exact tone/frequency recognition (+5 AP).' },
+  { id: 'exp_padv_time', name: 'Physical Adv: Time Sense', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: Accurate internal clock without a timepiece (+5 AP).' },
+  { id: 'exp_padv_heal', name: 'Physical Adv: Rapid Healing', kind: 'advantage', category: 'expansion', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Exp p.4: +2 effective HLT for natural healing rolls (+5 AP).' },
+
+  { id: 'exp_plim_finger', name: 'Physical Lim: Loss of Finger/Toe', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -1, defaultSp: 0, summary: 'Exp p.5: Missing digit (−1 AP each).' },
+  { id: 'exp_plim_albino', name: 'Physical Lim: Albino', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -5, defaultSp: 0, summary: 'Exp p.5: Severe sunburn/bright-light sensitivity & distinctive look (−5 AP).' },
+  { id: 'exp_plim_color', name: 'Physical Lim: Color Blindness', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -5, defaultSp: 0, summary: 'Exp p.5: Cannot distinguish color-coded wires/signals (−5 AP).' },
+  { id: 'exp_plim_epi_p', name: 'Physical Lim: Epilepsy (Petite Mal)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -5, defaultSp: 0, summary: 'Exp p.5: Brief absence seizures under triggers/stress (−5 AP).' },
+  { id: 'exp_plim_epi_g', name: 'Physical Lim: Epilepsy (Grand Mal)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -10, defaultSp: 0, summary: 'Exp p.5: Full convulsive seizures under triggers/stress (−10 AP).' },
+  { id: 'exp_plim_hemo', name: 'Physical Lim: Hemophilia', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -10, defaultSp: 0, summary: 'Exp p.5: Severe clotting disorder; bleeding wounds worsen rapidly (−10 AP).' },
+  { id: 'exp_plim_smell', name: 'Physical Lim: No Sense of Smell/Taste', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -5, defaultSp: 0, summary: 'Exp p.5: Cannot detect gas leaks, smoke by scent, or poisoned food (−5 AP).' },
+  { id: 'exp_plim_para', name: 'Physical Lim: Paraplegic', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -25, defaultSp: 0, summary: 'Exp p.5: Paralysis of lower body/legs (−25 AP).' },
+  { id: 'exp_plim_quad', name: 'Physical Lim: Quadriplegic', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -50, defaultSp: 0, summary: 'Exp p.5: Paralysis of all four limbs (−50 AP).' },
+  { id: 'exp_plim_lame', name: 'Physical Lim: Lame (per 1m/s lost)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -2, defaultSp: 0, summary: 'Exp p.5: −2 AP per 1 m/s of top running speed lost.' },
+
+  { id: 'exp_psadv_art', name: 'Psych Adv: Artistic', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: +2 bonus on artistic/aesthetic tasks (+5 AP).' },
+  { id: 'exp_psadv_calc', name: 'Psych Adv: Calculator', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: Rapid mental arithmetic & math aptitude (+5 AP).' },
+  { id: 'exp_psadv_code', name: 'Psych Adv: Code Breaker', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: +2 bonus on ciphers, puzzles, and pattern analysis (+5 AP).' },
+  { id: 'exp_psadv_comp', name: 'Psych Adv: Computer', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: Intuitive mastery of software/interfaces (+5 AP).' },
+  { id: 'exp_psadv_pilot', name: 'Psych Adv: Natural Pilot', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: +2 intuitive handling of vehicles/aircraft (+5 AP).' },
+  { id: 'exp_psadv_eng', name: 'Psych Adv: Engineer', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: +2 bonus diagnosing mechanical/structural systems (+5 AP).' },
+  { id: 'exp_psadv_style', name: 'Psych Adv: Stylish', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: Effortless fashion/presentation edge (+5 AP).' },
+  { id: 'exp_psadv_cool', name: 'Psych Adv: Cool', kind: 'advantage', category: 'expansion', group: 'Psychological', defaultAp: 5, defaultSp: 0, summary: 'Exp p.5: Unflappable composure under social/tactical pressure (+5 AP).' },
+
+  { id: 'exp_pslim_homo', name: 'Psych Lim: Homophobia (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Exp p.6: Irrational bias (−2 AP/SP per lvl; resist WIL + Level).' },
+  { id: 'exp_pslim_panza', name: 'Psych Lim: Panzaism (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Exp p.6: Cynical pragmatist/self-preservation reflex (−2 AP/SP per lvl).' },
+  { id: 'exp_pslim_quix', name: 'Psych Lim: Quixotism (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Exp p.6: Impractical romantic idealism (−2 AP/SP per lvl).' },
+  { id: 'exp_pslim_slave', name: 'Psych Lim: Slave Mentality (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Exp p.6: Deep deference to authority/dominance (−2 AP/SP per lvl).' },
+  { id: 'exp_pslim_hr', name: 'Psych Lim: Human Rights (Cultural, Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Exp p.6: Cultural commitment to universal rights (−2 AP/SP per lvl).' },
+
+  { id: 'exp_short_1', name: 'Short Lifespan (Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -10, defaultSp: 0, summary: 'Exp p.6: Halves aging roll start age & doubles roll frequency (−10 AP/lvl).' },
+  { id: 'exp_short_2', name: 'Short Lifespan (Lvl 2)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -20, defaultSp: 0, summary: 'Exp p.6: Quartered aging start age & ×4 aging rate (−20 AP).' },
+  { id: 'exp_short_3', name: 'Short Lifespan (Lvl 3)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -30, defaultSp: 0, summary: 'Exp p.6: Rapid aging (−30 AP).' },
+  { id: 'exp_short_5', name: 'Short Lifespan (Lvl 5)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -50, defaultSp: 0, summary: 'Exp p.6: Very brief lifespan (−50 AP).' },
+  { id: 'exp_short_10', name: 'Short Lifespan (Lvl 10)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -100, defaultSp: 0, summary: 'Exp p.6: Ephemeral lifespan (−100 AP).' },
+
+  { id: 'exp_sc_n4', name: 'Social Class (-4 Destitute, ×0.125)', kind: 'disadvantage', category: 'expansion', group: 'Wealth & Social', defaultAp: -40, defaultSp: 0, summary: 'Exp p.7: Money Mult ×1/8 (Bank & Salary). −40 AP/SP.' },
+  { id: 'exp_sc_n3', name: 'Social Class (-3 Impoverished, ×0.167)', kind: 'disadvantage', category: 'expansion', group: 'Wealth & Social', defaultAp: -30, defaultSp: 0, summary: 'Exp p.7: Money Mult ×1/6 (Bank & Salary). −30 AP/SP.' },
+  { id: 'exp_sc_n2', name: 'Social Class (-2 Poor, ×0.25)', kind: 'disadvantage', category: 'expansion', group: 'Wealth & Social', defaultAp: -20, defaultSp: 0, summary: 'Exp p.7: Money Mult ×1/4 (Bank & Salary). −20 AP/SP.' },
+  { id: 'exp_sc_n1', name: 'Social Class (-1 Struggling, ×0.5)', kind: 'disadvantage', category: 'expansion', group: 'Wealth & Social', defaultAp: -10, defaultSp: 0, summary: 'Exp p.7: Money Mult ×1/2 (Bank & Salary). −10 AP/SP.' },
+  { id: 'exp_sc_p1', name: 'Social Class (+1 Comfortable, ×2)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 10, defaultSp: 0, summary: 'Exp p.7: Money Mult ×2 (Bank & Salary), counts as Influence +1 (+10 AP/SP).' },
+  { id: 'exp_sc_p2', name: 'Social Class (+2 Upper-Middle, ×4)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 20, defaultSp: 0, summary: 'Exp p.7: Money Mult ×4 (Bank & Salary), Influence +2 (+20 AP/SP).' },
+  { id: 'exp_sc_p3', name: 'Social Class (+3 Elite, ×8)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 30, defaultSp: 0, summary: 'Exp p.7: Money Mult ×8 (Bank & Salary), Influence +3 (+30 AP/SP).' },
+  { id: 'exp_sc_p4', name: 'Social Class (+4 High Society, ×16)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 40, defaultSp: 0, summary: 'Exp p.7: Money Mult ×16 (Bank & Salary), Influence +4 (+40 AP/SP).' },
+  { id: 'exp_sc_p5', name: 'Social Class (+5 Magnate, ×32)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 50, defaultSp: 0, summary: 'Exp p.7: Money Mult ×32 (Bank & Salary), Influence +5 (+50 AP/SP).' },
+  { id: 'exp_sc_p6', name: 'Social Class (+6 Tycoon, ×64)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 60, defaultSp: 0, summary: 'Exp p.7: Money Mult ×64 (Bank & Salary), Influence +6 (+60 AP/SP).' },
+  { id: 'exp_sc_p7', name: 'Social Class (+7 Oligarch, ×125)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 70, defaultSp: 0, summary: 'Exp p.7: Money Mult ×125 (Bank & Salary), Influence +7 (+70 AP/SP).' },
+  { id: 'exp_sc_p10', name: 'Social Class (+10 Royal/Titan, ×1000)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 100, defaultSp: 0, summary: 'Exp p.7: Money Mult ×1,000 (Bank & Salary), Influence +10 (+100 AP/SP).' },
+  { id: 'exp_sc_p15', name: 'Social Class (+15 Sovereign, ×32000)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 150, defaultSp: 0, summary: 'Exp p.7: Money Mult ×32,000 (Bank & Salary), Influence +15 (+150 AP/SP).' },
+
+  { id: 'exp_vuln_fast_nl', name: 'Vulnerability — Fast Effect (NL, Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -4, defaultSp: 0, summary: 'Exp p.8: Triggers in seconds and every minute; doubles value (−4 AP/SP per lvl NL).' },
+  { id: 'exp_vuln_fast_lt', name: 'Vulnerability — Fast Effect (Lethal, Lvl 1)', kind: 'disadvantage', category: 'expansion', group: 'Physical & Health', defaultAp: -10, defaultSp: 0, summary: 'Exp p.8: Triggers in seconds and every minute; doubles value (−10 AP/SP per lvl Lethal).' },
+
+  { id: 'exp_w_affluent', name: 'Wealth: Affluent (×10 Bank)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 10, defaultSp: 0, summary: 'Exp p.8: Multiplies Bank ONLY by ×10 (not Salary). Set Bank Mult = 10 (+10 AP).' },
+  { id: 'exp_w_wealthy', name: 'Wealth: Wealthy (×100 Bank)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 20, defaultSp: 0, summary: 'Exp p.8: Multiplies Bank ONLY by ×100 (not Salary). Set Bank Mult = 100 (+20 AP).' },
+  { id: 'exp_w_rich', name: 'Wealth: Rich (×1,000 Bank)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 30, defaultSp: 0, summary: 'Exp p.8: Multiplies Bank ONLY by ×1,000 (not Salary). Set Bank Mult = 1000 (+30 AP).' },
+  { id: 'exp_w_vrich', name: 'Wealth: Very Rich (×10,000 Bank)', kind: 'advantage', category: 'expansion', group: 'Wealth & Social', defaultAp: 40, defaultSp: 0, summary: 'Exp p.8: Multiplies Bank ONLY by ×10,000 (not Salary). Set Bank Mult = 10000 (+40 AP).' },
+];
+
+export interface CharSubSkill {
+  id: string;
+  name: string;
+  level: number;
+  costShift: number; // Difficulty modifier (+1 harder, -1 easier)
+  misc: number;
+  exp: number;
+  tertiary?: CharSubSkill[];
+}
+
+export type TraitCostMultMode = 'normal' | 'aptitude' | 'debility';
+
+export interface CharSkill {
+  id: string;
+  name: string;
+  attr: CharAttrKey;
+  level: number;
+  costShift: number; // 0 normal, +1 harder (e.g. Martial Arts, Medicine), -1/-2 easier
+  misc: number;      // extra SP spent (e.g. specialty offset)
+  exp: number;
+  isFree?: boolean;      // CORPS p. 12: Native Language / Native Culture (0 SP)
+  familiarity?: boolean; // CORPS p. 7: Familiarity (2 SP, credited when raising past Aptitude)
+  costMultMode?: TraitCostMultMode; // CORPS p. 23: Natural Aptitude (½× ceil) / Natural Debility (2×)
+  secondary?: CharSubSkill[];
+}
+
+export interface WeaponMag {
+  id: string;
+  label: string;        // e.g. "Mag 1", "Speedloader", "Belt"
+  loaded: number;       // current rounds inside this mag
+  capacity: number;     // max capacity of this mag
+  ammoType: string;     // e.g. "Ball", "HP", "AP", "Subsonic", "Buckshot"
+}
+
+export interface WeaponAmmoState {
+  enabled: boolean;
+  feedType: 'clip' | 'internal' | 'revolver' | 'belt' | 'single';
+  capacity: number;     // rounds in gun's active mag/cylinder/chamber
+  loaded: number;       // current rounds in active weapon
+  activeMagLabel: string;
+  ammoType: string;     // active ammo type
+  extraMags: WeaponMag[];
+  looseRounds: number;  // individual loose bullets carried
+  extraClipMassKg?: number;
+  roundMassG?: number;  // single cartridge/round mass in grams
+}
+
+/** Calculate total carried ammo weight (kg) from spare magazines (accounting for loaded rounds) + loose bullets */
+export function calcItemAmmoMassKg(ammo?: WeaponAmmoState): number {
+  if (!ammo || !ammo.enabled) return 0;
+  const clipKg = Math.max(0, Number(ammo.extraClipMassKg) || 0);
+  const baseCap = Math.max(1, Math.round(Number(ammo.capacity) || 1));
+  const explicitRoundG = Number(ammo.roundMassG);
+  const hasExplicitRoundG = Number.isFinite(explicitRoundG) && explicitRoundG > 0;
+  const roundG = hasExplicitRoundG
+    ? explicitRoundG
+    : clipKg > 0
+      ? baseCap === 1
+        ? clipKg * 1000
+        : (clipKg * 1000 * 0.85) / baseCap
+      : 0;
+
+  let totalKg = 0;
+  for (const mag of ammo.extraMags || []) {
+    const mCap = Math.max(1, Math.round(Number(mag.capacity) || baseCap));
+    const mLoaded = Math.max(0, Math.round(Number(mag.loaded) || 0));
+    if (hasExplicitRoundG) {
+      const emptyMagKg = Math.max(0, clipKg - mCap * (explicitRoundG / 1000));
+      totalKg += emptyMagKg + mLoaded * (explicitRoundG / 1000);
+    } else if (clipKg > 0) {
+      totalKg += clipKg * (0.17 + 0.83 * Math.min(1, mLoaded / mCap));
+    }
+  }
+
+  const loose = Math.max(0, Math.round(Number(ammo.looseRounds) || 0));
+  if (loose > 0 && roundG > 0) {
+    totalKg += loose * (roundG / 1000);
+  }
+
+  return r(totalKg, 3);
+}
+
+export interface BleedingWound {
+  id: string;
+  location: string;           // e.g. "Torso", "L. Arm", "Throat"
+  damage: number;             // lethal damage that caused the bleed
+  evFatalTarget: number;      // 1d10 roll target (also First Aid / Medicine Diff)
+  rollIntervalMin: number;    // 1d10 roll that triggered eventually fatal (1..10 min)
+  nextTickMin: number;        // starts at rollIntervalMin, doubles every tick (3 -> 6 -> 12 -> 24)
+  elapsedMin: number;         // minutes elapsed since wound
+  hltLost: number;            // HLT lost to this bleeder so far
+  status: 'bleeding' | 'bandaged' | 'stitched';
+  brokenBone: boolean;
+  notes?: string;
+}
+
+export interface CharCompanion {
+  id: string;
+  creatureId?: string;
+  name: string;
+  species: string;
+  str: number;
+  agl: number;
+  awr: string;
+  wil: number;
+  hlt: number;
+  av: string;
+  movement: string;
+  attacks: string;
+  nlDamage: number;
+  ltDamage: number;
+  carriedKg: number;          // saddlebags + rider weight
+  monthlyUpkeepCr: number;
+  chargeMonthlyTo?: 'none' | 'income';
+  notes: string;
+}
+
+export type HitLocKey =
+  | 'head'
+  | 'torso'
+  | 'lArm'
+  | 'rArm'
+  | 'abdomen'
+  | 'lLeg'
+  | 'rLeg'
+  | 'wholeBody';
+
+export interface HitLocationDamage {
+  nl: number;
+  lt: number;
+  imp: number;
+  manualArmor: number; // legacy Soak modifier fallback
+  modSoak?: number;    // +/- power / innate / environmental Soak modifier
+  modBt?: number;      // +/- power / innate / environmental Blunt Trauma modifier
+}
+
+export type EquipSlot =
+  | 'weapon_hand'
+  | 'head'
+  | 'torso'
+  | 'arms'
+  | 'hands'
+  | 'legs'
+  | 'feet'
+  | 'full_suit'
+  | 'carried'
+  | 'stowed';
+
+export type ChargeSource = 'free' | 'bank' | 'income' | 'goods';
+
+export interface CharEquipmentItem {
+  id: string;
+  sourceBuildId?: string;
+  sourceCategory?: string;
+  name: string;
+  summaryText: string;
+  size: number;
+  massKg: number;
+  costCr: number;
+  chargeTo?: ChargeSource;
+  monthlyCostCr?: number;
+  chargeMonthlyTo?: 'none' | 'income';
+  equipped: boolean;
+  slot: EquipSlot;
+  av: number;
+  soak?: number;
+  bt?: number;
+  hardened?: boolean;
+  locArmor?: Partial<Record<HitLocKey, { soak: number; bt: number }>>;
+  weaponAv?: number;
+  avPer10mm: number;
+  avPer1mm: number;
+  armorMm: number;
+  volMult: number;
+  dvSummary: string;
+  rm?: number;
+  rmM: number;
+  rof: string;
+  clip?: string;
+  initMod: number;
+  meleeLength?: number;
+  meleeHands?: string;
+  meleeSkillMod?: number;
+  damageType?: string;
+  ammo?: WeaponAmmoState;
+  imageData: string;
+  notes: string;
+}
+
+export interface CharJournalEntry {
+  id: string;
+  date: string;
+  title: string;
+  notes: string;
+  apDelta: number;
+  spDelta: number;
+  aspDelta: number;
+  bankDelta: number;
+  incomeDelta: number;
+  goodsDelta: number;
+  traitAdded?: CharAdvDisad;
+}
+
+export interface CorpsCharacter {
+  id: string;
+  name: string;
+  occupation: string;
+  background: string;
+  heightCm: number;
+  weightKg: number;
+  age: number;
+  baseAp: number;
+  baseSp: number;
+  asp: number;
+  attrs: Record<CharAttrKey, number>;
+  attrCostMods?: Partial<Record<CharAttrKey, TraitCostMultMode>>;
+  dodgeLvl: number;
+  blockLvl: number;
+  martialPunchBonus: number;
+  martialKickBonus: number;
+  customStats: string[];
+  hitLocs: Record<HitLocKey, HitLocationDamage>;
+  exertionUsed: number;
+  injuries: string[];
+  advDisads: CharAdvDisad[];
+  skills: CharSkill[];
+  journal: CharJournalEntry[];
+  notes: string;
+  yearsOfWork: number;
+  skillLevelWealth: number;
+  extraSavingsCr: number;
+  spentCr: number;
+  moneyMultiplier: number; // Social Class multiplier (scales BOTH Bank and Salary)
+  bankMultiplier: number;  // Expansion Wealth multiplier (scales Bank ONLY; default 1)
+  equipment: CharEquipmentItem[];
+  bleedingWounds?: BleedingWound[];
+  companions?: CharCompanion[];
+  photos: CharPhoto[];
+  activePhotoIdx: number;
+  photoViewMode: 'single' | 'grid';
+}
+
+export const HIT_LOCATION_META: { key: HitLocKey; label: string; roll: string; slots: EquipSlot[] }[] = [
+  { key: 'head', label: 'Head (1)', roll: '1', slots: ['head', 'full_suit'] },
+  { key: 'torso', label: 'Torso (3-4)', roll: '3-4', slots: ['torso', 'full_suit'] },
+  { key: 'lArm', label: 'L. Arm (2)', roll: '2', slots: ['arms', 'hands', 'full_suit'] },
+  { key: 'rArm', label: 'R. Arm (5)', roll: '5', slots: ['arms', 'hands', 'full_suit'] },
+  { key: 'abdomen', label: 'Abdomen (6)', roll: '6', slots: ['torso', 'full_suit'] },
+  { key: 'lLeg', label: 'L. Leg (7-8)', roll: '7-8', slots: ['legs', 'feet', 'full_suit'] },
+  { key: 'rLeg', label: 'R. Leg (9-10)', roll: '9-10', slots: ['legs', 'feet', 'full_suit'] },
+  { key: 'wholeBody', label: 'Whole Body', roll: 'All', slots: ['full_suit'] },
+];
+
+export const EQUIP_SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon_hand: 'Ready / Weapon',
+  head: 'Head / Helmet',
+  torso: 'Torso / Vest',
+  arms: 'Arms / Sleeves',
+  hands: 'Hands / Gauntlets',
+  legs: 'Legs / Greaves',
+  feet: 'Feet / Boots',
+  full_suit: 'Full Suit / Sealed',
+  carried: 'Carried Gear',
+  stowed: 'Owned / Stowed (Locker)',
+};
+
+export const CHARGE_SOURCE_LABELS: Record<ChargeSource, string> = {
+  free: 'Not Charged (Owned)',
+  bank: 'Charge: In the Bank',
+  income: 'Charge: Monthly Income',
+  goods: 'Charge: Material Goods',
+};
+
+export function makeDefaultCharacter(): CorpsCharacter {
+  return {
+    id: '',
+    name: '',
+    occupation: '',
+    background: '',
+    heightCm: 175,
+    weightKg: 60,
+    age: 20,
+    baseAp: 150,
+    baseSp: 100,
+    asp: 0,
+    attrs: {
+      STR: 4,
+      AGL: 4,
+      AWR: 4,
+      WIL: 4,
+      HLT: 4,
+      POW: 1,
+    },
+    attrCostMods: {
+      STR: 'normal',
+      AGL: 'normal',
+      AWR: 'normal',
+      WIL: 'normal',
+      HLT: 'normal',
+      POW: 'normal',
+    },
+    dodgeLvl: 0,
+    blockLvl: 0,
+    martialPunchBonus: 0,
+    martialKickBonus: 0,
+    customStats: ['', '', ''],
+    hitLocs: {
+      head: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      torso: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      lArm: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      rArm: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      abdomen: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      lLeg: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      rLeg: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      wholeBody: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+    },
+    exertionUsed: 0,
+    injuries: [],
+    advDisads: [],
+    skills: [],
+    journal: [],
+    notes: '',
+    yearsOfWork: 0,
+    skillLevelWealth: 0,
+    extraSavingsCr: 0,
+    spentCr: 0,
+    moneyMultiplier: 1,
+    bankMultiplier: 1,
+    equipment: [],
+    bleedingWounds: [],
+    companions: [],
+    photos: [],
+    activePhotoIdx: 0,
+    photoViewMode: 'single',
+  };
+}
+
+export const CHARACTER_TEMPLATES: { id: string; label: string; desc: string; build: () => CorpsCharacter }[] = [
+  {
+    id: 'blank_150',
+    label: 'Blank Sheet (150 AP / 100 SP)',
+    desc: 'Fresh blank operative sheet starting at age 20 with clean slots.',
+    build: makeDefaultCharacter,
+  },
+  {
+    id: 'investigator',
+    label: 'Field Investigator (150 AP)',
+    desc: 'Perception, social, forensics, and light sidearm training — no prefilled name.',
+    build: () => {
+      const ch = makeDefaultCharacter();
+      ch.occupation = 'Investigator';
+      ch.age = 26;
+      ch.weightKg = 60;
+      ch.attrs = { STR: 4, AGL: 5, AWR: 7, WIL: 6, HLT: 5, POW: 1 };
+      ch.dodgeLvl = 2;
+      ch.yearsOfWork = 4;
+      ch.skillLevelWealth = 5;
+      ch.skills = [
+        { id: 'sk_1', name: 'Firearms', attr: 'AGL', level: 4, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_2', name: 'Observation', attr: 'AWR', level: 5, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_3', name: 'Invest. Res.', attr: 'AWR', level: 5, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_4', name: 'Psychology', attr: 'AWR', level: 4, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_5', name: 'Stealth', attr: 'AGL', level: 4, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_6', name: 'Land Vehicles', attr: 'AGL', level: 3, costShift: 0, misc: 0, exp: 0, secondary: [] },
+      ];
+      return ch;
+    },
+  },
+  {
+    id: 'tactical',
+    label: 'Tactical Specialist (150 AP)',
+    desc: 'Athletic combatant with firearms, martial arts sub-skills, and load tolerance.',
+    build: () => {
+      const ch = makeDefaultCharacter();
+      ch.occupation = 'Security Specialist';
+      ch.age = 28;
+      ch.weightKg = 90;
+      ch.attrs = { STR: 6, AGL: 6, AWR: 5, WIL: 5, HLT: 6, POW: 1 };
+      ch.dodgeLvl = 2;
+      ch.blockLvl = 2;
+      ch.yearsOfWork = 6;
+      ch.skillLevelWealth = 6;
+      ch.advDisads = [{ id: 'ad_1', name: 'Pain Tolerance', ap: 5, sp: 0, note: 'Ignores NL impairment per hit up to WIL Apt.' }];
+      ch.skills = [
+        {
+          id: 'sk_1',
+          name: 'Firearms',
+          attr: 'AGL',
+          level: 6,
+          costShift: 0,
+          misc: 0,
+          exp: 0,
+          secondary: [
+            { id: 'sec_1', name: 'Pistols', level: 2, costShift: 0, misc: 0, exp: 0, tertiary: [] },
+          ],
+        },
+        {
+          id: 'sk_2',
+          name: 'Martial Arts',
+          attr: 'AGL',
+          level: 5,
+          costShift: 1, // CORPS p.7: Normal Martial Arts is +1 Difficulty
+          misc: 0,
+          exp: 0,
+          secondary: [
+            { id: 'sec_2', name: 'Punch', level: 2, costShift: 0, misc: 0, exp: 0, tertiary: [] },
+            { id: 'sec_3', name: 'Dodge', level: 2, costShift: 0, misc: 0, exp: 0, tertiary: [] },
+          ],
+        },
+        { id: 'sk_3', name: 'Athletics', attr: 'STR', level: 4, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_4', name: 'First Aid', attr: 'AWR', level: 3, costShift: 0, misc: 0, exp: 0, secondary: [] },
+        { id: 'sk_5', name: 'Survival', attr: 'AWR', level: 3, costShift: 0, misc: 0, exp: 0, secondary: [] },
+      ];
+      return ch;
+    },
+  },
+];
+
+export interface CharCarryRow {
+  label: string;
+  maxKg: number;
+  penalty: number;
+  active: boolean;
+}
+
+export interface CharTertiaryComputed extends CharSubSkill {
+  cost: number;
+  maxAllowed: number;
+  exceedsLimit: boolean;
+  easyZeroWarning: boolean;
+}
+
+export interface CharSecondaryComputed extends CharSubSkill {
+  cost: number;
+  subCostSum: number;
+  maxAllowed: number;
+  exceedsLimit: boolean;
+  easyZeroWarning: boolean;
+  tertiaryComputed: CharTertiaryComputed[];
+}
+
+export interface CharSkillComputed extends CharSkill {
+  apt: number;
+  attrMax: number;
+  cost: number;
+  subSkillCost: number;
+  totalSp: number;
+  exceedsAttr: boolean;
+  easyZeroWarning: boolean;
+  secondaryComputed: CharSecondaryComputed[];
+}
+
+export interface CharHitLocComputed {
+  key: HitLocKey;
+  label: string;
+  nl: number;
+  lt: number;
+  imp: number;
+  modSoak: number;
+  modBt: number;
+  armorAv: number;
+  soak: number;
+  bt: number;
+}
+
+export interface CharDerived {
+  attrApt: Record<CharAttrKey, number>;
+  attrCost: Record<CharAttrKey, number>;
+  attrApSpent: number;
+  ageBonusAp: number;
+  ageBonusSp: number;
+  advApSum: number;
+  advSpSum: number;
+  journalApDelta: number;
+  journalSpDelta: number;
+  journalAspDelta: number;
+  journalBankDelta: number;
+  journalIncomeDelta: number;
+  journalGoodsDelta: number;
+  totalApBudget: number;
+  remainingAp: number;
+  totalSpBudget: number;
+  skillPrimaryCostSum: number;
+  skillSubCostSum: number;
+  skillCostSum: number;
+  skillMiscSum: number;
+  remainingSp: number;
+  aspTotal: number;
+  heightPctVsAvg: number;
+  normalWeightKg: number;
+  weightPctVsAvg: number;
+  carryRows: CharCarryRow[];
+  carriedMassKg: number;
+  ownedMassKg: number;
+  encumbrancePenalty: number;
+  encumbranceLabel: string;
+  baseDefense: number;
+  plusDodge: number;
+  plusBlock: string;
+  plusBlockVal: number;
+  plusBoth: string;
+  punchSkillEffective: number;
+  kickSkillEffective: number;
+  punchDamage: number;
+  kickDamage: number;
+  exertionMax: number;
+  exertionRemaining: number;
+  currentHlt: number;
+  exertionPenalty: number;
+  bleedHltLost: number;
+  activeBleedersCount: number;
+  bleedUnconsciousMin: number | null;
+  bleedDeathMin: number | null;
+  /** @deprecated alias kept for backwards compatibility — use currentHlt */
+  exertionBt: number;
+  btBase: number;
+  hitLocRows: CharHitLocComputed[];
+  skillsComputed: CharSkillComputed[];
+  skillWarnings: string[];
+  baseMonthlyIncomeCr: number;
+  baseBankCr: number;
+  startingBankCr: number;
+  baseMaterialGoodsCr: number;
+  chargedToBankCr: number;
+  chargedToIncomeCr: number;
+  chargedToGoodsCr: number;
+  totalMonthlyUpkeepCr: number;
+  inTheBankCr: number;
+  monthlyIncomeCr: number;
+  materialGoodsCr: number;
+  maxLoanedGoodsCr: number;
+  totalEquipmentCostCr: number;
+}
+
+export function calcCharacter(ch: CorpsCharacter): CharDerived {
+  const attrApt = {} as Record<CharAttrKey, number>;
+  const attrCost = {} as Record<CharAttrKey, number>;
+  let attrApSpent = 0;
+
+  for (const k of CHAR_ATTR_KEYS) {
+    const lvl = Math.max(0, Math.round(Number(ch.attrs[k]) || 0));
+    // CORPS p. 6: Aptitude = 1/4 of Attribute, rounded nearest
+    attrApt[k] = Math.round(lvl / 4);
+    const basePts = lvl * lvl;
+    const costMod = ch.attrCostMods?.[k] || 'normal';
+    // CORPS p. 23: Natural Aptitude = ½× cost rounded up; Natural Debility = 2× cost
+    const pts =
+      costMod === 'aptitude'
+        ? Math.ceil(basePts / 2)
+        : costMod === 'debility'
+          ? basePts * 2
+          : basePts;
+    attrCost[k] = pts;
+    attrApSpent += pts;
+  }
+
+  const rawAge = Math.max(0, Math.round(Number(ch.age) || 16));
+  const ageDiff = rawAge - 16;
+  // CORPS p. 16: +2 AP / +4 SP per yr > 16; -4 AP / -8 SP per yr < 16
+  const ageBonusAp = ageDiff >= 0 ? ageDiff * 2 : ageDiff * 4;
+  const ageBonusSp = ageDiff >= 0 ? ageDiff * 4 : ageDiff * 8;
+
+  const journal = Array.isArray(ch.journal) ? ch.journal : [];
+  const journalApDelta = journal.reduce((s, e) => s + (Number(e.apDelta) || 0), 0);
+  const journalSpDelta = journal.reduce((s, e) => s + (Number(e.spDelta) || 0), 0);
+  const journalAspDelta = journal.reduce((s, e) => s + (Number(e.aspDelta) || 0), 0);
+  const journalBankDelta = journal.reduce((s, e) => s + (Number(e.bankDelta) || 0), 0);
+  const journalIncomeDelta = journal.reduce((s, e) => s + (Number(e.incomeDelta) || 0), 0);
+  const journalGoodsDelta = journal.reduce((s, e) => s + (Number(e.goodsDelta) || 0), 0);
+
+  const advApSum = (ch.advDisads || []).reduce((s, a) => s + (Number(a.ap) || 0), 0);
+  const advSpSum = (ch.advDisads || []).reduce((s, a) => s + (Number(a.sp) || 0), 0);
+
+  const baseAp = Number.isFinite(Number(ch.baseAp)) ? Number(ch.baseAp) : 150;
+  const baseSp = Number.isFinite(Number(ch.baseSp)) ? Number(ch.baseSp) : 100;
+
+  // Positive AP trait costs AP, negative AP trait grants AP
+  const totalApBudget = baseAp + ageBonusAp + journalApDelta;
+  const remainingAp = totalApBudget - attrApSpent - advApSum;
+
+  const skillWarnings: string[] = [];
+
+  const skillsComputed: CharSkillComputed[] = (ch.skills || []).map((sk) => {
+    const apt = attrApt[sk.attr] ?? 0;
+    const attrMax = Math.max(0, Math.round(Number(ch.attrs[sk.attr]) || 0));
+    const lvl = Math.max(0, Math.round(Number(sk.level) || 0));
+    const shift = Number(sk.costShift) || 0;
+    const effectiveLvl = Math.max(0, lvl + shift);
+    const rawBaseCost = sk.isFree ? 0 : (lvl <= 0 ? 0 : Math.max(0, effectiveLvl * effectiveLvl - apt * apt));
+    const costMod: TraitCostMultMode = sk.costMultMode || 'normal';
+    // CORPS p. 23: Natural Aptitude (½× ceil) / Natural Debility (2×) applied BEFORE Familiarity
+    const baseCost = sk.isFree
+      ? 0
+      : costMod === 'aptitude'
+        ? Math.ceil(rawBaseCost / 2)
+        : costMod === 'debility'
+          ? rawBaseCost * 2
+          : rawBaseCost;
+    // CORPS p. 7: Familiarity (2 SP) applies toward raising the skill past Aptitude
+    const cost =
+      !sk.isFree && sk.familiarity
+        ? lvl <= apt || baseCost === 0
+          ? 2
+          : Math.max(2, baseCost)
+        : baseCost;
+    const exceedsAttr = lvl > attrMax;
+    const easyZeroWarning = !sk.isFree && lvl > 0 && shift < 0 && baseCost <= 0;
+
+    if (exceedsAttr) {
+      skillWarnings.push(`${sk.name || 'Primary skill'} (${lvl}) exceeds governing ${sk.attr} (${attrMax}).`);
+    }
+    if (easyZeroWarning) {
+      skillWarnings.push(`${sk.name || 'Easy skill'} has negative difficulty (${shift}) at 0 SP cost — CORPS p.8 requires paying at least Aptitude+1 SP.`);
+    }
+
+    const secMax = (!sk.isFree && lvl <= apt) || lvl <= 0 ? 0 : Math.max(1, Math.floor(lvl / 2));
+
+    const secondaryComputed: CharSecondaryComputed[] = (sk.secondary || []).map((sec) => {
+      const secLvl = Math.max(0, Math.round(Number(sec.level) || 0));
+      const secShift = Number(sec.costShift) || 0;
+      const secEff = Math.max(0, secLvl + secShift);
+      // CORPS p.8: Secondary cost = (level + difficulty)^2, NO Aptitude subtracted
+      const secCost = secLvl <= 0 ? 0 : secEff * secEff;
+      const secExceeds = secLvl > secMax;
+      const secEasyZero = secLvl > 0 && secShift < 0 && secCost <= 0;
+
+      if (secExceeds) {
+        skillWarnings.push(
+          secMax === 0
+            ? `Secondary "${sec.name || 'Sub-skill'}" (${secLvl}) requires at least 1 level above Aptitude (${apt}) in ${sk.name || 'Primary'} (CORPS p. 8).`
+            : `Secondary "${sec.name || 'Sub-skill'}" (${secLvl}) exceeds max ${secMax} (half of ${sk.name || 'Primary'} ${lvl}).`
+        );
+      }
+
+      const terMax = secLvl <= 0 ? 0 : Math.max(1, Math.floor(secLvl / 2));
+
+      const tertiaryComputed: CharTertiaryComputed[] = (sec.tertiary || []).map((ter) => {
+        const terLvl = Math.max(0, Math.round(Number(ter.level) || 0));
+        const terShift = Number(ter.costShift) || 0;
+        const terEff = Math.max(0, terLvl + terShift);
+        const terCost = terLvl <= 0 ? 0 : terEff * terEff;
+        const terExceeds = terLvl > terMax;
+        const terEasyZero = terLvl > 0 && terShift < 0 && terCost <= 0;
+        if (terExceeds) {
+          skillWarnings.push(
+            `Tertiary "${ter.name || 'Specialty'}" (${terLvl}) exceeds max ${terMax} (half of ${sec.name || 'Secondary'} ${secLvl}).`
+          );
+        }
+        return {
+          ...ter,
+          cost: terCost,
+          maxAllowed: terMax,
+          exceedsLimit: terExceeds,
+          easyZeroWarning: terEasyZero,
+        };
+      });
+
+      const subCostSum = tertiaryComputed.reduce((acc, t) => acc + t.cost, 0);
+
+      return {
+        ...sec,
+        cost: secCost,
+        subCostSum,
+        maxAllowed: secMax,
+        exceedsLimit: secExceeds,
+        easyZeroWarning: secEasyZero,
+        tertiaryComputed,
+      };
+    });
+
+    const subSkillCost = secondaryComputed.reduce((acc, sec) => acc + sec.cost + sec.subCostSum, 0);
+    const misc = Number(sk.misc) || 0;
+
+    return {
+      ...sk,
+      apt,
+      attrMax,
+      cost,
+      subSkillCost,
+      totalSp: cost + subSkillCost + misc,
+      exceedsAttr,
+      easyZeroWarning,
+      secondaryComputed,
+    };
+  });
+
+  const skillPrimaryCostSum = skillsComputed.reduce((s, sk) => s + sk.cost, 0);
+  const skillSubCostSum = skillsComputed.reduce((s, sk) => s + sk.subSkillCost, 0);
+  const skillCostSum = skillPrimaryCostSum + skillSubCostSum;
+  const skillMiscSum = skillsComputed.reduce(
+    (s, sk) =>
+      s +
+      (Number(sk.misc) || 0) +
+      sk.secondaryComputed.reduce(
+        (ss, sec) =>
+          ss +
+          (Number(sec.misc) || 0) +
+          sec.tertiaryComputed.reduce((ts, t) => ts + (Number(t.misc) || 0), 0),
+        0
+      ),
+    0
+  );
+
+  // Misc SP (e.g., Familiarity 2 SP or specialty adjustments) counts toward SP spent!
+  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta;
+  const remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum;
+  const aspTotal = (Number(ch.asp) || 0) + journalAspDelta;
+
+  // Height & Weight % relative to 175 cm / (STR × 15 kg) CORPS baseline (CORPS p. 22)
+  const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 1));
+  const normalWeightKg = str * 15;
+  const heightPctVsAvg = Math.round(((Number(ch.heightCm) || 175) - 175) / 1.75);
+  const weightPctVsAvg = Math.round((((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / normalWeightKg) * 100);
+
+  // Equipment Weight, Carried Mass (including spare mags & loose bullets) & Funding Pools
+  const equip = ch.equipment || [];
+  const itemTotalMass = (it: CharEquipmentItem): number => {
+    const base = Math.max(0, Number(it.massKg) || 0);
+    const ammoMass = calcItemAmmoMassKg(it.ammo);
+    return base + ammoMass;
+  };
+  const carriedItems = equip.filter((it) => it.equipped && it.slot !== 'stowed');
+  const carriedMassKg = r(
+    carriedItems.reduce((s, it) => s + itemTotalMass(it), 0),
+    2
+  );
+  const ownedMassKg = r(
+    equip.reduce((s, it) => s + itemTotalMass(it), 0),
+    2
+  );
+  const totalEquipmentCostCr = Math.round(
+    equip.reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  );
+
+  const chargedToBankCr = Math.round(
+    equip.filter((it) => it.chargeTo === 'bank').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  );
+  const chargedToIncomeCr = Math.round(
+    equip.filter((it) => it.chargeTo === 'income').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  );
+  const chargedToGoodsCr = Math.round(
+    equip.filter((it) => it.chargeTo === 'goods').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  );
+  const companionUpkeepCr = (ch.companions || [])
+    .filter((c) => c.chargeMonthlyTo === 'income')
+    .reduce((s, c) => s + Math.max(0, Number(c.monthlyUpkeepCr) || 0), 0);
+  const totalMonthlyUpkeepCr = Math.round(
+    equip
+      .filter((it) => it.chargeMonthlyTo === 'income')
+      .reduce((s, it) => s + Math.max(0, Number(it.monthlyCostCr) || 0), 0) + companionUpkeepCr
+  );
+
+  // Carrying Capacity (CORPS p. 5: STR^2 base)
+  const strSq = str * str;
+  const carryDefs = [
+    { label: 'Unencumbered', maxKg: Math.round(strSq * 0.25), penalty: 0 },
+    { label: 'Half Encumbered', maxKg: Math.round(strSq * 0.5), penalty: -1 },
+    { label: 'Full Encumbered', maxKg: strSq, penalty: -2 },
+    { label: '2x Encumbered', maxKg: strSq * 2, penalty: -4 },
+    { label: '3x Encumbered', maxKg: strSq * 3, penalty: -6 },
+    { label: '4x Encumbered', maxKg: strSq * 4, penalty: -8 },
+    { label: '5x Encumbered', maxKg: strSq * 5, penalty: -10 },
+  ];
+
+  let activeIdx = carryDefs.findIndex((row) => carriedMassKg <= row.maxKg);
+  if (activeIdx < 0) activeIdx = carryDefs.length - 1;
+  const encumbrancePenalty = carriedMassKg > carryDefs[carryDefs.length - 1].maxKg ? -12 : carryDefs[activeIdx].penalty;
+  const encumbranceLabel =
+    carriedMassKg > carryDefs[carryDefs.length - 1].maxKg ? 'Over Max Lift!' : carryDefs[activeIdx].label;
+
+  const carryRows: CharCarryRow[] = carryDefs.map((row, idx) => ({
+    ...row,
+    active: idx === activeIdx,
+  }));
+
+  // Stats Block (CORPS pp. 45, 53–57)
+  // CORPS p. 56: Every character can perform a basic Dodge adding +AGL Aptitude even with Dodge skill 0
+  const hlt = Math.max(1, Math.round(Number(ch.attrs.HLT) || 1));
+  const baseDefense = attrApt.AGL;
+  const dodgeVal = Math.max(0, Math.round(Number(ch.dodgeLvl) || 0));
+  const blockVal = Math.max(0, Math.round(Number(ch.blockLvl) || 0));
+  const effectiveDodgeBonus = dodgeVal > 0 ? dodgeVal : attrApt.AGL;
+  const plusDodge = baseDefense + effectiveDodgeBonus;
+  const plusBlockVal = blockVal > 0 ? baseDefense + blockVal : baseDefense;
+  const plusBlock = blockVal > 0 ? `${baseDefense}/${baseDefense + blockVal}` : `${baseDefense}`;
+  // CORPS p. 57: combining Dodge + Block in the same turn incurs -2 consecutive action penalty on the second defense
+  const plusBoth =
+    blockVal > 0
+      ? `${plusDodge}/${Math.max(plusDodge, plusDodge + blockVal - 2)}`
+      : `${plusDodge}/${plusDodge}`;
+
+  // CORPS pp. 45 & 55: ONLY Martial Arts adds skill to STR for Punch/Kick damage (NOT Brawling / Unarmed Combat!)
+  const maSkills = skillsComputed.filter((sk) =>
+    /martial|karate|kung\s*fu|judo|taekwondo|aikido|boxing|muay/i.test(sk.name)
+  );
+  let bestPunchSkill = 0;
+  let bestKickSkill = 0;
+  for (const ms of maSkills) {
+    const base = Math.max(0, Math.round(Number(ms.level) || 0));
+    const punchSub = ms.secondaryComputed
+      .filter((s) => /punch|jab|fist|strike/i.test(s.name))
+      .reduce((mx, s) => Math.max(mx, Math.round(Number(s.level) || 0)), 0);
+    const kickSub = ms.secondaryComputed
+      .filter((s) => /kick|knee|foot/i.test(s.name))
+      .reduce((mx, s) => Math.max(mx, Math.round(Number(s.level) || 0)), 0);
+    bestPunchSkill = Math.max(bestPunchSkill, base + punchSub);
+    bestKickSkill = Math.max(bestKickSkill, base + kickSub);
+  }
+  const punchSkillEffective = Math.max(0, bestPunchSkill + (Number(ch.martialPunchBonus) || 0));
+  const kickSkillEffective = Math.max(0, bestKickSkill + (Number(ch.martialKickBonus) || 0));
+
+  const punchDamage = Math.round((str + punchSkillEffective) / 4);
+  const kickDamage = Math.round((str + kickSkillEffective) / 3);
+
+  // Exertion Max = HLT * (HLT + 1) / 2; Current HLT = triangular threshold remaining minus bleeding HLT lost (CORPS pp. 49, 82)
+  const exertionMax = Math.round((hlt * (hlt + 1)) / 2);
+  const exertionUsed = Math.max(0, Math.round(Number(ch.exertionUsed) || 0));
+  const exertionRemaining = Math.max(0, exertionMax - exertionUsed);
+  const exertionCurrentHlt =
+    exertionRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2);
+
+  const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
+  const bleedHltLost = bleeders.reduce((s, w) => s + Math.max(0, Math.round(Number(w.hltLost) || 0)), 0);
+  const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
+  const activeBleedersCount = activeBleeders.length;
+  const currentHlt = Math.max(0, exertionCurrentHlt - bleedHltLost);
+  const exertionPenalty = Math.max(0, hlt - currentHlt);
+  const exertionBt = currentHlt;
+  const btBase = currentHlt;
+
+  // Simulate future doubling bleed ticks (CORPS p. 49: R -> 2R -> 4R -> 8R...) to find minutes until Unconscious (Current HLT -> 0) and Death (total bleed HLT >= Base HLT)
+  let bleedUnconsciousMin: number | null = null;
+  let bleedDeathMin: number | null = null;
+  if (activeBleedersCount > 0) {
+    if (currentHlt <= 0) bleedUnconsciousMin = 0;
+    if (bleedHltLost >= hlt) bleedDeathMin = 0;
+    if (bleedUnconsciousMin === null || bleedDeathMin === null) {
+      const sim = activeBleeders.map((w) => ({
+        remainingToNext: Math.max(1, (Number(w.nextTickMin) || 1) - (Number(w.elapsedMin) || 0)),
+        nextInterval: Math.max(1, Number(w.nextTickMin) || 1),
+      }));
+      let simElapsed = 0;
+      let simCurHlt = currentHlt;
+      let simTotalBleed = bleedHltLost;
+      for (let step = 0; step < 64 && (bleedUnconsciousMin === null || bleedDeathMin === null); step++) {
+        let minDt = Infinity;
+        for (const s of sim) {
+          if (s.remainingToNext < minDt) minDt = s.remainingToNext;
+        }
+        if (!Number.isFinite(minDt) || minDt > 100000) break;
+        simElapsed += minDt;
+        for (const s of sim) {
+          s.remainingToNext -= minDt;
+          if (s.remainingToNext <= 0.0001) {
+            simCurHlt = Math.max(0, simCurHlt - 1);
+            simTotalBleed += 1;
+            s.nextInterval *= 2;
+            s.remainingToNext = s.nextInterval;
+          }
+        }
+        if (bleedUnconsciousMin === null && simCurHlt <= 0) bleedUnconsciousMin = Math.round(simElapsed);
+        if (bleedDeathMin === null && simTotalBleed >= hlt) bleedDeathMin = Math.round(simElapsed);
+      }
+    }
+  }
+
+  // Hit Locations + Multi-Zone Armor Soak / B.T. + Per-Location Custom Modifiers (CORPS p. 46)
+  const hitLocRows: CharHitLocComputed[] = HIT_LOCATION_META.map((meta) => {
+    const raw = (ch.hitLocs && ch.hitLocs[meta.key]) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+
+    let equipSoak = 0;
+    let equipBt = 0;
+    for (const it of equip) {
+      if (!it.equipped || it.slot === 'stowed') continue;
+      // Multi-zone armor uses explicit per-location values ONLY so Torso AV never bleeds onto Head/Limbs
+      if (it.locArmor && Object.keys(it.locArmor).length > 0) {
+        const z = it.locArmor[meta.key];
+        if (z) {
+          equipSoak = Math.max(equipSoak, Number(z.soak) || 0);
+          equipBt = Math.max(equipBt, Number(z.bt) || 0);
+        }
+        continue;
+      }
+      if (!meta.slots.includes(it.slot)) continue;
+      // Never treat weaponAv as body armor!
+      const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
+      const bVal = Number(it.bt) || 0;
+      if (sVal > 0 || bVal > 0) {
+        equipSoak = Math.max(equipSoak, sVal);
+        equipBt = Math.max(equipBt, bVal);
+      }
+    }
+
+    const modSoak = Number.isFinite(Number(raw.modSoak)) ? Number(raw.modSoak) : (Number(raw.manualArmor) || 0);
+    const modBt = Number.isFinite(Number(raw.modBt)) ? Number(raw.modBt) : 0;
+
+    const soak = Math.max(0, equipSoak + modSoak);
+    const bt = Math.max(0, equipBt + modBt);
+
+    return {
+      key: meta.key,
+      label: meta.label,
+      nl: Math.max(0, Number(raw.nl) || 0),
+      lt: Math.max(0, Number(raw.lt) || 0),
+      imp: Math.max(0, Number(raw.imp) || 0),
+      modSoak,
+      modBt,
+      armorAv: soak,
+      soak,
+      bt,
+    };
+  });
+
+  // Wealth (CORPS p. 28 + Seniority Optional Rule + Expansion pp. 7–8 Social Class vs Wealth):
+  // Monthly Income = Skill^2 * (50 + min(10, Years) * 5) * SocialClassMult
+  // Base Bank = Skill^2 * 20 * Years * SocialClassMult * WealthBankMult
+  // Starting Bank = Base Bank + Extra Savings
+  // Starting Material Goods = Starting Bank * 2
+  const wLvl = Math.max(0, Number(ch.skillLevelWealth) || 0);
+  const wMult = Number.isFinite(Number(ch.moneyMultiplier)) ? Math.max(0, Number(ch.moneyMultiplier)) : 1;
+  const bankMult = Number.isFinite(Number(ch.bankMultiplier)) ? Math.max(0, Number(ch.bankMultiplier)) : 1;
+  const years = Math.max(0, Number(ch.yearsOfWork) || 0);
+  const seniorityRate = 50 + Math.min(10, years) * 5;
+  const baseMonthlyIncomeCr = Math.round(wLvl * wLvl * seniorityRate * wMult);
+  const baseBankCr = Math.round(wLvl * wLvl * 20 * years * wMult * bankMult);
+  const startingBankCr = baseBankCr + (Number(ch.extraSavingsCr) || 0);
+  const baseMaterialGoodsCr = Math.round(startingBankCr * 2);
+
+  const inTheBankCr =
+    startingBankCr + journalBankDelta - (Number(ch.spentCr) || 0) - chargedToBankCr;
+  const monthlyIncomeCr = baseMonthlyIncomeCr + journalIncomeDelta - chargedToIncomeCr - totalMonthlyUpkeepCr;
+  const materialGoodsCr = baseMaterialGoodsCr + journalGoodsDelta - chargedToGoodsCr;
+  // CORPS p. 28: Max loaned goods is 10x total owned material goods (before subtracting purchases charged to goods)
+  const maxLoanedGoodsCr = Math.max(0, baseMaterialGoodsCr * 10);
+
+  return {
+    attrApt,
+    attrCost,
+    attrApSpent,
+    ageBonusAp,
+    ageBonusSp,
+    advApSum,
+    advSpSum,
+    journalApDelta,
+    journalSpDelta,
+    journalAspDelta,
+    journalBankDelta,
+    journalIncomeDelta,
+    journalGoodsDelta,
+    totalApBudget,
+    remainingAp,
+    totalSpBudget,
+    skillPrimaryCostSum,
+    skillSubCostSum,
+    skillCostSum,
+    skillMiscSum,
+    remainingSp,
+    aspTotal,
+    heightPctVsAvg,
+    normalWeightKg,
+    weightPctVsAvg,
+    carryRows,
+    carriedMassKg,
+    ownedMassKg,
+    encumbrancePenalty,
+    encumbranceLabel,
+    baseDefense,
+    plusDodge,
+    plusBlock,
+    plusBlockVal,
+    plusBoth,
+    punchSkillEffective,
+    kickSkillEffective,
+    punchDamage,
+    kickDamage,
+    exertionMax,
+    exertionRemaining,
+    currentHlt,
+    exertionPenalty,
+    bleedHltLost,
+    activeBleedersCount,
+    bleedUnconsciousMin,
+    bleedDeathMin,
+    exertionBt,
+    btBase,
+    hitLocRows,
+    skillsComputed,
+    skillWarnings,
+    baseMonthlyIncomeCr,
+    baseBankCr,
+    startingBankCr,
+    baseMaterialGoodsCr,
+    chargedToBankCr,
+    chargedToIncomeCr,
+    chargedToGoodsCr,
+    totalMonthlyUpkeepCr,
+    inTheBankCr,
+    monthlyIncomeCr,
+    materialGoodsCr,
+    maxLoanedGoodsCr,
+    totalEquipmentCostCr,
+  };
+}
+
+function splitArmorSoakBt(av: number, construction: ArmorInput['construction']): { soak: number; bt: number } {
+  const clean = Math.max(0, Math.round(av));
+  if (clean <= 0) return { soak: 0, bt: 0 };
+  if (construction === 'soft' || construction === 'archaic_soft') {
+    const soak = Math.floor(clean * 0.45);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  if (construction === 'chain') {
+    const soak = Math.ceil(clean * 0.5);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  const soak = Math.max(1, Math.round(clean * 0.85));
+  return { soak, bt: Math.max(0, clean - soak) };
+}
+
+/** Recompute accurate extraClipMassKg and roundMassG from a SavedBuild's summary or payload (never full weapon mass) */
+export function recomputeBuildAmmoMass(build: SavedBuild): { extraClipMassKg?: number; roundMassG?: number } {
+  const s = build.summary;
+  let extraClipMassKg =
+    typeof s.extraClipMassKg === 'number' && Number.isFinite(s.extraClipMassKg) && s.extraClipMassKg > 0
+      ? s.extraClipMassKg
+      : undefined;
+  let roundMassG =
+    typeof s.roundMassG === 'number' && Number.isFinite(s.roundMassG) && s.roundMassG > 0
+      ? s.roundMassG
+      : undefined;
+
+  if (extraClipMassKg !== undefined && roundMassG !== undefined) {
+    return { extraClipMassKg, roundMassG };
+  }
+
+  try {
+    const p = (build.payload || {}) as Record<string, unknown>;
+    if (build.category === 'conventional') {
+      const res = calcConventional({ ...DEFAULT_CONV, ...(p as Partial<ConventionalInput>) });
+      const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+      if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
+        extraClipMassKg = r(Number(d.extraClipMassKg), 3);
+      }
+      if (roundMassG === undefined && Number(d.roundMassG) > 0) {
+        roundMassG = r(Number(d.roundMassG), 2);
+      }
+    } else if (build.category === 'energy') {
+      const res = calcEnergy({ ...DEFAULT_ENERGY, ...(p as Partial<EnergyInput>) });
+      const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+      if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
+        extraClipMassKg = r(Number(d.extraClipMassKg), 3);
+      }
+      if (roundMassG === undefined && Number(d.roundMassG) > 0) {
+        roundMassG = r(Number(d.roundMassG), 2);
+      }
+    }
+  } catch {
+    // Graceful fallback below
+  }
+
+  return { extraClipMassKg, roundMassG };
+}
+
+/** Auto-sanitize legacy saved equipment where extraClipMassKg was erroneously set to the full weapon massKg */
+export function sanitizeEquipmentAmmo(items: CharEquipmentItem[], builds?: SavedBuild[]): CharEquipmentItem[] {
+  const buildMap = new Map<string, SavedBuild>();
+  for (const b of builds || []) buildMap.set(b.id, b);
+
+  return items.map((it) => {
+    if (!it.ammo || !it.ammo.enabled) return it;
+    const cap = Math.max(1, Math.round(Number(it.ammo.capacity) || 1));
+    const curClip = Number(it.ammo.extraClipMassKg);
+    const curRoundG = Number(it.ammo.roundMassG);
+    const looksCorrupted =
+      it.massKg > 0 &&
+      Number.isFinite(curClip) &&
+      curClip > 0 &&
+      Math.abs(curClip - it.massKg) <= 0.015 &&
+      cap > 1;
+    const missingRound = !Number.isFinite(curRoundG) || curRoundG <= 0;
+
+    if (!looksCorrupted && !missingRound) return it;
+
+    let nextClip = looksCorrupted ? undefined : (Number.isFinite(curClip) && curClip > 0 ? curClip : undefined);
+    let nextRoundG = !missingRound ? curRoundG : undefined;
+
+    if (it.sourceBuildId && buildMap.has(it.sourceBuildId)) {
+      const rec = recomputeBuildAmmoMass(buildMap.get(it.sourceBuildId)!);
+      if (looksCorrupted && rec.extraClipMassKg && rec.extraClipMassKg > 0) {
+        nextClip = rec.extraClipMassKg;
+      }
+      if ((looksCorrupted || missingRound) && rec.roundMassG && rec.roundMassG > 0) {
+        nextRoundG = rec.roundMassG;
+      }
+    }
+
+    if (nextClip === undefined && it.massKg > 0) {
+      nextClip = r(it.massKg * 0.25, 2);
+    }
+    if (nextRoundG === undefined && nextClip && nextClip > 0) {
+      nextRoundG = cap === 1 ? r(nextClip * 1000, 1) : r((nextClip * 1000 * 0.85) / cap, 1);
+    }
+
+    return {
+      ...it,
+      ammo: {
+        ...it.ammo,
+        extraClipMassKg: nextClip,
+        roundMassG: nextRoundG,
+      },
+    };
+  });
+}
+
+/** Convert any saved 3G3/CORPS Forge build (weapon, armor, equipment, vehicle) into a Character Equipment item */
+export function savedBuildToEquipment(
+  build: SavedBuild,
+  defaultEquipped = true,
+  chargeTo: ChargeSource = 'free'
+): CharEquipmentItem {
+  const s = build.summary;
+  const p = (build.payload || {}) as Record<string, unknown>;
+  let slot: EquipSlot = defaultEquipped ? 'carried' : 'stowed';
+  let av = 0;
+  let soak = 0;
+  let bt = 0;
+  let locArmor: Partial<Record<HitLocKey, { soak: number; bt: number }>> | undefined;
+  let weaponAv = Number.isFinite(Number(s.weaponAv)) ? Number(s.weaponAv) : 0;
+  let avPer10mm = 0;
+  let avPer1mm = 0;
+  let armorMm = 0;
+  let volMult = 0;
+  let size = Number.isFinite(Number(s.sizeMod)) ? Number(s.sizeMod) : 0;
+  let massKg = r(Math.max(0, Number(s.massKg) || 0), 2);
+  let costCr = Math.round(Math.max(0, Number(s.costCr) || 0));
+  let dvSummary = s.dvSummary || '';
+  let rm: number | undefined = Number.isFinite(Number(s.rm)) ? Number(s.rm) : undefined;
+  let rmM = Number(s.rangeM) || 0;
+  let rof = s.rof || '';
+  let clip = s.clip || '';
+  let extraClipMassKg: number | undefined =
+    typeof s.extraClipMassKg === 'number' && Number.isFinite(s.extraClipMassKg) && s.extraClipMassKg > 0
+      ? s.extraClipMassKg
+      : undefined;
+  let roundMassG: number | undefined =
+    typeof s.roundMassG === 'number' && Number.isFinite(s.roundMassG) && s.roundMassG > 0
+      ? s.roundMassG
+      : undefined;
+  let initMod = Number.isFinite(Number(s.initMod)) ? Number(s.initMod) : 0;
+  let meleeLength = Number.isFinite(Number(s.meleeLength)) ? Number(s.meleeLength) : undefined;
+  let meleeHands = s.meleeHands;
+  let meleeSkillMod = Number.isFinite(Number(s.meleeSkillMod)) ? Number(s.meleeSkillMod) : undefined;
+  let damageType = s.damageType;
+
+  // Recompute missing fields from payload for backwards compatibility with older saved builds
+  try {
+    if (build.category === 'systems' && build.subTab === 'armor') {
+      const armorInput: ArmorInput = {
+        ...DEFAULT_ARMOR,
+        ...(p as Partial<ArmorInput>),
+      };
+      const res = calcArmor(armorInput);
+      const der = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+      const effTl = Math.max(1, Math.round((armorInput.tl || 11) + Math.min(0, Math.round(armorInput.tlOffset || 0))));
+      const matDef = MATERIAL_CLASSES.find((m) => m.id === armorInput.material);
+      avPer10mm = vdsArmorAv10mm(effTl);
+      avPer1mm = r(avPer10mm / 10, 2);
+      av = Math.round(Number(der.effAv ?? der.maxAv ?? armorInput.avTorso ?? armorInput.panelAv ?? 0));
+      armorMm = r(Number(der.thickMm ?? der.maxThickMm ?? 10), 1);
+      volMult = matDef ? matDef.thickMult : 1;
+      if (Number(der.totalCostCr) > 0) costCr = Math.round(Number(der.totalCostCr));
+      if (Number(der.totalMassKg) > 0) massKg = r(Number(der.totalMassKg), 2);
+      if (size === 0) {
+        size = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, massKg)) * 3));
+      }
+
+      const mainSplit = splitArmorSoakBt(av, armorInput.construction);
+      soak = mainSplit.soak;
+      bt = mainSplit.bt;
+
+      if (armorInput.mode === 'panel') {
+        slot = 'carried';
+        weaponAv = av;
+        soak = 0;
+        bt = 0;
+      } else {
+        // Build exact per-zone locArmor so Torso AV never bleeds into Head/Arms/Legs!
+        const zones: Partial<Record<HitLocKey, { soak: number; bt: number }>> = {};
+        const headAv = Math.max(0, Math.round(Number(armorInput.avHead) || 0));
+        const torsoAv = Math.max(0, Math.round(Number(armorInput.avTorso) || 0));
+        const armsAv = Math.max(0, Math.round(Number(armorInput.avArms) || 0));
+        const legsAv = Math.max(0, Math.round(Number(armorInput.avLegs) || 0));
+
+        if (headAv > 0) zones.head = splitArmorSoakBt(headAv, armorInput.construction);
+        if (torsoAv > 0) {
+          const ts = splitArmorSoakBt(torsoAv, armorInput.construction);
+          zones.torso = ts;
+          zones.abdomen = ts;
+        }
+        if (armsAv > 0) {
+          const as = splitArmorSoakBt(armsAv, armorInput.construction);
+          zones.lArm = as;
+          zones.rArm = as;
+        }
+        if (legsAv > 0) {
+          const ls = splitArmorSoakBt(legsAv, armorInput.construction);
+          zones.lLeg = ls;
+          zones.rLeg = ls;
+        }
+        if (headAv > 0 && torsoAv > 0 && armsAv > 0 && legsAv > 0) {
+          zones.wholeBody = splitArmorSoakBt(Math.min(headAv, torsoAv, armsAv, legsAv), armorInput.construction);
+        }
+        if (Object.keys(zones).length > 0) {
+          locArmor = zones;
+        }
+
+        if (armorInput.sealed || armorInput.powered || (torsoAv > 0 && armsAv > 0 && legsAv > 0)) {
+          slot = 'full_suit';
+        } else if (headAv > 0 && torsoAv === 0) {
+          slot = 'head';
+        } else if (armsAv > 0 && torsoAv === 0) {
+          slot = 'arms';
+        } else if (legsAv > 0 && torsoAv === 0) {
+          slot = 'legs';
+        } else {
+          slot = 'torso';
+        }
+      }
+    } else if (build.category === 'conventional') {
+      slot = defaultEquipped ? 'weapon_hand' : 'stowed';
+      if (rm === undefined || size === 0 || !rof || weaponAv === 0 || extraClipMassKg === undefined || roundMassG === undefined) {
+        const res = calcConventional({ ...DEFAULT_CONV, ...(p as Partial<ConventionalInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (size === 0 && Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (rmM === 0 && Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
+        if (initMod === 0 && Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        if (!rof && d.rofStr) rof = String(d.rofStr);
+        if (!clip && d.clipCode) clip = String(d.clipCode);
+        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
+        if (massKg === 0 && Number.isFinite(Number(d.loadedG))) massKg = r(Number(d.loadedG) / 1000, 2);
+        if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
+          extraClipMassKg = r(Number(d.extraClipMassKg), 3);
+        }
+        if (roundMassG === undefined && Number(d.roundMassG) > 0) {
+          roundMassG = r(Number(d.roundMassG), 2);
+        }
+      }
+    } else if (build.category === 'energy') {
+      slot = defaultEquipped ? 'weapon_hand' : 'stowed';
+      if (rm === undefined || size === 0 || !rof || weaponAv === 0 || extraClipMassKg === undefined || roundMassG === undefined) {
+        const res = calcEnergy({ ...DEFAULT_ENERGY, ...(p as Partial<EnergyInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (size === 0 && Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (rmM === 0 && Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
+        if (initMod === 0 && Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        if (!rof && d.rofStr) rof = String(d.rofStr);
+        if (!clip && d.clipCode) clip = String(d.clipCode);
+        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
+        if (massKg === 0 && Number.isFinite(Number(d.massKg))) massKg = r(Number(d.massKg), 2);
+        if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
+          extraClipMassKg = r(Number(d.extraClipMassKg), 3);
+        }
+        if (roundMassG === undefined && Number(d.roundMassG) > 0) {
+          roundMassG = r(Number(d.roundMassG), 2);
+        }
+      }
+    } else if (build.category === 'melee') {
+      slot = defaultEquipped ? 'weapon_hand' : 'stowed';
+      if (size === 0 || meleeLength === undefined || weaponAv === 0) {
+        const res = calcMelee({ ...DEFAULT_MELEE, ...(p as Partial<MeleeInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (size === 0 && Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
+        if (initMod === 0 && Number.isFinite(Number(d.cIni))) initMod = Number(d.cIni);
+        if (weaponAv === 0 && Number.isFinite(Number(d.cAv))) weaponAv = Number(d.cAv);
+        if (meleeLength === undefined && Number.isFinite(Number(d.cLen))) meleeLength = Number(d.cLen);
+        if (!meleeHands && d.meleeHands) meleeHands = String(d.meleeHands);
+        if (meleeSkillMod === undefined && Number.isFinite(Number(d.meleeSkillMod))) meleeSkillMod = Number(d.meleeSkillMod);
+        if (!damageType && d.damageType) damageType = String(d.damageType);
+        if (rm === undefined && Number.isFinite(Number(d.throwRm))) rm = Number(d.throwRm);
+        if (rmM === 0 && Number.isFinite(Number(d.throwMaxM))) rmM = Number(d.throwMaxM);
+        if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
+      }
+    } else if (build.category === 'special' || build.category === 'reverse') {
+      slot = defaultEquipped ? 'weapon_hand' : 'stowed';
+      if (size === 0) {
+        const res =
+          build.category === 'special'
+            ? calcSpecial({ ...DEFAULT_SPECIAL, ...(p as Partial<SpecialInput>) })
+            : calcReverse({ ...DEFAULT_REVERSE, ...(p as Partial<ReverseInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
+        else if (Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+      }
+    } else if (build.category === 'vehicle') {
+      slot = 'stowed';
+      if (size === 0 || costCr === 0) {
+        const vRes = calcVehicle({ ...DEFAULT_VEHICLE, ...(p as Partial<VehicleInput>) });
+        const vDbg = (vRes.debug as { derived?: { totalCostCr?: number } } | undefined)?.derived;
+        if (size === 0 && Number.isFinite(vRes.visual.corpsSizeMod)) size = vRes.visual.corpsSizeMod;
+        if (costCr === 0 && Number.isFinite(Number(vDbg?.totalCostCr))) costCr = Math.round(Number(vDbg?.totalCostCr));
+        if (massKg === 0 && Number.isFinite(vRes.visual.totalMassKg)) massKg = r(vRes.visual.totalMassKg, 1);
+      }
+    } else if (build.category === 'systems' && build.subTab === 'veh_weapon') {
+      slot = 'stowed';
+      if (size === 0 || rm === undefined) {
+        const res = calcVehicleWeapon({ ...DEFAULT_VEH_WEAPON, ...(p as Partial<VehicleWeaponInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (rm === undefined && Number.isFinite(Number(d.rm))) rm = Number(d.rm);
+        if (!rof && d.rof) rof = String(d.rof);
+      }
+    } else if (build.category === 'systems' && build.subTab === 'building') {
+      slot = 'stowed';
+      if (size === 0) {
+        const res = calcBuilding({ ...DEFAULT_BUILDING, ...(p as Partial<BuildingInput>) });
+        const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
+        if (Number.isFinite(Number(d.sizeMod))) size = Number(d.sizeMod);
+      }
+    }
+  } catch {
+    // Fallback gracefully to summary fields if legacy payload shape differs
+  }
+
+  // Avoid copying huge base64 thumbnails into character payload (resolved via sourceBuildId in UI)
+  const rawImg = build.imageData || '';
+  const safeImageData =
+    build.id && rawImg.startsWith('data:image/') && rawImg.length > 12_000 ? '' : rawImg;
+
+  const summaryBits: string[] = [];
+  if (dvSummary) summaryBits.push(dvSummary);
+  if (rm !== undefined) summaryBits.push(`RM ${rm}`);
+  if (initMod !== 0) summaryBits.push(`Init ${initMod > 0 ? `+${initMod}` : initMod}`);
+  if (rof) summaryBits.push(`ROF ${rof}`);
+  if (clip) summaryBits.push(`Clip ${clip}`);
+  if (meleeLength !== undefined) summaryBits.push(`Len ${meleeLength}`);
+  if (meleeHands) summaryBits.push(meleeHands);
+  if (damageType) summaryBits.push(damageType);
+  if (soak > 0 || bt > 0) summaryBits.push(`AV ${soak}/${bt}`);
+  else if (weaponAv > 0) summaryBits.push(`Item AV ${weaponAv}`);
+  else if (s.avSummary) summaryBits.push(s.avSummary);
+
+  return {
+    id: `eq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    sourceBuildId: build.id,
+    sourceCategory: `${build.category}${build.subTab ? `:${build.subTab}` : ''}`,
+    name: build.name,
+    summaryText: summaryBits.join(' · ') || s.primaryStat || '',
+    size,
+    massKg,
+    costCr,
+    chargeTo,
+    monthlyCostCr: 0,
+    chargeMonthlyTo: 'none',
+    equipped: slot !== 'stowed' && defaultEquipped,
+    slot,
+    av,
+    soak,
+    bt,
+    locArmor,
+    weaponAv,
+    avPer10mm,
+    avPer1mm,
+    armorMm,
+    volMult,
+    dvSummary,
+    rm,
+    rmM,
+    rof,
+    clip,
+    initMod,
+    meleeLength,
+    meleeHands,
+    meleeSkillMod,
+    damageType,
+    ammo: parseClipToAmmoState(
+      clip,
+      extraClipMassKg,
+      build.category === 'energy' ? 'Cell' : 'Ball',
+      roundMassG,
+      massKg
+    ),
+    imageData: safeImageData,
+    notes: build.notes || '',
+  };
+}
+
+/** Parse CORPS clip string (e.g. "15c", "6i", "200e", "1i", "100c") into WeaponAmmoState */
+export function parseClipToAmmoState(
+  clipStr?: string,
+  extraClipMassKg?: number,
+  defaultAmmoType = 'Ball',
+  roundMassG?: number,
+  fallbackWeaponMassKg?: number
+): WeaponAmmoState | undefined {
+  const raw = (clipStr || '').trim();
+  if (!raw || raw === '-' || raw === '0') return undefined;
+  const m = raw.match(/(\d+)\s*([a-zA-Z]*)/);
+  if (!m) return undefined;
+  const cap = Math.max(1, parseInt(m[1], 10));
+  const suffix = (m[2] || '').toLowerCase();
+  let feedType: WeaponAmmoState['feedType'] = 'clip';
+  let activeMagLabel = 'Mag 1';
+  if (cap === 1) {
+    feedType = 'single';
+    activeMagLabel = 'Chamber';
+  } else if (suffix === 'e' || suffix === 'b' || (cap >= 100 && suffix !== 'c')) {
+    feedType = 'belt';
+    activeMagLabel = 'Belt 1';
+  } else if (suffix === 'r') {
+    feedType = 'revolver';
+    activeMagLabel = 'Cylinder';
+  } else if (suffix === 'i') {
+    feedType = cap <= 8 ? 'revolver' : 'internal';
+    activeMagLabel = cap <= 8 ? 'Cylinder' : 'Internal Mag';
+  } else {
+    feedType = 'clip';
+    activeMagLabel = 'Mag 1';
+  }
+
+  // Never use full gun mass as clip mass: if extraClipMassKg is unavailable, estimate 25% of gun mass
+  let resolvedClipKg =
+    typeof extraClipMassKg === 'number' && Number.isFinite(extraClipMassKg) && extraClipMassKg > 0
+      ? r(extraClipMassKg, 3)
+      : undefined;
+  if (resolvedClipKg === undefined && typeof fallbackWeaponMassKg === 'number' && fallbackWeaponMassKg > 0) {
+    resolvedClipKg = r(fallbackWeaponMassKg * 0.25, 2);
+  }
+
+  let resolvedRoundG =
+    typeof roundMassG === 'number' && Number.isFinite(roundMassG) && roundMassG > 0
+      ? r(roundMassG, 2)
+      : undefined;
+  if (resolvedRoundG === undefined && resolvedClipKg && resolvedClipKg > 0) {
+    resolvedRoundG = cap === 1 ? r(resolvedClipKg * 1000, 1) : r((resolvedClipKg * 1000 * 0.85) / cap, 1);
+  }
+
+  return {
+    enabled: true,
+    feedType,
+    capacity: cap,
+    loaded: cap,
+    activeMagLabel,
+    ammoType: defaultAmmoType,
+    extraMags:
+      feedType === 'clip' || feedType === 'belt'
+        ? [
+            {
+              id: `mag_${Math.random().toString(36).slice(2, 7)}`,
+              label: feedType === 'belt' ? 'Belt 2' : 'Mag 2',
+              loaded: cap,
+              capacity: cap,
+              ammoType: defaultAmmoType,
+            },
+          ]
+        : [],
+    looseRounds: feedType === 'internal' || feedType === 'revolver' || feedType === 'single' ? Math.max(12, cap * 2) : 0,
+    extraClipMassKg: resolvedClipKg,
+    roundMassG: resolvedRoundG,
+  };
+}
+
+/** Extract numeric base DV from equipment dvSummary (e.g. "DV 6", "SIP10, DV8, 4AV", "5(+1)" -> 6, 8, 5) */
+export function parseBaseDvFromSummary(dvSummary?: string): number {
+  const raw = (dvSummary || '').trim();
+  if (!raw) return 0;
+  const dvMatch = raw.match(/\bDV\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
+  if (dvMatch) return Math.max(0, Math.round(Number(dvMatch[1]) || 0));
+  const m = raw.match(/(\d+(?:\.\d+)?)/);
+  if (!m) return 0;
+  return Math.max(0, Math.round(Number(m[1]) || 0));
+}
+
+export interface CharacterSkillOption {
+  id: string;
+  label: string;
+  level: number;
+  attr: CharAttrKey;
+}
+
+/** Flatten character skills (primary + secondary + tertiary + attribute aptitudes) for calculator pickers */
+export function getCharacterSkillOptions(ch: CorpsCharacter, derived: CharDerived): CharacterSkillOption[] {
+  const out: CharacterSkillOption[] = [];
+  for (const sk of derived.skillsComputed) {
+    const nm = sk.name.trim() || 'Unnamed Skill';
+    out.push({
+      id: `sk:${sk.id}`,
+      label: `${nm} (${sk.attr} · Lvl ${sk.level})`,
+      level: sk.level,
+      attr: sk.attr,
+    });
+    for (const sec of sk.secondaryComputed) {
+      const secNm = sec.name.trim() || 'Secondary';
+      const secTotal = sk.level + sec.level;
+      out.push({
+        id: `sec:${sk.id}:${sec.id}`,
+        label: `↳ ${nm} → ${secNm} (${sk.level}+${sec.level} = ${secTotal})`,
+        level: secTotal,
+        attr: sk.attr,
+      });
+      for (const ter of sec.tertiaryComputed) {
+        const terNm = ter.name.trim() || 'Tertiary';
+        const terTotal = secTotal + ter.level;
+        out.push({
+          id: `ter:${sk.id}:${sec.id}:${ter.id}`,
+          label: `  ↳ ${nm} → ${secNm} → ${terNm} (${secTotal}+${ter.level} = ${terTotal})`,
+          level: terTotal,
+          attr: sk.attr,
+        });
+      }
+    }
+  }
+  out.push({
+    id: 'apt:AGL',
+    label: `Unskilled AGL Aptitude (${derived.attrApt.AGL})`,
+    level: derived.attrApt.AGL,
+    attr: 'AGL',
+  });
+  out.push({
+    id: 'apt:AWR',
+    label: `Unskilled AWR Aptitude (${derived.attrApt.AWR})`,
+    level: derived.attrApt.AWR,
+    attr: 'AWR',
+  });
+  return out;
+}
+
+/** CORPS p. 5 & p. 93–94 Auto-Computed Character Physical Limits */
+export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
+  const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 4));
+  const hlt = Math.max(1, Math.round(Number(ch.attrs.HLT) || 4));
+  const strApt = derived.attrApt.STR;
+  const lamePenalty = (ch.advDisads || [])
+    .filter((a) => /lame/i.test(a.name))
+    .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
+  const encSpeedDrop = Math.min(8, Math.floor(Math.abs(derived.encumbrancePenalty) / 2));
+  const maxRunMs = Math.max(1, 9 - derived.exertionPenalty - encSpeedDrop - lamePenalty);
+  const standingJumpM = Math.max(1, strApt);
+  const runningJumpM = Math.max(2, strApt * 2);
+  const maxThrow1KgM = r((str * str) / 2, 1);
+  const maxThrow5KgM = r((str * str) / 10, 1);
+  const armPullPushKg = Math.round(str * str * 2);
+  const legPushKg = Math.round(str * str * 4);
+  const sleepHours = Math.max(1, 12 - hlt);
+  return {
+    maxRunMs,
+    maxRunKph: r(maxRunMs * 3.6, 1),
+    standingJumpM,
+    runningJumpM,
+    maxThrow1KgM,
+    maxThrow5KgM,
+    armPullPushKg,
+    legPushKg,
+    dailyFoodKg: 1.5,
+    dailyWaterL: 2.5,
+    sleepHours,
+  };
+}
+
+/** CORPS Core pp. 46–50 & Rules Expansion pp. 9, 12–14 Incoming Hit / Wound Calculator */
+export function calcIncomingHit(inp: {
+  incomingDv: number;
+  attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal';
+  locationKey: HitLocKey;
+  calledShot: 'none' | 'eye' | 'throat' | 'groin' | 'spine';
+  soak: number;
+  bt: number;
+  hlt: number;
+  wil: number;
+  wilApt: number;
+  str?: number;
+  fabricArmor?: boolean;
+  toughnessMult: number; // 1.0 normal, 0.9 Tough-1, 1.1 Frail-1
+  hasPainTolerance: boolean;
+}) {
+  const rawDv = Math.max(0, Math.round(Number(inp.incomingDv) || 0));
+  const wil = Math.max(1, Math.round(Number(inp.wil) || 4));
+  const wilApt = Math.max(0, Math.round(Number(inp.wilApt) || 1));
+  const str = Math.max(1, Math.round(Number(inp.str) || 5));
+  const toughMult = Math.max(0.1, Number(inp.toughnessMult) || 1);
+  const baseSoak = Math.max(0, Number(inp.soak) || 0);
+  const baseBt = Math.max(0, Number(inp.bt) || 0);
+
+  // Armor interaction by attack type (CORPS Core pp. 46–47):
+  // - Eye called shot bypasses unsealed armor (0/0)
+  // - Hollow-Point: BOTH Soak & BT ×1.5 rounded up (Math.ceil)
+  // - Armor-Piercing: BOTH Soak & BT halved rounded down (Math.floor)
+  // - Melee Thrust: acts as AP vs fabric armor (Core p. 46)
+  let effSoak = baseSoak;
+  let effBt = baseBt;
+  if (inp.calledShot === 'eye') {
+    effSoak = 0;
+    effBt = 0;
+  } else if (inp.attackType === 'hollow_point') {
+    effSoak = Math.ceil(baseSoak * 1.5);
+    effBt = Math.ceil(baseBt * 1.5);
+  } else if (inp.attackType === 'ap' || (inp.attackType === 'melee_thrust' && inp.fabricArmor)) {
+    effSoak = Math.floor(baseSoak / 2);
+    effBt = Math.floor(baseBt / 2);
+  }
+
+  const afterSoak = Math.max(0, rawDv - effSoak);
+  const scaledPen = Math.max(0, Math.round(afterSoak * toughMult));
+
+  let lethal = 0;
+  let nonLethal = 0;
+
+  if (inp.attackType === 'non_lethal') {
+    const blockedByBt = Math.min(scaledPen, effBt);
+    nonLethal = Math.max(0, scaledPen - blockedByBt);
+  } else {
+    // Lethal penetration vs Blunt Trauma conversion (Core p. 46)
+    const btConverted = Math.min(scaledPen, effBt);
+    lethal = Math.max(0, scaledPen - btConverted);
+    nonLethal = btConverted;
+  }
+
+  const isLimb =
+    inp.locationKey === 'lArm' ||
+    inp.locationKey === 'rArm' ||
+    inp.locationKey === 'lLeg' ||
+    inp.locationKey === 'rLeg';
+
+  // Location Impairment & Ev. Fatal modifiers (Core p. 47)
+  const locImpMod = inp.locationKey === 'head' ? -1 : isLimb ? 1 : 0;
+  const locEvFatalMod =
+    inp.calledShot === 'throat' ? 2 : inp.locationKey === 'head' ? 1 : isLimb ? -1 : 0;
+  const maxLocImp = inp.locationKey === 'head' ? 10 : 5;
+
+  // Attack type Impairment & Ev. Fatal modifiers (Core p. 47)
+  const atkImpMod =
+    inp.attackType === 'hollow_point'
+      ? 1
+      : inp.attackType === 'ap'
+        ? -2
+        : inp.attackType === 'melee_thrust'
+          ? -1
+          : 0;
+  const atkEvFatalMod =
+    inp.attackType === 'hollow_point' ? 1 : inp.attackType === 'ap' ? -1 : 0;
+
+  // Lethal Impairment (Core pp. 47–48):
+  // Minimum +1 impairment on any lethal hit doing >= 1 damage (or >= 0 penetrating on arms/legs).
+  let lethalImp = 0;
+  let rawLethalImpUnclamped = 0;
+  if (lethal >= 1) {
+    rawLethalImpUnclamped = lethal + locImpMod + atkImpMod;
+    lethalImp = Math.min(maxLocImp, Math.max(1, rawLethalImpUnclamped));
+  } else if (
+    isLimb &&
+    inp.attackType !== 'non_lethal' &&
+    nonLethal === 0 &&
+    rawDv >= effSoak &&
+    (rawDv > 0 || effSoak === 0)
+  ) {
+    rawLethalImpUnclamped = Math.max(1, 0 + locImpMod + atkImpMod);
+    lethalImp = Math.min(maxLocImp, rawLethalImpUnclamped);
+  }
+
+  // Non-Lethal Impairment (Core p. 47):
+  // Lasting impairment = ceil(nonLethal / 10); current-turn stun/pain impairment = nonLethal + locMod (reduced by Pain Tolerance).
+  const painIgnore = inp.hasPainTolerance ? wilApt : 0;
+  const nlLastingImp = nonLethal > 0 ? Math.min(maxLocImp, Math.ceil(nonLethal / 10)) : 0;
+  const nlTurnImpRaw = nonLethal > 0 ? Math.max(0, nonLethal + locImpMod) : 0;
+  const nlTurnImp = Math.min(maxLocImp, Math.max(0, nlTurnImpRaw - painIgnore));
+  const painIgnored = Math.min(nlTurnImpRaw, painIgnore);
+
+  const totalImp = Math.min(maxLocImp, lethalImp + nlLastingImp);
+  const turnImpairment = Math.min(maxLocImp, lethalImp + Math.max(nlLastingImp, nlTurnImp));
+
+  // Eventually Fatal target (Core pp. 47, 49) — kept uncapped so high lethal damage scales Autokill to 100% and sets First Aid Diff
+  const rawEvFatalTarget =
+    lethal <= 0 ? 0 : Math.max(0, lethal + locEvFatalMod + atkEvFatalMod);
+  const evFatalTarget = rawEvFatalTarget;
+
+  // Autokill thresholds (Core p. 49) from uncapped rawEvFatalTarget:
+  // Head = EF - 3 (12+ dmg = 100%), Chest/Torso = EF - 5 (15+ dmg = 100%), Abdomen/Whole Body = EF - 7 (17+ dmg = 100%), Limbs = 0
+  const autokillTarget =
+    rawEvFatalTarget <= 0
+      ? 0
+      : inp.locationKey === 'head' || inp.calledShot === 'throat'
+        ? Math.max(0, rawEvFatalTarget - 3)
+        : inp.locationKey === 'torso'
+          ? Math.max(0, rawEvFatalTarget - 5)
+          : inp.locationKey === 'abdomen' || inp.locationKey === 'wholeBody'
+            ? Math.max(0, rawEvFatalTarget - 7)
+            : 0;
+
+  // Knockout / Stun Difficulty (Core pp. 46, 50 & Exp p. 14):
+  // 2 * evFatalEquivalent of the LARGEST of NL or Lethal taken (Groin uses Head's +1 mod);
+  // capped at 8 (limbs), 10 (torso/abdomen/wholeBody), 12 (head or groin).
+  const largestDmg = Math.max(lethal, nonLethal);
+  const koHeadOrGroin =
+    inp.locationKey === 'head' ||
+    inp.calledShot === 'groin' ||
+    inp.calledShot === 'throat' ||
+    inp.calledShot === 'eye';
+  const koLocMod = koHeadOrGroin ? 1 : isLimb ? -1 : 0;
+  const koAtkMod = lethal >= nonLethal && lethal > 0 ? atkEvFatalMod : 0;
+  const evFatalEquivalent = largestDmg > 0 ? Math.max(0, largestDmg + koLocMod + koAtkMod) : 0;
+  const koCap = koHeadOrGroin ? 12 : isLimb ? 8 : 10;
+  const koDiff = evFatalEquivalent > 0 ? Math.min(koCap, 2 * evFatalEquivalent) : 0;
+  const koRoll = koDiff > 0 ? corpsRollTarget(wil, koDiff) : null;
+
+  // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
+  // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
+  // Blowoff: rawDv > 10 * STR in a single hit.
+  const blowthroughThreshold =
+    inp.calledShot === 'eye'
+      ? 2
+      : inp.calledShot === 'groin'
+        ? 3
+        : inp.calledShot === 'throat'
+          ? 4
+          : inp.locationKey === 'head'
+            ? 10
+            : 5;
+  const blowthrough = inp.attackType !== 'non_lethal' && scaledPen >= blowthroughThreshold;
+  const blowoff = rawDv > 10 * str;
+  const brokenBone =
+    rawLethalImpUnclamped > maxLocImp ||
+    (blowthrough && (isLimb || inp.locationKey === 'torso' || inp.calledShot === 'throat' || inp.calledShot === 'eye'));
+  const spineParalysisCheck = inp.calledShot === 'spine' && (brokenBone || lethal >= 3);
+
+  return {
+    effSoak,
+    effBt,
+    lethal,
+    nonLethal,
+    lethalImp,
+    nlLastingImp,
+    nlTurnImp,
+    painIgnored,
+    impairment: totalImp,
+    turnImpairment,
+    koDiff,
+    koRoll,
+    evFatalTarget,
+    autokillTarget,
+    blowthroughThreshold,
+    blowthrough,
+    blowoff,
+    brokenBone,
+    spineParalysisCheck,
+  };
+}
+
+// ── CORPS 1D10 TASK RESOLUTION HELPER ─────────────────────────────────────────
+
+export function corpsRollTarget(skill: number, difficulty: number): {
+  label: string;
+  target: number | null;
+  diffDelta: number;
+  oddsPct: number;
+} {
+  const s = Math.round(Number(skill) || 0);
+  const d = Math.max(0, Math.round(Number(difficulty) || 0));
+  const delta = d - s;
+  if (delta <= 0) {
+    return { label: 'Auto (No Roll)', target: 10, diffDelta: delta, oddsPct: 100 };
+  }
+  if (delta <= 5) {
+    const target = 11 - 2 * delta;
+    return { label: `${target} or less on 1d10`, target, diffDelta: delta, oddsPct: target * 10 };
+  }
+  // Long Shot (CORPS p. 34): roll a 1, then roll 11 - 2*(delta - 5) or less
+  const secondDelta = delta - 5;
+  if (secondDelta <= 5) {
+    const secondTarget = 11 - 2 * secondDelta;
+    return {
+      label: `Long Shot (1, then ${secondTarget}-)`,
+      target: 1,
+      diffDelta: delta,
+      oddsPct: r(secondTarget, 1),
+    };
+  }
+  return { label: 'Impossible (Diff − Skill > 10)', target: 0, diffDelta: delta, oddsPct: 0 };
+}
+
+// ── 1. RANGED DISTANCE & VELOCITY (CORPS 2ND ED pp. 61–65) ────────────────────
+
+export function calcRangedShot(inp: {
+  distanceM: number;
+  weaponRm: number;
+  baseDv: number;
+  targetSizeMod: number; // +1 harder to hit (small), -1 easier to hit (large)
+  targetSpeedMs: number;
+  shooterSpeedMs: number;
+  aimSec: number;
+  braced: boolean;
+  lightPen: number;
+  coverPen: number;
+  calledShotPen?: number;
+  underwater?: boolean;
+  skillLevel: number;
+}) {
+  const dist = Math.max(0, Number(inp.distanceM) || 0);
+  const rm = Math.round(Number(inp.weaponRm) || 0);
+  // CORPS p. 65: Bracing adds +1 to effective Weapon RM (raising both Max Aim and Effective Max Range)
+  const effectiveRm = rm + (inp.braced ? 1 : 0);
+  const baseDv = Math.max(0, Math.round(Number(inp.baseDv) || 0));
+
+  // CORPS p. 61: Base Range Diff = ceil(sqrt(dist)) + 2
+  const rangeBand = dist <= 0 ? 0 : Math.ceil(Math.sqrt(dist));
+  const baseRangeDiff = rangeBand + 2;
+  const effMaxBand = Math.max(1, effectiveRm + 8);
+  const effMaxM = effMaxBand * effMaxBand;
+  const beyondEff = rangeBand > effMaxBand;
+  const extraBeyond = beyondEff ? rangeBand - effMaxBand : 0;
+
+  // Positive RM cancels range bands down to 0 (leaving base 2); negative RM adds to Range Diff
+  const rangeCancel = effectiveRm >= 0 ? Math.min(effectiveRm, rangeBand) : effectiveRm;
+  const netRangeDiff = Math.max(2, baseRangeDiff - rangeCancel) + extraBeyond;
+
+  // CORPS p. 62: Firer Move = +ceil(sqrt(v)), Target Move = +ceil(ceil(sqrt(v)) / 2)
+  const firerV = Math.max(0, Number(inp.shooterSpeedMs) || 0);
+  const targetV = Math.max(0, Number(inp.targetSpeedMs) || 0);
+  const firerMoveDiff = firerV <= 0 ? 0 : Math.ceil(Math.sqrt(firerV));
+  const targetMoveDiff = targetV <= 0 ? 0 : Math.ceil(Math.ceil(Math.sqrt(targetV)) / 2);
+
+  // CORPS pp. 63, 65: Aiming / Setting = -min(max(0, effectiveRm), ceil(sqrt(aimSec)))
+  const aimSec = Math.max(0, Number(inp.aimSec) || 0);
+  const maxAimCap = Math.max(0, effectiveRm);
+  const aimBonus = aimSec <= 0 ? 0 : Math.min(maxAimCap, Math.ceil(Math.sqrt(aimSec)));
+
+  const lightPen = Math.max(0, Math.round(Number(inp.lightPen) || 0));
+  const coverPen = Math.max(0, Math.round(Number(inp.coverPen) || 0));
+  const calledShotPen = Math.max(0, Math.round(Number(inp.calledShotPen) || 0));
+  const sizeDiff = Math.round(Number(inp.targetSizeMod) || 0);
+
+  const totalDiff = Math.max(
+    1,
+    netRangeDiff + firerMoveDiff + targetMoveDiff + sizeDiff + lightPen + coverPen + calledShotPen - aimBonus
+  );
+
+  // CORPS p. 62: Most ranged weapons lose 1 DV per 6 range bands past 0m (1 DV per range band underwater)
+  // CORPS p. 40: Graze (exact success) deals 1 DV (if armor penetrated); Margin-1 hit deals half remaining DV rounded up
+  const dvDrop = inp.underwater ? rangeBand : Math.floor(rangeBand / 6);
+  const dvAtRange = Math.max(0, baseDv - dvDrop);
+  const grazeDv = dvAtRange > 0 ? 1 : 0;
+  const marginOneDv = Math.ceil(dvAtRange / 2);
+
+  const bandSpan = (band: number) => {
+    if (band <= 0) return { minM: 0, maxM: 0, label: '0m' };
+    const minM = (band - 1) * (band - 1) + 1;
+    const maxM = band * band;
+    return { minM, maxM, label: minM === maxM ? `${maxM}m` : `${minM}–${maxM}m` };
+  };
+
+  const nextDropBand = inp.underwater ? rangeBand + 1 : (dvDrop + 1) * 6;
+  const nextDropSpan = bandSpan(nextDropBand);
+  const zeroDvBand = inp.underwater ? baseDv : baseDv * 6;
+  const zeroDvSpan = bandSpan(zeroDvBand);
+  const roll = corpsRollTarget(inp.skillLevel, totalDiff);
+
+  return {
+    rangeBand,
+    effectiveRm,
+    baseRangeDiff,
+    netRangeDiff,
+    effMaxBand,
+    effMaxM,
+    beyondEff,
+    extraBeyond,
+    firerMoveDiff,
+    targetMoveDiff,
+    aimBonus,
+    calledShotPen,
+    totalDiff,
+    baseDv,
+    dvDrop,
+    dvAtRange,
+    grazeDv,
+    marginOneDv,
+    nextDvDropMinM: nextDropSpan.minM,
+    nextDvDropM: nextDropSpan.maxM,
+    nextDvDropRange: nextDropSpan.label,
+    zeroDvMinM: zeroDvSpan.minM,
+    zeroDvM: zeroDvSpan.maxM,
+    zeroDvRange: zeroDvSpan.label,
+    roll,
+  };
+}
+
+// ── 2. FALL DAMAGE & IMPACT (CORPS 2ND ED p. 93) ──────────────────────────────
+
+export function calcFallImpact(inp: {
+  heightM: number;
+  gravityG: number;
+  str: number;
+  agl: number;
+  controlled: boolean;
+  acrobaticsLvl: number;
+  armorSoak: number;
+  impactAbsorbingArmor: boolean;
+  surface: 'soft' | 'normal' | 'hard';
+  inAtmosphere: boolean;
+}) {
+  const h = Math.max(0, Number(inp.heightM) || 0);
+  const gVal = Math.max(0.05, Number(inp.gravityG) || 1);
+  const gMs2 = gVal * 9.81;
+
+  // Equivalent height at 1G (CORPS p. 93)
+  const eqHeightM = h * gVal;
+  const rawImpactMs = Math.sqrt(2 * gMs2 * h);
+  const terminalCapMs = inp.inAtmosphere ? 54 * Math.sqrt(gVal) : Infinity;
+  const impactMs = Math.min(rawImpactMs, terminalCapMs);
+  const impactKph = impactMs * 3.6;
+  const airTimeS = Math.sqrt((2 * h) / gMs2);
+
+  // CORPS p. 93: Base DV = ceil(sqrt(eqHeightM)), capped at 10 terminal velocity in ~1G air
+  const uncappedDv = eqHeightM <= 0 ? 0 : Math.ceil(Math.sqrt(eqHeightM));
+  const baseDv = inp.inAtmosphere && gVal <= 1.25 ? Math.min(10, uncappedDv) : uncappedDv;
+
+  const strApt = Math.round(Math.max(1, inp.str) / 4);
+  const aglApt = Math.round(Math.max(1, inp.agl) / 4);
+  // Controlled fall: subtract max(STR Apt, AGL Apt), adding Acrobatics before Aptitude if skilled
+  const controlBase = Math.max(inp.str, inp.agl) + Math.max(0, inp.acrobaticsLvl);
+  const controlReduction = inp.controlled ? Math.max(Math.max(strApt, aglApt), Math.round(controlBase / 4)) : 0;
+
+  const surfaceDelta = inp.surface === 'soft' ? -2 : inp.surface === 'hard' ? 1 : 0;
+  const finalDv = Math.max(0, baseDv - controlReduction + surfaceDelta);
+
+  // CORPS p. 93: inflicts `finalDv` SEPARATE hits of `finalDv` Combination damage (odd pts lethal on hard surface)
+  const armorStoppedPerHit = inp.impactAbsorbingArmor
+    ? Math.max(0, Math.round(inp.armorSoak))
+    : Math.min(Math.max(0, Math.round(inp.armorSoak)), strApt);
+  const netDvPerHit = Math.max(0, finalDv - armorStoppedPerHit);
+  const ltPerHit = inp.surface === 'hard' ? Math.ceil(netDvPerHit / 2) : Math.floor(netDvPerHit / 2);
+  const nlPerHit = Math.max(0, netDvPerHit - ltPerHit);
+
+  return {
+    eqHeightM: r(eqHeightM, 1),
+    impactMs: r(impactMs, 1),
+    impactKph: r(impactKph, 1),
+    airTimeS: r(airTimeS, 2),
+    baseDv,
+    controlReduction,
+    finalDv,
+    hitsCount: finalDv,
+    armorStoppedPerHit,
+    strAptCap: strApt,
+    netDvPerHit,
+    ltPerHit,
+    nlPerHit,
+    totalPotentialPts: finalDv * netDvPerHit,
+    severity:
+      finalDv === 0 || netDvPerHit === 0
+        ? 'No Injury (Absorbed / Controlled)'
+        : finalDv <= 2
+          ? 'Minor Tumbling Bruises'
+          : finalDv <= 4
+            ? 'Moderate Multi-Location Trauma'
+            : finalDv <= 7
+              ? 'Severe — High Fracture / Knockdown Risk'
+              : 'Extreme / Lethal Impact',
+  };
+}
+
+// ── 3. FELT TEMPERATURE & HUNGER / THIRST / SLEEP (CORPS pp. 83, 93–94) ───────
+
+export interface TempPreset {
+  id: string;
+  label: string;
+  ambientC: number;
+  medium: 'air' | 'water';
+  windMs: number;
+  wet: boolean;
+  winterClothing: boolean;
+  winterTl: number;
+}
+
+export const TEMP_PRESETS: TempPreset[] = [
+  { id: 'room', label: 'Temperate Room (22°C)', ambientC: 22, medium: 'air', windMs: 0, wet: false, winterClothing: false, winterTl: 11 },
+  { id: 'desert', label: 'Hot Desert (42°C)', ambientC: 42, medium: 'air', windMs: 3, wet: false, winterClothing: false, winterTl: 11 },
+  { id: 'jungle', label: 'Humid Jungle (36°C Wet)', ambientC: 36, medium: 'air', windMs: 1, wet: true, winterClothing: false, winterTl: 11 },
+  { id: 'rain', label: 'Freezing Rain (2°C Wet + Wind)', ambientC: 2, medium: 'air', windMs: 5, wet: true, winterClothing: false, winterTl: 11 },
+  { id: 'arctic', label: 'Arctic Blizzard (-25°C)', ambientC: -25, medium: 'air', windMs: 5, wet: false, winterClothing: true, winterTl: 11 },
+  { id: 'ocean', label: 'Cold Ocean Water (10°C)', ambientC: 10, medium: 'water', windMs: 0, wet: true, winterClothing: false, winterTl: 11 },
+];
+
+export function calcFeltTemperature(inp: {
+  ambientC: number;
+  medium: 'air' | 'water';
+  windMs: number;
+  wet: boolean;
+  armorBt: number;
+  armorCoverage: 'none' | 'torso' | 'partial' | 'full'; // ×0, ×1, ×2, ×3
+  winterClothing: boolean;
+  winterTl: number;
+}) {
+  const T = Number(inp.ambientC) || 0;
+  const windCapped = Math.max(0, Math.min(5, Number(inp.windMs) || 0));
+
+  // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air
+  const windChillC = inp.medium === 'air' ? -windCapped * (inp.wet ? 3 : 1) : 0;
+
+  // Armor adds Blunt Trauma (B.T.) ×1 (torso), ×2 (torso + head or limbs), ×3 (full body)
+  const covMult =
+    inp.armorCoverage === 'full' ? 3 : inp.armorCoverage === 'partial' ? 2 : inp.armorCoverage === 'torso' ? 1 : 0;
+  const armorWarmthC = Math.max(0, Number(inp.armorBt) || 0) * covMult;
+
+  // Winter insulated clothes add cold protection scaling with TL / 2 (base ~2°C × TL/2 = TL°C up to ~25°C at TL12)
+  const winterBonusC = inp.winterClothing ? Math.round(4 * Math.max(1, Number(inp.winterTl) || 10) / 2) : 0;
+
+  // In water, wind doesn't apply; winter clothing only protects if sealed/drysuit
+  const rawEffectiveC =
+    inp.medium === 'water'
+      ? T + (inp.armorCoverage === 'full' ? armorWarmthC * 0.5 : 0)
+      : T + windChillC + armorWarmthC + (T < 16 ? winterBonusC : inp.winterClothing ? Math.round(winterBonusC * 0.5) : 0);
+
+  const feltC = r(rawEffectiveC, 1);
+  const feltF = r((feltC * 9) / 5 + 32, 1);
+
+  let tempExertionMod = 0;
+  let zone: 'cold' | 'comfortable' | 'hot' = 'comfortable';
+  let condition = 'Comfortable (No Temp Exertion)';
+  let forcesBaseExertion = false;
+
+  if (inp.medium === 'water') {
+    // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C adds +1 exertion level
+    if (feltC < 21) {
+      zone = 'cold';
+      tempExertionMod = Math.ceil((21 - feltC) / 5);
+      forcesBaseExertion = true;
+      condition = feltC <= 5 ? 'Severe Cold-Water Immersion (Rapid Hypothermia)' : 'Cold Water Exposure';
+    } else if (feltC > 35) {
+      zone = 'hot';
+      tempExertionMod = Math.ceil((feltC - 35) / 5);
+      forcesBaseExertion = true;
+      condition = feltC >= 60 ? 'Scalding Water (Physical Burn)' : 'Hot Water Fatigue';
+    }
+  } else {
+    // CORPS p. 83 Air: 16–30°C normal; 5–15°C mild cool (0); <5°C = +1 per 10°C step; >30°C = +1 per 5°C step
+    if (feltC < 5) {
+      zone = 'cold';
+      tempExertionMod = Math.ceil((5 - feltC) / 10);
+      forcesBaseExertion = true;
+      condition = feltC <= -25 ? 'Extreme Arctic Cold' : feltC <= -5 ? 'Freezing Cold Exposure' : 'Chilling Cold';
+    } else if (feltC < 16) {
+      zone = 'comfortable';
+      tempExertionMod = 0;
+      condition = 'Cool (5–15°C, +0 Exertion)';
+    } else if (feltC > 30) {
+      zone = 'hot';
+      tempExertionMod = Math.ceil((feltC - 30) / 5);
+      forcesBaseExertion = true;
+      condition = feltC >= 45 ? 'Extreme Heatstroke Hazard' : 'Heat Exhaustion Exposure';
+    }
+  }
+
+  return {
+    feltC,
+    feltF,
+    windChillC: r(windChillC, 1),
+    armorWarmthC: r(armorWarmthC, 1),
+    winterBonusC,
+    tempExertionMod,
+    forcesBaseExertion,
+    zone,
+    condition,
+  };
+}
+
+export function calcHungerThirstSleep(inp: {
+  hlt: number;
+  exertionMax: number;
+  hotOrHumid: boolean;
+  resting: boolean;
+  hoursAwake: number;
+}) {
+  const hlt = Math.max(1, Math.round(inp.hlt));
+  const exMax = Math.max(1, Math.round(inp.exertionMax));
+  // CORPS pp. 93–94: Starvation & dehydration are fatal when HLT reaches 0 (exertionMax points)
+  // Hunger: 1 unrecoverable exertion pt/day (0.5/day resting) -> fatal at HLT 0 (exMax / hungerPtsPerDay)
+  const hungerPtsPerDay = inp.resting ? 0.5 : 1;
+  const hungerDeathDays = r(exMax / hungerPtsPerDay, 1);
+  const hungerCollapseDays = hungerDeathDays;
+
+  // Thirst: 1 unrecoverable exertion pt/hr after first 6h (3h if hot/humid) -> fatal at HLT 0 (grace + exMax)
+  const thirstGraceH = inp.hotOrHumid ? 3 : 6;
+  const thirstDeathHours = thirstGraceH + exMax;
+  const thirstComaHours = thirstDeathHours;
+
+  // Sleep: needs 12 - HLT hours/night; cumulative +1 penalty to all actions starting HLT hours past normal sleep
+  const sleepNeededHours = Math.max(1, 12 - hlt);
+  const normalAwakeHours = 24 - sleepNeededHours;
+  const hoursPastDue = Math.max(0, (Number(inp.hoursAwake) || 0) - normalAwakeHours);
+  const sleepPenalty = hoursPastDue < hlt ? 0 : Math.floor(hoursPastDue / hlt);
+
+  return {
+    hungerPtsPerDay,
+    hungerCollapseDays,
+    hungerDeathDays,
+    thirstGraceH,
+    thirstComaHours,
+    thirstDeathHours,
+    sleepNeededHours,
+    normalAwakeHours,
+    sleepPenalty,
+  };
+}
+
+// ── 4. EXERTION DURATION & RECOVERY SIMULATION (CORPS pp. 82–84) ──────────────
+
+export type ExertionPressure =
+  | 'normal'
+  | 'thin'
+  | 'very_thin'
+  | 'too_thin'
+  | 'thick'
+  | 'very_thick'
+  | 'too_thick'
+  | 'breath_hold'
+  | 'vacuum'
+  | 'liquid';
+
+export interface ExertionPreset {
+  id: string;
+  label: string;
+  activityLevel: number; // 0=Rest, 1=Walk, 2=Jog, 3=Sprint, 4=Super-Sprint
+  encumbranceLevels: number;
+  pressure: ExertionPressure;
+  tempExertionMod: number;
+  disableRecovery: boolean;
+}
+
+export const EXERTION_PRESETS: ExertionPreset[] = [
+  { id: 'jog', label: 'Standard Jog (2–4 m/s)', activityLevel: 2, encumbranceLevels: 0, pressure: 'normal', tempExertionMod: 0, disableRecovery: false },
+  { id: 'sprint', label: 'Full Sprint (5–9 m/s)', activityLevel: 3, encumbranceLevels: 0, pressure: 'normal', tempExertionMod: 0, disableRecovery: false },
+  { id: 'super', label: '4-Min Mile / Max Sprint', activityLevel: 4, encumbranceLevels: 0, pressure: 'normal', tempExertionMod: 0, disableRecovery: false },
+  { id: 'drown', label: 'Holding Breath / Drowning', activityLevel: 1, encumbranceLevels: 0, pressure: 'breath_hold', tempExertionMod: 0, disableRecovery: true },
+  { id: 'freeze', label: 'Freezing Huddle (-20°C)', activityLevel: 0, encumbranceLevels: 0, pressure: 'normal', tempExertionMod: 3, disableRecovery: true },
+  { id: 'march', label: 'Heavy Pack March (2× Load)', activityLevel: 1, encumbranceLevels: 2, pressure: 'normal', tempExertionMod: 1, disableRecovery: false },
+];
+
+export const PRESSURE_META: Record<ExertionPressure, { label: string; levelMod: number; blocksRecovery: boolean; lethalAtZero: boolean }> = {
+  normal: { label: 'Normal Atmosphere (+0)', levelMod: 0, blocksRecovery: false, lethalAtZero: false },
+  thin: { label: 'Thin Atmosphere (+1*)', levelMod: 1, blocksRecovery: false, lethalAtZero: false },
+  very_thin: { label: 'Very Thin Atmosphere (+2*)', levelMod: 2, blocksRecovery: false, lethalAtZero: false },
+  too_thin: { label: 'Too Thin / No O2 (+3**)', levelMod: 3, blocksRecovery: true, lethalAtZero: true },
+  thick: { label: 'Thick Atmosphere (+1*)', levelMod: 1, blocksRecovery: false, lethalAtZero: false },
+  very_thick: { label: 'Very Thick Atmosphere (+2*)', levelMod: 2, blocksRecovery: false, lethalAtZero: false },
+  too_thick: { label: 'Too Thick / Toxic (+3**)', levelMod: 3, blocksRecovery: true, lethalAtZero: true },
+  breath_hold: { label: 'Holding Breath / Suffocating (+3**)', levelMod: 3, blocksRecovery: true, lethalAtZero: true },
+  vacuum: { label: 'Vacuum (+4***)', levelMod: 4, blocksRecovery: true, lethalAtZero: true },
+  liquid: { label: 'Submerged / Liquid (+4***)', levelMod: 4, blocksRecovery: true, lethalAtZero: true },
+};
+
+export function formatDurationMinutes(mins: number | null): string {
+  if (mins === null || !Number.isFinite(mins)) return 'Sustainable indefinitely';
+  if (mins <= 0) return '0 sec';
+  const totalSec = Math.round(mins * 60);
+  if (totalSec < 60) return `${totalSec} sec`;
+  if (totalSec < 3600) {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s > 0 ? `${m}m ${s}s` : `${m} min`;
+  }
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  if (h >= 48) return `${r(h / 24, 1)} days (${h}h)`;
+  return m > 0 ? `${h}h ${m}m` : `${h} hr`;
+}
+
+export function calcExertionTime(inp: {
+  baseHlt: number;
+  exertionUsed: number;
+  activityLevel: number; // 0..4
+  encumbranceLevels: number; // 0..5 (+1 level per load multiple past STR^2)
+  pressure: ExertionPressure;
+  tempExertionMod: number; // +0, +1, +2, +3...
+  disableRecovery: boolean;
+}) {
+  const baseHlt = Math.max(1, Math.round(Number(inp.baseHlt) || 4));
+  const exMax = Math.round((baseHlt * (baseHlt + 1)) / 2);
+  const exUsed = Math.max(0, Math.round(Number(inp.exertionUsed) || 0));
+  const startRemaining = Math.max(0, exMax - exUsed);
+  const currentHlt =
+    startRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * startRemaining)) / 2);
+
+  const pMeta = PRESSURE_META[inp.pressure] || PRESSURE_META.normal;
+  const actLvl = Math.max(0, Math.min(4, Math.round(Number(inp.activityLevel) || 0)));
+  const encLvl = Math.max(0, Math.round(Number(inp.encumbranceLevels) || 0));
+  const tempMod = Math.max(0, Math.round(Number(inp.tempExertionMod) || 0));
+
+  // If resting (0) with temperature or pressure hazard, baseline ticks at Level 1 rate
+  const rawBaseLevel = actLvl + (actLvl > 0 ? encLvl : 0) + pMeta.levelMod;
+  const effectiveLevel = rawBaseLevel === 0 && tempMod > 0 ? 1 : rawBaseLevel;
+
+  // CORPS p. 83 Level → interval in seconds for 1 base point:
+  // Lvl 1 = 600s (10m), Lvl 2 = 60s (1m), Lvl 3 = 10s, Lvl 4 = 1s; above 4 multiplies pts/sec
+  const intervalPtsPerHour = (lvl: number, extraTempPts: number): { ptsPerHr: number; intervalLabel: string } => {
+    if (lvl <= 0) return { ptsPerHr: 0, intervalLabel: 'At Rest (0 pts)' };
+    const ptsPerTick = 1 + extraTempPts;
+    if (lvl === 1) return { ptsPerHr: ptsPerTick * 6, intervalLabel: `${ptsPerTick} pt / 10 min` };
+    if (lvl === 2) return { ptsPerHr: ptsPerTick * 60, intervalLabel: `${ptsPerTick} pt / 1 min` };
+    if (lvl === 3) return { ptsPerHr: ptsPerTick * 360, intervalLabel: `${ptsPerTick} pt / 10 sec` };
+    if (lvl === 4) return { ptsPerHr: ptsPerTick * 3600, intervalLabel: `${ptsPerTick} pt / 1 sec` };
+    const mult = lvl - 3; // Lvl 5 = 2/sec, Lvl 6 = 3/sec, etc.
+    const perSec = mult + extraTempPts;
+    return { ptsPerHr: perSec * 3600, intervalLabel: `${perSec} pts / 1 sec` };
+  };
+
+  const { ptsPerHr: burnPerHour, intervalLabel: effectiveIntervalLabel } = intervalPtsPerHour(
+    effectiveLevel,
+    tempMod
+  );
+
+  const recoveryBlocked = inp.disableRecovery || pMeta.blocksRecovery;
+  const startRecoveryPerHour = recoveryBlocked ? 0 : Math.max(1, currentHlt);
+
+  // Step-simulate in small time increments as HLT drops across triangular tiers
+  let sustainable = false;
+  let timeToPassOutMin: number | null = null;
+  let timeToDeathMin: number | null = null;
+
+  if (burnPerHour <= 0) {
+    sustainable = true;
+  } else if (!recoveryBlocked && startRecoveryPerHour >= burnPerHour) {
+    sustainable = true;
+  } else {
+    // Choose fine timestep based on burn rate
+    const stepSec = burnPerHour >= 1200 ? 0.5 : burnPerHour >= 120 ? 2 : 30;
+    const maxSteps = 200_000;
+    let pool = startRemaining;
+    let elapsedSec = 0;
+
+    for (let i = 0; i < maxSteps; i++) {
+      const hltNow = pool <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * pool)) / 2);
+      const recHr = recoveryBlocked || pool <= 0 ? 0 : Math.max(1, hltNow);
+      const netBurnPerSec = (burnPerHour - recHr) / 3600;
+      if (netBurnPerSec <= 0) {
+        sustainable = true;
+        break;
+      }
+      pool -= netBurnPerSec * stepSec;
+      elapsedSec += stepSec;
+
+      if (timeToPassOutMin === null && pool <= 0) {
+        timeToPassOutMin = r(elapsedSec / 60, 2);
+        if (!recoveryBlocked && !pMeta.lethalAtZero) {
+          // Normal non-lethal exertion stops at Pass Out; death only occurs if forced/breathless/exposed
+          break;
+        }
+      }
+      if (pool <= -exMax) {
+        timeToDeathMin = r(elapsedSec / 60, 2);
+        break;
+      }
+    }
+  }
+
+  return {
+    baseHlt,
+    currentHlt,
+    exertionMax: exMax,
+    startRemaining,
+    effectiveLevel,
+    effectiveIntervalLabel,
+    burnPerHour: r(burnPerHour, 1),
+    recoveryPerHour: startRecoveryPerHour,
+    recoveryBlocked,
+    lethalAtZero: pMeta.lethalAtZero || inp.disableRecovery,
+    sustainable,
+    timeToPassOutMin,
+    timeToDeathMin,
+    passOutLabel: sustainable ? 'Sustainable indefinitely' : formatDurationMinutes(timeToPassOutMin),
+    deathLabel:
+      sustainable
+        ? 'No fatal exhaustion'
+        : timeToDeathMin !== null
+          ? formatDurationMinutes(timeToDeathMin)
+          : 'Unconscious (Recovers if safe)',
+  };
+}
+
+// ── 5. COMBAT RECOVERY & ENHANCED REGENERATION (CORPS p. 51 + EXPANSION p. 2) ─
+
+export type RegenTier = 'none' | 'normal' | 'super' | 'meta' | 'semi_divine' | 'divine';
+
+export const REGEN_TIER_LABELS: Record<RegenTier, string> = {
+  none: 'Standard Human (No Regen)',
+  normal: 'Enhanced Regen: Normal (+20 AP)',
+  super: 'Enhanced Regen: Super (+40 AP)',
+  meta: 'Enhanced Regen: Meta (+60 AP)',
+  semi_divine: 'Enhanced Regen: Semi-Divine (+80 AP)',
+  divine: 'Enhanced Regen: Divine (+100 AP)',
+};
+
+export function calcCombatRecovery(inp: {
+  hlt: number;
+  currentHlt: number;
+  exertionUsed: number;
+  nlDamage: number;
+  ltDamage: number;
+  largestSingleLtImp: number;
+  careLevel: number; // -4..+6
+  brokenBone: boolean;
+  regenTier: RegenTier;
+}) {
+  const hlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
+  const curHlt = Math.max(1, Math.round(Number(inp.currentHlt) || hlt));
+  const rawCare = Math.max(-4, Math.min(6, Math.round(Number(inp.careLevel) || 0)));
+  // CORPS p. 51: Positive care bonus is capped at the largest single lethal impairment
+  const maxPosCare = Math.max(0, Math.round(Number(inp.largestSingleLtImp) || 0));
+  const effectiveCare = rawCare > 0 && maxPosCare > 0 ? Math.min(rawCare, maxPosCare) : rawCare;
+  const effectiveLethalHlt = Math.max(1, hlt + effectiveCare);
+
+  // Unit time scales per Regeneration tier (CORPS Rules Expansion p. 2)
+  const tierMeta: Record<
+    RegenTier,
+    { exUnitMin: number; nlUnitMin: number; ltUnitMin: number; exLabel: string; nlLabel: string; ltLabel: string }
+  > = {
+    none: { exUnitMin: 60, nlUnitMin: 1440, ltUnitMin: 43200, exLabel: `${curHlt} pts / hr`, nlLabel: `${curHlt} pts / day`, ltLabel: `${effectiveLethalHlt} pts / 30 days` },
+    normal: { exUnitMin: 1, nlUnitMin: 60, ltUnitMin: 10080, exLabel: `${curHlt} pts / min`, nlLabel: `${curHlt} pts / hr`, ltLabel: `${effectiveLethalHlt} pts / week` },
+    super: { exUnitMin: 1 / 60, nlUnitMin: 1, ltUnitMin: 1440, exLabel: `${curHlt} pts / sec`, nlLabel: `${curHlt} pts / min`, ltLabel: `${effectiveLethalHlt} pts / day` },
+    meta: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 60, exLabel: `${curHlt} pts / sec`, nlLabel: `${curHlt} pts / sec`, ltLabel: `${effectiveLethalHlt} pts / hr` },
+    semi_divine: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 1, exLabel: `${curHlt} pts / sec`, nlLabel: `${curHlt} pts / sec`, ltLabel: `${effectiveLethalHlt} pts / min` },
+    divine: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 1 / 60, exLabel: `${curHlt} pts / sec`, nlLabel: `${curHlt} pts / sec`, ltLabel: `${effectiveLethalHlt} pts / sec` },
+  };
+  const tm = tierMeta[inp.regenTier] || tierMeta.none;
+
+  const exPts = Math.max(0, Number(inp.exertionUsed) || 0);
+  const nlPts = Math.max(0, Number(inp.nlDamage) || 0);
+  const rawLtPts = Math.max(0, Number(inp.ltDamage) || 0);
+  // CORPS p. 51: Broken bone requires 4 healing points before the first point heals (+3 extra pts)
+  const ltPtsNeeded = rawLtPts <= 0 ? 0 : rawLtPts + (inp.brokenBone ? 3 : 0);
+
+  const exTimeMin = exPts <= 0 ? 0 : (exPts / curHlt) * tm.exUnitMin;
+  const nlTimeMin = nlPts <= 0 ? 0 : (nlPts / curHlt) * tm.nlUnitMin;
+  const ltTimeMin = ltPtsNeeded <= 0 ? 0 : (ltPtsNeeded / effectiveLethalHlt) * tm.ltUnitMin;
+
+  return {
+    effectiveCare,
+    careCapped: rawCare > 0 && maxPosCare > 0 && rawCare > maxPosCare,
+    effectiveLethalHlt,
+    ltPtsNeeded,
+    exRateLabel: tm.exLabel,
+    nlRateLabel: tm.nlLabel,
+    ltRateLabel: tm.ltLabel,
+    exDurationLabel: exPts <= 0 ? 'Full' : formatDurationMinutes(exTimeMin),
+    nlDurationLabel: nlPts <= 0 ? 'Healed' : formatDurationMinutes(nlTimeMin),
+    ltDurationLabel: rawLtPts <= 0 ? 'Healed' : formatDurationMinutes(ltTimeMin),
+  };
+}
+
+// ── 6. HAZARDS & ALCOHOL CALCULATORS (CORPS pp. 81–82 & EXPANSION pp. 15–21) ─
+
+export function calcAlcoholHazard(inp: {
+  doses: number;
+  hlt: number;
+  awr: number;
+  drinkingSkill: number;
+  toughnessLvls: number;
+  frailnessLvls: number;
+  sizeModLvls: number; // +1 Increased Size (-1 Diff), -1 Decreased Size (+1 Diff)
+  firstAidBonus: number;
+  antidoteBonus: number;
+}) {
+  const doses = Math.max(0, Number(inp.doses) || 0);
+  const hlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
+  const awr = Math.max(1, Math.round(Number(inp.awr) || 4));
+  const drink = Math.max(0, Math.round(Number(inp.drinkingSkill) || 0));
+  const tough = Math.max(0, Math.round(Number(inp.toughnessLvls) || 0));
+  const frail = Math.max(0, Math.round(Number(inp.frailnessLvls) || 0));
+  const sizeLvl = Math.round(Number(inp.sizeModLvls) || 0); // positive = larger (easier to resist)
+  const aid = Math.max(0, Math.round(Number(inp.firstAidBonus) || 0));
+  const antidote = Math.max(0, Math.round(Number(inp.antidoteBonus) || 0));
+
+  // CORPS p. 81: Base Diff = doses * 2; Toughness & +Size reduce Diff, Frailness & -Size raise Diff
+  const baseDiff = Math.round(doses * 2);
+  const effDiff = Math.max(0, baseDiff - tough - sizeLvl + frail - aid - antidote);
+  const effHlt = hlt + drink;
+  const roll = corpsRollTarget(effHlt, effDiff);
+
+  // Typical failure impairment = max(1, effDiff - effHlt) on AGL & AWR; passes out when AWR reaches 0
+  const expectedPenaltyIfFail = Math.max(1, effDiff - effHlt);
+  const soberHoursPerUnit = r(baseDiff / Math.max(1, hlt), 1);
+
+  return {
+    baseDiff,
+    effDiff,
+    effHlt,
+    roll,
+    expectedPenaltyIfFail,
+    passOutThresholdAwr: awr,
+    soberHours: soberHoursPerUnit,
+    note:
+      doses === 0
+        ? 'Sober (0 drinks)'
+        : roll.diffDelta <= 0
+          ? 'Automatic resist — no impairment at this intake.'
+          : `Failed test applies −1 AGL & −1 AWR per pt failed (passes out when AWR hits 0, i.e., −${awr}).`,
+  };
+}
+
+export interface DrugPoisonPreset {
+  id: string;
+  name: string;
+  baseDiff: number;
+  resistAttr: 'HLT' | 'WIL';
+  onset: string;
+  duration: string;
+  effect: string;
+  addiction: string;
+}
+
+export const DRUG_POISON_PRESETS: DrugPoisonPreset[] = [
+  {
+    id: 'mace',
+    name: 'Mace / Tear Gas',
+    baseDiff: 10,
+    resistAttr: 'WIL',
+    onset: 'Immediate (WIL check; decays 9, 8, 7.../sec)',
+    duration: '10 sec decay',
+    effect: 'Targets WIL (Diff 10, then 9, 8, 7... per sec); −1 AWR & all skills per point failed.',
+    addiction: 'None',
+  },
+  {
+    id: 'chloral',
+    name: 'Chloral Hydrate',
+    baseDiff: 10,
+    resistAttr: 'HLT',
+    onset: '15 min (4 HLT checks @ 15m intervals)',
+    duration: 'Hours',
+    effect: '4 Diff 10 HLT checks at 15-min intervals; cumulative sedation/unconsciousness.',
+    addiction: 'None',
+  },
+  {
+    id: 'lsd',
+    name: 'LSD (Hallucinogen)',
+    baseDiff: 10,
+    resistAttr: 'HLT',
+    onset: '10 min (4 HLT checks @ 10m intervals)',
+    duration: '6–12 hr',
+    effect: '4 Diff 10 HLT checks at 10-min intervals; severe sensory distortion & hallucinations.',
+    addiction: '4/1',
+  },
+  {
+    id: 'heroin',
+    name: 'Heroin (Opioid)',
+    baseDiff: 12,
+    resistAttr: 'HLT',
+    onset: 'HLT min (2 HLT checks @ HLT min)',
+    duration: 'Wears off like NL',
+    effect: '2 Diff 12 HLT checks at HLT-min intervals; +1 WIL pain tolerance vs all damage & −2 AWR per fail.',
+    addiction: '12/1',
+  },
+  {
+    id: 'venom1',
+    name: 'Venom 1 (Hemotoxic / Rattlesnake)',
+    baseDiff: 8,
+    resistAttr: 'HLT',
+    onset: 'HLT min (5 HLT checks, doubling interval)',
+    duration: 'Heals as Lethal',
+    effect: '5 Diff 8 HLT checks at doubling HLT-min intervals; +1 lethal impairment at bite site & Ev. Fatal roll per fail.',
+    addiction: 'None',
+  },
+  {
+    id: 'venom2',
+    name: 'Venom 2 (Neurotoxin / Cobra)',
+    baseDiff: 10,
+    resistAttr: 'HLT',
+    onset: 'HLT min (5 HLT checks, doubling interval)',
+    duration: 'Heals as Lethal',
+    effect: '5 Diff 10 HLT checks at doubling HLT-min intervals; +1 overall lethal impairment & Ev. Fatal roll (requires antivenin/modern med).',
+    addiction: 'None',
+  },
+  {
+    id: 'tvdrug',
+    name: 'TV Drug (Instant Knockout)',
+    baseDiff: 12,
+    resistAttr: 'HLT',
+    onset: 'Instant (1 HLT check)',
+    duration: 'Recovers as Exertion',
+    effect: 'Instant Diff 12 HLT check; penalty to all rolls = fail margin (pass out if > WIL; stop breathing if > 2× HLT).',
+    addiction: 'None',
+  },
+];
+
+export function calcAccelerationHazard(inp: {
+  gs: number;
+  durationSec: number;
+  hlt: number;
+  wilApt: number;
+  hasAccelTol: boolean;
+  turnMode: number;
+  turnDeg: 0 | 15 | 30 | 60 | 90;
+}) {
+  // CORPS Expansion p. 15: Turn Gs from Turn Mode
+  const tm = Math.max(0, Number(inp.turnMode) || 0);
+  const turnGs =
+    inp.turnDeg === 15
+      ? Math.max(0, tm / 10 - 2)
+      : inp.turnDeg === 30
+        ? tm / 10
+        : inp.turnDeg === 60
+          ? tm / 10 + 2
+          : inp.turnDeg === 90
+            ? tm / 10 + 4
+            : 0;
+
+  const totalGs = r(Math.max(0, Number(inp.gs) || 0) + turnGs, 1);
+  const dur = Math.max(1, Number(inp.durationSec) || 10);
+  // Diff starts at ceil(Gs), increases +1 every 10s after the first 10s
+  const intervals = Math.max(1, Math.ceil(dur / 10));
+  const initialDiff = Math.ceil(totalGs);
+  const peakDiff = initialDiff + (intervals - 1);
+  const effHlt = Math.max(1, Math.round(inp.hlt)) + (inp.hasAccelTol ? Math.round(inp.wilApt) : 0);
+  const initialRoll = corpsRollTarget(effHlt, initialDiff);
+  const peakRoll = corpsRollTarget(effHlt, peakDiff);
+  const failByPeak = Math.max(0, peakDiff - effHlt);
+  const blackoutSec = failByPeak > 0 ? 10 * Math.pow(2, Math.min(10, failByPeak - 1)) : 0;
+  const lethalWarning = failByPeak > effHlt;
+
+  return {
+    turnGs: r(turnGs, 1),
+    totalGs,
+    intervals,
+    initialDiff,
+    peakDiff,
+    effHlt,
+    initialRoll,
+    peakRoll,
+    blackoutSec,
+    lethalWarning,
+  };
+}
+
+export function calcRadiationHazard(inp: { rads: number; hlt: number }) {
+  const rads = Math.max(0, Number(inp.rads) || 0);
+  const hlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
+
+  // CORPS Expansion pp. 16–18: 10..100 rads → Diff 1..10; 200 → 11; 400 → 12; doubles per +1 above 100
+  let hltDiff = 0;
+  if (rads >= 10 && rads <= 100) {
+    hltDiff = Math.ceil(rads / 10);
+  } else if (rads > 100) {
+    hltDiff = 10 + Math.ceil(Math.log2(rads / 100));
+  }
+
+  const roll = corpsRollTarget(hlt, hltDiff);
+  const failMargin = Math.max(0, hltDiff - hlt);
+
+  const sickness =
+    hltDiff === 0
+      ? 'None (<10 rads)'
+      : failMargin >= 5
+        ? 'Fail by 5+: Fatal Radiation Sickness (Death in days)'
+        : failMargin >= 3
+          ? 'Fail by 3–4: Major Sickness (2d10 days incapacitated)'
+          : 'Fail by 1–2: Slight Sickness (1d10 days at half stats)';
+
+  const cancer =
+    hltDiff === 0
+      ? 'Negligible'
+      : failMargin >= 5
+        ? 'Fail by 5+: Deadly Cancer (−1 HLT / 3 mo)'
+        : failMargin >= 3
+          ? 'Fail by 3–4: Serious Cancer (−1 HLT / 6 mo)'
+          : 'Fail by 1–2: Minor Cancer (−1 HLT / yr; therapy 1,000 Cr × AP lost)';
+
+  const mutagenic =
+    hltDiff === 0
+      ? 'None'
+      : failMargin >= 5
+        ? 'Fail by 5+: Serious Mutations (self & offspring)'
+        : failMargin >= 3
+          ? 'Fail by 3–4: Major Genetic Damage'
+          : 'Fail by 1–2: Minor Hereditary Mutation';
+
+  return {
+    rads,
+    hltDiff,
+    roll,
+    sickness,
+    cancer,
+    mutagenic,
+  };
+}
+
+export function calcGravityHazard(inp: {
+  gravityG: number;
+  str: number;
+  weightKg: number;
+  carriedKg: number;
+  gravSkill: number; // Zero-G or High-G Movement skill
+  wil: number;
+}) {
+  const g = Math.max(0, Number(inp.gravityG) || 0);
+  const str = Math.max(1, Math.round(Number(inp.str) || 4));
+  const bodyKg = Math.max(1, Number(inp.weightKg) || 70);
+  const carried = Math.max(0, Number(inp.carriedKg) || 0);
+  const skill = Math.max(0, Math.round(Number(inp.gravSkill) || 0));
+  const wil = Math.max(1, Math.round(Number(inp.wil) || 4));
+  const strSq = str * str;
+
+  if (g < 0.99) {
+    // Low / Zero Gravity (Expansion pp. 18–20): +1 penalty per -0.1G, reduced point-for-point by Zero-G skill
+    const isZeroG = g <= 0.05;
+    const rawPenalty = Math.min(10, Math.max(1, Math.round((1 - g) * 10)));
+    const netActionPenalty = Math.max(0, rawPenalty - skill);
+    const effectiveCarryCapKg = g <= 0.01 ? Infinity : Math.round(strSq / g);
+    // Space Sickness applies only in true Zero-G (Exp p. 20)
+    const spaceSicknessRoll = isZeroG ? corpsRollTarget(wil, 6) : null;
+    return {
+      mode: isZeroG ? ('zero_g' as const) : ('low_g' as const),
+      rawPenalty,
+      netActionPenalty,
+      extraEncumbranceKg: 0,
+      totalEffectiveLoadKg: r(carried * g, 1),
+      effectiveCarryCapKg,
+      spaceSicknessRoll,
+      summary:
+        isZeroG && spaceSicknessRoll
+          ? `Zero-G: Raw −${rawPenalty} penalty (net −${netActionPenalty} with skill ${skill}). Space Sickness: WIL vs Diff 6 (${spaceSicknessRoll.label}).`
+          : `Low-G (${g}G): Raw −${rawPenalty} penalty (net −${netActionPenalty}). Full carry cap rises to ${effectiveCarryCapKg} kg.`,
+    };
+  }
+
+  if (g > 1.01) {
+    // High Gravity (Expansion pp. 20–21): Permanent encumbrance = weightKg * (G - 1) + carriedKg * G
+    const extraEncumbranceKg = r(bodyKg * (g - 1), 1);
+    const totalEffectiveLoadKg = r(extraEncumbranceKg + carried * g, 1);
+    let rawEncPen = 0;
+    if (totalEffectiveLoadKg <= strSq * 0.25) rawEncPen = 0;
+    else if (totalEffectiveLoadKg <= strSq * 0.5) rawEncPen = 1;
+    else if (totalEffectiveLoadKg <= strSq) rawEncPen = 2;
+    else if (totalEffectiveLoadKg <= strSq * 2) rawEncPen = 4;
+    else if (totalEffectiveLoadKg <= strSq * 3) rawEncPen = 6;
+    else if (totalEffectiveLoadKg <= strSq * 4) rawEncPen = 8;
+    else if (totalEffectiveLoadKg <= strSq * 5) rawEncPen = 10;
+    else rawEncPen = 12;
+
+    const netActionPenalty = Math.max(0, rawEncPen - skill);
+    return {
+      mode: 'high_g' as const,
+      rawPenalty: rawEncPen,
+      netActionPenalty,
+      extraEncumbranceKg,
+      totalEffectiveLoadKg,
+      effectiveCarryCapKg: strSq,
+      spaceSicknessRoll: null,
+      summary: `High-G (${g}G): +${extraEncumbranceKg} kg body load → ${totalEffectiveLoadKg} kg total (raw −${rawEncPen}, net −${netActionPenalty} w/ High-G skill ${skill}).`,
+    };
+  }
+
+  return {
+    mode: 'normal_g' as const,
+    rawPenalty: 0,
+    netActionPenalty: 0,
+    extraEncumbranceKg: 0,
+    totalEffectiveLoadKg: carried,
+    effectiveCarryCapKg: strSq,
+    spaceSicknessRoll: null,
+    summary: 'Standard 1.0G Earth gravity — no gravity penalty.',
+  };
+}

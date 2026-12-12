@@ -1,0 +1,416 @@
+{
+  "entities": {
+    "SavedBuild": {
+      "title": "SavedBuild",
+      "description": "A saved 3G3 / CORPS / VDS weapon, vehicle, armor, or system build with optional thumbnail and reference summary.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the saved build matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the build owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "User-defined display name for the build."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems"],
+          "description": "Primary calculator tab category."
+        },
+        "subTab": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional Systems & Tools sub-tab identifier."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Campaign or organizational folder tag."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional user notes or campaign flavor text."
+        },
+        "tl": {
+          "type": "number",
+          "description": "Tech Level of the item (1 to 20)."
+        },
+        "summary": {
+          "type": "object",
+          "description": "Compact computed stats map (<= 30 keys: Size, RM, Init, ROF, Clip, AV, Melee stats, Mass, Cost) for quick reference tables, character equipment, and hex map placement."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native map (<= 250 keys) storing the exact calculator input parameters (and optional attachedBugs) for lossless reload."
+        },
+        "imageData": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Optional compressed thumbnail data URL (<= 160 KB) or HTTPS image URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "category",
+        "subTab",
+        "folder",
+        "notes",
+        "tl",
+        "summary",
+        "payload",
+        "imageData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedHexMap": {
+      "title": "SavedHexMap",
+      "description": "A saved CORPS tactical hexagonal map with placed build tokens and terrain.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique map identifier matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the map owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name for the tactical map."
+        },
+        "hexScaleM": {
+          "type": "number",
+          "description": "Meters per hex (standard CORPS tactical scale is 2m)."
+        },
+        "gridCols": {
+          "type": "number",
+          "description": "Number of hex columns (6 to 36)."
+        },
+        "gridRows": {
+          "type": "number",
+          "description": "Number of hex rows (6 to 28)."
+        },
+        "tokens": {
+          "type": "array",
+          "description": "Bounded list (<= 40) of placed build tokens on the hex grid."
+        },
+        "terrain": {
+          "type": "array",
+          "description": "Bounded list (<= 250) of non-clear terrain hexes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "hexScaleM",
+        "gridCols",
+        "gridRows",
+        "tokens",
+        "terrain",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedCollection": {
+      "title": "SharedCollection",
+      "description": "A live-updating public share link/code for a GM's campaign folder or entire cloud build library. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Share code matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the GM who owns the share."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias for the GM (never an email address)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Campaign or armory display title."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional campaign description or rules note for players."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["folder", "all"],
+          "description": "Whether this share mirrors one specific folder or the GM's entire cloud library."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Exact folder name mirrored when scope is 'folder', or empty string when scope is 'all'."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Master Gate flag: when false, public viewers lose real-time access immediately."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "description",
+        "scope",
+        "folder",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedBuildItem": {
+      "title": "SharedBuildItem",
+      "description": "A live-synced read-only build mirrored into a GM's SharedCollection subcollection for real-time player access.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Build ID matching the document ID."
+        },
+        "shareId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shareCode matching the path wildcard."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the GM who owns the parent share."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Build display name."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems"],
+          "description": "Primary calculator tab category."
+        },
+        "subTab": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional Systems & Tools sub-tab identifier."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Folder name of the build."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional campaign notes or flavor text."
+        },
+        "tl": {
+          "type": "number",
+          "description": "Tech Level of the item (1 to 20)."
+        },
+        "summary": {
+          "type": "object",
+          "description": "Compact computed stats map for sorting and quick reference."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Calculator input payload for loading and inspecting stats."
+        },
+        "imageData": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Optional compressed thumbnail data URL (<= 160 KB) or HTTPS image URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "shareId",
+        "ownerId",
+        "name",
+        "category",
+        "subTab",
+        "folder",
+        "notes",
+        "tl",
+        "summary",
+        "payload",
+        "imageData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedCharacter": {
+      "title": "SavedCharacter",
+      "description": "A saved CORPS character dossier with attributes, skills, hit locations, equipment, photo gallery, and wealth.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique character identifier matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Character display name."
+        },
+        "occupation": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Character occupation or role."
+        },
+        "age": {
+          "type": "number",
+          "description": "Character age in years (0 to 10000, supporting child, short-lifespan, and immortal characters)."
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 800000,
+          "description": "Serialized CorpsCharacter JSON payload including photos (<=90KB each) and owned item thumbnails (<=50KB each)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "occupation",
+        "age",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/builds/{buildId}": {
+      "schema": { "$ref": "#/entities/SavedBuild" },
+      "description": "Private user library of saved 3G3, CORPS, and VDS builds."
+    },
+    "/users/{userId}/characters/{charId}": {
+      "schema": { "$ref": "#/entities/SavedCharacter" },
+      "description": "Private user roster of saved CORPS characters, photos, and equipped gear."
+    },
+    "/users/{userId}/maps/{mapId}": {
+      "schema": { "$ref": "#/entities/SavedHexMap" },
+      "description": "Private user library of saved CORPS hexagonal tactical maps."
+    },
+    "/shares/{shareCode}": {
+      "schema": { "$ref": "#/entities/SharedCollection" },
+      "description": "Live campaign share links/codes pointing to a GM's folder or full cloud library."
+    },
+    "/shares/{shareCode}/items/{buildId}": {
+      "schema": { "$ref": "#/entities/SharedBuildItem" },
+      "description": "Live-synced read-only builds belonging to a SharedCollection, gated by parent active flag."
+    }
+  }
+}

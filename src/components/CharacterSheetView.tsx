@@ -1,0 +1,4055 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  BleedingWound,
+  CHAR_ATTR_KEYS,
+  CHARACTER_TEMPLATES,
+  CHARGE_SOURCE_LABELS,
+  CORPS_TRAITS_CATALOG,
+  CharAdvDisad,
+  CharAttrKey,
+  CharCompanion,
+  CharEquipmentItem,
+  CharJournalEntry,
+  CharSkill,
+  CharSubSkill,
+  ChargeSource,
+  CorpsCharacter,
+  CorpsTraitPreset,
+  EQUIP_SLOT_LABELS,
+  EquipSlot,
+  HIT_LOCATION_META,
+  HitLocKey,
+  TraitCostMultMode,
+  calcCharacter,
+  calcItemAmmoMassKg,
+  makeDefaultCharacter,
+  parseClipToAmmoState,
+  savedBuildToEquipment,
+} from '../engine/characterMath';
+import { signed } from '../engine/weaponMath';
+import {
+  CORPS_SKILL_CATALOG,
+  SKILL_TREE_GENRE_LABELS,
+  SkillCatalogEntry,
+  SkillSubCatalogEntry,
+  SkillTreeGenre,
+} from '../data/corpsSkills';
+import {
+  SavedBuild,
+  SavedCharacterRecord,
+  compressCharImage,
+  makeSafeId,
+} from '../lib/storage';
+import {
+  CHAR_DISCORD_MODES,
+  CharacterDiscordMode,
+  formatCharacterDiscord,
+  splitDiscordMessages,
+} from '../utils/formatters';
+import { stripLeadingZeros } from './FormFields';
+import { CoreItemsCatalogPanel } from './CoreItemsCatalogPanel';
+import {
+  FieldCalcInputs,
+  FieldCalculatorsPanel,
+  computeAllFieldCalcs,
+  makeDefaultFieldCalcInputs,
+} from './FieldCalculatorsPanel';
+import { AmmoTrackerBar } from './AmmoTrackerBar';
+import { BleedingTraumaPanel } from './BleedingTraumaPanel';
+import { ReferenceCompendiumPanel } from './ReferenceCompendiumPanel';
+
+interface CharacterSheetViewProps {
+  character: CorpsCharacter;
+  setCharacter: React.Dispatch<React.SetStateAction<CorpsCharacter>>;
+  allBuilds: SavedBuild[];
+  savedCharacters: SavedCharacterRecord[];
+  activeRecordId: string | null;
+  activeRecordStorage: 'local' | 'cloud' | null;
+  user: User | null;
+  onSaveCharacter: (mode: 'local' | 'cloud', saveAsNew?: boolean) => Promise<void>;
+  onSyncCharToCloud: (rec: SavedCharacterRecord) => Promise<void>;
+  onLoadCharacter: (rec: SavedCharacterRecord) => void;
+  onDeleteCharacter: (rec: SavedCharacterRecord) => Promise<void>;
+  onNewCharacter: (tpl: CorpsCharacter) => void;
+  onOpenForge: () => void;
+  savingBusy: boolean;
+  saveStatus: string;
+}
+
+type CharSubTab =
+  | 'sheet'
+  | 'equipment'
+  | 'journal'
+  | 'calculators'
+  | 'bestiary'
+  | 'reference'
+  | 'roster';
+
+/**
+ * Unblocking numeric input:
+ * - Never auto-inserts "0" when clearing all digits (shows muted placeholder="0" instead).
+ * - Strips redundant leading zeros ("05" -> "5", "-05" -> "-5") so typing never yields "05" or "50".
+ * - Allows typing standalone "-" or decimals cleanly without snapping mid-edit.
+ */
+const BufferedNumInput: React.FC<{
+  value: number;
+  onChange: (val: number) => void;
+  min?: number;
+  max?: number;
+  allowFloat?: boolean;
+  fallback?: number;
+  showZero?: boolean;
+  placeholder?: string;
+  title?: string;
+  'aria-label'?: string;
+  className?: string;
+}> = ({
+  value,
+  onChange,
+  min,
+  max,
+  allowFloat = false,
+  fallback = 0,
+  showZero = false,
+  placeholder,
+  title,
+  'aria-label': ariaLabel,
+  className = '',
+}) => {
+  const formatVal = (n: number) => {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return '';
+    if (num === 0 && !showZero) return '';
+    return String(num);
+  };
+
+  const [focused, setFocused] = useState(false);
+  const [raw, setRaw] = useState(() => formatVal(value));
+
+  useEffect(() => {
+    if (!focused) {
+      setRaw(formatVal(value));
+    }
+  }, [value, focused, showZero]);
+
+  const clampVal = (n: number) => {
+    let out = n;
+    if (min !== undefined) out = Math.max(min, out);
+    if (max !== undefined) out = Math.min(max, out);
+    return out;
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const cleaned = stripLeadingZeros(e.target.value);
+    const pattern = allowFloat ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
+    if (!pattern.test(cleaned)) return;
+    setRaw(cleaned);
+    if (cleaned === '') {
+      onChange(clampVal(fallback));
+      return;
+    }
+    if (cleaned === '-' || cleaned === '.' || cleaned === '-.') return;
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed)) {
+      onChange(clampVal(parsed));
+    }
+  };
+
+  const handleBlur = () => {
+    setFocused(false);
+    if (raw === '' || raw === '-' || raw === '.' || raw === '-.') {
+      const fb = clampVal(fallback);
+      setRaw(formatVal(fb));
+      onChange(fb);
+      return;
+    }
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      const clamped = clampVal(parsed);
+      setRaw(formatVal(clamped));
+      onChange(clamped);
+    } else {
+      const fb = clampVal(fallback);
+      setRaw(formatVal(fb));
+      onChange(fb);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode={allowFloat ? 'decimal' : 'numeric'}
+      value={raw}
+      placeholder={placeholder ?? '0'}
+      title={title}
+      aria-label={ariaLabel}
+      onFocus={(e) => {
+        setFocused(true);
+        const display = formatVal(value);
+        setRaw(display);
+        if (display) e.currentTarget.select();
+      }}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      className={`placeholder:text-[var(--ink-muted)] placeholder:opacity-50 ${className}`}
+    />
+  );
+};
+
+export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
+  character,
+  setCharacter,
+  allBuilds,
+  savedCharacters,
+  activeRecordId,
+  activeRecordStorage,
+  user,
+  onSaveCharacter,
+  onSyncCharToCloud,
+  onLoadCharacter,
+  onDeleteCharacter,
+  onNewCharacter,
+  onOpenForge,
+  savingBusy,
+  saveStatus,
+}) => {
+  const [subTab, setSubTab] = useState<CharSubTab>('sheet');
+  const [debugCopied, setDebugCopied] = useState(false);
+  const [liveNotice, setLiveNotice] = useState('');
+
+  // 2-step destructive confirmation states (3s auto-cancel)
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDelKey, setConfirmDelKey] = useState<string | null>(null);
+
+  // Discord export modal state
+  const [discordOpen, setDiscordOpen] = useState(false);
+  const [discordMode, setDiscordMode] = useState<CharacterDiscordMode>('full_pretty');
+  const [discordCopiedKey, setDiscordCopiedKey] = useState<string | null>(null);
+
+  // Skill catalog drawer state
+  const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
+  const [skillSearch, setSkillSearch] = useState('');
+  const [skillGenreFilter, setSkillGenreFilter] = useState<SkillTreeGenre | 'all'>('all');
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const t = window.setTimeout(() => setConfirmReset(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmReset]);
+
+  useEffect(() => {
+    if (!confirmDelKey) return;
+    const t = window.setTimeout(() => setConfirmDelKey(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmDelKey]);
+
+  useEffect(() => {
+    if (!discordOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDiscordOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [discordOpen]);
+
+  const announce = (msg: string) => {
+    setLiveNotice(msg);
+    window.setTimeout(() => {
+      setLiveNotice((cur) => (cur === msg ? '' : cur));
+    }, 3500);
+  };
+
+  // Photo gallery state & dropzone
+  const [photoUrlInput, setPhotoUrlInput] = useState('');
+  const [photoCaptionInput, setPhotoCaptionInput] = useState('');
+  const [photoError, setPhotoError] = useState('');
+  const [photoDragOver, setPhotoDragOver] = useState(false);
+  const photoFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Traits catalog state, notes toggle & drag
+  const [traitCatalogOpen, setTraitCatalogOpen] = useState(false);
+  const [traitSearch, setTraitSearch] = useState('');
+  const [traitKindFilter, setTraitKindFilter] = useState<'all' | 'advantage' | 'disadvantage'>('all');
+  const [traitCatFilter, setTraitCatFilter] = useState<'all' | 'core' | 'expansion'>('all');
+  const [expandedTraitNotes, setExpandedTraitNotes] = useState<Record<string, boolean>>({});
+  const [dragTrait, setDragTrait] = useState<CorpsTraitPreset | null>(null);
+  const [traitDropOver, setTraitDropOver] = useState(false);
+
+  // Drag-and-drop state & sub-tab for Equipment Dock
+  const [equipSourceTab, setEquipSourceTab] = useState<'forge' | 'core' | 'custom'>('forge');
+  const [dragBuild, setDragBuild] = useState<SavedBuild | null>(null);
+  const [dragEquipId, setDragEquipId] = useState<string | null>(null);
+  const [buildChargeSource, setBuildChargeSource] = useState<ChargeSource>('free');
+
+  // Custom Owned Item form
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemSummary, setNewItemSummary] = useState('');
+  const [newItemSlot, setNewItemSlot] = useState<EquipSlot>('carried');
+  const [newItemMass, setNewItemMass] = useState<number>(1);
+  const [newItemSize, setNewItemSize] = useState<number>(1);
+  const [newItemCost, setNewItemCost] = useState<number>(50);
+  const [newItemChargeTo, setNewItemChargeTo] = useState<ChargeSource>('free');
+  const [newItemMonthlyCost, setNewItemMonthlyCost] = useState<number>(0);
+  const [newItemChargeMonthly, setNewItemChargeMonthly] = useState<boolean>(false);
+  const [newItemSoak, setNewItemSoak] = useState<number>(0);
+  const [newItemBt, setNewItemBt] = useState<number>(0);
+  const [newItemDv, setNewItemDv] = useState<string>('');
+  const [newItemRm, setNewItemRm] = useState<string>('');
+  const [newItemInit, setNewItemInit] = useState<number>(0);
+  const [newItemRof, setNewItemRof] = useState<string>('');
+  const [newItemClip, setNewItemClip] = useState<string>('');
+  const [newItemWeaponAv, setNewItemWeaponAv] = useState<number>(0);
+  const [newItemMeleeLen, setNewItemMeleeLen] = useState<string>('');
+  const [newItemMeleeHands, setNewItemMeleeHands] = useState<string>('');
+  const [newItemMeleeSkillMod, setNewItemMeleeSkillMod] = useState<string>('');
+  const [newItemDmgType, setNewItemDmgType] = useState<string>('');
+  const [newItemImage, setNewItemImage] = useState<string>('');
+  const [newItemEquipped, setNewItemEquipped] = useState<boolean>(true);
+  const [itemImgError, setItemImgError] = useState<string>('');
+  const itemFileRef = useRef<HTMLInputElement | null>(null);
+  const [buildSearch, setBuildSearch] = useState('');
+
+  // Campaign Journal new entry state
+  const todayIso = () => new Date().toISOString().slice(0, 10);
+  const [jDate, setJDate] = useState(todayIso);
+  const [jTitle, setJTitle] = useState('');
+  const [jNotes, setJNotes] = useState('');
+  const [jApDelta, setJApDelta] = useState(0);
+  const [jSpDelta, setJSpDelta] = useState(0);
+  const [jAspDelta, setJAspDelta] = useState(0);
+  const [jBankDelta, setJBankDelta] = useState(0);
+  const [jIncomeDelta, setJIncomeDelta] = useState(0);
+  const [jGoodsDelta, setJGoodsDelta] = useState(0);
+  const [jTraitName, setJTraitName] = useState('');
+  const [jTraitAp, setJTraitAp] = useState(0);
+  const [jTraitSp, setJTraitSp] = useState(0);
+
+  // Unified CORPS RAW Field Calculators state
+  const [calcInputs, setCalcInputs] = useState<FieldCalcInputs>(() => makeDefaultFieldCalcInputs());
+
+  const derived = useMemo(() => calcCharacter(character), [character]);
+  const calcResults = useMemo(
+    () => computeAllFieldCalcs(calcInputs, character, derived),
+    [calcInputs, character, derived]
+  );
+
+  const isActiveInCloud = Boolean(
+    activeRecordId && savedCharacters.some((c) => c.id === activeRecordId && c.storage === 'cloud')
+  );
+
+  const upd = <K extends keyof CorpsCharacter>(key: K, val: CorpsCharacter[K]) =>
+    setCharacter((prev) => ({ ...prev, [key]: val }));
+
+  const updAttr = (k: CharAttrKey, val: number) =>
+    setCharacter((prev) => ({
+      ...prev,
+      attrs: { ...prev.attrs, [k]: Math.max(0, Math.min(30, val)) },
+    }));
+
+  const nextCostMultMode = (cur?: TraitCostMultMode): TraitCostMultMode =>
+    cur === 'aptitude' ? 'debility' : cur === 'debility' ? 'normal' : 'aptitude';
+
+  const cycleAttrCostMod = (k: CharAttrKey) =>
+    setCharacter((prev) => ({
+      ...prev,
+      attrCostMods: {
+        ...(prev.attrCostMods || {}),
+        [k]: nextCostMultMode(prev.attrCostMods?.[k]),
+      },
+    }));
+
+  const updHitLoc = (loc: HitLocKey, field: 'nl' | 'lt' | 'imp' | 'modSoak' | 'modBt', val: number) =>
+    setCharacter((prev) => {
+      const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      const sanitized = field === 'nl' || field === 'lt' || field === 'imp' ? Math.max(0, val) : val;
+      return {
+        ...prev,
+        hitLocs: {
+          ...prev.hitLocs,
+          [loc]: {
+            ...cur,
+            [field]: sanitized,
+            ...(field === 'modSoak' ? { manualArmor: sanitized } : {}),
+          },
+        },
+      };
+    });
+
+  // Traits handlers
+  const addAdvDisad = (preset?: CorpsTraitPreset) => {
+    const item: CharAdvDisad = preset
+      ? { id: makeSafeId('ad'), name: preset.name, ap: preset.defaultAp, sp: preset.defaultSp, note: '' }
+      : { id: makeSafeId('ad'), name: '', ap: 0, sp: 0, note: '' };
+    setCharacter((prev) => ({ ...prev, advDisads: [...prev.advDisads, item] }));
+  };
+
+  const updAdvDisad = (id: string, patch: Partial<CharAdvDisad>) =>
+    upd(
+      'advDisads',
+      character.advDisads.map((a) => (a.id === id ? { ...a, ...patch } : a))
+    );
+
+  const delAdvDisad = (id: string) =>
+    upd(
+      'advDisads',
+      character.advDisads.filter((a) => a.id !== id)
+    );
+
+  // Skills & Nested Secondary / Tertiary handlers
+  const addSkill = () => {
+    const sk: CharSkill = {
+      id: makeSafeId('sk'),
+      name: '',
+      attr: 'AGL',
+      level: 2,
+      costShift: 0,
+      misc: 0,
+      exp: 0,
+      secondary: [],
+    };
+    upd('skills', [...character.skills, sk]);
+  };
+
+  const updSkill = (id: string, patch: Partial<CharSkill>) =>
+    upd(
+      'skills',
+      character.skills.map((s) => (s.id === id ? { ...s, ...patch } : s))
+    );
+
+  const delSkill = (id: string) =>
+    upd(
+      'skills',
+      character.skills.filter((s) => s.id !== id)
+    );
+
+  const addSecondarySkill = (primaryId: string) => {
+    const sub: CharSubSkill = {
+      id: makeSafeId('sec'),
+      name: '',
+      level: 1,
+      costShift: 0,
+      misc: 0,
+      exp: 0,
+      tertiary: [],
+    };
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId ? { ...sk, secondary: [...(sk.secondary || []), sub] } : sk
+      ),
+    }));
+  };
+
+  const updSecondarySkill = (primaryId: string, secId: string, patch: Partial<CharSubSkill>) => {
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId
+          ? {
+              ...sk,
+              secondary: (sk.secondary || []).map((sec) => (sec.id === secId ? { ...sec, ...patch } : sec)),
+            }
+          : sk
+      ),
+    }));
+  };
+
+  const delSecondarySkill = (primaryId: string, secId: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId
+          ? { ...sk, secondary: (sk.secondary || []).filter((sec) => sec.id !== secId) }
+          : sk
+      ),
+    }));
+  };
+
+  const addTertiarySkill = (primaryId: string, secId: string) => {
+    const ter: CharSubSkill = {
+      id: makeSafeId('ter'),
+      name: '',
+      level: 1,
+      costShift: 0,
+      misc: 0,
+      exp: 0,
+    };
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId
+          ? {
+              ...sk,
+              secondary: (sk.secondary || []).map((sec) =>
+                sec.id === secId ? { ...sec, tertiary: [...(sec.tertiary || []), ter] } : sec
+              ),
+            }
+          : sk
+      ),
+    }));
+  };
+
+  const updTertiarySkill = (primaryId: string, secId: string, terId: string, patch: Partial<CharSubSkill>) => {
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId
+          ? {
+              ...sk,
+              secondary: (sk.secondary || []).map((sec) =>
+                sec.id === secId
+                  ? {
+                      ...sec,
+                      tertiary: (sec.tertiary || []).map((t) => (t.id === terId ? { ...t, ...patch } : t)),
+                    }
+                  : sec
+              ),
+            }
+          : sk
+      ),
+    }));
+  };
+
+  const delTertiarySkill = (primaryId: string, secId: string, terId: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) =>
+        sk.id === primaryId
+          ? {
+              ...sk,
+              secondary: (sk.secondary || []).map((sec) =>
+                sec.id === secId
+                  ? { ...sec, tertiary: (sec.tertiary || []).filter((t) => t.id !== terId) }
+                  : sec
+              ),
+            }
+          : sk
+      ),
+    }));
+  };
+
+  // Official CORPS Free Skills (p. 12): Native Language @ AWR & Native Culture @ ceil(AWR/2)
+  const addFreeSkills = () => {
+    const awr = Math.max(1, Math.round(Number(character.attrs.AWR) || 4));
+    const cultureLvl = Math.ceil(awr / 2);
+    setCharacter((prev) => {
+      const existing = new Set(prev.skills.map((s) => s.name.trim().toLowerCase()));
+      const additions: CharSkill[] = [];
+      if (!existing.has('native language')) {
+        additions.push({
+          id: makeSafeId('sk'),
+          name: 'Native Language',
+          attr: 'AWR',
+          level: awr,
+          costShift: 0,
+          misc: 0,
+          exp: 0,
+          isFree: true,
+          secondary: [],
+        });
+      }
+      if (!existing.has('native culture')) {
+        additions.push({
+          id: makeSafeId('sk'),
+          name: 'Native Culture',
+          attr: 'AWR',
+          level: cultureLvl,
+          costShift: 0,
+          misc: 0,
+          exp: 0,
+          isFree: true,
+          secondary: [],
+        });
+      }
+      if (additions.length === 0) return prev;
+      return { ...prev, skills: [...prev.skills, ...additions] };
+    });
+    announce(`Added CORPS Free Skills: Native Language (${awr}) & Native Culture (${cultureLvl}) at 0 SP.`);
+  };
+
+  const addCatalogPrimary = (entry: SkillCatalogEntry) => {
+    const sk: CharSkill = {
+      id: makeSafeId('sk'),
+      name: entry.name,
+      attr: entry.attr,
+      level: Math.max(2, derived.attrApt[entry.attr] + 1),
+      costShift: entry.costShift,
+      misc: 0,
+      exp: 0,
+      secondary: [],
+    };
+    setCharacter((prev) => ({ ...prev, skills: [...prev.skills, sk] }));
+    announce(`Added Primary skill "${entry.name}" (${entry.attr}).`);
+  };
+
+  const addCatalogStandalone = (parent: SkillCatalogEntry, sub: SkillSubCatalogEntry) => {
+    const sk: CharSkill = {
+      id: makeSafeId('sk'),
+      name: sub.name,
+      attr: parent.attr,
+      level: Math.max(2, derived.attrApt[parent.attr] + 1),
+      costShift: (sub.costShift ?? 0) - 1,
+      misc: 0,
+      exp: 0,
+      secondary: [],
+    };
+    setCharacter((prev) => ({ ...prev, skills: [...prev.skills, sk] }));
+    announce(`Added standalone Primary skill "${sub.name}" at −1 Diff.`);
+  };
+
+  const addCatalogSecondary = (parent: SkillCatalogEntry, sub: SkillSubCatalogEntry) => {
+    const newSec: CharSubSkill = {
+      id: makeSafeId('sec'),
+      name: sub.name,
+      level: 1,
+      costShift: sub.costShift ?? 0,
+      misc: 0,
+      exp: 0,
+      tertiary: [],
+    };
+    setCharacter((prev) => {
+      const idx = prev.skills.findIndex(
+        (s) => s.name.trim().toLowerCase() === parent.name.trim().toLowerCase()
+      );
+      if (idx >= 0) {
+        return {
+          ...prev,
+          skills: prev.skills.map((sk, i) =>
+            i === idx ? { ...sk, secondary: [...(sk.secondary || []), newSec] } : sk
+          ),
+        };
+      }
+      const createdPrimary: CharSkill = {
+        id: makeSafeId('sk'),
+        name: parent.name,
+        attr: parent.attr,
+        level: Math.max(2, derived.attrApt[parent.attr] + 1),
+        costShift: parent.costShift,
+        misc: 0,
+        exp: 0,
+        secondary: [newSec],
+      };
+      return { ...prev, skills: [...prev.skills, createdPrimary] };
+    });
+    announce(`Added Secondary skill "${sub.name}" under "${parent.name}".`);
+  };
+
+  const addCatalogTertiary = (
+    parent: SkillCatalogEntry,
+    sub: SkillSubCatalogEntry,
+    ter: { name: string; costShift?: number }
+  ) => {
+    const newTer: CharSubSkill = {
+      id: makeSafeId('ter'),
+      name: ter.name,
+      level: 1,
+      costShift: ter.costShift ?? 0,
+      misc: 0,
+      exp: 0,
+    };
+    setCharacter((prev) => {
+      const pIdx = prev.skills.findIndex(
+        (s) => s.name.trim().toLowerCase() === parent.name.trim().toLowerCase()
+      );
+      if (pIdx >= 0) {
+        const pSkill = prev.skills[pIdx];
+        const secs = pSkill.secondary || [];
+        const sIdx = secs.findIndex(
+          (s) => s.name.trim().toLowerCase() === sub.name.trim().toLowerCase()
+        );
+        const nextSecs =
+          sIdx >= 0
+            ? secs.map((s, j) =>
+                j === sIdx ? { ...s, tertiary: [...(s.tertiary || []), newTer] } : s
+              )
+            : [
+                ...secs,
+                {
+                  id: makeSafeId('sec'),
+                  name: sub.name,
+                  level: 2,
+                  costShift: sub.costShift ?? 0,
+                  misc: 0,
+                  exp: 0,
+                  tertiary: [newTer],
+                },
+              ];
+        return {
+          ...prev,
+          skills: prev.skills.map((sk, i) => (i === pIdx ? { ...sk, secondary: nextSecs } : sk)),
+        };
+      }
+      const createdPrimary: CharSkill = {
+        id: makeSafeId('sk'),
+        name: parent.name,
+        attr: parent.attr,
+        level: Math.max(4, derived.attrApt[parent.attr] + 2),
+        costShift: parent.costShift,
+        misc: 0,
+        exp: 0,
+        secondary: [
+          {
+            id: makeSafeId('sec'),
+            name: sub.name,
+            level: 2,
+            costShift: sub.costShift ?? 0,
+            misc: 0,
+            exp: 0,
+            tertiary: [newTer],
+          },
+        ],
+      };
+      return { ...prev, skills: [...prev.skills, createdPrimary] };
+    });
+    announce(`Added Tertiary specialty "${ter.name}" under "${parent.name} → ${sub.name}".`);
+  };
+
+  // Equipment update helper
+  const updateEquipmentItem = (id: string, patch: Partial<CharEquipmentItem>) =>
+    setCharacter((prev) => ({
+      ...prev,
+      equipment: prev.equipment.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+    }));
+
+  // Bleeding & Hit Location damage application (also reopens any bandaged wound on that location per CORPS p. 49)
+  const applyHitLocDamage = (
+    loc: HitLocKey,
+    addNl: number,
+    addLt: number,
+    addImp: number,
+    newBleeder?: BleedingWound,
+    brokenNote?: string
+  ) => {
+    setCharacter((prev) => {
+      const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === loc)?.label || loc).toLowerCase();
+      const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
+      const updatedBleeders = existingBleeders.map((w) => {
+        if (
+          w.status === 'bandaged' &&
+          (addNl > 0 || addLt > 0) &&
+          w.location.toLowerCase().includes(locMetaLabel.split(' ')[0])
+        ) {
+          return { ...w, status: 'bleeding' as const };
+        }
+        return w;
+      });
+      return {
+        ...prev,
+        hitLocs: {
+          ...prev.hitLocs,
+          [loc]: {
+            ...cur,
+            nl: Math.max(0, (cur.nl || 0) + addNl),
+            lt: Math.max(0, (cur.lt || 0) + addLt),
+            imp: Math.max(0, (cur.imp || 0) + addImp),
+          },
+        },
+        bleedingWounds: newBleeder ? [...updatedBleeders, newBleeder] : updatedBleeders,
+        injuries: brokenNote ? [...prev.injuries, brokenNote] : prev.injuries,
+      };
+    });
+  };
+
+  // Companions & Mounts handlers
+  const addCompanion = (comp: CharCompanion) => {
+    setCharacter((prev) => ({
+      ...prev,
+      companions: [...(prev.companions || []), comp],
+    }));
+    announce(`Added "${comp.name}" to Companions & Mounts.`);
+  };
+
+  const updCompanion = (id: string, patch: Partial<CharCompanion>) =>
+    setCharacter((prev) => ({
+      ...prev,
+      companions: (prev.companions || []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    }));
+
+  const delCompanion = (id: string) =>
+    setCharacter((prev) => ({
+      ...prev,
+      companions: (prev.companions || []).filter((c) => c.id !== id),
+    }));
+
+  // Photo gallery handlers (supports FileList from picker OR drag-and-drop)
+  const processPhotoFiles = async (files: File[]) => {
+    setPhotoError('');
+    const imgs = files.filter((f) => f.type.startsWith('image/'));
+    if (!imgs.length) {
+      setPhotoError('Please drop image files (PNG, JPG, WebP, GIF).');
+      return;
+    }
+    if (character.photos.length >= 6) {
+      setPhotoError('Maximum 6 photos per character sheet.');
+      return;
+    }
+    try {
+      const added: { id: string; imageData: string; caption: string }[] = [];
+      for (const f of imgs.slice(0, 6 - character.photos.length)) {
+        const compressed = await compressCharImage(f, 85000, 560);
+        added.push({
+          id: makeSafeId('ph'),
+          imageData: compressed,
+          caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+        });
+      }
+      setCharacter((prev) => ({
+        ...prev,
+        photos: [...prev.photos, ...added],
+        activePhotoIdx: prev.photos.length,
+      }));
+      setPhotoCaptionInput('');
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Failed to process photo.');
+    }
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length) await processPhotoFiles(files);
+    if (photoFileRef.current) photoFileRef.current.value = '';
+  };
+
+  const handlePhotoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setPhotoDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length) {
+      await processPhotoFiles(files);
+      return;
+    }
+    const droppedUrl = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+    if (droppedUrl && (droppedUrl.startsWith('https://') || droppedUrl.startsWith('http://'))) {
+      if (character.photos.length < 6) {
+        setCharacter((prev) => ({
+          ...prev,
+          photos: [...prev.photos, { id: makeSafeId('ph'), imageData: droppedUrl.trim(), caption: 'Dropped Image' }],
+          activePhotoIdx: prev.photos.length,
+        }));
+      }
+    }
+  };
+
+  const handleAddPhotoUrl = () => {
+    setPhotoError('');
+    const u = photoUrlInput.trim();
+    if (!u.startsWith('https://') && !u.startsWith('http://')) {
+      setPhotoError('Please enter a valid http:// or https:// image URL.');
+      return;
+    }
+    if (character.photos.length >= 6) {
+      setPhotoError('Maximum 6 photos per character sheet.');
+      return;
+    }
+    setCharacter((prev) => ({
+      ...prev,
+      photos: [
+        ...prev.photos,
+        { id: makeSafeId('ph'), imageData: u, caption: photoCaptionInput.trim() || 'Character Photo' },
+      ],
+      activePhotoIdx: prev.photos.length,
+    }));
+    setPhotoUrlInput('');
+    setPhotoCaptionInput('');
+  };
+
+  const removePhoto = (idx: number) => {
+    setCharacter((prev) => {
+      const next = prev.photos.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        photos: next,
+        activePhotoIdx: Math.max(0, Math.min(prev.activePhotoIdx, next.length - 1)),
+      };
+    });
+  };
+
+  // Equipment attach / drag handlers
+  const attachBuildToChar = (build: SavedBuild, equipNow: boolean) => {
+    const item = savedBuildToEquipment(build, equipNow, buildChargeSource);
+    setCharacter((prev) => ({ ...prev, equipment: [...prev.equipment, item] }));
+  };
+
+  const handleDropOnZone = (equipNow: boolean) => {
+    if (dragBuild) {
+      attachBuildToChar(dragBuild, equipNow);
+      setDragBuild(null);
+      return;
+    }
+    if (dragEquipId) {
+      setCharacter((prev) => ({
+        ...prev,
+        equipment: prev.equipment.map((it) =>
+          it.id === dragEquipId
+            ? {
+                ...it,
+                equipped: equipNow,
+                slot: equipNow ? (it.slot === 'stowed' ? 'carried' : it.slot) : 'stowed',
+              }
+            : it
+        ),
+      }));
+      setDragEquipId(null);
+    }
+  };
+
+  const handleCustomItemPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setItemImgError('');
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const compressed = await compressCharImage(f, 48000, 260);
+      setNewItemImage(compressed);
+    } catch (err) {
+      setItemImgError(err instanceof Error ? err.message : 'Failed to compress item photo.');
+    } finally {
+      if (itemFileRef.current) itemFileRef.current.value = '';
+    }
+  };
+
+  const addCustomItem = () => {
+    if (!newItemName.trim()) return;
+    const soakVal = Math.max(0, Number(newItemSoak) || 0);
+    const btVal = Math.max(0, Number(newItemBt) || 0);
+    const rmParsed = newItemRm.trim() !== '' && Number.isFinite(Number(newItemRm)) ? Number(newItemRm) : undefined;
+    const mLenParsed =
+      newItemMeleeLen.trim() !== '' && Number.isFinite(Number(newItemMeleeLen)) ? Number(newItemMeleeLen) : undefined;
+    const mSkParsed =
+      newItemMeleeSkillMod.trim() !== '' && Number.isFinite(Number(newItemMeleeSkillMod))
+        ? Number(newItemMeleeSkillMod)
+        : undefined;
+    const monthlyVal = Math.max(0, Math.round(Number(newItemMonthlyCost) || 0));
+
+    const item: CharEquipmentItem = {
+      id: makeSafeId('itm'),
+      name: newItemName.trim(),
+      summaryText: newItemSummary.trim(),
+      size: Number(newItemSize) || 0,
+      massKg: Math.max(0, Number(newItemMass) || 0),
+      costCr: Math.max(0, Number(newItemCost) || 0),
+      chargeTo: newItemChargeTo,
+      monthlyCostCr: monthlyVal,
+      chargeMonthlyTo: monthlyVal > 0 && newItemChargeMonthly ? 'income' : 'none',
+      equipped: newItemEquipped && newItemSlot !== 'stowed',
+      slot: newItemEquipped ? newItemSlot : 'stowed',
+      av: soakVal + btVal,
+      soak: soakVal,
+      bt: btVal,
+      weaponAv: Math.max(0, Number(newItemWeaponAv) || 0),
+      avPer10mm: 0,
+      avPer1mm: 0,
+      armorMm: 0,
+      volMult: 0,
+      dvSummary: newItemDv.trim(),
+      rm: rmParsed,
+      rmM: rmParsed !== undefined ? Math.pow(Math.max(1, rmParsed + 8), 2) : 0,
+      rof: newItemRof.trim(),
+      clip: newItemClip.trim(),
+      initMod: Number(newItemInit) || 0,
+      meleeLength: mLenParsed,
+      meleeHands: newItemMeleeHands.trim() || undefined,
+      meleeSkillMod: mSkParsed,
+      damageType: newItemDmgType.trim() || undefined,
+      ammo: parseClipToAmmoState(
+        newItemClip.trim(),
+        undefined,
+        'Ball',
+        undefined,
+        Math.max(0, Number(newItemMass) || 0)
+      ),
+      imageData: newItemImage.trim(),
+      notes: '',
+    };
+    setCharacter((prev) => ({ ...prev, equipment: [...prev.equipment, item] }));
+    setNewItemName('');
+    setNewItemSummary('');
+    setNewItemSoak(0);
+    setNewItemBt(0);
+    setNewItemMonthlyCost(0);
+    setNewItemChargeMonthly(false);
+    setNewItemDv('');
+    setNewItemRm('');
+    setNewItemInit(0);
+    setNewItemRof('');
+    setNewItemClip('');
+    setNewItemWeaponAv(0);
+    setNewItemMeleeLen('');
+    setNewItemMeleeHands('');
+    setNewItemMeleeSkillMod('');
+    setNewItemDmgType('');
+    setNewItemImage('');
+  };
+
+  // Journal handlers
+  const addJournalEntry = () => {
+    if (!jTitle.trim() && !jNotes.trim() && jApDelta === 0 && jSpDelta === 0 && jAspDelta === 0 && jBankDelta === 0 && jIncomeDelta === 0 && jGoodsDelta === 0 && !jTraitName.trim()) {
+      return;
+    }
+    const traitObj: CharAdvDisad | undefined = jTraitName.trim()
+      ? { id: makeSafeId('ad'), name: jTraitName.trim(), ap: jTraitAp, sp: jTraitSp }
+      : undefined;
+
+    const entry: CharJournalEntry = {
+      id: makeSafeId('jrn'),
+      date: jDate || todayIso(),
+      title: jTitle.trim() || 'Campaign Log',
+      notes: jNotes.trim(),
+      apDelta: jApDelta,
+      spDelta: jSpDelta,
+      aspDelta: jAspDelta,
+      bankDelta: jBankDelta,
+      incomeDelta: jIncomeDelta,
+      goodsDelta: jGoodsDelta,
+      ...(traitObj ? { traitAdded: traitObj } : {}),
+    };
+
+    setCharacter((prev) => ({
+      ...prev,
+      journal: [entry, ...(prev.journal || [])],
+      advDisads: traitObj ? [...prev.advDisads, traitObj] : prev.advDisads,
+    }));
+
+    setJTitle('');
+    setJNotes('');
+    setJApDelta(0);
+    setJSpDelta(0);
+    setJAspDelta(0);
+    setJBankDelta(0);
+    setJIncomeDelta(0);
+    setJGoodsDelta(0);
+    setJTraitName('');
+    setJTraitAp(0);
+    setJTraitSp(0);
+  };
+
+  const removeJournalEntry = (id: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      journal: (prev.journal || []).filter((e) => e.id !== id),
+    }));
+  };
+
+  const equippedList = character.equipment.filter((i) => i.equipped && i.slot !== 'stowed');
+  const ownedLockerList = character.equipment.filter((i) => !i.equipped || i.slot === 'stowed');
+  const filteredBuilds = allBuilds.filter(
+    (b) =>
+      b.name.toLowerCase().includes(buildSearch.trim().toLowerCase()) ||
+      b.category.toLowerCase().includes(buildSearch.trim().toLowerCase())
+  );
+
+  const filteredTraits = CORPS_TRAITS_CATALOG.filter((t) => {
+    const matchesKind = traitKindFilter === 'all' || t.kind === traitKindFilter || t.kind === 'variable';
+    const matchesCat = traitCatFilter === 'all' || t.category === traitCatFilter;
+    const q = traitSearch.trim().toLowerCase();
+    const matchesText =
+      !q ||
+      t.name.toLowerCase().includes(q) ||
+      t.summary.toLowerCase().includes(q) ||
+      t.group.toLowerCase().includes(q);
+    return matchesKind && matchesCat && matchesText;
+  });
+
+  const exportCharacterJson = () => {
+    const blob = new Blob([JSON.stringify(character, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(character.name || 'corps_character').replace(/[^a-z0-9_-]+/gi, '_')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyCharacterDebug = () => {
+    const rawPayloadStr = JSON.stringify(character);
+    const redactImages = (obj: unknown): unknown => {
+      if (typeof obj === 'string') {
+        if (obj.startsWith('data:image/')) {
+          return `[base64 image: ${(obj.length / 1024).toFixed(1)} KB]`;
+        }
+        return obj;
+      }
+      if (Array.isArray(obj)) return obj.map(redactImages);
+      if (obj && typeof obj === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+          out[k] = redactImages(v);
+        }
+        return out;
+      }
+      return obj;
+    };
+
+    const debugObj = {
+      app: '3G3-CORPS-Character-Sheet',
+      timestamp: new Date().toISOString(),
+      storageState: {
+        activeRecordId,
+        activeRecordStorage,
+        isActiveInCloud,
+        userSignedIn: Boolean(user),
+        emailVerified: user ? user.emailVerified : null,
+        payloadJsonBytes: new Blob([rawPayloadStr]).size,
+      },
+      character: redactImages(character),
+      derived,
+      fieldCalculators: {
+        inputs: calcInputs,
+        outputs: calcResults,
+      },
+    };
+    void navigator.clipboard.writeText(JSON.stringify(debugObj, null, 2)).then(() => {
+      setDebugCopied(true);
+      window.setTimeout(() => setDebugCopied(false), 1800);
+    });
+  };
+
+  const filteredSkillCatalog = useMemo(() => {
+    const q = skillSearch.trim().toLowerCase();
+    return CORPS_SKILL_CATALOG.filter((entry) => {
+      if (skillGenreFilter !== 'all' && entry.genre !== skillGenreFilter) return false;
+      if (!q) return true;
+      if (entry.name.toLowerCase().includes(q) || entry.group.toLowerCase().includes(q)) return true;
+      if (entry.notes?.toLowerCase().includes(q)) return true;
+      return (entry.secondary || []).some(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          (s.tertiary || []).some((t) => t.name.toLowerCase().includes(q))
+      );
+    });
+  }, [skillSearch, skillGenreFilter]);
+
+  const discordFormatted = useMemo(
+    () => (discordOpen ? formatCharacterDiscord(character, derived, discordMode) : ''),
+    [discordOpen, character, derived, discordMode]
+  );
+  const discordParts = useMemo(
+    () => (discordOpen ? splitDiscordMessages(discordFormatted, 1950) : []),
+    [discordOpen, discordFormatted]
+  );
+
+  const copyDiscordText = (text: string, key: string, label: string) => {
+    void navigator.clipboard.writeText(text).then(() => {
+      setDiscordCopiedKey(key);
+      announce(`Copied ${label} to clipboard.`);
+      window.setTimeout(() => setDiscordCopiedKey((cur) => (cur === key ? null : cur)), 1800);
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Character Toolbar */}
+      <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-stretch border border-[var(--border-line)]">
+          {(
+            [
+              ['sheet', 'Dossier Sheet'],
+              ['equipment', `Equipment (${character.equipment.length})`],
+              ['journal', `Journal (${(character.journal || []).length})`],
+              ['calculators', 'Field Calcs'],
+              ['bestiary', 'Bestiary'],
+              ['reference', 'Reference'],
+              ['roster', `Roster (${savedCharacters.length})`],
+            ] as [CharSubTab, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSubTab(id)}
+              className={`px-2.5 sm:px-3 py-1.5 min-h-[34px] text-xs font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
+                subTab === id
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                  : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(saveStatus || liveNotice) && (
+            <span
+              aria-live="polite"
+              className="text-[11px] font-mono-num text-[var(--ok)] mr-1"
+            >
+              {liveNotice || saveStatus}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={savingBusy}
+            onClick={() => onSaveCharacter('local', false)}
+            className="px-2.5 py-1 min-h-[32px] text-xs font-medium border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-50"
+          >
+            Save Local
+          </button>
+          <button
+            type="button"
+            disabled={savingBusy || !user}
+            onClick={() => onSaveCharacter('cloud', false)}
+            title={user ? 'Save character dossier to Cloud Firestore' : 'Sign in with Google first to save to Cloud'}
+            className="px-2.5 py-1 min-h-[32px] text-xs font-semibold bg-[var(--accent-sec)] text-white cursor-pointer hover:opacity-90 disabled:opacity-40"
+          >
+            {isActiveInCloud ? 'Update Cloud' : 'Save Cloud'}
+          </button>
+          {activeRecordId && (
+            <button
+              type="button"
+              disabled={savingBusy}
+              onClick={() => onSaveCharacter(activeRecordStorage || (user ? 'cloud' : 'local'), true)}
+              title="Save as a separate new dossier copy"
+              className="px-2.5 py-1 min-h-[32px] text-xs border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-50"
+            >
+              Save Copy
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setDiscordOpen(true)}
+            title="Export formatted CORPS Character Sheet for Discord or plain text"
+            className="px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+          >
+            Copy Discord
+          </button>
+          <button
+            type="button"
+            onClick={copyCharacterDebug}
+            title="Copy compact Character + Derived + Calculators JSON for debugging"
+            className="px-2.5 py-1 min-h-[32px] text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+          >
+            {debugCopied ? 'Copied Debug' : 'Debug'}
+          </button>
+          <button
+            type="button"
+            onClick={exportCharacterJson}
+            className="px-2.5 py-1 min-h-[32px] text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+          >
+            JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!confirmReset) {
+                setConfirmReset(true);
+                return;
+              }
+              setConfirmReset(false);
+              onNewCharacter(makeDefaultCharacter());
+              announce('Character sheet reset to blank template.');
+            }}
+            className={`px-2.5 py-1 min-h-[32px] text-xs border cursor-pointer transition-colors ${
+              confirmReset
+                ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
+                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]'
+            }`}
+          >
+            {confirmReset ? 'Confirm Reset?' : 'Reset Blank'}
+          </button>
+        </div>
+      </div>
+
+      {/* ── DISCORD EXPORT MODAL ── */}
+      {discordOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Character Sheet to Discord"
+          onClick={() => setDiscordOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[90vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3.5 py-2.5 bg-[var(--bg-well)] border-b border-[var(--border-strong)] flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold">Export CORPS Character Sheet</h2>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  Auto-formatted for Discord with 44-char monospace tables &amp; safe ≤1,950-char splitting.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiscordOpen(false)}
+                aria-label="Close Discord export modal"
+                className="px-2.5 py-1 text-xs font-bold border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)]"
+              >
+                Close ×
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-[var(--border-line)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap border border-[var(--border-line)]">
+                  {CHAR_DISCORD_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setDiscordMode(m.id)}
+                      className={`px-2.5 py-1.5 text-xs border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                        discordMode === m.id
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs font-mono-num font-semibold text-[var(--accent)]">
+                  {discordFormatted.length.toLocaleString()} chars · {discordParts.length}{' '}
+                  {discordParts.length === 1 ? 'message' : 'parts'}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--ink-muted)]">
+                {CHAR_DISCORD_MODES.find((m) => m.id === discordMode)?.desc}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 bg-[var(--bg-canvas)] space-y-3">
+              {discordParts.map((part, idx) => (
+                <div key={idx} className="border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                  {discordParts.length > 1 && (
+                    <div className="px-2.5 py-1 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between text-[11px] font-mono-num">
+                      <span className="font-bold">
+                        Part {idx + 1} of {discordParts.length} ({part.length} chars)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyDiscordText(part, `part_${idx}`, `Part ${idx + 1}`)}
+                        className="px-2 py-0.5 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        {discordCopiedKey === `part_${idx}` ? 'Copied!' : `Copy Part ${idx + 1}`}
+                      </button>
+                    </div>
+                  )}
+                  <pre className="p-2.5 text-[11px] font-mono-num whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
+                    {part}
+                  </pre>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-3.5 py-2.5 bg-[var(--bg-well)] border-t border-[var(--border-strong)] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {discordParts.length > 1 &&
+                  discordParts.map((part, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => copyDiscordText(part, `btn_${idx}`, `Part ${idx + 1}`)}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+                    >
+                      {discordCopiedKey === `btn_${idx}` ? `Copied Part ${idx + 1}` : `Copy Part ${idx + 1}`}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => copyDiscordText(discordFormatted, 'all', 'Full Export')}
+                  className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                    discordParts.length === 1
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                      : 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {discordCopiedKey === 'all'
+                    ? 'Copied!'
+                    : discordParts.length === 1
+                      ? 'Copy to Clipboard'
+                      : 'Copy All (Combined)'}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiscordOpen(false)}
+                className="px-3 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── SUB-TAB 1: CORPS CHARACTER SHEET ── */}
+      {subTab === 'sheet' && (
+        <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 sm:p-4 space-y-3">
+          {/* Header Bar */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 border-b-2 border-[var(--border-strong)] pb-3">
+            {/* CORPS Badge */}
+            <div className="lg:col-span-2 border border-[var(--border-strong)] bg-[var(--ink-main)] text-[var(--bg-surface)] px-3 py-2 flex flex-col justify-center">
+              <div className="text-xl font-extrabold tracking-widest leading-none font-display">CORPS</div>
+              <div className="text-[11px] uppercase tracking-wider opacity-75 mt-1">
+                Character Sheet v1.0
+              </div>
+            </div>
+
+            {/* Character Identity */}
+            <div className="lg:col-span-5 grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
+              <label className="col-span-2 sm:col-span-1 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">Name</span>
+                <input
+                  type="text"
+                  placeholder="Operative name..."
+                  value={character.name}
+                  onChange={(e) => upd('name', e.target.value)}
+                  className="w-full bg-transparent text-[var(--ink-main)] font-semibold text-xs focus:outline-none"
+                />
+              </label>
+
+              <label className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  Height ({signed(derived.heightPctVsAvg)}%)
+                </span>
+                <div className="flex items-center gap-1">
+                  <BufferedNumInput
+                    value={character.heightCm}
+                    min={30}
+                    fallback={175}
+                    onChange={(v) => upd('heightCm', v)}
+                    className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                  />
+                  <span className="text-[11px] text-[var(--ink-muted)] shrink-0">cm</span>
+                </div>
+              </label>
+
+              <label className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  Age ({signed(derived.ageBonusAp)}AP/{signed(derived.ageBonusSp)}SP)
+                </span>
+                <div className="flex items-center gap-1">
+                  <BufferedNumInput
+                    value={character.age}
+                    min={0}
+                    max={10000}
+                    fallback={20}
+                    onChange={(v) => upd('age', v)}
+                    className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                  />
+                  <span className="text-[11px] text-[var(--ink-muted)] shrink-0">yrs</span>
+                </div>
+              </label>
+
+              <label className="col-span-2 sm:col-span-1 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">Occupation</span>
+                <input
+                  type="text"
+                  placeholder="Role / profession..."
+                  value={character.occupation}
+                  onChange={(e) => upd('occupation', e.target.value)}
+                  className="w-full bg-transparent text-[var(--ink-main)] text-xs focus:outline-none"
+                />
+              </label>
+
+              <label className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1" title={`Normal CORPS weight for STR ${character.attrs.STR} is ${derived.normalWeightKg} kg`}>
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  Weight ({signed(derived.weightPctVsAvg)}% vs {derived.normalWeightKg}kg)
+                </span>
+                <div className="flex items-center gap-1">
+                  <BufferedNumInput
+                    value={character.weightKg}
+                    min={1}
+                    fallback={derived.normalWeightKg}
+                    onChange={(v) => upd('weightKg', v)}
+                    className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                  />
+                  <span className="text-[11px] text-[var(--ink-muted)] shrink-0">kg</span>
+                </div>
+              </label>
+
+              <label className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">Background</span>
+                <input
+                  type="text"
+                  placeholder="Origin / history..."
+                  value={character.background}
+                  onChange={(e) => upd('background', e.target.value)}
+                  className="w-full bg-transparent text-[var(--ink-main)] text-xs focus:outline-none"
+                />
+              </label>
+            </div>
+
+            {/* Points Total Breakdown Box */}
+            <div className="lg:col-span-5 grid grid-cols-3 gap-1.5 text-xs">
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
+                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                  <span>AP (Base / Left)</span>
+                  <span className={`font-mono-num font-bold text-xs ${derived.remainingAp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}>
+                    {derived.remainingAp}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 mt-0.5">
+                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                  <BufferedNumInput
+                    value={character.baseAp}
+                    fallback={150}
+                    onChange={(v) => upd('baseAp', v)}
+                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                  />
+                </div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                  Age {signed(derived.ageBonusAp)} · Jnl {signed(derived.journalApDelta)} · Used {derived.attrApSpent + derived.advApSum}
+                </div>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
+                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                  <span>SP (Base / Left)</span>
+                  <span className={`font-mono-num font-bold text-xs ${derived.remainingSp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent-sec)]'}`}>
+                    {derived.remainingSp}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 mt-0.5">
+                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                  <BufferedNumInput
+                    value={character.baseSp}
+                    fallback={100}
+                    onChange={(v) => upd('baseSp', v)}
+                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                  />
+                </div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                  Age {signed(derived.ageBonusSp)} · Jnl {signed(derived.journalSpDelta)} · Used {derived.skillCostSum + derived.skillMiscSum + derived.advSpSum}
+                </div>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
+                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                  <span>ASP&apos;s</span>
+                  <span className="font-mono-num font-bold text-xs text-[var(--ink-main)]">
+                    {derived.aspTotal}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 mt-0.5">
+                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                  <BufferedNumInput
+                    value={character.asp}
+                    fallback={0}
+                    onChange={(v) => upd('asp', v)}
+                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                  />
+                </div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                  Journal {signed(derived.journalAspDelta)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 4-Column Desktop Dossier Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 items-start">
+            {/* COLUMN 1: Compact Attributes + Carrying Capacity + Ads & Disads + Catalog (3 cols) */}
+            <div className="xl:col-span-3 space-y-3">
+              {/* Attributes (Un-widened compact table) */}
+              <div className="border border-[var(--border-strong)] max-w-[290px]">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1 grid grid-cols-12 text-[11px] font-bold">
+                  <span className="col-span-4 italic">Attributes</span>
+                  <span className="col-span-3 text-center">Lv</span>
+                  <span className="col-span-2 text-center" title="ROUND(Attr / 4)">Apt</span>
+                  <span className="col-span-3 text-right">Pts</span>
+                </div>
+                {CHAR_ATTR_KEYS.map((k) => {
+                  const mod = character.attrCostMods?.[k] || 'normal';
+                  return (
+                    <div
+                      key={k}
+                      className="grid grid-cols-12 items-center px-2 py-1 text-xs border-b last:border-b-0 border-[var(--border-line)]"
+                    >
+                      <div className="col-span-4 flex items-center gap-1 min-w-0">
+                        <span className="font-bold text-[var(--ink-main)]">{k}</span>
+                        <button
+                          type="button"
+                          onClick={() => cycleAttrCostMod(k)}
+                          aria-label={`${k} cost multiplier: ${mod === 'aptitude' ? 'Natural Aptitude ½×' : mod === 'debility' ? 'Natural Debility 2×' : 'Normal 1×'}`}
+                          title="CORPS Core p. 23 — Click to cycle: 1× Normal · ½× Natural Aptitude (half AP cost, rounded up) · 2× Natural Debility (double AP cost)"
+                          className={`px-1 py-0 text-[10px] leading-tight font-mono-num border cursor-pointer transition-colors ${
+                            mod === 'aptitude'
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                              : mod === 'debility'
+                                ? 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)] font-bold'
+                                : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                          }`}
+                        >
+                          {mod === 'aptitude' ? '½×' : mod === 'debility' ? '2×' : '1×'}
+                        </button>
+                      </div>
+                      <div className="col-span-3 flex justify-center">
+                        <BufferedNumInput
+                          value={character.attrs[k]}
+                          min={0}
+                          max={30}
+                          fallback={1}
+                          onChange={(v) => updAttr(k, v)}
+                          className="w-11 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
+                        />
+                      </div>
+                      <span className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold">
+                        {derived.attrApt[k]}
+                      </span>
+                      <span className="col-span-3 text-right font-mono-num font-semibold bg-[var(--bg-well)] px-1.5 py-0.5">
+                        {derived.attrCost[k]}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Carrying Capacity */}
+              <div className="border border-[var(--border-strong)]">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1 flex items-center justify-between text-[11px]">
+                  <span className="font-bold italic">Carrying Capacity</span>
+                  <span className="font-mono-num font-semibold text-[var(--accent)]">
+                    {derived.carriedMassKg} kg
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border-line)] text-[11.5px]">
+                  {derived.carryRows.map((row) => (
+                    <div
+                      key={row.label}
+                      className={`grid grid-cols-12 px-2 py-0.5 items-center ${
+                        row.active
+                          ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent)]'
+                          : 'text-[var(--ink-main)]'
+                      }`}
+                    >
+                      <span className="col-span-6 italic truncate">{row.label}</span>
+                      <span className="col-span-4 text-right font-mono-num">{row.maxKg} kg</span>
+                      <span className="col-span-2 text-right font-mono-num">
+                        {row.penalty === 0 ? '-0' : row.penalty}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Advantages & Disad (+ Dropzone + Pre-Select Catalog) */}
+              <div
+                onDragOver={(e) => {
+                  if (dragTrait) {
+                    e.preventDefault();
+                    setTraitDropOver(true);
+                  }
+                }}
+                onDragLeave={() => setTraitDropOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setTraitDropOver(false);
+                  if (dragTrait) {
+                    addAdvDisad(dragTrait);
+                    setDragTrait(null);
+                  }
+                }}
+                className={`border transition-colors ${
+                  traitDropOver
+                    ? 'border-2 border-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--border-strong)]'
+                }`}
+              >
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1 flex items-center justify-between gap-1 text-[11px]">
+                  <span className="font-bold italic">Advantages &amp; Disad.</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTraitCatalogOpen((o) => !o)}
+                      className={`px-1.5 py-0.5 border text-[11px] font-semibold cursor-pointer ${
+                        traitCatalogOpen
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {traitCatalogOpen ? 'Hide Catalog' : 'Catalog'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addAdvDisad()}
+                      className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--accent)] cursor-pointer hover:border-[var(--accent)]"
+                    >
+                      + Row
+                    </button>
+                  </div>
+                </div>
+
+                {/* Collapsible Pre-Select & Drag-and-Drop CORPS Trait Catalog (Core + Expansion) */}
+                {traitCatalogOpen && (
+                  <div className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 space-y-1.5">
+                    <div className="flex gap-1 text-[11px]">
+                      <input
+                        type="text"
+                        placeholder="Search Core + Expansion traits..."
+                        value={traitSearch}
+                        onChange={(e) => setTraitSearch(e.target.value)}
+                        className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px]">
+                      <select
+                        value={traitCatFilter}
+                        onChange={(e) => setTraitCatFilter(e.target.value as 'all' | 'core' | 'expansion')}
+                        className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                      >
+                        <option value="all">Core + Expansion ({CORPS_TRAITS_CATALOG.length})</option>
+                        <option value="core">CORPS Core Book</option>
+                        <option value="expansion">CORPS Rules Expansion</option>
+                      </select>
+                      <select
+                        value={traitKindFilter}
+                        onChange={(e) => setTraitKindFilter(e.target.value as 'all' | 'advantage' | 'disadvantage')}
+                        className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                      >
+                        <option value="all">All Kinds</option>
+                        <option value="advantage">Ads (+Cost)</option>
+                        <option value="disadvantage">Disads (−Bonus)</option>
+                      </select>
+                    </div>
+                    <div className="max-h-52 overflow-y-auto divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                      {filteredTraits.map((tr) => (
+                        <div
+                          key={tr.id}
+                          draggable
+                          onDragStart={() => setDragTrait(tr)}
+                          onDragEnd={() => setDragTrait(null)}
+                          className="px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-grab active:cursor-grabbing hover:bg-[var(--bg-well)]"
+                          title={tr.summary}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1">
+                              <span className="font-semibold text-[var(--ink-main)] truncate">{tr.name}</span>
+                              {tr.category === 'expansion' && (
+                                <span className="text-[11px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--accent-sec)] shrink-0">
+                                  EXP
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-muted)] truncate">{tr.summary}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addAdvDisad(tr)}
+                            className="px-1.5 py-0.5 text-[11px] font-mono-num font-bold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] shrink-0 cursor-pointer hover:border-[var(--accent)]"
+                          >
+                            + {tr.defaultAp !== 0 ? `${tr.defaultAp}AP` : `${tr.defaultSp}SP`}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-12 px-2 py-0.5 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)]">
+                  <span className="col-span-5">Trait</span>
+                  <span className="col-span-2 text-right">AP</span>
+                  <span className="col-span-2 text-right">SP</span>
+                  <span className="col-span-3 text-right">Note/Del</span>
+                </div>
+                {character.advDisads.length === 0 ? (
+                  <div className="px-2 py-2.5 text-[11px] text-[var(--ink-muted)] italic">
+                    Click &ldquo;Catalog&rdquo; to drag/pick Core + Expansion traits, or &ldquo;+ Row&rdquo;. Positive costs pts; negative grants pts.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {character.advDisads.map((a) => {
+                      const hasNote = Boolean(a.note && a.note.trim());
+                      const noteOpen = Boolean(expandedTraitNotes[a.id]);
+                      return (
+                        <div key={a.id} className="px-1.5 py-1 space-y-1 text-[11px]">
+                          <div className="grid grid-cols-12 gap-1 items-center">
+                            <input
+                              type="text"
+                              placeholder="Trait..."
+                              value={a.name}
+                              onChange={(e) => updAdvDisad(a.id, { name: e.target.value })}
+                              className="col-span-5 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 text-[var(--ink-main)] min-w-0"
+                            />
+                            <BufferedNumInput
+                              value={a.ap}
+                              fallback={0}
+                              onChange={(v) => updAdvDisad(a.id, { ap: v })}
+                              className="col-span-2 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 py-0.5 text-right font-mono-num min-w-0"
+                            />
+                            <BufferedNumInput
+                              value={a.sp}
+                              fallback={0}
+                              onChange={(v) => updAdvDisad(a.id, { sp: v })}
+                              className="col-span-2 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 py-0.5 text-right font-mono-num min-w-0"
+                            />
+                            <div className="col-span-3 flex items-center justify-end gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTraitNotes((prev) => ({ ...prev, [a.id]: !prev[a.id] }))
+                                }
+                                title={hasNote ? `Note: ${a.note}` : 'Add / view trait explanation note'}
+                                className={`px-1 py-0.5 text-[11px] font-semibold border cursor-pointer ${
+                                  noteOpen || hasNote
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                                }`}
+                              >
+                                {hasNote ? 'Note*' : 'Note'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => delAdvDisad(a.id)}
+                                aria-label="Remove trait"
+                                className="px-1 text-center text-[var(--danger)] cursor-pointer font-bold"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                          {noteOpen && (
+                            <textarea
+                              rows={2}
+                              placeholder="Explain triggers, contacts, enemies, phobias, or rules..."
+                              value={a.note || ''}
+                              onChange={(e) => updAdvDisad(a.id, { note: e.target.value })}
+                              className="w-full p-1.5 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] resize-y focus:outline-none"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="bg-[var(--bg-well)] border-t border-[var(--border-line)] px-2 py-1 grid grid-cols-12 text-[11px] font-bold">
+                  <span className="col-span-5">Net Cost (+/−)</span>
+                  <span className="col-span-2 text-right font-mono-num">{derived.advApSum}</span>
+                  <span className="col-span-2 text-right font-mono-num">{derived.advSpSum}</span>
+                  <span className="col-span-3" />
+                </div>
+              </div>
+
+              {/* Wealth (CORPS p.28 + Funding Deductions) */}
+              <div className="border border-[var(--border-strong)] text-xs">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 grid grid-cols-2 gap-2 font-bold">
+                  <label className="flex items-center justify-between gap-1">
+                    <span className="italic">Years Work</span>
+                    <BufferedNumInput
+                      value={character.yearsOfWork}
+                      min={0}
+                      fallback={0}
+                      onChange={(v) => upd('yearsOfWork', v)}
+                      className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-1">
+                    <span className="italic">Skill Lvl</span>
+                    <BufferedNumInput
+                      value={character.skillLevelWealth}
+                      min={0}
+                      fallback={0}
+                      onChange={(v) => upd('skillLevelWealth', v)}
+                      className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                    />
+                  </label>
+                </div>
+                <div className="p-2 space-y-1.5 text-[11px]">
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold">In the Bank</span>
+                    <span className={`font-mono-num font-bold ${derived.inTheBankCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
+                      {derived.inTheBankCr.toLocaleString()}Cr
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold">Monthly Income</span>
+                    <span className={`font-mono-num font-bold ${derived.monthlyIncomeCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
+                      {derived.monthlyIncomeCr.toLocaleString()}Cr
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold">Material Goods (2× Bank)</span>
+                    <span className={`font-mono-num font-bold ${derived.materialGoodsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
+                      {derived.materialGoodsCr.toLocaleString()}Cr
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px] text-[var(--ink-muted)] font-mono-num">
+                    <span>Max Loaned Goods (10×)</span>
+                    <span>{derived.maxLoanedGoodsCr.toLocaleString()}Cr</span>
+                  </div>
+                  <div className="border-t border-[var(--border-line)] pt-1.5 grid grid-cols-2 gap-2">
+                    <label className="flex items-center justify-between gap-1">
+                      <span className="text-[var(--ink-muted)]">Extra Sav.</span>
+                      <BufferedNumInput
+                        value={character.extraSavingsCr}
+                        fallback={0}
+                        onChange={(v) => upd('extraSavingsCr', v)}
+                        className="w-16 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-1">
+                      <span className="text-[var(--ink-muted)]">Misc Spent</span>
+                      <BufferedNumInput
+                        value={character.spentCr}
+                        fallback={0}
+                        onChange={(v) => upd('spentCr', v)}
+                        className="w-16 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-1" title="Social Class multiplier: scales BOTH Bank and Monthly Income (CORPS Exp p.7)">
+                      <span className="text-[var(--ink-muted)]">Social (×)</span>
+                      <BufferedNumInput
+                        value={character.moneyMultiplier}
+                        min={0}
+                        allowFloat
+                        fallback={1}
+                        onChange={(v) => upd('moneyMultiplier', v)}
+                        className="w-14 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-1" title="Expansion Wealth multiplier (Affluent ×10..Very Rich ×10000): scales Bank ONLY (Exp p.8)">
+                      <span className="text-[var(--ink-muted)]">Bank (×)</span>
+                      <BufferedNumInput
+                        value={character.bankMultiplier ?? 1}
+                        min={0}
+                        allowFloat
+                        fallback={1}
+                        onChange={(v) => upd('bankMultiplier', v)}
+                        className="w-14 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1 text-right font-mono-num"
+                      />
+                    </label>
+                  </div>
+                  {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0 || derived.totalMonthlyUpkeepCr > 0) && (
+                    <div className="border-t border-[var(--border-line)] pt-1 text-[11px] font-mono-num text-[var(--ink-muted)] space-y-0.5">
+                      {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0) && (
+                        <div>
+                          Equip Charged — Bank: {derived.chargedToBankCr.toLocaleString()}Cr · Inc: {derived.chargedToIncomeCr.toLocaleString()}Cr · Goods: {derived.chargedToGoodsCr.toLocaleString()}Cr
+                        </div>
+                      )}
+                      {derived.totalMonthlyUpkeepCr > 0 && (
+                        <div className="text-[var(--accent-sec)] font-semibold">
+                          Monthly Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}Cr/mo
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* COLUMN 3 (Right on xl): Appearance Gallery + Wide Equipment w/ Ammo Tracker + Companions & Mounts (4 cols) */}
+            <div className="xl:col-span-4 xl:order-3 space-y-3">
+              {/* Appearance Multi-Photo Gallery (Taller + Drag-Drop Files) */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setPhotoDragOver(true);
+                }}
+                onDragLeave={() => setPhotoDragOver(false)}
+                onDrop={handlePhotoDrop}
+                className={`border p-2 transition-colors ${
+                  photoDragOver
+                    ? 'border-2 border-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--border-strong)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 pb-1.5 mb-2 border-b border-[var(--border-line)]">
+                  <span className="text-xs font-bold italic text-[var(--ink-main)]">
+                    Appearance ({character.photos.length}/6)
+                  </span>
+                  <div className="flex border border-[var(--border-line)] text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => upd('photoViewMode', 'single')}
+                      className={`px-1.5 py-0.5 cursor-pointer ${
+                        character.photoViewMode === 'single'
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      Single
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => upd('photoViewMode', 'grid')}
+                      className={`px-1.5 py-0.5 cursor-pointer border-l border-[var(--border-line)] ${
+                        character.photoViewMode === 'grid'
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      Multi-Grid
+                    </button>
+                  </div>
+                </div>
+
+                {character.photos.length === 0 ? (
+                  <div className="h-80 sm:h-96 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-4 text-center">
+                    <div className="text-xs font-semibold text-[var(--ink-main)]">
+                      {photoDragOver ? 'Drop Character Photo(s) Here!' : 'No Character Photos'}
+                    </div>
+                    <p className="text-[11px] text-[var(--ink-muted)] mt-1">
+                      Drag &amp; drop portrait image files directly onto this box, or upload up to 6 photos to cycle or view side-by-side.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => photoFileRef.current?.click()}
+                      className="mt-3 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                    >
+                      Upload Photo(s)
+                    </button>
+                  </div>
+                ) : character.photoViewMode === 'single' ? (
+                  <div>
+                    {(() => {
+                      const idx = Math.max(0, Math.min(character.activePhotoIdx, character.photos.length - 1));
+                      const active = character.photos[idx];
+                      return (
+                        <div className="relative border border-[var(--border-line)] bg-[var(--bg-canvas)]">
+                          <img
+                            src={active.imageData}
+                            alt={active.caption || 'Character portrait'}
+                            className="w-full h-80 sm:h-96 object-contain"
+                          />
+                          {character.photos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  upd('activePhotoIdx', (idx - 1 + character.photos.length) % character.photos.length)
+                                }
+                                className="absolute left-1 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] cursor-pointer"
+                              >
+                                ‹
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => upd('activePhotoIdx', (idx + 1) % character.photos.length)}
+                                className="absolute right-1 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] cursor-pointer"
+                              >
+                                ›
+                              </button>
+                            </>
+                          )}
+                          <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between text-[11px]">
+                            <span className="truncate font-medium">
+                              {active.caption || `Photo ${idx + 1}`} ({idx + 1}/{character.photos.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removePhoto(idx)}
+                              className="text-[var(--danger)] font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    {character.photos.length > 1 && (
+                      <div className="mt-1.5 flex gap-1 overflow-x-auto pb-1">
+                        {character.photos.map((ph, i) => (
+                          <button
+                            key={ph.id}
+                            type="button"
+                            onClick={() => upd('activePhotoIdx', i)}
+                            className={`w-11 h-11 shrink-0 border cursor-pointer overflow-hidden ${
+                              i === character.activePhotoIdx
+                                ? 'border-2 border-[var(--accent)]'
+                                : 'border-[var(--border-line)] opacity-70 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {character.photos.map((ph, i) => (
+                      <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-canvas)]">
+                        <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => removePhoto(i)}
+                          title="Remove photo"
+                          className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                        >
+                          ×
+                        </button>
+                        {ph.caption && (
+                          <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
+                            {ph.caption}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Add Photo Controls */}
+                <input
+                  ref={photoFileRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+                <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-1 text-[11px]">
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      placeholder="Caption (optional)"
+                      value={photoCaptionInput}
+                      onChange={(e) => setPhotoCaptionInput(e.target.value)}
+                      className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => photoFileRef.current?.click()}
+                      className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--bg-well)] font-semibold cursor-pointer hover:border-[var(--accent)] shrink-0"
+                    >
+                      + Upload
+                    </button>
+                  </div>
+                  <div className="flex gap-1">
+                    <input
+                      type="url"
+                      placeholder="Or drop image / paste URL..."
+                      value={photoUrlInput}
+                      onChange={(e) => setPhotoUrlInput(e.target.value)}
+                      className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddPhotoUrl}
+                      className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)] shrink-0"
+                    >
+                      Add URL
+                    </button>
+                  </div>
+                  {photoError && <div className="text-[11px] text-[var(--danger)]">{photoError}</div>}
+                </div>
+              </div>
+
+              {/* Wide Equipment & Armed Loadout (with live Ammo / Mag Tracker) */}
+              <div className="border border-[var(--border-strong)] text-xs">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2.5 py-1.5 flex items-center justify-between">
+                  <span className="font-bold italic">Equipment &amp; Armed Loadout</span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('equipment')}
+                    className="text-[11px] font-semibold text-[var(--accent)] cursor-pointer hover:underline"
+                  >
+                    Manage ({character.equipment.length}) →
+                  </button>
+                </div>
+                <div className="grid grid-cols-12 px-2 py-1 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)]">
+                  <span className="col-span-7">Item / Weapon Stats</span>
+                  <span className="col-span-2 text-center">Sz</span>
+                  <span className="col-span-3 text-right">Mass</span>
+                </div>
+                {character.equipment.length === 0 ? (
+                  <div className="px-2.5 py-4 text-[11px] text-[var(--ink-muted)] text-center">
+                    No gear equipped. Drag builds or add Core Book items in the Equipment tab.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-line)] max-h-[560px] overflow-y-auto">
+                    {character.equipment.map((it) => {
+                      const soakVal = it.soak !== undefined ? it.soak : it.av;
+                      const btVal = it.bt ?? 0;
+                      const bits: string[] = [];
+                      if (it.dvSummary) bits.push(it.dvSummary);
+                      if (it.rm !== undefined) bits.push(`RM ${it.rm}`);
+                      if (it.initMod !== 0) bits.push(`Init ${signed(it.initMod)}`);
+                      if (it.rof) bits.push(`ROF ${it.rof}`);
+                      if (it.clip && !it.ammo?.enabled) bits.push(it.clip);
+                      if (it.meleeLength !== undefined) bits.push(`L${it.meleeLength}`);
+                      if (it.meleeHands) bits.push(it.meleeHands);
+                      if (soakVal > 0 || btVal > 0) bits.push(`AV ${soakVal}/${btVal}${it.hardened ? 'H' : ''}`);
+                      else if (it.weaponAv && it.weaponAv > 0) bits.push(`AV ${it.weaponAv}`);
+                      if (it.monthlyCostCr && it.monthlyCostCr > 0 && it.chargeMonthlyTo === 'income') {
+                        bits.push(`${it.monthlyCostCr.toLocaleString()}Cr/mo`);
+                      }
+                      const spareMagMass = Math.round(calcItemAmmoMassKg(it.ammo) * 100) / 100;
+                      return (
+                        <div
+                          key={it.id}
+                          className={`px-2 py-1.5 ${!it.equipped ? 'opacity-60' : ''}`}
+                        >
+                          <div className="grid grid-cols-12 items-start gap-1">
+                            <div className="col-span-7 min-w-0">
+                              <div className="font-semibold text-[var(--ink-main)] truncate" title={`${it.name} (${EQUIP_SLOT_LABELS[it.slot]})`}>
+                                {it.name}
+                              </div>
+                              {bits.length > 0 && (
+                                <div className="text-[11px] font-mono-num text-[var(--accent)] leading-snug break-words">
+                                  {bits.join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                            <span className="col-span-2 text-center font-mono-num text-[11px]">{it.size}</span>
+                            <span className="col-span-3 text-right font-mono-num text-[11px]">
+                              {it.massKg}kg
+                              {spareMagMass > 0 && (
+                                <span className="block text-[11px] text-[var(--ink-muted)]">+{spareMagMass}kg</span>
+                              )}
+                            </span>
+                          </div>
+                          {it.equipped && it.ammo?.enabled && (
+                            <AmmoTrackerBar
+                              item={it}
+                              compact
+                              onUpdateAmmo={(ammo) => updateEquipmentItem(it.id, { ammo })}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="bg-[var(--bg-well)] border-t border-[var(--border-strong)] px-2.5 py-1.5 flex justify-between font-bold text-xs">
+                  <span className="italic">Total Carried Weight</span>
+                  <span className="font-mono-num">{derived.carriedMassKg} kg</span>
+                </div>
+              </div>
+
+              {/* Companions & Mounts Card (added from Bestiary) */}
+              {(character.companions || []).length > 0 && (
+                <div className="border border-[var(--border-strong)] text-xs">
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2.5 py-1.5 flex items-center justify-between">
+                    <span className="font-bold italic">Companions &amp; Mounts ({(character.companions || []).length})</span>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('bestiary')}
+                      className="text-[11px] font-semibold text-[var(--accent)] cursor-pointer hover:underline"
+                    >
+                      + Bestiary →
+                    </button>
+                  </div>
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {(character.companions || []).map((c) => {
+                      const carryCap = Math.max(1, c.str * c.str);
+                      const overloaded = c.carriedKg > carryCap;
+                      return (
+                        <div key={c.id} className="p-2 space-y-1.5 text-[11px]">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <input
+                              type="text"
+                              value={c.name}
+                              aria-label="Companion name"
+                              onChange={(e) => updCompanion(c.id, { name: e.target.value })}
+                              className="font-bold text-xs text-[var(--ink-main)] bg-transparent border-b border-transparent focus:border-[var(--accent)] focus:outline-none min-w-0 flex-1"
+                            />
+                            <span className="text-[var(--ink-muted)] shrink-0">{c.species}</span>
+                            <button
+                              type="button"
+                              onClick={() => delCompanion(c.id)}
+                              aria-label={`Remove companion ${c.name}`}
+                              className="px-1 text-[var(--danger)] font-bold cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </div>
+                          <div className="font-mono-num text-[var(--ink-muted)] leading-snug">
+                            STR {c.str} · AGL {c.agl} · AWR {c.awr} · WIL {c.wil} · HLT {c.hlt} · AV {c.av} · Move {c.movement}
+                          </div>
+                          {c.attacks && (
+                            <div className="text-[var(--accent)] font-mono-num">{c.attacks}</div>
+                          )}
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <label className="flex items-center justify-between gap-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
+                              <span className="text-[var(--ink-muted)]">NL</span>
+                              <BufferedNumInput
+                                value={c.nlDamage}
+                                min={0}
+                                fallback={0}
+                                onChange={(v) => updCompanion(c.id, { nlDamage: v })}
+                                className="w-10 text-right bg-transparent font-mono-num focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
+                              <span className="text-[var(--ink-muted)]">LT</span>
+                              <BufferedNumInput
+                                value={c.ltDamage}
+                                min={0}
+                                fallback={0}
+                                onChange={(v) => updCompanion(c.id, { ltDamage: v })}
+                                className="w-10 text-right bg-transparent font-mono-num focus:outline-none"
+                              />
+                            </label>
+                            <label
+                              className={`flex items-center justify-between gap-1 border px-1.5 py-0.5 ${
+                                overloaded
+                                  ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                              }`}
+                              title={`Full encumbrance capacity = STR² = ${carryCap} kg`}
+                            >
+                              <span className="text-[var(--ink-muted)]">kg</span>
+                              <BufferedNumInput
+                                value={c.carriedKg}
+                                min={0}
+                                fallback={0}
+                                onChange={(v) => updCompanion(c.id, { carriedKg: v })}
+                                className="w-12 text-right bg-transparent font-mono-num focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono-num text-[var(--ink-muted)]">
+                              Cap {carryCap}kg (2× {carryCap * 2}kg)
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <BufferedNumInput
+                                value={c.monthlyUpkeepCr}
+                                min={0}
+                                fallback={0}
+                                aria-label="Companion monthly upkeep credits"
+                                onChange={(v) => updCompanion(c.id, { monthlyUpkeepCr: v })}
+                                className="w-14 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                              />
+                              <span className="text-[var(--ink-muted)]">Cr/mo</span>
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={c.chargeMonthlyTo === 'income'}
+                                  onChange={(e) =>
+                                    updCompanion(c.id, { chargeMonthlyTo: e.target.checked ? 'income' : 'none' })
+                                  }
+                                  className="accent-[var(--accent)]"
+                                />
+                                <span>Deduct</span>
+                              </label>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* COLUMN 2 (Center on xl): Stats + Hit Locations + Bleeding/Trauma + Skills w/ Catalog + Injuries (5 cols) */}
+            <div className="xl:col-span-5 xl:order-2 space-y-3">
+              {/* Stats + Hit Locations */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                {/* Stats (Unlimited Custom Attacks / Stats) */}
+                <div className="sm:col-span-5 border border-[var(--border-strong)] text-xs">
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1 flex items-center justify-between font-bold italic">
+                    <span>Stats</span>
+                    <button
+                      type="button"
+                      onClick={() => upd('customStats', [...character.customStats, ''])}
+                      className="px-1.5 py-0.5 text-[11px] not-italic border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent)] cursor-pointer hover:border-[var(--accent)]"
+                    >
+                      + Stat
+                    </button>
+                  </div>
+                  <div className="divide-y divide-[var(--border-line)]">
+                    <div className="px-2 py-1 flex justify-between">
+                      <span>Base Defense</span>
+                      <span className="font-mono-num font-bold">{derived.baseDefense}</span>
+                    </div>
+                    <label className="px-2 py-0.5 flex items-center justify-between gap-1" title="CORPS p. 56: Basic Dodge adds +AGL Aptitude even at Dodge skill 0">
+                      <span className="italic">Plus Dodge</span>
+                      <div className="flex items-center gap-1">
+                        <BufferedNumInput
+                          value={character.dodgeLvl}
+                          min={0}
+                          fallback={0}
+                          onChange={(v) => upd('dodgeLvl', v)}
+                          className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                        />
+                        <span className="font-mono-num font-bold min-w-[20px] text-right">{derived.plusDodge}</span>
+                      </div>
+                    </label>
+                    <label className="px-2 py-0.5 flex items-center justify-between gap-1">
+                      <span className="italic">Plus Block</span>
+                      <div className="flex items-center gap-1">
+                        <BufferedNumInput
+                          value={character.blockLvl}
+                          min={0}
+                          fallback={0}
+                          onChange={(v) => upd('blockLvl', v)}
+                          className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                        />
+                        <span className="font-mono-num font-bold min-w-[28px] text-right">{derived.plusBlock}</span>
+                      </div>
+                    </label>
+                    <div className="px-2 py-1 flex justify-between" title="CORPS p. 57: −2 consecutive action penalty on second defense when combining Dodge + Block">
+                      <span className="italic">Plus Both (−2)</span>
+                      <span className="font-mono-num font-bold">{derived.plusBoth}</span>
+                    </div>
+                    <div className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1">
+                      <span title="CORPS p.45: (STR + Martial Arts/Punch) / 4 rounded nearest. Brawling uses STR/4 only.">Punch Dmg</span>
+                      <div className="flex items-center gap-1">
+                        <BufferedNumInput
+                          value={character.martialPunchBonus}
+                          fallback={0}
+                          title="Extra skill bonus for punch"
+                          onChange={(v) => upd('martialPunchBonus', v)}
+                          className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                        />
+                        <span className="font-mono-num font-bold italic">{derived.punchDamage}</span>
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1">
+                      <span title="CORPS p.45: (STR + Martial Arts/Kick) / 3 rounded nearest. Brawling uses STR/3 only.">Kick Dmg</span>
+                      <div className="flex items-center gap-1">
+                        <BufferedNumInput
+                          value={character.martialKickBonus}
+                          fallback={0}
+                          title="Extra skill bonus for kick"
+                          onChange={(v) => upd('martialKickBonus', v)}
+                          className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                        />
+                        <span className="font-mono-num font-bold italic">{derived.kickDamage}</span>
+                      </div>
+                    </div>
+                    {character.customStats.map((val, idx) => (
+                      <div key={idx} className="px-2 py-0.5 flex items-center gap-1">
+                        <span className="text-[var(--ink-muted)] font-mono-num">#</span>
+                        <input
+                          type="text"
+                          placeholder="Custom stat / attack..."
+                          value={val}
+                          onChange={(e) => {
+                            const next = [...character.customStats];
+                            next[idx] = e.target.value;
+                            upd('customStats', next);
+                          }}
+                          className="w-full bg-transparent text-[11px] focus:outline-none min-w-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => upd('customStats', character.customStats.filter((_, j) => j !== idx))}
+                          title="Remove row"
+                          className="text-[var(--danger)] font-bold cursor-pointer px-0.5 text-[11px]"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Hit Locations (NL / LT / Imp / +Mod Sk / +Mod BT / Armor Soak & B.T.) */}
+                <div className="sm:col-span-7 border border-[var(--border-strong)] text-[11px]">
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-1.5 py-1 grid grid-cols-12 font-bold items-center">
+                    <span className="col-span-3 italic">Locations</span>
+                    <span className="col-span-1 text-center">NL</span>
+                    <span className="col-span-1 text-center">LT</span>
+                    <span className="col-span-1 text-center">Imp</span>
+                    <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (powers, innate)">±Sk/BT</span>
+                    <span className="col-span-4 text-right">Soak / B.T.</span>
+                  </div>
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {derived.hitLocRows.map((loc) => (
+                      <div key={loc.key} className="grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5">
+                        <span className="col-span-3 truncate" title={loc.label}>{loc.label}</span>
+                        <BufferedNumInput
+                          value={loc.nl}
+                          min={0}
+                          fallback={0}
+                          onChange={(v) => updHitLoc(loc.key, 'nl', v)}
+                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                        />
+                        <BufferedNumInput
+                          value={loc.lt}
+                          min={0}
+                          fallback={0}
+                          onChange={(v) => updHitLoc(loc.key, 'lt', v)}
+                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                        />
+                        <BufferedNumInput
+                          value={loc.imp}
+                          min={0}
+                          fallback={0}
+                          onChange={(v) => updHitLoc(loc.key, 'imp', v)}
+                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                        />
+                        <div className="col-span-2 flex gap-0.5">
+                          <BufferedNumInput
+                            value={loc.modSoak}
+                            fallback={0}
+                            title="Custom Soak +/- modifier (innate armor / powers)"
+                            onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
+                            className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                          />
+                          <BufferedNumInput
+                            value={loc.modBt}
+                            fallback={0}
+                            title="Custom Blunt Trauma +/- modifier"
+                            onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
+                            className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                          />
+                        </div>
+                        <span className="col-span-4 text-right font-mono-num font-bold">
+                          <span className="text-[var(--accent)]">{loc.soak}</span>
+                          <span className="text-[var(--ink-muted)] mx-0.5">/</span>
+                          <span>{loc.bt}</span>
+                        </span>
+                      </div>
+                    ))}
+                    <div className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold">
+                      <span className="col-span-3">Exertion</span>
+                      <BufferedNumInput
+                        value={character.exertionUsed}
+                        min={0}
+                        max={derived.exertionMax}
+                        fallback={0}
+                        title="Exertion Points Spent"
+                        onChange={(v) => upd('exertionUsed', v)}
+                        className="col-span-2 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
+                      />
+                      <span className="col-span-3 text-center font-mono-num text-[11px]">
+                        Rem {derived.exertionRemaining}/{derived.exertionMax}
+                      </span>
+                      <span
+                        className="col-span-4 text-right font-mono-num font-bold"
+                        title="Current effective HLT remaining (CORPS p. 82)"
+                      >
+                        HLT {derived.currentHlt}/{character.attrs.HLT}
+                        {derived.exertionPenalty > 0 && (
+                          <span className="text-[var(--danger)] ml-1">−{derived.exertionPenalty}</span>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bleeding / Trauma Tracker & Incoming Hit Calculator */}
+              <BleedingTraumaPanel
+                character={character}
+                derived={derived}
+                onUpdateBleeders={(next) => upd('bleedingWounds', next)}
+                onApplyHitLocDamage={applyHitLocDamage}
+              />
+
+              {/* Skills (Primary + Nested Secondary + Tertiary + Official CORPS Skill Catalog) */}
+              <div className="border border-[var(--border-strong)] text-xs">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-bold italic">Skills (1° / 2° / 3°)</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSkillCatalogOpen((o) => !o)}
+                      className={`px-2 py-0.5 min-h-[28px] border text-[11px] font-semibold cursor-pointer ${
+                        skillCatalogOpen
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {skillCatalogOpen ? 'Hide Skill Tree' : 'Skill Catalog'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addFreeSkills}
+                      title="CORPS p.12: Adds Native Language (AWR) and Native Culture (ceil AWR/2) at 0 SP"
+                      className="px-2 py-0.5 min-h-[28px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--accent-sec)] cursor-pointer hover:border-[var(--accent-sec)]"
+                    >
+                      + Free Skills
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addSkill}
+                      className="px-2 py-0.5 min-h-[28px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--accent)] cursor-pointer hover:border-[var(--accent)]"
+                    >
+                      + Primary
+                    </button>
+                  </div>
+                </div>
+
+                {/* Collapsible Official CORPS Skill Tree Catalog Drawer */}
+                {skillCatalogOpen && (
+                  <div className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5 space-y-2 text-[11px]">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Search Primary, Secondary, Tertiary skills..."
+                        value={skillSearch}
+                        onChange={(e) => setSkillSearch(e.target.value)}
+                        className="sm:col-span-7 px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs"
+                      />
+                      <select
+                        value={skillGenreFilter}
+                        onChange={(e) => setSkillGenreFilter(e.target.value as SkillTreeGenre | 'all')}
+                        className="sm:col-span-5 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs"
+                      >
+                        {Object.entries(SKILL_TREE_GENRE_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                      {filteredSkillCatalog.length === 0 ? (
+                        <div className="p-3 text-center text-[var(--ink-muted)] italic">
+                          No matching CORPS skills.
+                        </div>
+                      ) : (
+                        filteredSkillCatalog.map((entry) => (
+                          <div key={entry.id} className="p-2 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <span className="font-bold text-[var(--ink-main)]">{entry.name}</span>{' '}
+                                <span className="font-mono-num text-[var(--accent)]">
+                                  ({entry.attr}
+                                  {entry.altAttr ? `/${entry.altAttr}` : ''}
+                                  {entry.costShift !== 0 ? `, Diff ${signed(entry.costShift)}` : ''})
+                                </span>{' '}
+                                <span className="text-[var(--ink-muted)]">· {entry.group}</span>
+                                {entry.averaging && (
+                                  <span className="ml-1 px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                    Avg
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => addCatalogPrimary(entry)}
+                                className="px-2 py-0.5 font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] shrink-0"
+                              >
+                                + Primary
+                              </button>
+                            </div>
+                            {entry.notes && (
+                              <div className="text-[var(--ink-muted)] leading-snug">{entry.notes}</div>
+                            )}
+                            {entry.secondary && entry.secondary.length > 0 && (
+                              <div className="pl-2 pt-1 space-y-1 border-l-2 border-[var(--border-line)]">
+                                {entry.secondary.map((sub, sIdx) => (
+                                  <div key={sIdx} className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="text-[var(--ink-main)]">
+                                        ↳ {sub.name}
+                                        {sub.costShift ? ` (${signed(sub.costShift)})` : ''}
+                                        {sub.standaloneAllowed ? ' (parenthesized)' : ''}
+                                      </span>
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => addCatalogSecondary(entry, sub)}
+                                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] font-semibold cursor-pointer hover:border-[var(--accent-sec)]"
+                                        >
+                                          + 2°
+                                        </button>
+                                        {sub.standaloneAllowed && (
+                                          <button
+                                            type="button"
+                                            onClick={() => addCatalogStandalone(entry, sub)}
+                                            title="CORPS p.8: Take parenthesized secondary as a standalone Primary at -1 Difficulty"
+                                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+                                          >
+                                            + Standalone (−1)
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {sub.tertiary && sub.tertiary.length > 0 && (
+                                      <div className="pl-3 flex flex-wrap gap-1 pt-0.5">
+                                        {sub.tertiary.map((ter, tIdx) => (
+                                          <button
+                                            key={tIdx}
+                                            type="button"
+                                            onClick={() => addCatalogTertiary(entry, sub, ter)}
+                                            title={`Add Tertiary specialty "${ter.name}"`}
+                                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                          >
+                                            +3° {ter.name}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {derived.skillWarnings.length > 0 && (
+                  <div className="bg-[var(--warn-soft)] border-b border-[var(--warn)] px-2 py-1 text-[11px] text-[var(--warn)] space-y-0.5">
+                    {derived.skillWarnings.map((w, i) => (
+                      <div key={i}>! {w}</div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-12 px-1.5 py-1 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] gap-1">
+                  <span className="col-span-4">Skill / Sub-skill</span>
+                  <span className="col-span-2 text-center">Attr</span>
+                  <span className="col-span-1 text-center">Lv</span>
+                  <span className="col-span-1 text-center" title="Difficulty modifier (+1 harder, -1/-2 easier)">Diff</span>
+                  <span className="col-span-1 text-center">SP</span>
+                  <span className="col-span-1 text-center" title="Extra SP spent — counts against Remaining SP">Msc</span>
+                  <span className="col-span-1 text-center">Exp</span>
+                  <span className="col-span-1" />
+                </div>
+
+                {derived.skillsComputed.length === 0 ? (
+                  <div className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)] italic">
+                    No skills added yet. Open &ldquo;Skill Catalog&rdquo;, click &ldquo;+ Free Skills&rdquo;, or &ldquo;+ Primary&rdquo;.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {derived.skillsComputed.map((sk) => (
+                      <div key={sk.id} className="py-1.5">
+                        {/* Primary Skill Row */}
+                        <div className="grid grid-cols-12 gap-1 px-1.5 items-center text-[11px]">
+                          <div className="col-span-4 flex items-center gap-1 min-w-0">
+                            <input
+                              type="text"
+                              placeholder="Primary skill..."
+                              value={sk.name}
+                              onChange={(e) => updSkill(sk.id, { name: e.target.value })}
+                              className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              aria-pressed={Boolean(sk.isFree)}
+                              onClick={() => updSkill(sk.id, { isFree: !sk.isFree })}
+                              title="Free = 0 SP (CORPS p. 12)"
+                              className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
+                                sk.isFree
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                                  : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                              }`}
+                            >
+                              Free
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={Boolean(sk.familiarity)}
+                              onClick={() => updSkill(sk.id, { familiarity: !sk.familiarity })}
+                              title="Fam = 2 SP (credited toward raising skill past Aptitude, CORPS p. 7)"
+                              className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
+                                sk.familiarity
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                                  : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                              }`}
+                            >
+                              Fam
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updSkill(sk.id, { costMultMode: nextCostMultMode(sk.costMultMode) })}
+                              aria-label={`${sk.name || 'Skill'} cost multiplier: ${sk.costMultMode === 'aptitude' ? 'Natural Aptitude ½×' : sk.costMultMode === 'debility' ? 'Natural Debility 2×' : 'Normal 1×'}`}
+                              title="CORPS Core p. 23 — Click to cycle: 1× Normal · ½× Natural Aptitude (half SP cost, rounded up) · 2× Natural Debility (double SP cost)"
+                              className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight font-mono-num border cursor-pointer transition-colors ${
+                                sk.costMultMode === 'aptitude'
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                                  : sk.costMultMode === 'debility'
+                                    ? 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)] font-bold'
+                                    : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                              }`}
+                            >
+                              {sk.costMultMode === 'aptitude' ? '½×' : sk.costMultMode === 'debility' ? '2×' : '1×'}
+                            </button>
+                          </div>
+                          <select
+                            value={sk.attr}
+                            aria-label={`Attribute for ${sk.name || 'skill'}`}
+                            onChange={(e) => updSkill(sk.id, { attr: e.target.value as CharAttrKey })}
+                            className="col-span-2 bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[11px] min-w-0"
+                          >
+                            {CHAR_ATTR_KEYS.map((ak) => (
+                              <option key={ak} value={ak}>
+                                {ak}({derived.attrApt[ak]})
+                              </option>
+                            ))}
+                          </select>
+                          <BufferedNumInput
+                            value={sk.level}
+                            min={0}
+                            fallback={0}
+                            onChange={(v) => updSkill(sk.id, { level: v })}
+                            className={`col-span-1 bg-[var(--bg-canvas)] border text-center font-mono-num min-w-0 py-0.5 ${
+                              sk.exceedsAttr ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                            }`}
+                            title={`Max equal to ${sk.attr} (${sk.attrMax})`}
+                          />
+                          <BufferedNumInput
+                            value={sk.costShift}
+                            min={-4}
+                            max={4}
+                            fallback={0}
+                            onChange={(v) => updSkill(sk.id, { costShift: v })}
+                            title="Difficulty modifier (-2..+4, e.g. +1 Medicine)"
+                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                          />
+                          <span
+                            className={`col-span-1 text-center font-mono-num font-bold ${
+                              sk.easyZeroWarning ? 'text-[var(--warn)]' : 'text-[var(--accent)]'
+                            }`}
+                          >
+                            {sk.cost}
+                          </span>
+                          <BufferedNumInput
+                            value={sk.misc}
+                            fallback={0}
+                            onChange={(v) => updSkill(sk.id, { misc: v })}
+                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                          />
+                          <BufferedNumInput
+                            value={sk.exp}
+                            min={0}
+                            fallback={0}
+                            onChange={(v) => updSkill(sk.id, { exp: v })}
+                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                          />
+                          <div className="col-span-1 flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => addSecondarySkill(sk.id)}
+                              title="Add Secondary Skill"
+                              aria-label={`Add Secondary skill under ${sk.name || 'Primary'}`}
+                              className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[11px] font-bold text-[var(--accent-sec)] cursor-pointer hover:border-[var(--accent-sec)]"
+                            >
+                              +2°
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => delSkill(sk.id)}
+                              title="Delete skill"
+                              aria-label={`Delete skill ${sk.name || 'Primary'}`}
+                              className="text-[var(--danger)] font-bold cursor-pointer px-0.5"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Nested Secondary Skills */}
+                        {sk.secondaryComputed.length > 0 && (
+                          <div className="mt-1 pl-3 pr-1.5 space-y-1">
+                            {sk.secondaryComputed.map((sec) => (
+                              <div key={sec.id} className="space-y-1">
+                                <div className="grid grid-cols-12 gap-1 items-center bg-[var(--bg-well)] px-1 py-0.5 border-l-2 border-[var(--accent-sec)] text-[11px]">
+                                  <div className="col-span-4 flex items-center gap-1 min-w-0">
+                                    <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                                    <input
+                                      type="text"
+                                      placeholder="Secondary skill..."
+                                      value={sec.name}
+                                      onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
+                                      className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
+                                    />
+                                  </div>
+                                  <span className="col-span-2 text-center text-[11px] font-mono-num text-[var(--ink-muted)]">
+                                    2° (≤{sec.maxAllowed})
+                                  </span>
+                                  <BufferedNumInput
+                                    value={sec.level}
+                                    min={0}
+                                    fallback={0}
+                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
+                                    className={`col-span-1 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                      sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                    }`}
+                                    title={`Secondary max: half of ${sk.name || 'Primary'} (${sec.maxAllowed})`}
+                                  />
+                                  <BufferedNumInput
+                                    value={sec.costShift}
+                                    min={-4}
+                                    max={4}
+                                    fallback={0}
+                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { costShift: v })}
+                                    title="Secondary difficulty modifier"
+                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                  />
+                                  <span className="col-span-1 text-center font-mono-num font-bold text-[var(--accent-sec)] text-[11px]">
+                                    {sec.cost}
+                                  </span>
+                                  <BufferedNumInput
+                                    value={sec.misc}
+                                    fallback={0}
+                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { misc: v })}
+                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                  />
+                                  <BufferedNumInput
+                                    value={sec.exp}
+                                    min={0}
+                                    fallback={0}
+                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { exp: v })}
+                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                  />
+                                  <div className="col-span-1 flex items-center justify-end gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => addTertiarySkill(sk.id, sec.id)}
+                                      title="Add Tertiary Skill"
+                                      aria-label={`Add Tertiary specialty under ${sec.name || 'Secondary'}`}
+                                      className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-bold text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+                                    >
+                                      +3°
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => delSecondarySkill(sk.id, sec.id)}
+                                      aria-label={`Delete secondary skill ${sec.name || 'Secondary'}`}
+                                      className="text-[var(--danger)] font-bold cursor-pointer px-0.5"
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Nested Tertiary Skills */}
+                                {sec.tertiaryComputed.length > 0 && (
+                                  <div className="pl-4 space-y-0.5">
+                                    {sec.tertiaryComputed.map((ter) => (
+                                      <div
+                                        key={ter.id}
+                                        className="grid grid-cols-12 gap-1 items-center bg-[var(--bg-canvas)] px-1 py-0.5 border-l-2 border-[var(--border-strong)] text-[11px]"
+                                      >
+                                        <div className="col-span-4 flex items-center gap-1 min-w-0">
+                                          <span className="text-[var(--ink-muted)] shrink-0">↳↳</span>
+                                          <input
+                                            type="text"
+                                            placeholder="Tertiary specialty..."
+                                            value={ter.name}
+                                            onChange={(e) => updTertiarySkill(sk.id, sec.id, ter.id, { name: e.target.value })}
+                                            className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
+                                          />
+                                        </div>
+                                        <span className="col-span-2 text-center text-[11px] font-mono-num text-[var(--ink-muted)]">
+                                          3° (≤{ter.maxAllowed})
+                                        </span>
+                                        <BufferedNumInput
+                                          value={ter.level}
+                                          min={0}
+                                          fallback={0}
+                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
+                                          className={`col-span-1 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                            ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                          }`}
+                                          title={`Tertiary max: half of ${sec.name || 'Secondary'} (${ter.maxAllowed})`}
+                                        />
+                                        <BufferedNumInput
+                                          value={ter.costShift}
+                                          min={-4}
+                                          max={4}
+                                          fallback={0}
+                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { costShift: v })}
+                                          title="Tertiary difficulty modifier"
+                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                        />
+                                        <span className="col-span-1 text-center font-mono-num font-bold text-[var(--ink-main)] text-[11px]">
+                                          {ter.cost}
+                                        </span>
+                                        <BufferedNumInput
+                                          value={ter.misc}
+                                          fallback={0}
+                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { misc: v })}
+                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                        />
+                                        <BufferedNumInput
+                                          value={ter.exp}
+                                          min={0}
+                                          fallback={0}
+                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { exp: v })}
+                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                        />
+                                        <div className="col-span-1 flex justify-end">
+                                          <button
+                                            type="button"
+                                            onClick={() => delTertiarySkill(sk.id, sec.id, ter.id)}
+                                            aria-label={`Delete tertiary specialty ${ter.name || 'Tertiary'}`}
+                                            className="text-[var(--danger)] font-bold cursor-pointer px-1"
+                                          >
+                                            ×
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="bg-[var(--bg-well)] border-t border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-2 font-bold text-[11px]">
+                  <span>Total SP</span>
+                  <span className="font-mono-num">
+                    1° {derived.skillPrimaryCostSum} + 2°/3° {derived.skillSubCostSum} = {derived.skillCostSum} SP · Misc {derived.skillMiscSum}
+                  </span>
+                </div>
+              </div>
+
+              {/* Permanent Injury Record */}
+              <div className="border border-[var(--border-strong)] text-xs">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex items-center justify-between font-bold italic">
+                  <span>Permanent Injury Record</span>
+                  <button
+                    type="button"
+                    onClick={() => upd('injuries', [...character.injuries, ''])}
+                    className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--accent)] cursor-pointer not-italic hover:border-[var(--accent)]"
+                  >
+                    + Add Injury
+                  </button>
+                </div>
+                <div className="p-2 space-y-1">
+                  {character.injuries.length === 0 ? (
+                    <div className="text-[11px] text-[var(--ink-muted)] italic py-1.5 text-center">
+                      Clean medical record
+                    </div>
+                  ) : (
+                    character.injuries.map((inj, i) => (
+                      <div key={i} className="flex gap-1 items-center">
+                        <input
+                          type="text"
+                          value={inj}
+                          placeholder="Scar / permanent impairment..."
+                          onChange={(e) => {
+                            const next = [...character.injuries];
+                            next[i] = e.target.value;
+                            upd('injuries', next);
+                          }}
+                          className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => upd('injuries', character.injuries.filter((_, j) => j !== i))}
+                          aria-label="Remove injury entry"
+                          className="text-[var(--danger)] font-bold cursor-pointer px-1"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Spacious Full-Width Notes Section (moved out of crowded portrait column) */}
+          <div className="border border-[var(--border-strong)]">
+            <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-3 py-1.5 flex items-center justify-between text-xs">
+              <span className="font-bold italic">Character Notes, History &amp; Background</span>
+              <span className="text-[11px] text-[var(--ink-muted)] font-mono-num">
+                {character.notes.trim() ? `${character.notes.trim().split(/\s+/).length} words` : 'Empty'}
+              </span>
+            </div>
+            <textarea
+              rows={5}
+              placeholder="Write character history, contacts, mannerisms, goals, and background details..."
+              value={character.notes}
+              onChange={(e) => upd('notes', e.target.value)}
+              className="w-full p-2.5 text-xs bg-[var(--bg-canvas)] text-[var(--ink-main)] resize-y focus:outline-none leading-relaxed"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* ── SUB-TAB 2: EQUIPMENT & FUNDING TRACKER (DRAG-AND-DROP) ── */}
+      {subTab === 'equipment' && (
+        <div className="space-y-4">
+          {/* Live Funding Balance Strip */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">In the Bank</div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                  Charged: −{derived.chargedToBankCr.toLocaleString()}Cr
+                </div>
+              </div>
+              <span className={`font-mono-num text-sm font-bold ${derived.inTheBankCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}>
+                {derived.inTheBankCr.toLocaleString()}Cr
+              </span>
+            </div>
+            <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Monthly Income</div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                  One-time: −{derived.chargedToIncomeCr.toLocaleString()}Cr · Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}Cr/mo
+                </div>
+              </div>
+              <span className={`font-mono-num text-sm font-bold ${derived.monthlyIncomeCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent-sec)]'}`}>
+                {derived.monthlyIncomeCr.toLocaleString()}Cr
+              </span>
+            </div>
+            <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Material Goods</div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                  Charged: −{derived.chargedToGoodsCr.toLocaleString()}Cr · Max Loan: {derived.maxLoanedGoodsCr.toLocaleString()}Cr
+                </div>
+              </div>
+              <span className={`font-mono-num text-sm font-bold ${derived.materialGoodsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
+                {derived.materialGoodsCr.toLocaleString()}Cr
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Left Column: 3-Mode Source Dock (Forge Builds | Core Book Items | Custom Item) */}
+            <div className="lg:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
+                <div className="flex border border-[var(--border-line)] text-xs">
+                  {(
+                    [
+                      ['forge', `Forge (${allBuilds.length})`],
+                      ['core', 'Core Book Items'],
+                      ['custom', 'Custom Item'],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setEquipSourceTab(k)}
+                      className={`px-2.5 py-1 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                        equipSourceTab === k
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {equipSourceTab === 'forge' && (
+                  <button
+                    type="button"
+                    onClick={onOpenForge}
+                    className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] font-semibold cursor-pointer hover:border-[var(--accent)]"
+                  >
+                    Open Forge →
+                  </button>
+                )}
+              </div>
+
+              {equipSourceTab === 'forge' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Filter saved guns, armor, vehicles..."
+                      value={buildSearch}
+                      onChange={(e) => setBuildSearch(e.target.value)}
+                      className="w-full px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                    />
+                    <select
+                      value={buildChargeSource}
+                      onChange={(e) => setBuildChargeSource(e.target.value as ChargeSource)}
+                      className="w-full px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                      title="Payment source when attaching Forge builds"
+                    >
+                      {Object.entries(CHARGE_SOURCE_LABELS).map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {filteredBuilds.length === 0 ? (
+                    <div className="p-4 border border-dashed border-[var(--border-line)] text-xs text-[var(--ink-muted)] text-center">
+                      No saved Forge builds match. Create weapons or armor in the Forge tab or browse Core Book Items!
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-1">
+                      {filteredBuilds.map((b) => (
+                        <div
+                          key={b.id}
+                          draggable
+                          onDragStart={() => setDragBuild(b)}
+                          onDragEnd={() => setDragBuild(null)}
+                          className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-center gap-2 cursor-grab active:cursor-grabbing hover:border-[var(--accent)]"
+                        >
+                          {b.imageData ? (
+                            <img src={b.imageData} alt={b.name} className="w-10 h-10 object-cover border border-[var(--border-line)] shrink-0" />
+                          ) : (
+                            <div className="w-10 h-10 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center text-[11px] font-mono-num text-[var(--ink-muted)] shrink-0">
+                              TL{b.tl}
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-semibold text-[var(--ink-main)] truncate">{b.name}</div>
+                            <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
+                              {b.summary.massKg}kg · Sz {b.summary.sizeMod} · {Math.round(b.summary.costCr || 0).toLocaleString()}Cr · {b.summary.primaryStat || b.category}
+                            </div>
+                          </div>
+                          <div className="flex flex-col gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => attachBuildToChar(b, true)}
+                              className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                            >
+                              + Equip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => attachBuildToChar(b, false)}
+                              className="px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                            >
+                              + Own
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {equipSourceTab === 'core' && (
+                <CoreItemsCatalogPanel
+                  onAddItem={(item) =>
+                    setCharacter((prev) => ({ ...prev, equipment: [...prev.equipment, item] }))
+                  }
+                />
+              )}
+
+              {equipSourceTab === 'custom' && (
+                <div className="space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="col-span-2">
+                      <span className="text-[11px] text-[var(--ink-muted)]">Item Name</span>
+                      <input
+                        type="text"
+                        placeholder="e.g. Level II Vest, Lockpicks, Sedan, Safehouse..."
+                        value={newItemName}
+                        onChange={(e) => setNewItemName(e.target.value)}
+                        className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                      />
+                    </label>
+                    <label className="col-span-2">
+                      <span className="text-[11px] text-[var(--ink-muted)]">Summary / Notes</span>
+                      <input
+                        type="text"
+                        placeholder="Extra description or notes..."
+                        value={newItemSummary}
+                        onChange={(e) => setNewItemSummary(e.target.value)}
+                        className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                      />
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Slot</span>
+                      <select
+                        value={newItemSlot}
+                        onChange={(e) => setNewItemSlot(e.target.value as EquipSlot)}
+                        className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                      >
+                        {Object.entries(EQUIP_SLOT_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Upfront Charge To</span>
+                      <select
+                        value={newItemChargeTo}
+                        onChange={(e) => setNewItemChargeTo(e.target.value as ChargeSource)}
+                        className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                      >
+                        {Object.entries(CHARGE_SOURCE_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Mass (kg)</span>
+                      <BufferedNumInput value={newItemMass} min={0} allowFloat fallback={0} onChange={setNewItemMass} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Size</span>
+                      <BufferedNumInput value={newItemSize} fallback={0} onChange={setNewItemSize} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Upfront Cost (Cr)</span>
+                      <BufferedNumInput value={newItemCost} min={0} fallback={0} onChange={setNewItemCost} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                    </label>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">Monthly Upkeep (Cr/mo)</span>
+                      <BufferedNumInput value={newItemMonthlyCost} min={0} fallback={0} onChange={setNewItemMonthlyCost} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                    </label>
+                    <label className="col-span-2 flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newItemChargeMonthly}
+                        onChange={(e) => setNewItemChargeMonthly(e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Deduct Monthly Upkeep from Monthly Income (can combine with upfront Bank/Goods purchase)</span>
+                    </label>
+                    <div className="grid grid-cols-2 gap-1">
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Armor Soak</span>
+                        <BufferedNumInput value={newItemSoak} min={0} fallback={0} onChange={setNewItemSoak} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Armor B.T.</span>
+                        <BufferedNumInput value={newItemBt} min={0} fallback={0} onChange={setNewItemBt} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Item AV</span>
+                        <BufferedNumInput value={newItemWeaponAv} min={0} fallback={0} onChange={setNewItemWeaponAv} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Init Mod</span>
+                        <BufferedNumInput value={newItemInit} fallback={0} onChange={setNewItemInit} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                    </div>
+                    <label>
+                      <span className="text-[11px] text-[var(--ink-muted)]">DV (e.g. DV 6 or +2)</span>
+                      <input type="text" value={newItemDv} onChange={(e) => setNewItemDv(e.target.value)} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                    </label>
+                    <div className="grid grid-cols-3 gap-1">
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">RM</span>
+                        <input type="text" placeholder="2" value={newItemRm} onChange={(e) => setNewItemRm(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">ROF</span>
+                        <input type="text" placeholder="4" value={newItemRof} onChange={(e) => setNewItemRof(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Clip</span>
+                        <input type="text" placeholder="15c" value={newItemClip} onChange={(e) => setNewItemClip(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                    </div>
+                    <div className="col-span-2 grid grid-cols-4 gap-1">
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Melee Len</span>
+                        <input type="text" placeholder="1-6" value={newItemMeleeLen} onChange={(e) => setNewItemMeleeLen(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Hands</span>
+                        <input type="text" placeholder="1H/2H" value={newItemMeleeHands} onChange={(e) => setNewItemMeleeHands(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Skill Mod</span>
+                        <input type="text" placeholder="+0" value={newItemMeleeSkillMod} onChange={(e) => setNewItemMeleeSkillMod(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      </label>
+                      <label>
+                        <span className="text-[11px] text-[var(--ink-muted)]">Dmg Type</span>
+                        <input type="text" placeholder="Lethal" value={newItemDmgType} onChange={(e) => setNewItemDmgType(e.target.value)} className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    <input ref={itemFileRef} type="file" accept="image/*" onChange={handleCustomItemPhotoUpload} className="hidden" />
+                    <button
+                      type="button"
+                      onClick={() => itemFileRef.current?.click()}
+                      className="px-2.5 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer hover:border-[var(--accent)]"
+                    >
+                      Upload Picture
+                    </button>
+                    <input
+                      type="url"
+                      placeholder="or image URL..."
+                      value={newItemImage.startsWith('data:') ? '' : newItemImage}
+                      onChange={(e) => setNewItemImage(e.target.value)}
+                      className="flex-1 min-w-[120px] px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                    />
+                    {newItemImage && (
+                      <img src={newItemImage} alt="Preview" className="w-8 h-8 object-cover border border-[var(--border-line)]" />
+                    )}
+                  </div>
+                  {itemImgError && <div className="text-[11px] text-[var(--danger)]">{itemImgError}</div>}
+
+                  <div className="flex items-center justify-between pt-2 border-t border-[var(--border-line)]">
+                    <label className="flex items-center gap-1.5 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={newItemEquipped}
+                        onChange={(e) => setNewItemEquipped(e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Equip immediately</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={addCustomItem}
+                      className="px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                    >
+                      + Add Item
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Two Dropzones — Equipped Loadout & Owned Locker */}
+            <div className="lg:col-span-7 space-y-4">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleDropOnZone(true);
+                }}
+                className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-[var(--border-line)]">
+                  <div>
+                    <h2 className="text-sm font-bold text-[var(--ink-main)]">
+                      Equipped Loadout ({equippedList.length})
+                    </h2>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      Counts toward Carried Weight ({derived.carriedMassKg} kg · {derived.encumbranceLabel}) &amp; Hit Location Soak / B.T.
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
+                    {derived.encumbrancePenalty === 0 ? 'No Enc. Pen' : `Enc. ${derived.encumbrancePenalty}`}
+                  </span>
+                </div>
+
+                {equippedList.length === 0 ? (
+                  <div className="h-24 border border-dashed border-[var(--accent)] bg-[var(--accent-soft)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
+                    Drop saved weapons, armor, or owned items here to equip
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {equippedList.map((it) => (
+                      <EquipmentItemCard
+                        key={it.id}
+                        item={it}
+                        allBuilds={allBuilds}
+                        onDragStart={() => setDragEquipId(it.id)}
+                        onDragEnd={() => setDragEquipId(null)}
+                        onUpdate={(patch) =>
+                          upd(
+                            'equipment',
+                            character.equipment.map((x) => (x.id === it.id ? { ...x, ...patch } : x))
+                          )
+                        }
+                        onRemove={() =>
+                          upd(
+                            'equipment',
+                            character.equipment.filter((x) => x.id !== it.id)
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleDropOnZone(false);
+                }}
+                className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-[var(--border-line)]">
+                  <div>
+                    <h2 className="text-sm font-bold text-[var(--ink-main)]">
+                      Owned Items &amp; Locker ({ownedLockerList.length})
+                    </h2>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      Stowed gear, vehicles, housing &amp; lifestyle assets ({derived.totalEquipmentCostCr.toLocaleString()} Cr upfront · {derived.totalMonthlyUpkeepCr.toLocaleString()} Cr/mo upkeep).
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-xs text-[var(--ink-muted)]">
+                    Total Owned: {derived.ownedMassKg} kg
+                  </span>
+                </div>
+
+                {ownedLockerList.length === 0 ? (
+                  <div className="h-20 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
+                    Drop items, vehicles, or housing here to store in Owned Locker
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {ownedLockerList.map((it) => (
+                      <EquipmentItemCard
+                        key={it.id}
+                        item={it}
+                        allBuilds={allBuilds}
+                        onDragStart={() => setDragEquipId(it.id)}
+                        onDragEnd={() => setDragEquipId(null)}
+                        onUpdate={(patch) =>
+                          upd(
+                            'equipment',
+                            character.equipment.map((x) => (x.id === it.id ? { ...x, ...patch } : x))
+                          )
+                        }
+                        onRemove={() =>
+                          upd(
+                            'equipment',
+                            character.equipment.filter((x) => x.id !== it.id)
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── SUB-TAB 3: CAMPAIGN JOURNAL (AP / SP / ASP / MONEY / TRAITS) ── */}
+      {subTab === 'journal' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Add Campaign Log Entry */}
+          <div className="lg:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5 text-xs">
+            <div className="pb-1.5 border-b border-[var(--border-line)] flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[var(--ink-main)]">Add Campaign Journal Entry</h2>
+              <span className="text-[11px] text-[var(--ink-muted)] font-mono-num">
+                Use − values to spend/deduct
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">Date</span>
+                <input
+                  type="date"
+                  value={jDate}
+                  onChange={(e) => setJDate(e.target.value)}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label className="col-span-2">
+                <span className="text-[11px] text-[var(--ink-muted)]">Session / Event Title</span>
+                <input
+                  type="text"
+                  placeholder="e.g. Session 3 Reward, Surgery, Buying off Enemy..."
+                  value={jTitle}
+                  onChange={(e) => setJTitle(e.target.value)}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                />
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="text-[11px] text-[var(--ink-muted)]">Log Notes</span>
+              <textarea
+                rows={3}
+                placeholder="What changed in play..."
+                value={jNotes}
+                onChange={(e) => setJNotes(e.target.value)}
+                className="w-full p-2 bg-[var(--bg-canvas)] border border-[var(--border-line)] resize-y"
+              />
+            </label>
+
+            <div className="grid grid-cols-3 gap-2">
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">AP +/−</span>
+                <BufferedNumInput
+                  value={jApDelta}
+                  fallback={0}
+                  onChange={setJApDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">SP +/−</span>
+                <BufferedNumInput
+                  value={jSpDelta}
+                  fallback={0}
+                  onChange={setJSpDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">ASP +/−</span>
+                <BufferedNumInput
+                  value={jAspDelta}
+                  fallback={0}
+                  onChange={setJAspDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">Bank Cr +/−</span>
+                <BufferedNumInput
+                  value={jBankDelta}
+                  fallback={0}
+                  onChange={setJBankDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">Income Cr +/−</span>
+                <BufferedNumInput
+                  value={jIncomeDelta}
+                  fallback={0}
+                  onChange={setJIncomeDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+              <label>
+                <span className="text-[11px] text-[var(--ink-muted)]">Goods Cr +/−</span>
+                <BufferedNumInput
+                  value={jGoodsDelta}
+                  fallback={0}
+                  onChange={setJGoodsDelta}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                />
+              </label>
+            </div>
+
+            <div className="border-t border-[var(--border-line)] pt-2 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                Optional Trait Acquired / Added to Ads &amp; Disads
+              </div>
+              <div className="grid grid-cols-12 gap-1.5">
+                <input
+                  type="text"
+                  placeholder="Trait name (optional)..."
+                  value={jTraitName}
+                  onChange={(e) => setJTraitName(e.target.value)}
+                  className="col-span-6 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                />
+                <BufferedNumInput
+                  value={jTraitAp}
+                  fallback={0}
+                  placeholder="AP"
+                  title="Trait AP cost (+cost, -bonus)"
+                  onChange={setJTraitAp}
+                  className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+                <BufferedNumInput
+                  value={jTraitSp}
+                  fallback={0}
+                  placeholder="SP"
+                  title="Trait SP cost (+cost, -bonus)"
+                  onChange={setJTraitSp}
+                  className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={addJournalEntry}
+              className="w-full py-2 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+            >
+              + Record Journal Entry
+            </button>
+          </div>
+
+          {/* Journal Timeline & Totals */}
+          <div className="lg:col-span-7 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-3 text-xs">
+            <div className="pb-2 border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[var(--ink-main)]">
+                Campaign Progression Log ({(character.journal || []).length})
+              </h2>
+              <div className="font-mono-num text-[11px] flex flex-wrap gap-2">
+                <span>AP: <strong>{signed(derived.journalApDelta)}</strong></span>
+                <span>SP: <strong>{signed(derived.journalSpDelta)}</strong></span>
+                <span>ASP: <strong>{signed(derived.journalAspDelta)}</strong></span>
+                <span>Bank: <strong>{signed(derived.journalBankDelta)}Cr</strong></span>
+                <span>Inc: <strong>{signed(derived.journalIncomeDelta)}Cr</strong></span>
+                <span>Goods: <strong>{signed(derived.journalGoodsDelta)}Cr</strong></span>
+              </div>
+            </div>
+
+            {(character.journal || []).length === 0 ? (
+              <div className="p-6 border border-dashed border-[var(--border-line)] text-center text-[var(--ink-muted)]">
+                No journal entries logged yet. Track AP/SP awards, ASP conversions, salary raises, cash payouts, and new Contacts/Enemies here.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                {(character.journal || []).map((entry) => {
+                  const badges = [
+                    entry.apDelta !== 0 ? `${signed(entry.apDelta)} AP` : '',
+                    entry.spDelta !== 0 ? `${signed(entry.spDelta)} SP` : '',
+                    entry.aspDelta !== 0 ? `${signed(entry.aspDelta)} ASP` : '',
+                    entry.bankDelta !== 0 ? `${signed(entry.bankDelta)} Cr Bank` : '',
+                    entry.incomeDelta !== 0 ? `${signed(entry.incomeDelta)} Cr/mo` : '',
+                    entry.goodsDelta !== 0 ? `${signed(entry.goodsDelta)} Cr Goods` : '',
+                  ].filter(Boolean);
+
+                  return (
+                    <div key={entry.id} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="font-mono-num text-[11px] text-[var(--ink-muted)] mr-2">{entry.date}</span>
+                          <span className="font-bold text-[var(--ink-main)]">{entry.title}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeJournalEntry(entry.id)}
+                          className="text-[var(--danger)] font-bold cursor-pointer px-1"
+                          title="Delete journal entry"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      {badges.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 font-mono-num text-[11px]">
+                          {badges.map((b, i) => (
+                            <span
+                              key={i}
+                              className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] font-semibold"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {entry.traitAdded && (
+                        <div className="text-[11px] font-mono-num text-[var(--accent-sec)]">
+                          Added Trait: {entry.traitAdded.name} ({entry.traitAdded.ap} AP / {entry.traitAdded.sp} SP)
+                        </div>
+                      )}
+                      {entry.notes && <p className="text-[11px] text-[var(--ink-muted)]">{entry.notes}</p>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── SUB-TAB 4: CORPS RAW FIELD RULES CALCULATORS ── */}
+      {subTab === 'calculators' && (
+        <FieldCalculatorsPanel
+          character={character}
+          derived={derived}
+          inputs={calcInputs}
+          setInputs={setCalcInputs}
+          results={calcResults}
+        />
+      )}
+
+      {/* ── SUB-TAB 5: CORPS EXPANSION BESTIARY (103 CREATURES) ── */}
+      {subTab === 'bestiary' && (
+        <ReferenceCompendiumPanel
+          mode="bestiary"
+          character={character}
+          derived={derived}
+          onAddCompanion={addCompanion}
+        />
+      )}
+
+      {/* ── SUB-TAB 6: CORPS QUICK REFERENCE & HAZARDS COMPENDIUM ── */}
+      {subTab === 'reference' && (
+        <ReferenceCompendiumPanel
+          mode="reference"
+          character={character}
+          derived={derived}
+          onAddCompanion={addCompanion}
+        />
+      )}
+
+      {/* ── SUB-TAB 7: SAVED CHARACTERS ROSTER & TEMPLATES ── */}
+      {subTab === 'roster' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-4 border border-[var(--border-line)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+            <h2 className="text-sm font-bold text-[var(--ink-main)] pb-1.5 border-b border-[var(--border-line)]">
+              Start From Template
+            </h2>
+            {CHARACTER_TEMPLATES.map((tpl) => (
+              <div key={tpl.id} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5">
+                <div className="text-xs font-bold text-[var(--ink-main)]">{tpl.label}</div>
+                <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">{tpl.desc}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNewCharacter(tpl.build());
+                    setSubTab('sheet');
+                  }}
+                  className="mt-2 px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                >
+                  Load Clean Sheet
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="lg:col-span-8 border border-[var(--border-line)] bg-[var(--bg-surface)] p-3.5">
+            <h2 className="text-sm font-bold text-[var(--ink-main)] pb-1.5 mb-2 border-b border-[var(--border-line)]">
+              Saved Character Dossiers ({savedCharacters.length})
+            </h2>
+            {savedCharacters.length === 0 ? (
+              <p className="text-xs text-[var(--ink-muted)] py-6 text-center">
+                No saved characters yet. Use &ldquo;Save Local&rdquo; or &ldquo;Save Cloud&rdquo; in the top bar.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {savedCharacters.map((rec) => {
+                  const recKey = `${rec.storage}:${rec.id}`;
+                  const isActive = rec.id === activeRecordId && rec.storage === activeRecordStorage;
+                  const confirming = confirmDelKey === recKey;
+                  return (
+                    <div
+                      key={recKey}
+                      className={`border p-2.5 flex items-center justify-between gap-2 ${
+                        isActive
+                          ? 'border-2 border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[var(--ink-main)] truncate">
+                          {rec.name || 'Unnamed Operative'}
+                        </div>
+                        <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                          {rec.occupation || 'No occupation'} · Age {rec.age} ·{' '}
+                          <span className="uppercase font-mono-num">{rec.storage}</span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLoadCharacter(rec);
+                            setSubTab('sheet');
+                          }}
+                          className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer"
+                        >
+                          Open
+                        </button>
+                        {rec.storage === 'local' && user && (
+                          <button
+                            type="button"
+                            disabled={savingBusy}
+                            onClick={() => onSyncCharToCloud(rec)}
+                            title="Upload this local dossier to Cloud Firestore"
+                            className="px-2 py-1 min-h-[30px] text-[11px] border border-[var(--accent)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent-soft)] disabled:opacity-40"
+                          >
+                            Sync → Cloud
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!confirming) {
+                              setConfirmDelKey(recKey);
+                              return;
+                            }
+                            setConfirmDelKey(null);
+                            void onDeleteCharacter(rec);
+                          }}
+                          className={`px-2 py-1 min-h-[30px] text-[11px] border cursor-pointer transition-colors ${
+                            confirming
+                              ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
+                              : 'border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)]'
+                          }`}
+                        >
+                          {confirming ? 'Confirm?' : 'Del'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const EquipmentItemCard: React.FC<{
+  item: CharEquipmentItem;
+  allBuilds: SavedBuild[];
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onUpdate: (patch: Partial<CharEquipmentItem>) => void;
+  onRemove: () => void;
+}> = ({ item, allBuilds, onDragStart, onDragEnd, onUpdate, onRemove }) => {
+  const soakVal = item.soak !== undefined ? item.soak : item.av;
+  const btVal = item.bt ?? 0;
+  const resolvedImage =
+    item.imageData || (item.sourceBuildId ? allBuilds.find((b) => b.id === item.sourceBuildId)?.imageData || '' : '');
+
+  const statBadges: string[] = [];
+  if (item.dvSummary) statBadges.push(item.dvSummary);
+  if (item.rm !== undefined) statBadges.push(`RM ${item.rm}`);
+  if (item.initMod !== 0) statBadges.push(`Init ${signed(item.initMod)}`);
+  if (item.rof) statBadges.push(`ROF ${item.rof}`);
+  if (item.clip) statBadges.push(`Clip ${item.clip}`);
+  if (item.weaponAv && item.weaponAv > 0) statBadges.push(`Item AV ${item.weaponAv}`);
+  if (item.meleeLength !== undefined) statBadges.push(`Len ${item.meleeLength}`);
+  if (item.meleeHands) statBadges.push(item.meleeHands);
+  if (item.meleeSkillMod !== undefined && item.meleeSkillMod !== 0) {
+    statBadges.push(`Skill ${signed(item.meleeSkillMod)}`);
+  }
+  if (item.damageType) statBadges.push(item.damageType);
+
+  const locZoneSummary =
+    item.locArmor && Object.keys(item.locArmor).length > 0
+      ? Object.entries(item.locArmor)
+          .map(([k, v]) => `${k}:${v?.soak ?? 0}/${v?.bt ?? 0}`)
+          .join(' ')
+      : '';
+
+  return (
+    <div
+      draggable
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 cursor-grab active:cursor-grabbing"
+    >
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        {resolvedImage ? (
+          <img
+            src={resolvedImage}
+            alt={item.name}
+            className="w-11 h-11 object-cover border border-[var(--border-line)] shrink-0"
+          />
+        ) : (
+          <div className="w-11 h-11 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0">
+            {soakVal > 0 || btVal > 0 ? `${soakVal}/${btVal}` : `Sz ${item.size}`}
+          </div>
+        )}
+
+        <div className="flex-1 min-w-[140px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-bold text-[var(--ink-main)] truncate">{item.name}</span>
+            {(soakVal > 0 || btVal > 0) && (
+              <span
+                className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] text-[var(--accent-sec)] font-semibold"
+                title={locZoneSummary || 'Body Armor Soak / Blunt Trauma'}
+              >
+                AV {soakVal}/{btVal}{item.hardened ? 'H' : ''}{locZoneSummary ? ' (Zoned)' : ''}
+              </span>
+            )}
+          </div>
+          <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+            {item.massKg}kg · Sz {item.size} · {item.costCr.toLocaleString()}Cr
+            {item.monthlyCostCr && item.monthlyCostCr > 0
+              ? ` + ${item.monthlyCostCr.toLocaleString()}Cr/mo`
+              : ''}
+          </div>
+          {statBadges.length > 0 && (
+            <div className="text-[10px] font-mono-num text-[var(--accent)] leading-snug">
+              {statBadges.join(' · ')}
+            </div>
+          )}
+          {!statBadges.length && item.summaryText && (
+            <div className="text-[10px] font-mono-num text-[var(--ink-muted)] truncate">{item.summaryText}</div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <select
+            value={item.slot}
+            onChange={(e) => {
+              const slot = e.target.value as EquipSlot;
+              onUpdate({ slot, equipped: slot !== 'stowed' });
+            }}
+            className="px-1.5 py-1 text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-line)]"
+          >
+            {Object.entries(EQUIP_SLOT_LABELS).map(([k, lbl]) => (
+              <option key={k} value={k}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdate({
+                equipped: !item.equipped,
+                slot: !item.equipped ? (item.slot === 'stowed' ? 'carried' : item.slot) : 'stowed',
+              })
+            }
+            className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer hover:border-[var(--accent)]"
+          >
+            {item.equipped ? 'Stow' : 'Equip'}
+          </button>
+          <button
+            type="button"
+            onClick={onRemove}
+            aria-label={`Remove ${item.name}`}
+            title="Remove item"
+            className="px-2 py-1 min-h-[30px] text-[11px] border border-[var(--border-line)] text-[var(--danger)] cursor-pointer hover:border-[var(--danger)]"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. row */}
+      <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2 text-[11px]">
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--ink-muted)]">Upfront:</span>
+          <select
+            value={item.chargeTo || 'free'}
+            onChange={(e) => onUpdate({ chargeTo: e.target.value as ChargeSource })}
+            className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+          >
+            {Object.entries(CHARGE_SOURCE_LABELS).map(([k, lbl]) => (
+              <option key={k} value={k}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-1">
+          <BufferedNumInput
+            value={item.costCr}
+            min={0}
+            fallback={0}
+            onChange={(v) => onUpdate({ costCr: v })}
+            className="w-16 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+          />
+          <span className="text-[var(--ink-muted)]">Cr</span>
+        </label>
+        <label className="flex items-center gap-1" title="Recurring monthly upkeep (mortgage, insurance, rent, boarding, maintenance)">
+          <span className="text-[var(--ink-muted)]">Upkeep:</span>
+          <BufferedNumInput
+            value={item.monthlyCostCr ?? 0}
+            min={0}
+            fallback={0}
+            onChange={(v) => onUpdate({ monthlyCostCr: v })}
+            className="w-14 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+          />
+          <span className="text-[var(--ink-muted)]">/mo</span>
+        </label>
+        <label className="flex items-center gap-1 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={item.chargeMonthlyTo === 'income'}
+            onChange={(e) => onUpdate({ chargeMonthlyTo: e.target.checked ? 'income' : 'none' })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="text-[var(--ink-muted)]">Deduct /mo</span>
+        </label>
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--ink-muted)]">Soak</span>
+          <BufferedNumInput
+            value={soakVal}
+            min={0}
+            fallback={0}
+            onChange={(v) => onUpdate({ soak: v, av: v + btVal })}
+            className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+          />
+        </label>
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--ink-muted)]">B.T.</span>
+          <BufferedNumInput
+            value={btVal}
+            min={0}
+            fallback={0}
+            onChange={(v) => onUpdate({ bt: v, av: soakVal + v })}
+            className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+          />
+        </label>
+      </div>
+
+      {/* Individual Bullet, Magazine & Spare Mag Tracker */}
+      <AmmoTrackerBar
+        item={item}
+        onUpdateAmmo={(ammo) => onUpdate({ ammo })}
+      />
+    </div>
+  );
+};

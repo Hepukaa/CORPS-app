@@ -1,0 +1,677 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BleedingWound,
+  CharDerived,
+  CorpsCharacter,
+  HIT_LOCATION_META,
+  HitLocKey,
+  calcIncomingHit,
+} from '../engine/characterMath';
+import { makeSafeId } from '../lib/storage';
+import { CompactNumInput } from './FormFields';
+
+interface BleedingTraumaPanelProps {
+  character: CorpsCharacter;
+  derived: CharDerived;
+  onUpdateBleeders: (next: BleedingWound[]) => void;
+  onApplyHitLocDamage: (
+    loc: HitLocKey,
+    addNl: number,
+    addLt: number,
+    addImp: number,
+    newBleeder?: BleedingWound,
+    brokenNote?: string
+  ) => void;
+}
+
+const LOC_ROLL_MAP: Record<number, HitLocKey> = {
+  1: 'head',
+  2: 'lArm',
+  3: 'torso',
+  4: 'torso',
+  5: 'rArm',
+  6: 'abdomen',
+  7: 'lLeg',
+  8: 'lLeg',
+  9: 'rLeg',
+  10: 'rLeg',
+};
+
+export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
+  character,
+  derived,
+  onUpdateBleeders,
+  onApplyHitLocDamage,
+}) => {
+  const bleeders = Array.isArray(character.bleedingWounds) ? character.bleedingWounds : [];
+  const [hitCalcOpen, setHitCalcOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [liveStatus, setLiveStatus] = useState('');
+
+  // Incoming Hit Calculator state
+  const [incomingDv, setIncomingDv] = useState(6);
+  const [attackType, setAttackType] = useState<'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal'>('normal');
+  const [fabricArmor, setFabricArmor] = useState(false);
+  const [locKey, setLocKey] = useState<HitLocKey>('torso');
+  const [calledShot, setCalledShot] = useState<'none' | 'eye' | 'throat' | 'groin' | 'spine'>('none');
+  const [koRollResult, setKoRollResult] = useState<string>('');
+
+  // Manual Bleeder form
+  const [manLoc, setManLoc] = useState('Torso (3-4)');
+  const [manDmg, setManDmg] = useState(4);
+  const [manDiff, setManDiff] = useState(4);
+  const [manInterval, setManInterval] = useState(3);
+  const [manBroken, setManBroken] = useState(false);
+
+  // Detect Toughness / Frailness & Pain Tolerance from character traits
+  const traitCombatMods = useMemo(() => {
+    let mult = 1.0;
+    let hasPainTol = false;
+    for (const ad of character.advDisads || []) {
+      const n = (ad.name || '').toLowerCase();
+      if (n.includes('pain tolerance')) hasPainTol = true;
+      const toughMatch = n.match(/toughness[-\s]*(\d+)/i);
+      if (toughMatch) mult -= Number(toughMatch[1]) * 0.1;
+      else if (n.includes('toughness')) mult -= 0.1;
+      const frailMatch = n.match(/frailness[-\s]*(\d+)/i);
+      if (frailMatch) mult += Number(frailMatch[1]) * 0.1;
+      else if (n.includes('frailness')) mult += 0.1;
+    }
+    return { toughnessMult: Math.max(0.2, Math.round(mult * 10) / 10), hasPainTol };
+  }, [character.advDisads]);
+
+  const locRow = derived.hitLocRows.find((r) => r.key === locKey) || derived.hitLocRows[1];
+  const hitRes = useMemo(
+    () =>
+      calcIncomingHit({
+        incomingDv,
+        attackType,
+        locationKey: locKey,
+        calledShot,
+        soak: locRow?.soak ?? 0,
+        bt: locRow?.bt ?? 0,
+        hlt: derived.currentHlt > 0 ? derived.currentHlt : character.attrs.HLT,
+        wil: character.attrs.WIL,
+        wilApt: derived.attrApt.WIL,
+        str: character.attrs.STR,
+        fabricArmor,
+        toughnessMult: traitCombatMods.toughnessMult,
+        hasPainTolerance: traitCombatMods.hasPainTol,
+      }),
+    [incomingDv, attackType, locKey, calledShot, locRow, derived.currentHlt, derived.attrApt.WIL, character.attrs.HLT, character.attrs.WIL, character.attrs.STR, fabricArmor, traitCombatMods]
+  );
+
+  // Advance bleeding timers by dt minutes (CORPS p. 49 doubling interval: R -> 2R -> 4R...)
+  const advanceMinutes = (dt: number) => {
+    if (dt <= 0) return;
+    let totalTicks = 0;
+    const next = bleeders.map((w) => {
+      if (w.status !== 'bleeding') return w;
+      let elapsed = (Number(w.elapsedMin) || 0) + dt;
+      let nextTick = Math.max(1, Number(w.nextTickMin) || 1);
+      let lost = Math.max(0, Number(w.hltLost) || 0);
+      let guard = 0;
+      while (elapsed >= nextTick && guard < 20) {
+        lost += 1;
+        totalTicks += 1;
+        nextTick *= 2;
+        guard++;
+      }
+      return { ...w, elapsedMin: elapsed, nextTickMin: nextTick, hltLost: lost };
+    });
+    onUpdateBleeders(next);
+    setLiveStatus(
+      totalTicks > 0
+        ? `Advanced +${dt} min: ${totalTicks} bleed tick${totalTicks > 1 ? 's' : ''} (−${totalTicks} HLT).`
+        : `Advanced +${dt} min: no bleed ticks triggered yet.`
+    );
+  };
+
+  const advanceToNextTick = () => {
+    const active = bleeders.filter((w) => w.status === 'bleeding');
+    if (active.length === 0) return;
+    let minWait = Infinity;
+    for (const w of active) {
+      const wait = Math.max(1, (Number(w.nextTickMin) || 1) - (Number(w.elapsedMin) || 0));
+      if (wait < minWait) minWait = wait;
+    }
+    if (Number.isFinite(minWait)) {
+      advanceMinutes(minWait);
+    }
+  };
+
+  const setBleederStatus = (id: string, status: BleedingWound['status']) => {
+    onUpdateBleeders(bleeders.map((w) => (w.id === id ? { ...w, status } : w)));
+    setLiveStatus(
+      status === 'bandaged'
+        ? 'Wound bandaged (paused — reopens if hit again).'
+        : status === 'stitched'
+          ? 'Wound stitched and stabilized.'
+          : 'Wound reopened — active bleeding resumed!'
+    );
+  };
+
+  const removeBleeder = (id: string) => {
+    onUpdateBleeders(bleeders.filter((w) => w.id !== id));
+    setLiveStatus('Bleeding wound entry removed.');
+  };
+
+  const addManualBleeder = () => {
+    const iv = Math.max(1, Math.min(10, Math.round(manInterval) || 1));
+    const b: BleedingWound = {
+      id: makeSafeId('bld'),
+      location: manLoc,
+      damage: Math.max(1, Math.round(manDmg) || 1),
+      evFatalTarget: Math.max(1, Math.round(manDiff) || 1),
+      rollIntervalMin: iv,
+      nextTickMin: iv,
+      elapsedMin: 0,
+      hltLost: 0,
+      status: 'bleeding',
+      brokenBone: manBroken,
+    };
+    onUpdateBleeders([...bleeders, b]);
+    setManualOpen(false);
+    setLiveStatus(`Added active bleeder on ${manLoc} (tick @ ${iv}m, 1st Aid Diff ${b.evFatalTarget}).`);
+  };
+
+  const handleApplyHit = (startBleeder: boolean) => {
+    const locMeta = HIT_LOCATION_META.find((m) => m.key === locKey);
+    const locLabel = calledShot !== 'none' ? `${locMeta?.label || locKey} (${calledShot})` : locMeta?.label || locKey;
+    let bleeder: BleedingWound | undefined;
+    let rollMsg = '';
+    if (startBleeder && hitRes.lethal > 0 && hitRes.evFatalTarget > 0) {
+      const roll = Math.floor(Math.random() * 10) + 1;
+      const target = hitRes.evFatalTarget;
+      const isAutokill = hitRes.autokillTarget > 0 && roll <= hitRes.autokillTarget;
+      if (roll <= target) {
+        bleeder = {
+          id: makeSafeId('bld'),
+          location: locLabel,
+          damage: hitRes.lethal,
+          evFatalTarget: target,
+          rollIntervalMin: roll,
+          nextTickMin: roll,
+          elapsedMin: 0,
+          hltLost: 0,
+          status: 'bleeding',
+          brokenBone: hitRes.brokenBone,
+        };
+        if (isAutokill) {
+          rollMsg = ` Rolled ${roll} ≤ ${Math.min(10, hitRes.autokillTarget)}${hitRes.autokillTarget >= 10 ? ' (100%)' : ''}: INSTANT AUTOKILL! (Ev. Fatal Diff ${target}, bleeder @ ${roll}m)`;
+        } else {
+          rollMsg = ` Rolled ${roll} ≤ ${Math.min(10, target)}${target >= 10 ? ' (100%)' : ''}: Eventually Fatal bleeder started (1st tick @ ${roll}m, 1st Aid Diff ${target})!`;
+        }
+      } else {
+        rollMsg = ` Rolled ${roll} > ${target}: No arterial bleed triggered.`;
+      }
+    }
+    const brokenNote = hitRes.brokenBone ? `Broken bone — ${locLabel} (DV ${incomingDv})` : undefined;
+    onApplyHitLocDamage(locKey, hitRes.nonLethal, hitRes.lethal, hitRes.impairment, bleeder, brokenNote);
+    setLiveStatus(
+      `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT / ${hitRes.impairment} Imp to ${locLabel}.${rollMsg}`
+    );
+  };
+
+  return (
+    <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs">
+      {/* Header Bar */}
+      <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-bold italic text-[var(--ink-main)]">Trauma &amp; Bleeding (p. 49)</span>
+          {derived.activeBleedersCount > 0 && (
+            <span className="px-1.5 py-0.5 text-[11px] font-mono-num font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)]">
+              {derived.activeBleedersCount} Active · −{derived.bleedHltLost} HLT
+            </span>
+          )}
+          {derived.bleedUnconsciousMin !== null && (
+            <span className="text-[11px] font-mono-num text-[var(--warn)] font-semibold">
+              KO: {derived.bleedUnconsciousMin}m
+            </span>
+          )}
+          {derived.bleedDeathMin !== null && (
+            <span className="text-[11px] font-mono-num text-[var(--danger)] font-bold">
+              Death: {derived.bleedDeathMin}m
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setHitCalcOpen((o) => !o)}
+            className={`px-2 py-0.5 min-h-[28px] text-[11px] font-semibold border cursor-pointer ${
+              hitCalcOpen
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                : 'bg-[var(--bg-surface)] text-[var(--accent)] border-[var(--border-line)] hover:border-[var(--accent)]'
+            }`}
+          >
+            {hitCalcOpen ? 'Hide Hit Calc' : 'Incoming Hit Calc'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setManualOpen((o) => !o)}
+            className="px-2 py-0.5 min-h-[28px] text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+          >
+            + Bleeder
+          </button>
+        </div>
+      </div>
+
+      {liveStatus && (
+        <div
+          aria-live="polite"
+          className="px-2 py-1 text-[11px] font-mono-num bg-[var(--accent-soft)] border-b border-[var(--border-line)] text-[var(--ink-main)]"
+        >
+          {liveStatus}
+        </div>
+      )}
+
+      {/* Incoming Hit / Wound Calculator Popover */}
+      {hitCalcOpen && (
+        <div className="p-2.5 bg-[var(--bg-canvas)] border-b border-[var(--border-strong)] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+            <span className="font-bold text-[var(--ink-main)]">Incoming Hit / Wound Calculator (pp. 46–50)</span>
+            <span className="font-mono-num text-[var(--ink-muted)]">
+              Dmg Mult ×{traitCombatMods.toughnessMult}
+              {traitCombatMods.hasPainTol ? ` · Pain Tol (${derived.attrApt.WIL})` : ''}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+            <label>
+              <span className="text-[var(--ink-muted)] block">Incoming DV</span>
+              <CompactNumInput
+                value={incomingDv}
+                min={0}
+                fallback={0}
+                onChange={setIncomingDv}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] block">Attack Type</span>
+              <select
+                value={attackType}
+                onChange={(e) => setAttackType(e.target.value as typeof attackType)}
+                className="w-full px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+              >
+                <option value="normal">Normal Lethal</option>
+                <option value="melee_thrust">Melee Thrust (−1 Imp, AP vs fabric)</option>
+                <option value="hollow_point">Hollow-Point (×1.5 AV, +1 Imp/+1 EF)</option>
+                <option value="ap">Armor Piercing (½ AV, −2 Imp/−1 EF)</option>
+                <option value="non_lethal">Non-Lethal / Blunt</option>
+              </select>
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] flex items-center justify-between">
+                <span>Hit Loc</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const r10 = Math.floor(Math.random() * 10) + 1;
+                    setLocKey(LOC_ROLL_MAP[r10] || 'torso');
+                    setLiveStatus(`Hit Location 1d10 = ${r10} → ${HIT_LOCATION_META.find((m) => m.key === LOC_ROLL_MAP[r10])?.label}`);
+                  }}
+                  className="text-[var(--accent)] font-semibold cursor-pointer hover:underline"
+                >
+                  1d10
+                </button>
+              </span>
+              <select
+                value={locKey}
+                onChange={(e) => setLocKey(e.target.value as HitLocKey)}
+                className="w-full px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+              >
+                {HIT_LOCATION_META.map((m) => (
+                  <option key={m.key} value={m.key}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] block">Called Shot</span>
+              <select
+                value={calledShot}
+                onChange={(e) => setCalledShot(e.target.value as typeof calledShot)}
+                className="w-full px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+              >
+                <option value="none">None</option>
+                <option value="eye">Eye (0 AV, BT @ DV 2)</option>
+                <option value="throat">Throat (Head +1 EF, BT @ DV 4)</option>
+                <option value="groin">Groin (Head KO Diff, BT @ DV 3)</option>
+                <option value="spine">Spine (Paralysis on Broken Bone)</option>
+              </select>
+            </label>
+          </div>
+
+          {attackType === 'melee_thrust' && (
+            <label className="flex items-center gap-1.5 text-[11px] text-[var(--ink-main)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fabricArmor}
+                onChange={(e) => setFabricArmor(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Target wears Fabric Armor (Melee Thrust halves Soak &amp; BT rounded down, Core p. 46)</span>
+            </label>
+          )}
+
+          {/* Calculated Impact Readout */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono-num text-[11px]">
+              <div>
+                <div className="text-[var(--ink-muted)]">Eff. Armor</div>
+                <div className="font-bold">
+                  {hitRes.effSoak} Sk / {hitRes.effBt} BT
+                </div>
+              </div>
+              <div>
+                <div className="text-[var(--ink-muted)]">Lethal / NL</div>
+                <div className="font-bold">
+                  <span className={hitRes.lethal > 0 ? 'text-[var(--danger)]' : ''}>{hitRes.lethal} LT</span>
+                  {' / '}
+                  <span className={hitRes.nonLethal > 0 ? 'text-[var(--warn)]' : ''}>{hitRes.nonLethal} NL</span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[var(--ink-muted)]">Impairment</div>
+                <div className="font-bold text-[var(--accent)]">
+                  +{hitRes.impairment}
+                  {hitRes.turnImpairment > hitRes.impairment ? ` (+${hitRes.turnImpairment} turn)` : ''}
+                  {hitRes.painIgnored > 0 ? ` (−${hitRes.painIgnored} PT)` : ''}
+                </div>
+              </div>
+              <div>
+                <div className="text-[var(--ink-muted)]">Ev. Fatal / AK</div>
+                <div className="font-bold text-[var(--danger)]">
+                  {hitRes.evFatalTarget > 0
+                    ? `Ev. Fatal ≤${Math.min(10, hitRes.evFatalTarget)}${hitRes.evFatalTarget >= 10 ? ' (100%)' : ''}`
+                    : 'None'}
+                  {hitRes.autokillTarget > 0
+                    ? ` · AK ≤${Math.min(10, hitRes.autokillTarget)}${hitRes.autokillTarget >= 10 ? ' (100%)' : ''}`
+                    : ''}
+                </div>
+              </div>
+            </div>
+
+            {hitRes.koRoll && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-line)] text-[11px] font-mono-num">
+                <span>
+                  KO / Stun: WIL {character.attrs.WIL} vs Diff {hitRes.koDiff} → <strong>{hitRes.koRoll.label}</strong>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const r10 = Math.floor(Math.random() * 10) + 1;
+                      const ok =
+                        (hitRes.koRoll?.oddsPct ?? 0) >= 100 ||
+                        ((hitRes.koRoll?.target ?? 0) > 0 && r10 <= (hitRes.koRoll?.target ?? 0));
+                      setKoRollResult(`1d10=${r10} → ${ok ? 'CONSCIOUS' : 'KO / STUNNED!'}`);
+                    }}
+                    className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] font-semibold cursor-pointer"
+                  >
+                    Roll KO
+                  </button>
+                  {koRollResult && <span className="font-bold text-[var(--ink-main)]">{koRollResult}</span>}
+                </div>
+              </div>
+            )}
+
+            {(hitRes.blowthrough || hitRes.blowoff || hitRes.brokenBone || hitRes.spineParalysisCheck) && (
+              <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono-num font-bold text-[var(--danger)]">
+                {hitRes.brokenBone && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">BROKEN BONE</span>}
+                {hitRes.blowthrough && (
+                  <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">
+                    BLOWTHROUGH (≥DV {hitRes.blowthroughThreshold})
+                  </span>
+                )}
+                {hitRes.blowoff && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">LIMB BLOWOFF (&gt;10×STR)</span>}
+                {hitRes.spineParalysisCheck && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">SPINE PARALYSIS CHECK</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleApplyHit(false)}
+              className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+            >
+              Apply Wound to Sheet
+            </button>
+            {hitRes.evFatalTarget > 0 && (
+              <button
+                type="button"
+                onClick={() => handleApplyHit(true)}
+                className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--danger)] text-white cursor-pointer hover:opacity-90"
+              >
+                Apply Wound + Roll Ev. Fatal (≤{Math.min(10, hitRes.evFatalTarget)}
+                {hitRes.evFatalTarget >= 10 ? ' · 100%' : ''})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Manual Bleeder Quick Form */}
+      {manualOpen && (
+        <div className="p-2.5 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] space-y-2 text-[11px]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <label>
+              <span className="text-[var(--ink-muted)] block">Location</span>
+              <input
+                type="text"
+                value={manLoc}
+                onChange={(e) => setManLoc(e.target.value)}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)]"
+              />
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] block">Lethal Dmg</span>
+              <CompactNumInput
+                value={manDmg}
+                min={1}
+                fallback={1}
+                onChange={(v) => {
+                  setManDmg(v);
+                  setManDiff(v);
+                }}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] block">1st Aid Diff</span>
+              <CompactNumInput
+                value={manDiff}
+                min={1}
+                fallback={1}
+                onChange={setManDiff}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+            </label>
+            <label>
+              <span className="text-[var(--ink-muted)] flex items-center justify-between">
+                <span>1st Tick (m)</span>
+                <button
+                  type="button"
+                  onClick={() => setManInterval(Math.floor(Math.random() * 10) + 1)}
+                  className="text-[var(--accent)] font-semibold cursor-pointer"
+                >
+                  1d10
+                </button>
+              </span>
+              <CompactNumInput
+                value={manInterval}
+                min={1}
+                max={10}
+                fallback={1}
+                onChange={setManInterval}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+            </label>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={manBroken}
+                onChange={(e) => setManBroken(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Broken Bone</span>
+            </label>
+            <button
+              type="button"
+              onClick={addManualBleeder}
+              className="px-3 py-1 font-semibold bg-[var(--danger)] text-white cursor-pointer"
+            >
+              Start Bleeder
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Time Progression Controls when bleeding */}
+      {derived.activeBleedersCount > 0 && (
+        <div className="px-2 py-1.5 bg-[var(--danger-soft)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+          <span className="font-semibold text-[var(--danger)]">
+            Advance Bleed Clock (doubling interval R → 2R → 4R):
+          </span>
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => advanceMinutes(1)}
+              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white"
+            >
+              +1 Min
+            </button>
+            <button
+              type="button"
+              onClick={() => advanceMinutes(5)}
+              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white"
+            >
+              +5 Min
+            </button>
+            <button
+              type="button"
+              onClick={advanceToNextTick}
+              className="px-2 py-0.5 min-h-[28px] font-semibold bg-[var(--danger)] text-white cursor-pointer hover:opacity-90"
+            >
+              Next Bleed Tick
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active & Treated Bleeders List */}
+      {bleeders.length === 0 ? (
+        <div className="px-2 py-2 text-[11px] text-[var(--ink-muted)] italic text-center">
+          No active bleeding wounds. Use &ldquo;Incoming Hit Calc&rdquo; to resolve hits &amp; roll Eventually Fatal.
+        </div>
+      ) : (
+        <div className="divide-y divide-[var(--border-line)]">
+          {bleeders.map((w) => {
+            const waitMin = Math.max(0, w.nextTickMin - w.elapsedMin);
+            return (
+              <div key={w.id} className="p-2 space-y-1 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-[var(--ink-main)]">{w.location}</span>
+                    <span
+                      className={`px-1 py-0.5 font-mono-num font-bold border ${
+                        w.status === 'bleeding'
+                          ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                          : w.status === 'bandaged'
+                            ? 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                            : 'border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                      }`}
+                    >
+                      {w.status.toUpperCase()}
+                    </span>
+                    {w.brokenBone && (
+                      <span className="px-1 py-0.5 font-mono-num font-semibold border border-[var(--danger)] text-[var(--danger)]">
+                        Broken Bone
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono-num text-[var(--ink-muted)]">
+                    LT {w.damage} · Diff {w.evFatalTarget} · <strong className="text-[var(--danger)]">−{w.hltLost} HLT</strong>
+                  </span>
+                </div>
+
+                {w.status === 'bleeding' && (
+                  <div className="font-mono-num text-[var(--ink-muted)]">
+                    Elapsed {w.elapsedMin}m · Next tick @ {w.nextTickMin}m (in {waitMin}m) · Roll interval {w.rollIntervalMin}m
+                  </div>
+                )}
+                {w.status === 'bandaged' && (
+                  <div className="text-[var(--warn)] font-medium">
+                    Bandaged (bleeding paused) — reopens immediately if {w.location} takes any damage!
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {w.status === 'bleeding' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setBleederStatus(w.id, 'bandaged')}
+                        className="px-2 py-0.5 min-h-[28px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-semibold cursor-pointer hover:border-[var(--accent)]"
+                      >
+                        Bandage (1st Aid Diff {w.evFatalTarget}, 1m)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBleederStatus(w.id, 'stitched')}
+                        className="px-2 py-0.5 min-h-[28px] border border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)] font-semibold cursor-pointer"
+                      >
+                        Stitch (Med Diff {w.evFatalTarget}, 10m)
+                      </button>
+                    </>
+                  )}
+                  {w.status === 'bandaged' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setBleederStatus(w.id, 'stitched')}
+                        className="px-2 py-0.5 min-h-[28px] border border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)] font-semibold cursor-pointer"
+                      >
+                        Stitch (Med Diff {w.evFatalTarget}, 10m)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBleederStatus(w.id, 'bleeding')}
+                        className="px-2 py-0.5 min-h-[28px] border border-[var(--danger)] text-[var(--danger)] font-semibold cursor-pointer"
+                      >
+                        Reopen
+                      </button>
+                    </>
+                  )}
+                  {w.status === 'stitched' && (
+                    <button
+                      type="button"
+                      onClick={() => setBleederStatus(w.id, 'bleeding')}
+                      className="px-2 py-0.5 min-h-[28px] border border-[var(--border-line)] text-[var(--ink-muted)] cursor-pointer hover:text-[var(--danger)]"
+                    >
+                      Reopen
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removeBleeder(w.id)}
+                    aria-label={`Remove bleeding wound on ${w.location}`}
+                    className="px-2 py-0.5 min-h-[28px] border border-[var(--border-line)] text-[var(--danger)] cursor-pointer ml-auto hover:border-[var(--danger)]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

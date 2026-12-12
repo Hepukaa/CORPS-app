@@ -1,0 +1,6 @@
+{
+  "name": "3G3 & CORPS Design Calculator",
+  "description": "Weapon, vehicle, and conversion calculator for Guns! Guns! Guns! (3G3) and CORPS VDS tabletop rules.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

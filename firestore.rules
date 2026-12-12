@@ -1,0 +1,351 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened reusable primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShareCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 32 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBuild(data, userId, buildId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'category', 'subTab', 'folder',
+        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'category', 'subTab', 'folder',
+        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == buildId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.category is string &&
+      data.category in ['conventional', 'energy', 'melee', 'special', 'vehicle', 'reverse', 'systems'] &&
+      data.subTab is string && data.subTab.size() <= 32 &&
+      data.folder is string && data.folder.size() <= 48 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.tl is number && data.tl >= 1 && data.tl <= 20 &&
+      data.summary is map && data.summary.keys().size() <= 30 &&
+      data.payload is map && data.payload.keys().size() <= 250 &&
+      data.imageData is string && data.imageData.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidHexMap(data, userId, mapId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
+        'tokens', 'terrain', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
+        'tokens', 'terrain', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == mapId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.hexScaleM is number && data.hexScaleM >= 0.5 && data.hexScaleM <= 10000 &&
+      data.gridCols is number && data.gridCols >= 6 && data.gridCols <= 36 &&
+      data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 28 &&
+      data.tokens is list && data.tokens.size() <= 40 &&
+      (data.tokens.size() == 0 || data.tokens[0] is map) &&
+      data.terrain is list && data.terrain.size() <= 250 &&
+      (data.terrain.size() == 0 || data.terrain[0] is map) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCharacter(data, userId, charId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'occupation', 'age', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'occupation', 'age', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == charId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.occupation is string && data.occupation.size() <= 80 &&
+      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidShare(data, shareCode) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'title', 'description',
+        'scope', 'folder', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'title', 'description',
+        'scope', 'folder', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidShareCode(data.id) &&
+      data.id == shareCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.scope is string && data.scope in ['folder', 'all'] &&
+      data.folder is string && data.folder.size() <= 48 &&
+      data.active is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSharedItem(data, shareCode, buildId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'ownerId', 'name', 'category', 'subTab', 'folder',
+        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'shareId', 'ownerId', 'name', 'category', 'subTab', 'folder',
+        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == buildId &&
+      isValidShareCode(data.shareId) &&
+      data.shareId == shareCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.category is string &&
+      data.category in ['conventional', 'energy', 'melee', 'special', 'vehicle', 'reverse', 'systems'] &&
+      data.subTab is string && data.subTab.size() <= 32 &&
+      data.folder is string && data.folder.size() <= 48 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.tl is number && data.tl >= 1 && data.tl <= 20 &&
+      data.summary is map && data.summary.keys().size() <= 30 &&
+      data.payload is map && data.payload.keys().size() <= 250 &&
+      data.imageData is string && data.imageData.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function getShare(shareCode) {
+      return get(/databases/$(database)/documents/shares/$(shareCode)).data;
+    }
+
+    function shareExists(shareCode) {
+      return exists(/databases/$(database)/documents/shares/$(shareCode));
+    }
+
+    // User-owned saved builds library
+    match /users/{userId}/builds/{buildId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(buildId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(buildId)
+        && isValidBuild(incoming(), userId, buildId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(buildId)
+        && existing().ownerId == request.auth.uid
+        && isValidBuild(incoming(), userId, buildId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update build content, metadata, or thumbnail
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'subTab', 'folder', 'notes', 'tl',
+            'summary', 'payload', 'imageData', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(buildId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // User-owned saved tactical hex maps
+    match /users/{userId}/maps/{mapId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(mapId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(mapId)
+        && isValidHexMap(incoming(), userId, mapId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(mapId)
+        && existing().ownerId == request.auth.uid
+        && isValidHexMap(incoming(), userId, mapId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update tactical hex map layout, tokens, or terrain
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(mapId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // User-owned saved CORPS character dossiers
+    match /users/{userId}/characters/{charId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(charId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(charId)
+        && isValidCharacter(incoming(), userId, charId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(charId)
+        && existing().ownerId == request.auth.uid
+        && isValidCharacter(incoming(), userId, charId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update character sheet profile, stats, photos, or gear
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'occupation', 'age', 'payloadJson', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(charId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Live-updating shared campaign folders & shared libraries (zero PII)
+    match /shares/{shareCode} {
+      // Anyone with the exact shareCode can read if active (or get null for nonexistent code); owner can always read
+      allow get: if isValidShareCode(shareCode)
+        && (resource == null || existing().active == true || isOwner(existing().ownerId));
+      // Strict owner-only listing: prevents scraping other GMs' share codes
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidShareCode(shareCode)
+        && isValidShare(incoming(), shareCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidShareCode(shareCode)
+        && existing().ownerId == request.auth.uid
+        && isValidShare(incoming(), shareCode)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update share title, description, scope/folder, or active toggle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerName', 'title', 'description', 'scope', 'folder', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidShareCode(shareCode)
+        && existing().ownerId == request.auth.uid;
+
+      // Subcollection of live-synced items inside a shared folder/library
+      match /items/{buildId} {
+        // Master Gate: reads require parent share doc to be active (or owned by caller)
+        allow get: if isValidShareCode(shareCode)
+          && isValidDocId(buildId)
+          && shareExists(shareCode)
+          && (getShare(shareCode).active == true || isOwner(getShare(shareCode).ownerId))
+          && (resource == null || existing().shareId == shareCode);
+        allow list: if isValidShareCode(shareCode)
+          && resource.data.shareId == shareCode
+          && shareExists(shareCode)
+          && (getShare(shareCode).active == true || isOwner(getShare(shareCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(buildId)
+          && isValidSharedItem(incoming(), shareCode, buildId)
+          && shareExists(shareCode)
+          && getShare(shareCode).ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(buildId)
+          && existing().ownerId == request.auth.uid
+          && isValidSharedItem(incoming(), shareCode, buildId)
+          && shareExists(shareCode)
+          && getShare(shareCode).ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Sync updated build stats/metadata into live share
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'subTab', 'folder', 'notes', 'tl',
+              'summary', 'payload', 'imageData', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(buildId)
+          && existing().ownerId == request.auth.uid
+          && (!shareExists(shareCode) || getShare(shareCode).ownerId == request.auth.uid);
+      }
+    }
+  }
+}
