@@ -2,9 +2,13 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   User,
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import {
@@ -17,6 +21,9 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // fallback to Firebase default persistence if storage is restricted
+});
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -99,9 +106,49 @@ export async function testConnection(): Promise<void> {
   }
 }
 
+export async function consumeAuthRedirect(): Promise<User | null> {
+  try {
+    const res = await getRedirectResult(auth);
+    return res?.user ?? null;
+  } catch (err) {
+    console.error('Firebase redirect sign-in error:', err);
+    throw err;
+  }
+}
+
 export async function signInWithGoogle(): Promise<User | null> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user ?? null;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user ?? null;
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    const isDesktop = typeof window !== 'undefined' && Boolean(window.corpsDesktop?.isDesktop);
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return null;
+    }
+
+    if (
+      isDesktop &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
+      throw new Error(`Sign-in blocked: "${host}" is not in Firebase Auth Authorized Domains.`);
+    }
+
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Google Sign-In failed: network request failed. Check your internet connection.');
+    }
+
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(code ? `Google Sign-In failed (${code}): ${msg}` : `Google Sign-In failed: ${msg}`);
+  }
 }
 
 export async function signOutAccount(): Promise<void> {

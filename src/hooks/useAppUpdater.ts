@@ -2,13 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ApplyUpdateResult, DesktopAppInfo, UpdateCheckResult } from '../vite-env';
 
 const REPO_STORAGE_KEY = 'corps_github_repo_v1';
+const TOKEN_STORAGE_KEY = 'corps_github_token_v1';
 const REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 
 function sanitizeRepoSlug(raw: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
   const ghMatch = s.match(/github\.com[:/]([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
-  const candidate = (ghMatch ? ghMatch[1] : s).replace(/^\/+|\/+$/g, '');
+  const candidate = (ghMatch ? ghMatch[1] : s).replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
   return REPO_SLUG_REGEX.test(candidate) ? candidate : '';
 }
 
@@ -43,6 +44,13 @@ export function useAppUpdater() {
     }
     const envRepo = (import.meta.env.VITE_GITHUB_REPO as string | undefined) || '';
     return sanitizeRepoSlug(envRepo);
+  });
+  const [githubToken, setGithubTokenState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
   });
 
   const [checking, setChecking] = useState(false);
@@ -94,9 +102,9 @@ export function useAppUpdater() {
     };
   }, [isDesktop]);
 
-  const setRepoSlug = useCallback(
-    async (raw: string) => {
-      const clean = sanitizeRepoSlug(raw);
+  const setRepoConfig = useCallback(
+    async (rawRepo: string, rawToken?: string) => {
+      const clean = sanitizeRepoSlug(rawRepo);
       setRepoSlugState(clean);
       try {
         if (clean) localStorage.setItem(REPO_STORAGE_KEY, clean);
@@ -104,26 +112,41 @@ export function useAppUpdater() {
       } catch {
         // ignore
       }
-      if (isDesktop && window.corpsDesktop) {
-        await window.corpsDesktop.saveRepoConfig(clean);
+      let nextToken = githubToken;
+      if (rawToken !== undefined) {
+        nextToken = rawToken.trim();
+        setGithubTokenState(nextToken);
+        try {
+          if (nextToken) localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
+          else localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
       }
-      return clean;
+      if (isDesktop && window.corpsDesktop) {
+        await window.corpsDesktop.saveRepoConfig(clean, rawToken !== undefined ? nextToken : undefined);
+      }
+      return { repoSlug: clean, githubToken: nextToken };
     },
-    [isDesktop]
+    [githubToken, isDesktop]
   );
 
   const currentVersion = desktopInfo?.effectiveVersion || buildVersion;
 
   const checkForUpdates = useCallback(
-    async (overrideRepo?: string): Promise<UpdateCheckResult> => {
+    async (overrideRepo?: string, overrideToken?: string): Promise<UpdateCheckResult> => {
       setChecking(true);
       setFeedback('');
       const targetRepo = overrideRepo !== undefined ? sanitizeRepoSlug(overrideRepo) : repoSlug;
+      const targetToken = overrideToken !== undefined ? overrideToken.trim() : githubToken;
 
       try {
-        // Path 1: Native PC Desktop App (Electron IPC)
+        // Path 1: Native PC Desktop App (Electron IPC — uses git directly on clones, or GitHub Releases API)
         if (isDesktop && window.corpsDesktop) {
-          const res = await window.corpsDesktop.checkForUpdates(targetRepo || undefined);
+          const res = await window.corpsDesktop.checkForUpdates(
+            targetRepo || undefined,
+            targetToken || undefined
+          );
           setStatus(res);
           if (res.repoSlug && res.repoSlug !== repoSlug) {
             setRepoSlugState(res.repoSlug);
@@ -132,9 +155,9 @@ export function useAppUpdater() {
             setFeedback(res.error || 'Could not check GitHub for updates.');
           } else if (res.hasUpdate) {
             const sizeNote = res.assetSizeKb ? ` (${res.assetSizeKb} KB)` : '';
-            setFeedback(`Update available: v${res.latestVersion}${sizeNote}`);
+            setFeedback(`Update available: ${res.latestVersion}${sizeNote}`);
           } else {
-            setFeedback(`Up to date (v${res.currentVersion}).`);
+            setFeedback(res.releaseNotes || `Up to date (${res.currentVersion}).`);
           }
           return res;
         }
@@ -157,9 +180,12 @@ export function useAppUpdater() {
         }
 
         if (targetRepo) {
+          const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
+          if (targetToken) headers.Authorization = `Bearer ${targetToken}`;
+
           try {
             const resp = await fetch(`https://api.github.com/repos/${targetRepo}/releases/latest`, {
-              headers: { Accept: 'application/vnd.github+json' },
+              headers,
             });
             if (resp.ok) {
               const rel = (await resp.json()) as {
@@ -187,6 +213,53 @@ export function useAppUpdater() {
                   : `Up to date with GitHub v${latestVer}.`
               );
               return result;
+            }
+
+            // Fallback when repo exists but has no published Releases yet: check default branch commit
+            const repoResp = await fetch(`https://api.github.com/repos/${targetRepo}`, { headers });
+            if (repoResp.ok) {
+              const repoData = (await repoResp.json()) as { default_branch?: string };
+              const branch = repoData.default_branch || 'main';
+              const commitResp = await fetch(
+                `https://api.github.com/repos/${targetRepo}/commits/${encodeURIComponent(branch)}`,
+                { headers }
+              );
+              const commitData = commitResp.ok
+                ? ((await commitResp.json()) as { sha?: string; commit?: { message?: string } })
+                : null;
+              const sha = (commitData?.sha || '').slice(0, 7);
+              const result: UpdateCheckResult = {
+                ok: true,
+                mode: 'github-commit',
+                hasUpdate: swHasNew,
+                currentVersion: buildVersion,
+                latestVersion: sha ? `${branch}@${sha}` : buildVersion,
+                repoSlug: targetRepo,
+                releaseNotes: commitData?.commit?.message?.split('\n')[0] || 'Connected to GitHub repo.',
+                releaseUrl: `https://github.com/${targetRepo}`,
+              };
+              setStatus(result);
+              setFeedback(
+                swHasNew
+                  ? `New app update ready (${branch}@${sha}) — click Update Now.`
+                  : `Connected to ${targetRepo} (${branch}@${sha || 'latest'}). No releases published yet.`
+              );
+              return result;
+            }
+
+            if (repoResp.status === 404) {
+              const errRes: UpdateCheckResult = {
+                ok: false,
+                mode: 'error',
+                hasUpdate: swHasNew,
+                currentVersion: buildVersion,
+                latestVersion: buildVersion,
+                repoSlug: targetRepo,
+                error: `Repo "${targetRepo}" returned HTTP 404. Check spelling or add a read-only GitHub token in Repo settings if the repo is private.`,
+              };
+              setStatus(errRes);
+              setFeedback(errRes.error || 'GitHub API HTTP 404.');
+              return errRes;
             }
           } catch {
             // fall through to SW-only status
@@ -217,19 +290,23 @@ export function useAppUpdater() {
         setChecking(false);
       }
     },
-    [buildVersion, isDesktop, repoSlug, swUpdateWaiting]
+    [buildVersion, githubToken, isDesktop, repoSlug, swUpdateWaiting]
   );
 
   const applyUpdate = useCallback(
-    async (overrideRepo?: string): Promise<ApplyUpdateResult> => {
+    async (overrideRepo?: string, overrideToken?: string): Promise<ApplyUpdateResult> => {
       setUpdating(true);
       setFeedback('Updating app...');
       const targetRepo = overrideRepo !== undefined ? sanitizeRepoSlug(overrideRepo) : repoSlug;
+      const targetToken = overrideToken !== undefined ? overrideToken.trim() : githubToken;
 
       try {
-        // Path 1: Native PC Desktop App (hot-swap lightweight web bundle or git pull + build)
+        // Path 1: Native PC Desktop App (git pull + build OR hot-swap lightweight web bundle)
         if (isDesktop && window.corpsDesktop) {
-          const res = await window.corpsDesktop.applyUpdate(targetRepo || undefined);
+          const res = await window.corpsDesktop.applyUpdate(
+            targetRepo || undefined,
+            targetToken || undefined
+          );
           if (res.ok) {
             setFeedback(res.message || 'Updated successfully!');
           } else {
@@ -269,7 +346,7 @@ export function useAppUpdater() {
         setUpdating(false);
       }
     },
-    [isDesktop, repoSlug]
+    [githubToken, isDesktop, repoSlug]
   );
 
   return {
@@ -277,7 +354,8 @@ export function useAppUpdater() {
     desktopInfo,
     currentVersion,
     repoSlug,
-    setRepoSlug,
+    githubToken,
+    setRepoConfig,
     checking,
     updating,
     status,

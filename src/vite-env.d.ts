@@ -9,6 +9,7 @@ export interface DesktopAppInfo {
   bundleUpdatedAt: string | null;
   isGitClone: boolean;
   defaultRepo: string;
+  hasToken?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -39,9 +40,9 @@ export interface CorpsDesktopBridge {
   isDesktop: boolean;
   platform: string;
   getInfo: () => Promise<DesktopAppInfo>;
-  checkForUpdates: (repoSlug?: string) => Promise<UpdateCheckResult>;
-  applyUpdate: (repoSlug?: string) => Promise<ApplyUpdateResult>;
-  saveRepoConfig: (repoSlug: string) => Promise<{ ok: boolean; repoSlug: string }>;
+  checkForUpdates: (repoSlug?: string, githubToken?: string) => Promise<UpdateCheckResult>;
+  applyUpdate: (repoSlug?: string, githubToken?: string) => Promise<ApplyUpdateResult>;
+  saveRepoConfig: (repoSlug: string, githubToken?: string) => Promise<{ ok: boolean; repoSlug: string; hasToken?: boolean }>;
   openExternal: (url: string) => Promise<boolean>;
 }
 

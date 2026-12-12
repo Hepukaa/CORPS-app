@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, session } = require('electron');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
@@ -36,6 +36,7 @@ const MIME_TYPES = {
 let mainWindow = null;
 let localServer = null;
 let localServerPort = PREFERRED_PORT;
+let cleanChromeUserAgent = '';
 
 function getRepoRoot() {
   return path.resolve(__dirname, '..');
@@ -93,8 +94,8 @@ function getActiveWebDir() {
 function parseGithubSlugFromRemoteUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  const sshMatch = s.match(/github\.com[:/]([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+?)(?:\.git)?$/i);
-  if (sshMatch && REPO_SLUG_REGEX.test(sshMatch[1])) return sshMatch[1];
+  const match = s.match(/github\.com[:/]([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+  if (match && REPO_SLUG_REGEX.test(match[1])) return match[1];
   return '';
 }
 
@@ -134,10 +135,16 @@ async function detectDefaultRepoSlug() {
   return '';
 }
 
+function getSavedGithubToken() {
+  const cfg = readJsonSafe(getUpdaterConfigPath(), {});
+  return typeof cfg.githubToken === 'string' ? cfg.githubToken.trim() : '';
+}
+
 function sanitizeRepoSlug(raw) {
   const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
   const fromUrl = parseGithubSlugFromRemoteUrl(trimmed);
-  const candidate = fromUrl || trimmed.replace(/^\/+|\/+$/g, '');
+  const candidate = (fromUrl || trimmed).replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
   return REPO_SLUG_REGEX.test(candidate) ? candidate : '';
 }
 
@@ -161,21 +168,29 @@ function compareSemver(a, b) {
   return 0;
 }
 
-function httpsGetJson(url, maxRedirects = 4) {
+function buildGithubHeaders(token, accept) {
+  const headers = {
+    'User-Agent': '3G3-CORPS-Workbench-Desktop',
+    Accept: accept || 'application/vnd.github+json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function httpsGetJson(url, token = '', maxRedirects = 4) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
       {
-        headers: {
-          'User-Agent': '3G3-CORPS-Workbench-Desktop',
-          Accept: 'application/vnd.github+json',
-        },
+        headers: buildGithubHeaders(token, 'application/vnd.github+json'),
         timeout: 15000,
       },
       (res) => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && maxRedirects > 0) {
           res.resume();
-          resolve(httpsGetJson(res.headers.location, maxRedirects - 1));
+          resolve(httpsGetJson(res.headers.location, token, maxRedirects - 1));
           return;
         }
         let body = '';
@@ -185,7 +200,9 @@ function httpsGetJson(url, maxRedirects = 4) {
         });
         res.on('end', () => {
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            reject(new Error(`GitHub API HTTP ${res.statusCode}`));
+            const err = new Error(`GitHub API HTTP ${res.statusCode}`);
+            err.statusCode = res.statusCode;
+            reject(err);
             return;
           }
           try {
@@ -203,21 +220,20 @@ function httpsGetJson(url, maxRedirects = 4) {
   });
 }
 
-function downloadFile(url, destPath, maxRedirects = 5) {
+function downloadFile(url, destPath, token = '', maxRedirects = 5) {
   return new Promise((resolve, reject) => {
+    const isGithubApiUrl = url.includes('api.github.com');
+    const headers = buildGithubHeaders(isGithubApiUrl ? token : '', 'application/octet-stream');
     const req = https.get(
       url,
       {
-        headers: {
-          'User-Agent': '3G3-CORPS-Workbench-Desktop',
-          Accept: 'application/octet-stream',
-        },
+        headers,
         timeout: 60000,
       },
       (res) => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && maxRedirects > 0) {
           res.resume();
-          resolve(downloadFile(res.headers.location, destPath, maxRedirects - 1));
+          resolve(downloadFile(res.headers.location, destPath, token, maxRedirects - 1));
           return;
         }
         if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -247,7 +263,6 @@ function downloadFile(url, destPath, maxRedirects = 5) {
 async function extractZip(zipPath, targetDir) {
   fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(targetDir, { recursive: true });
-  // Windows 10/11+, macOS, and Linux all ship with bsdtar/tar capable of extracting .zip archives
   try {
     await execFileAsync('tar', ['-xf', zipPath, '-C', targetDir], { timeout: 60000 });
     return;
@@ -299,52 +314,91 @@ function getCurrentEffectiveVersion() {
   return appVer;
 }
 
-async function checkForUpdates(rawSlug) {
+async function resolveGitUpstreamRef(gitRoot) {
+  const candidates = [];
+  try {
+    const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+      cwd: gitRoot,
+    });
+    const upstream = stdout.trim();
+    if (upstream) candidates.push(upstream);
+  } catch {
+    // no explicit upstream configured
+  }
+  try {
+    const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: gitRoot });
+    const branch = stdout.trim();
+    if (branch && branch !== 'HEAD') {
+      candidates.push(`origin/${branch}`);
+    }
+  } catch {
+    // ignore
+  }
+  candidates.push('origin/main', 'origin/master');
+
+  for (const ref of candidates) {
+    try {
+      await execFileAsync('git', ['rev-parse', '--verify', ref], { cwd: gitRoot });
+      return ref;
+    } catch {
+      // try next ref
+    }
+  }
+  return null;
+}
+
+async function checkForUpdates(rawSlug, rawToken) {
   const repoSlug = sanitizeRepoSlug(rawSlug) || (await detectDefaultRepoSlug());
+  const token = (typeof rawToken === 'string' && rawToken.trim()) || getSavedGithubToken();
   const currentVersion = getCurrentEffectiveVersion();
   const gitRoot = detectGitRepoDir();
 
-  // 1. If running from a local git clone, check git upstream first
+  // 1. When running from a cloned git repo, use local git directly (works for both private & public repos, with or without GitHub Releases!)
   if (gitRoot) {
     try {
-      await execFileAsync('git', ['fetch', '--quiet'], { cwd: gitRoot, timeout: 20000 });
-      const { stdout: localSha } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: gitRoot });
-      let behindCount = 0;
-      let remoteSha = localSha.trim();
-      try {
-        const { stdout: countOut } = await execFileAsync('git', ['rev-list', '--count', 'HEAD..@{u}'], { cwd: gitRoot });
-        behindCount = parseInt(countOut.trim(), 10) || 0;
-        const { stdout: remOut } = await execFileAsync('git', ['rev-parse', '--short', '@{u}'], { cwd: gitRoot });
-        remoteSha = remOut.trim();
-      } catch {
-        // Upstream not tracked; fall through to GitHub Releases check
-      }
-      if (behindCount > 0) {
+      await execFileAsync('git', ['fetch', '--quiet', 'origin'], { cwd: gitRoot, timeout: 25000 });
+      const { stdout: localShaOut } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: gitRoot });
+      const localSha = localShaOut.trim();
+      const upstreamRef = await resolveGitUpstreamRef(gitRoot);
+      if (upstreamRef) {
+        const { stdout: countOut } = await execFileAsync('git', ['rev-list', '--count', `HEAD..${upstreamRef}`], {
+          cwd: gitRoot,
+        });
+        const behindCount = parseInt(countOut.trim(), 10) || 0;
+        const { stdout: remShaOut } = await execFileAsync('git', ['rev-parse', '--short', upstreamRef], {
+          cwd: gitRoot,
+        });
+        const remoteSha = remShaOut.trim();
+        let latestCommitMsg = '';
+        if (behindCount > 0) {
+          try {
+            const { stdout: msgOut } = await execFileAsync('git', ['log', '-1', '--pretty=%s', upstreamRef], {
+              cwd: gitRoot,
+            });
+            latestCommitMsg = msgOut.trim();
+          } catch {
+            // ignore
+          }
+        }
         return {
           ok: true,
           mode: 'git',
-          hasUpdate: true,
-          currentVersion: `${currentVersion} (${localSha.trim()})`,
-          latestVersion: `${currentVersion} (${remoteSha}, +${behindCount} commit${behindCount > 1 ? 's' : ''})`,
+          hasUpdate: behindCount > 0,
+          currentVersion: `${currentVersion} (${localSha})`,
+          latestVersion:
+            behindCount > 0
+              ? `${remoteSha} (+${behindCount} commit${behindCount > 1 ? 's' : ''})`
+              : `${currentVersion} (${remoteSha})`,
           repoSlug,
-          releaseNotes: `${behindCount} new commit${behindCount > 1 ? 's' : ''} ready to pull from GitHub.`,
+          releaseNotes:
+            behindCount > 0
+              ? latestCommitMsg || `${behindCount} new commit${behindCount > 1 ? 's' : ''} ready to pull from ${upstreamRef}.`
+              : `Up to date with ${upstreamRef}.`,
           releaseUrl: repoSlug ? `https://github.com/${repoSlug}` : '',
         };
       }
-      if (!repoSlug) {
-        return {
-          ok: true,
-          mode: 'git',
-          hasUpdate: false,
-          currentVersion: `${currentVersion} (${localSha.trim()})`,
-          latestVersion: `${currentVersion} (${remoteSha})`,
-          repoSlug: '',
-          releaseNotes: 'Up to date with origin.',
-          releaseUrl: '',
-        };
-      }
     } catch {
-      // Fall through to GitHub Releases API check
+      // If git fetch fails (e.g. no git on PATH), fall through to GitHub API check
     }
   }
 
@@ -356,13 +410,13 @@ async function checkForUpdates(rawSlug) {
       currentVersion,
       latestVersion: currentVersion,
       repoSlug: '',
-      error: 'Enter your GitHub repository (owner/repo) to check for updates.',
+      error: 'Click Repo and enter your GitHub repository (owner/repo) to check for updates.',
     };
   }
 
   // 2. Check GitHub Releases API for lightweight web bundle or newer release
   try {
-    const release = await httpsGetJson(`https://api.github.com/repos/${repoSlug}/releases/latest`);
+    const release = await httpsGetJson(`https://api.github.com/repos/${repoSlug}/releases/latest`, token);
     const latestTag = String(release.tag_name || release.name || '0.0.0');
     const latestClean = normalizeVersion(latestTag);
     const hasNewer = compareSemver(latestClean, currentVersion) > 0;
@@ -374,6 +428,13 @@ async function checkForUpdates(rawSlug) {
         (a.name.toLowerCase() === BUNDLE_ASSET_NAME || a.name.toLowerCase().endsWith('web-update.zip'))
     );
 
+    // For private repos, downloading via API asset URL with Bearer token works cleanly
+    const downloadUrl = bundleAsset
+      ? token && bundleAsset.url
+        ? String(bundleAsset.url)
+        : String(bundleAsset.browser_download_url || '')
+      : '';
+
     return {
       ok: true,
       mode: bundleAsset ? 'release-bundle' : 'release-installer',
@@ -383,15 +444,18 @@ async function checkForUpdates(rawSlug) {
       repoSlug,
       releaseNotes: String(release.body || '').slice(0, 600),
       releaseUrl: String(release.html_url || `https://github.com/${repoSlug}/releases/latest`),
-      assetUrl: bundleAsset ? String(bundleAsset.browser_download_url || '') : '',
+      assetUrl: downloadUrl,
       assetSizeKb: bundleAsset ? Math.round((Number(bundleAsset.size) || 0) / 1024) : 0,
     };
   } catch (relErr) {
-    // Fallback to checking latest commit on default branch if no GitHub Releases exist yet
+    // 3. Fallback when no GitHub Releases have been published yet: check default branch latest commit
     try {
-      const repoInfo = await httpsGetJson(`https://api.github.com/repos/${repoSlug}`);
+      const repoInfo = await httpsGetJson(`https://api.github.com/repos/${repoSlug}`, token);
       const branch = repoInfo.default_branch || 'main';
-      const commit = await httpsGetJson(`https://api.github.com/repos/${repoSlug}/commits/${encodeURIComponent(branch)}`);
+      const commit = await httpsGetJson(
+        `https://api.github.com/repos/${repoSlug}/commits/${encodeURIComponent(branch)}`,
+        token
+      );
       const sha = String(commit.sha || '').slice(0, 7);
       const bundleMeta = readJsonSafe(getBundleMetaPath(), {});
       const hasNewer = Boolean(sha && bundleMeta.commitSha && bundleMeta.commitSha !== sha);
@@ -402,10 +466,19 @@ async function checkForUpdates(rawSlug) {
         currentVersion,
         latestVersion: `${branch}@${sha}`,
         repoSlug,
-        releaseNotes: String(commit.commit?.message || '').split('\n')[0],
+        releaseNotes:
+          String(commit.commit?.message || '').split('\n')[0] ||
+          'Connected to GitHub repo (no Releases published yet — push a v1.0.1 tag to enable 1-click bundle updates).',
         releaseUrl: `https://github.com/${repoSlug}`,
       };
-    } catch {
+    } catch (repoErr) {
+      const code = repoErr && repoErr.statusCode ? repoErr.statusCode : relErr && relErr.statusCode;
+      const hint =
+        code === 404
+          ? `Repo "${repoSlug}" returned HTTP 404. Check spelling or, if the repo is private, add a read-only GitHub token in Repo settings (or clone with git).`
+          : repoErr instanceof Error
+            ? repoErr.message
+            : 'Could not reach GitHub.';
       return {
         ok: false,
         mode: 'error',
@@ -413,24 +486,58 @@ async function checkForUpdates(rawSlug) {
         currentVersion,
         latestVersion: currentVersion,
         repoSlug,
-        error: relErr instanceof Error ? relErr.message : 'Could not reach GitHub.',
+        error: hint,
       };
     }
   }
 }
 
-async function applyUpdate(rawSlug) {
-  const status = await checkForUpdates(rawSlug);
+async function applyUpdate(rawSlug, rawToken) {
+  const status = await checkForUpdates(rawSlug, rawToken);
   if (!status.ok) return status;
 
+  const token = (typeof rawToken === 'string' && rawToken.trim()) || getSavedGithubToken();
   const gitRoot = detectGitRepoDir();
 
-  // Fast hot-bundle swap from GitHub Release (~1-2 MB zip instead of full 120 MB Electron installer)
+  // Fast git pull + rebuild when running natively from a cloned GitHub repo
+  if (gitRoot && status.mode === 'git') {
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const prevPkg = fs.existsSync(path.join(gitRoot, 'package.json'))
+      ? fs.readFileSync(path.join(gitRoot, 'package.json'), 'utf8')
+      : '';
+    const upstreamRef = await resolveGitUpstreamRef(gitRoot);
+    if (upstreamRef && upstreamRef.startsWith('origin/')) {
+      const branch = upstreamRef.slice('origin/'.length);
+      await execFileAsync('git', ['pull', '--ff-only', 'origin', branch], { cwd: gitRoot, timeout: 60000 });
+    } else {
+      await execFileAsync('git', ['pull', '--ff-only'], { cwd: gitRoot, timeout: 60000 });
+    }
+    const nextPkg = fs.existsSync(path.join(gitRoot, 'package.json'))
+      ? fs.readFileSync(path.join(gitRoot, 'package.json'), 'utf8')
+      : '';
+    if (nextPkg !== prevPkg) {
+      await execFileAsync(npmBin, ['install'], { cwd: gitRoot, timeout: 180000 });
+    }
+    await execFileAsync(npmBin, ['run', 'build'], { cwd: gitRoot, timeout: 180000 });
+    fs.rmSync(getUserBundleDir(), { recursive: true, force: true });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+    return {
+      ok: true,
+      applied: true,
+      reloaded: true,
+      version: status.latestVersion,
+      message: 'Pulled latest changes from GitHub, rebuilt, and reloaded.',
+    };
+  }
+
+  // Fast hot-bundle swap from GitHub Release (~1-2 MB zip instead of full Electron installer)
   if (status.mode === 'release-bundle' && status.assetUrl) {
     const tmpZip = path.join(app.getPath('temp'), `corps-update-${Date.now()}.zip`);
     const stagingDir = path.join(app.getPath('userData'), `web-bundle-staging-${Date.now()}`);
     try {
-      await downloadFile(status.assetUrl, tmpZip);
+      await downloadFile(status.assetUrl, tmpZip, token);
       await extractZip(tmpZip, stagingDir);
       const validRoot = resolveExtractedIndexRoot(stagingDir);
       if (!validRoot) {
@@ -458,25 +565,6 @@ async function applyUpdate(rawSlug) {
       fs.rmSync(tmpZip, { force: true });
       fs.rmSync(stagingDir, { recursive: true, force: true });
     }
-  }
-
-  // Fast git pull + rebuild when running natively from a cloned GitHub repo
-  if (gitRoot) {
-    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    await execFileAsync('git', ['pull', '--ff-only'], { cwd: gitRoot, timeout: 60000 });
-    await execFileAsync(npmBin, ['run', 'build'], { cwd: gitRoot, timeout: 120000 });
-    // Clear any stale userData web-bundle so the freshly built dist/ is served
-    fs.rmSync(getUserBundleDir(), { recursive: true, force: true });
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.reloadIgnoringCache();
-    }
-    return {
-      ok: true,
-      applied: true,
-      reloaded: true,
-      version: status.latestVersion,
-      message: 'Pulled latest commits from GitHub, rebuilt, and reloaded.',
-    };
   }
 
   if (status.releaseUrl) {
@@ -551,8 +639,11 @@ function startLocalStaticServer() {
 }
 
 function isAllowedAuthPopup(urlStr) {
+  // Firebase signInWithPopup opens an empty / about:blank window FIRST, then navigates it to the auth handler!
+  if (!urlStr || urlStr === 'about:blank') return true;
   try {
     const u = new URL(urlStr);
+    if (u.protocol === 'about:') return true;
     const host = u.hostname.toLowerCase();
     return (
       host === 'localhost' ||
@@ -560,12 +651,81 @@ function isAllowedAuthPopup(urlStr) {
       host.endsWith('.google.com') ||
       host === 'google.com' ||
       host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.web.app') ||
       host.endsWith('.googleapis.com') ||
-      host.endsWith('.gstatic.com')
+      host.endsWith('.gstatic.com') ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.youtube.com')
     );
   } catch {
     return false;
   }
+}
+
+function configureCleanChromeHeaders() {
+  const rawUa = session.defaultSession.getUserAgent();
+  cleanChromeUserAgent = rawUa
+    .replace(/\s*Electron\/[\d.]+/gi, '')
+    .replace(/\s*3g3-corps-workbench-desktop\/[\d.]+/gi, '')
+    .trim();
+  app.userAgentFallback = cleanChromeUserAgent;
+  session.defaultSession.setUserAgent(cleanChromeUserAgent);
+
+  // Strip Electron identifiers from User-Agent / Sec-CH-UA on Google & Firebase Auth requests
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        'https://accounts.google.com/*',
+        'https://*.google.com/*',
+        'https://*.firebaseapp.com/*',
+        'https://*.googleapis.com/*',
+      ],
+    },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      headers['User-Agent'] = cleanChromeUserAgent;
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'sec-ch-ua' && typeof headers[key] === 'string') {
+          headers[key] = headers[key]
+            .split(',')
+            .filter((part) => !/electron/i.test(part))
+            .join(',');
+        }
+      }
+      callback({ requestHeaders: headers });
+    }
+  );
+}
+
+function attachAuthPopupHandlers(webContents) {
+  webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedAuthPopup(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false,
+          },
+        },
+      };
+    }
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  webContents.on('did-create-window', (childWin) => {
+    if (cleanChromeUserAgent) {
+      childWin.webContents.setUserAgent(cleanChromeUserAgent);
+    }
+    attachAuthPopupHandlers(childWin.webContents);
+  });
 }
 
 async function createWindow() {
@@ -595,6 +755,10 @@ async function createWindow() {
     },
   });
 
+  if (cleanChromeUserAgent) {
+    mainWindow.webContents.setUserAgent(cleanChromeUserAgent);
+  }
+
   if (savedBounds.maximized) {
     mainWindow.maximize();
   }
@@ -610,27 +774,7 @@ async function createWindow() {
     });
   });
 
-  // Allow Firebase Google Sign-In OAuth popups while opening external links in system browser
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedAuthPopup(url)) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 520,
-          height: 680,
-          autoHideMenuBar: true,
-          webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-          },
-        },
-      };
-    }
-    if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
+  attachAuthPopupHandlers(mainWindow.webContents);
 
   const devUrl = process.env.CORPS_DEV_URL;
   if (devUrl) {
@@ -653,22 +797,31 @@ ipcMain.handle('corps:get-info', async () => {
     bundleUpdatedAt: bundleMeta?.updatedAt || null,
     isGitClone: Boolean(detectGitRepoDir()),
     defaultRepo,
+    hasToken: Boolean(getSavedGithubToken()),
   };
 });
 
-ipcMain.handle('corps:save-repo', async (_evt, rawSlug) => {
+ipcMain.handle('corps:save-repo', async (_evt, rawSlug, rawToken) => {
   const clean = sanitizeRepoSlug(rawSlug);
-  writeJsonSafe(getUpdaterConfigPath(), { repoSlug: clean });
-  return { ok: true, repoSlug: clean };
+  const existing = readJsonSafe(getUpdaterConfigPath(), {});
+  const next = {
+    ...existing,
+    repoSlug: clean,
+  };
+  if (typeof rawToken === 'string') {
+    next.githubToken = rawToken.trim();
+  }
+  writeJsonSafe(getUpdaterConfigPath(), next);
+  return { ok: true, repoSlug: clean, hasToken: Boolean(next.githubToken) };
 });
 
-ipcMain.handle('corps:check-updates', async (_evt, rawSlug) => {
-  return checkForUpdates(rawSlug);
+ipcMain.handle('corps:check-updates', async (_evt, rawSlug, rawToken) => {
+  return checkForUpdates(rawSlug, rawToken);
 });
 
-ipcMain.handle('corps:apply-update', async (_evt, rawSlug) => {
+ipcMain.handle('corps:apply-update', async (_evt, rawSlug, rawToken) => {
   try {
-    return await applyUpdate(rawSlug);
+    return await applyUpdate(rawSlug, rawToken);
   } catch (err) {
     return {
       ok: false,
@@ -688,6 +841,7 @@ ipcMain.handle('corps:open-external', async (_evt, url) => {
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  configureCleanChromeHeaders();
   await createWindow();
 
   app.on('activate', () => {

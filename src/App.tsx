@@ -171,6 +171,7 @@ import {
 } from './utils/formatters';
 import {
   User,
+  consumeAuthRedirect,
   signInWithGoogle,
   signOutAccount,
   subscribeAuth,
@@ -419,6 +420,13 @@ export default function App() {
   // Startup Firestore connectivity check & auth listener
   useEffect(() => {
     void testConnection();
+    void consumeAuthRedirect()
+      .then((u) => {
+        if (u) showToast(`Signed in as ${u.email}`);
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Google Sign-In redirect failed.');
+      });
     const unsub = subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
@@ -802,8 +810,13 @@ export default function App() {
 
   // Save / Load / Sync / JSON Handlers
   const handleSignIn = async () => {
-    const u = await signInWithGoogle();
-    if (u) showToast(`Signed in as ${u.email}`);
+    try {
+      const u = await signInWithGoogle();
+      if (u) showToast(`Signed in as ${u.email} — syncing cloud data...`);
+    } catch (err) {
+      console.error('Google Sign-In failed:', err);
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.');
+    }
   };
 
   const handleSignOut = async () => {

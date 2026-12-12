@@ -59,6 +59,7 @@ export const StartWindow: React.FC<StartWindowProps> = ({
 
   const updater = useAppUpdater();
   const [repoDraft, setRepoDraft] = useState(updater.repoSlug);
+  const [tokenDraft, setTokenDraft] = useState(updater.githubToken);
 
   const recentCharPhotos = useMemo(() => {
     const map: Record<string, string | null> = {};
@@ -88,19 +89,21 @@ export const StartWindow: React.FC<StartWindowProps> = ({
       return;
     }
     const res = await updater.checkForUpdates();
-    if (!res.ok && res.mode === 'unconfigured') {
+    if (!res.ok && (res.mode === 'unconfigured' || res.mode === 'error')) {
       setRepoDraft(updater.repoSlug);
+      setTokenDraft(updater.githubToken);
       setRepoEditorOpen(true);
     }
   };
 
   const handleSaveRepo = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = await updater.setRepoSlug(repoDraft);
-    setRepoDraft(cleaned);
+    const saved = await updater.setRepoConfig(repoDraft, tokenDraft);
+    setRepoDraft(saved.repoSlug);
+    setTokenDraft(saved.githubToken);
     setRepoEditorOpen(false);
-    if (cleaned) {
-      await updater.checkForUpdates(cleaned);
+    if (saved.repoSlug) {
+      await updater.checkForUpdates(saved.repoSlug, saved.githubToken);
     }
   };
 
@@ -195,6 +198,7 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               type="button"
               onClick={() => {
                 setRepoDraft(updater.repoSlug);
+                setTokenDraft(updater.githubToken);
                 setRepoEditorOpen((o) => !o);
               }}
               title="Configure GitHub repository (owner/repo)"
@@ -225,7 +229,18 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               value={repoDraft}
               onChange={(e) => setRepoDraft(e.target.value)}
               placeholder="owner/repo or https://github.com/owner/repo"
-              className="flex-1 min-w-[200px] px-2 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+              className="flex-1 min-w-[190px] px-2 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <label htmlFor="gh-token-input" className="font-semibold text-[var(--ink-main)] whitespace-nowrap">
+              Token (private):
+            </label>
+            <input
+              id="gh-token-input"
+              type="password"
+              value={tokenDraft}
+              onChange={(e) => setTokenDraft(e.target.value)}
+              placeholder="Optional ghp_... for private repos"
+              className="w-44 px-2 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
             />
             <button
               type="submit"
