@@ -1,0 +1,289 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { ApplyUpdateResult, DesktopAppInfo, UpdateCheckResult } from '../vite-env';
+
+const REPO_STORAGE_KEY = 'corps_github_repo_v1';
+const REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+
+function sanitizeRepoSlug(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const ghMatch = s.match(/github\.com[:/]([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+  const candidate = (ghMatch ? ghMatch[1] : s).replace(/^\/+|\/+$/g, '');
+  return REPO_SLUG_REGEX.test(candidate) ? candidate : '';
+}
+
+function normalizeVer(v: string): string {
+  return String(v || '0.0.0').trim().replace(/^v/i, '').split('-')[0];
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = normalizeVer(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVer(b).split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+export function useAppUpdater() {
+  const isDesktop = typeof window !== 'undefined' && Boolean(window.corpsDesktop?.isDesktop);
+  const buildVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+
+  const [desktopInfo, setDesktopInfo] = useState<DesktopAppInfo | null>(null);
+  const [repoSlug, setRepoSlugState] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(REPO_STORAGE_KEY);
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    const envRepo = (import.meta.env.VITE_GITHUB_REPO as string | undefined) || '';
+    return sanitizeRepoSlug(envRepo);
+  });
+
+  const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [status, setStatus] = useState<UpdateCheckResult | null>(null);
+  const [feedback, setFeedback] = useState<string>('');
+  const [swUpdateWaiting, setSwUpdateWaiting] = useState(false);
+
+  useEffect(() => {
+    if (isDesktop && window.corpsDesktop) {
+      window.corpsDesktop
+        .getInfo()
+        .then((info) => {
+          setDesktopInfo(info);
+          if (info.defaultRepo && !repoSlug) {
+            setRepoSlugState(info.defaultRepo);
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
+  }, [isDesktop, repoSlug]);
+
+  // Listen for waiting PWA Service Worker updates on web / installed PWA
+  useEffect(() => {
+    if (isDesktop || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    let active = true;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => {
+        if (!active || !reg) return;
+        if (reg.waiting) setSwUpdateWaiting(true);
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+              setSwUpdateWaiting(true);
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, [isDesktop]);
+
+  const setRepoSlug = useCallback(
+    async (raw: string) => {
+      const clean = sanitizeRepoSlug(raw);
+      setRepoSlugState(clean);
+      try {
+        if (clean) localStorage.setItem(REPO_STORAGE_KEY, clean);
+        else localStorage.removeItem(REPO_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      if (isDesktop && window.corpsDesktop) {
+        await window.corpsDesktop.saveRepoConfig(clean);
+      }
+      return clean;
+    },
+    [isDesktop]
+  );
+
+  const currentVersion = desktopInfo?.effectiveVersion || buildVersion;
+
+  const checkForUpdates = useCallback(
+    async (overrideRepo?: string): Promise<UpdateCheckResult> => {
+      setChecking(true);
+      setFeedback('');
+      const targetRepo = overrideRepo !== undefined ? sanitizeRepoSlug(overrideRepo) : repoSlug;
+
+      try {
+        // Path 1: Native PC Desktop App (Electron IPC)
+        if (isDesktop && window.corpsDesktop) {
+          const res = await window.corpsDesktop.checkForUpdates(targetRepo || undefined);
+          setStatus(res);
+          if (res.repoSlug && res.repoSlug !== repoSlug) {
+            setRepoSlugState(res.repoSlug);
+          }
+          if (!res.ok) {
+            setFeedback(res.error || 'Could not check GitHub for updates.');
+          } else if (res.hasUpdate) {
+            const sizeNote = res.assetSizeKb ? ` (${res.assetSizeKb} KB)` : '';
+            setFeedback(`Update available: v${res.latestVersion}${sizeNote}`);
+          } else {
+            setFeedback(`Up to date (v${res.currentVersion}).`);
+          }
+          return res;
+        }
+
+        // Path 2: Browser / Installed PC PWA
+        let swHasNew = swUpdateWaiting;
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          try {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+              await reg.update();
+              if (reg.waiting || reg.installing) {
+                swHasNew = true;
+                setSwUpdateWaiting(true);
+              }
+            }
+          } catch {
+            // ignore SW update check errors in dev/iframe
+          }
+        }
+
+        if (targetRepo) {
+          try {
+            const resp = await fetch(`https://api.github.com/repos/${targetRepo}/releases/latest`, {
+              headers: { Accept: 'application/vnd.github+json' },
+            });
+            if (resp.ok) {
+              const rel = (await resp.json()) as {
+                tag_name?: string;
+                name?: string;
+                body?: string;
+                html_url?: string;
+              };
+              const latestVer = normalizeVer(rel.tag_name || rel.name || buildVersion);
+              const hasNewer = swHasNew || compareSemver(latestVer, buildVersion) > 0;
+              const result: UpdateCheckResult = {
+                ok: true,
+                mode: 'pwa',
+                hasUpdate: hasNewer,
+                currentVersion: buildVersion,
+                latestVersion: latestVer,
+                repoSlug: targetRepo,
+                releaseNotes: (rel.body || '').slice(0, 400),
+                releaseUrl: rel.html_url || `https://github.com/${targetRepo}/releases/latest`,
+              };
+              setStatus(result);
+              setFeedback(
+                hasNewer
+                  ? `Update ready: GitHub v${latestVer} (installed v${buildVersion}). Click Update Now to refresh.`
+                  : `Up to date with GitHub v${latestVer}.`
+              );
+              return result;
+            }
+          } catch {
+            // fall through to SW-only status
+          }
+        }
+
+        const pwaResult: UpdateCheckResult = {
+          ok: true,
+          mode: 'pwa',
+          hasUpdate: swHasNew,
+          currentVersion: buildVersion,
+          latestVersion: swHasNew ? 'New version ready' : buildVersion,
+          repoSlug: targetRepo,
+          releaseNotes: swHasNew
+            ? 'A refreshed version of the app is ready to load.'
+            : 'Checked app cache — no pending update found.',
+        };
+        setStatus(pwaResult);
+        setFeedback(
+          swHasNew
+            ? 'New app update is ready — click Update Now to reload.'
+            : targetRepo
+              ? `Checked ${targetRepo} & app cache (v${buildVersion}).`
+              : `App cache checked (v${buildVersion}). Set a GitHub repo (owner/repo) to track releases.`
+        );
+        return pwaResult;
+      } finally {
+        setChecking(false);
+      }
+    },
+    [buildVersion, isDesktop, repoSlug, swUpdateWaiting]
+  );
+
+  const applyUpdate = useCallback(
+    async (overrideRepo?: string): Promise<ApplyUpdateResult> => {
+      setUpdating(true);
+      setFeedback('Updating app...');
+      const targetRepo = overrideRepo !== undefined ? sanitizeRepoSlug(overrideRepo) : repoSlug;
+
+      try {
+        // Path 1: Native PC Desktop App (hot-swap lightweight web bundle or git pull + build)
+        if (isDesktop && window.corpsDesktop) {
+          const res = await window.corpsDesktop.applyUpdate(targetRepo || undefined);
+          if (res.ok) {
+            setFeedback(res.message || 'Updated successfully!');
+          } else {
+            setFeedback(res.error || 'Update failed.');
+          }
+          return res;
+        }
+
+        // Path 2: Browser / Installed PC PWA — activate waiting worker, flush stale caches, hard reload
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          try {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+              await reg.update();
+              if (reg.waiting) {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        if (typeof caches !== 'undefined') {
+          try {
+            const names = await caches.keys();
+            await Promise.all(names.map((n) => caches.delete(n)));
+          } catch {
+            // ignore
+          }
+        }
+
+        setFeedback('Caches refreshed — reloading latest version...');
+        window.location.reload();
+        return { ok: true, applied: true, reloaded: true, message: 'Reloading latest version...' };
+      } finally {
+        setUpdating(false);
+      }
+    },
+    [isDesktop, repoSlug]
+  );
+
+  return {
+    isDesktop,
+    desktopInfo,
+    currentVersion,
+    repoSlug,
+    setRepoSlug,
+    checking,
+    updating,
+    status,
+    feedback,
+    swUpdateWaiting,
+    checkForUpdates,
+    applyUpdate,
+  };
+}

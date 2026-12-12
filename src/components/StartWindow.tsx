@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
+import { RefreshCw, Settings2, Check, ExternalLink } from 'lucide-react';
 import { CharPhoto, CorpsCharacter } from '../engine/characterMath';
 import { SavedBuild, SavedCharacterRecord } from '../lib/storage';
+import { useAppUpdater } from '../hooks/useAppUpdater';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface StartWindowProps {
   onSelectWorkspace: (mode: 'character' | 'forge') => void;
@@ -52,6 +55,10 @@ export const StartWindow: React.FC<StartWindowProps> = ({
   const recentChars = useMemo(() => characters.slice(0, 4), [characters]);
   const recentBuilds = builds.slice(0, 4);
   const [brokenPhotoKeys, setBrokenPhotoKeys] = useState<Record<string, boolean>>({});
+  const [repoEditorOpen, setRepoEditorOpen] = useState(false);
+
+  const updater = useAppUpdater();
+  const [repoDraft, setRepoDraft] = useState(updater.repoSlug);
 
   const recentCharPhotos = useMemo(() => {
     const map: Record<string, string | null> = {};
@@ -75,8 +82,32 @@ export const StartWindow: React.FC<StartWindowProps> = ({
     return map;
   }, [recentChars, activeCharacter, activeRecordId, activeRecordStorage]);
 
+  const handlePrimaryUpdateClick = async () => {
+    if (updater.status?.hasUpdate || updater.swUpdateWaiting) {
+      await updater.applyUpdate();
+      return;
+    }
+    const res = await updater.checkForUpdates();
+    if (!res.ok && res.mode === 'unconfigured') {
+      setRepoDraft(updater.repoSlug);
+      setRepoEditorOpen(true);
+    }
+  };
+
+  const handleSaveRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = await updater.setRepoSlug(repoDraft);
+    setRepoDraft(cleaned);
+    setRepoEditorOpen(false);
+    if (cleaned) {
+      await updater.checkForUpdates(cleaned);
+    }
+  };
+
+  const hasPendingUpdate = Boolean(updater.status?.hasUpdate || updater.swUpdateWaiting);
+
   return (
-    <div className="max-w-5xl mx-auto py-4 sm:py-8">
+    <div className="max-w-6xl mx-auto py-4 sm:py-8">
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 sm:p-7 mb-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2 pb-4 border-b border-[var(--border-line)]">
           <div>
@@ -87,12 +118,126 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               3G3 &amp; CORPS Design Workbench
             </h1>
           </div>
-          <span className="text-xs font-mono-num text-[var(--ink-muted)] border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1">
-            {characters.length} Characters · {builds.length} Saved Designs
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-mono-num text-[var(--ink-muted)] border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1">
+              {characters.length} Characters · {builds.length} Saved Designs
+            </span>
+            <span className="text-xs font-mono-num text-[var(--ink-muted)] border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+              v{updater.currentVersion} · {updater.isDesktop ? 'PC App' : 'Web'}
+            </span>
+          </div>
         </div>
 
-        <p className="text-sm text-[var(--ink-muted)] mt-3 max-w-2xl leading-relaxed">
+        {/* App Update & Native Install Bar */}
+        <div className="mt-3 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[var(--ink-main)]">App Updates</span>
+            {updater.repoSlug ? (
+              <span className="font-mono-num text-[11px] text-[var(--ink-muted)] truncate">
+                github.com/{updater.repoSlug}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                {updater.isDesktop ? 'Set GitHub repo or pull from git' : 'Refresh app cache or link GitHub repo'}
+              </span>
+            )}
+            {updater.feedback && (
+              <span
+                className={`text-[11px] font-medium ${
+                  hasPendingUpdate
+                    ? 'text-[var(--ok)]'
+                    : updater.status && !updater.status.ok
+                      ? 'text-[var(--warn)]'
+                      : 'text-[var(--accent)]'
+                }`}
+              >
+                — {updater.feedback}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              disabled={updater.checking || updater.updating}
+              onClick={() => void handlePrimaryUpdateClick()}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border cursor-pointer transition-colors disabled:opacity-50 ${
+                hasPendingUpdate
+                  ? 'bg-[var(--ok)] text-white border-[var(--ok)] hover:opacity-90'
+                  : 'bg-[var(--bg-surface)] text-[var(--ink-main)] border-[var(--border-strong)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updater.checking || updater.updating ? 'animate-spin' : ''}`} />
+              <span>
+                {updater.updating
+                  ? 'Updating...'
+                  : updater.checking
+                    ? 'Checking...'
+                    : hasPendingUpdate
+                      ? 'Update Now'
+                      : 'Check for Updates'}
+              </span>
+            </button>
+            {updater.status?.releaseUrl && hasPendingUpdate && (
+              <a
+                href={updater.status.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                title="View release notes on GitHub"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Notes</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setRepoDraft(updater.repoSlug);
+                setRepoEditorOpen((o) => !o);
+              }}
+              title="Configure GitHub repository (owner/repo)"
+              aria-label="Configure GitHub repository"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs border cursor-pointer ${
+                repoEditorOpen
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>Repo</span>
+            </button>
+          </div>
+        </div>
+
+        {repoEditorOpen && (
+          <form
+            onSubmit={(e) => void handleSaveRepo(e)}
+            className="mt-2 border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-wrap items-center gap-2 text-xs"
+          >
+            <label htmlFor="gh-repo-input" className="font-semibold text-[var(--ink-main)] whitespace-nowrap">
+              GitHub Repo:
+            </label>
+            <input
+              id="gh-repo-input"
+              type="text"
+              value={repoDraft}
+              onChange={(e) => setRepoDraft(e.target.value)}
+              placeholder="owner/repo or https://github.com/owner/repo"
+              className="flex-1 min-w-[200px] px-2 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Save &amp; Check
+            </button>
+          </form>
+        )}
+
+        <p className="text-sm text-[var(--ink-muted)] mt-3 max-w-3xl leading-relaxed">
           Select a workspace to begin. You can switch between the CORPS Character Dossier and the
           3G3 / VDS Equipment Forge anytime from the top bar, and drag any saved weapon or armor
           build directly onto a character&apos;s sheet.

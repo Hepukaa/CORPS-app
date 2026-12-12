@@ -217,6 +217,8 @@ import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type TabKey =
   | 'conventional'
@@ -1548,7 +1550,7 @@ export default function App() {
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-main)]">
       {/* Top Field Workbench Header */}
       <header className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)]">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="w-full max-w-[2560px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button
               type="button"
@@ -1589,6 +1591,7 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={() => {
@@ -1665,7 +1668,7 @@ export default function App() {
             aria-label="Forge sections"
             className="border-t border-[var(--border-line)] bg-[var(--bg-well)]"
           >
-            <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-1 flex flex-wrap items-center gap-1">
+            <div className="w-full max-w-[2560px] mx-auto px-3 sm:px-5 py-1 flex flex-wrap items-center gap-1">
               {TABS.map((t) => {
                 const active = !wizardOpen && tab === t.key;
                 const baseLbl = t.shortLabel || t.label;
@@ -1695,7 +1698,7 @@ export default function App() {
       </header>
 
       {/* Main Workspace */}
-      <main className={`max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
+      <main className={`w-full max-w-[2560px] mx-auto px-3 sm:px-5 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
         {workspaceMode === 'start' ? (
           <StartWindow
             onSelectWorkspace={(mode) => setWorkspaceMode(mode)}
@@ -2394,6 +2397,7 @@ export default function App() {
         </div>
       </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

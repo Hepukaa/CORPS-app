@@ -1,14 +1,21 @@
 {
-  "name": "react-example",
+  "name": "3g3-corps-workbench",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "desktop:setup": "npm --prefix electron install",
+    "desktop": "npm run build && npm --prefix electron start",
+    "desktop:dev": "npm --prefix electron run dev",
+    "desktop:build:win": "npm run build && npm --prefix electron run build:win",
+    "desktop:build:mac": "npm run build && npm --prefix electron run build:mac",
+    "desktop:build:linux": "npm run build && npm --prefix electron run build:linux",
+    "bundle:update": "npm run build && node scripts/build-web-bundle.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -26,6 +33,7 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -34,6 +42,6 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

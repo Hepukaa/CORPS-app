@@ -1,0 +1,39 @@
+appId: com.btrc.corpsworkbench
+productName: 3G3 CORPS Workbench
+directories:
+  output: ../release-desktop
+files:
+  - main.cjs
+  - preload.cjs
+  - package.json
+extraResources:
+  - from: ../dist
+    to: web-dist
+    filter:
+      - "**/*"
+  - from: ../public/pwa-512x512.png
+    to: icon.png
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: ../public/pwa-512x512.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  category: public.app-category.utilities
+  target:
+    - dmg
+  icon: ../public/pwa-512x512.png
+linux:
+  category: Utility
+  target:
+    - AppImage
+  icon: ../public/pwa-512x512.png

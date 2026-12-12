@@ -1538,12 +1538,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             </div>
           </div>
 
-          {/* 4-Column Desktop Dossier Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 items-start">
-            {/* COLUMN 1: Compact Attributes + Carrying Capacity + Ads & Disads + Catalog (3 cols) */}
-            <div className="xl:col-span-3 space-y-3">
-              {/* Attributes (Un-widened compact table) */}
-              <div className="border border-[var(--border-strong)] max-w-[290px]">
+          {/* Wide 3-Column Desktop Dossier Grid (stays wide from 1024px through 2560x1440 & 2560x1600) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-[minmax(270px,360px)_minmax(0,1.35fr)_minmax(0,1fr)] gap-3 items-start">
+            {/* COLUMN 1: Compact Attributes + Carrying Capacity + Ads & Disads + Catalog */}
+            <div className="min-w-0 space-y-3">
+              {/* Attributes */}
+              <div className="border border-[var(--border-strong)] w-full">
                 <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1 grid grid-cols-12 text-[11px] font-bold">
                   <span className="col-span-4 italic">Attributes</span>
                   <span className="col-span-3 text-center">Lv</span>
@@ -1928,8 +1928,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
             </div>
 
-            {/* COLUMN 3 (Right on xl): Appearance Gallery + Wide Equipment w/ Ammo Tracker + Companions & Mounts (4 cols) */}
-            <div className="xl:col-span-4 xl:order-3 space-y-3">
+            {/* COLUMN 3 (Right on lg+): Appearance Gallery + Wide Equipment w/ Ammo Tracker + Companions & Mounts */}
+            <div className="lg:order-3 min-w-0 space-y-3">
               {/* Appearance Multi-Photo Gallery (Taller + Drag-Drop Files) */}
               <div
                 onDragOver={(e) => {
@@ -2324,8 +2324,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               )}
             </div>
 
-            {/* COLUMN 2 (Center on xl): Stats + Hit Locations + Bleeding/Trauma + Skills w/ Catalog + Injuries (5 cols) */}
-            <div className="xl:col-span-5 xl:order-2 space-y-3">
+            {/* COLUMN 2 (Center on lg+): Stats + Hit Locations + Bleeding/Trauma + Skills w/ Catalog + Injuries */}
+            <div className="lg:order-2 min-w-0 space-y-3">
               {/* Stats + Hit Locations */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                 {/* Stats (Unlimited Custom Attacks / Stats) */}

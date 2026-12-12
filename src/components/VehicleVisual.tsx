@@ -91,7 +91,7 @@ export const VehicleVisual: React.FC<VehicleVisualProps> = ({ vis, onChangeVisua
     if (!dragRef.current) return;
     const dx = e.clientX - dragRef.current.x;
     const dy = e.clientY - dragRef.current.y;
-    const nextYaw = ((dragRef.current.yaw + dx * 0.75) % 360 + 360) % 360;
+    const nextYaw = ((dragRef.current.yaw - dx * 0.75) % 360 + 360) % 360;
     const nextPitch = Math.max(-65, Math.min(75, dragRef.current.pitch + dy * 0.5));
     setYawDeg(Math.round(nextYaw));
     setPitchDeg(Math.round(nextPitch));
