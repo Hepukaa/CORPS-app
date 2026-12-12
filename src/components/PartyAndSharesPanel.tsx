@@ -7,6 +7,7 @@ import {
   Coins,
   Copy,
   Eye,
+  FolderOpen,
   Link2,
   Package,
   Plus,
@@ -87,6 +88,12 @@ interface PartyAndSharesPanelProps {
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
   onOpenShareCharacterModal: () => void;
+  onOpenInLiveTab?: (
+    sourceType: 'char_share' | 'party',
+    code: string,
+    snap: SharedCharacterSnapshot,
+    presence: LivePresenceEntry[]
+  ) => void;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -295,6 +302,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onClaimItemToActiveCharacter,
   onDepositItemFromActiveCharacter,
   onOpenShareCharacterModal,
+  onOpenInLiveTab,
   onSignIn,
   onNotify,
 }) => {
@@ -1187,6 +1195,18 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               </div>
 
                               <div className="flex flex-col gap-1 shrink-0">
+                                {onOpenInLiveTab && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenInLiveTab('party', partyMeta.id, snap, partyPresence)
+                                    }
+                                    title="Open this operative as a live-updating read-only Character Tab"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                                  >
+                                    <FolderOpen className="w-3 h-3" /> Open Tab
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1195,7 +1215,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer"
                                 >
-                                  <Eye className="w-3 h-3" /> View
+                                  <Eye className="w-3 h-3" /> Quick View
                                 </button>
                                 {canUnlink && (
                                   <button
@@ -1789,16 +1809,30 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               />
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setViewingSource('share');
-                              setViewingCharId(snap.id);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer shrink-0"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> Inspect
-                          </button>
+                          <div className="flex flex-col gap-1 shrink-0">
+                            {onOpenInLiveTab && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenInLiveTab('char_share', charShareMeta.id, snap, charSharePresence)
+                                }
+                                title="Open this shared operative as a live-updating read-only Character Tab"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                              >
+                                <FolderOpen className="w-3 h-3" /> Open Tab
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingSource('share');
+                                setViewingCharId(snap.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" /> Inspect
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

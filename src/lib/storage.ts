@@ -2545,5 +2545,59 @@ export async function removeCharacterFromMySharesAndParties(
   }
 }
 
+/**
+ * Subscribe in real time to a single shared character (from a Character Share or Party)
+ * plus its parent collection's live presence entries, used for live read-only Character Workspace Tabs.
+ */
+export function subscribeToSingleSharedCharacter(
+  sourceType: 'char_share' | 'party',
+  rawCode: string,
+  charId: string,
+  onUpdate: (snap: SharedCharacterSnapshot | null) => void,
+  onPresence: (entries: LivePresenceEntry[]) => void,
+  onError?: (msg: string) => void
+): () => void {
+  const code = sourceType === 'party' ? normalizePartyCode(rawCode) : normalizeCharShareCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(code) || !ID_REGEX.test(charId)) {
+    onError?.('Invalid shared character reference.');
+    return () => {};
+  }
+
+  const rootCol = sourceType === 'party' ? 'parties' : 'char_shares';
+  const itemCol = sourceType === 'party' ? 'members' : 'items';
+  const parentField = sourceType === 'party' ? 'partyId' : 'shareId';
+
+  const unsubItem = onSnapshot(
+    doc(db, rootCol, code, itemCol, charId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(parseSharedCharDoc(snap, parentField));
+    },
+    (err) => {
+      console.warn('Single shared character snapshot error:', err);
+      onError?.('Live character connection paused or access revoked.');
+    }
+  );
+
+  const unsubPresence = onSnapshot(
+    query(collection(db, rootCol, code, 'presence'), where(parentField, '==', code), limit(40)),
+    (pSnap) => {
+      onPresence(pSnap.docs.map((d) => parsePresenceDoc(d)));
+    },
+    () => {
+      onPresence([]);
+    }
+  );
+
+  return () => {
+    unsubItem();
+    unsubPresence();
+  };
+}
+
+
 
 

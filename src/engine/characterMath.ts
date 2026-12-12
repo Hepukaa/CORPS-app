@@ -227,6 +227,126 @@ export interface CharSubSkill {
 
 export type TraitCostMultMode = 'normal' | 'aptitude' | 'debility';
 
+export interface TraitCostMod {
+  kind: 'normal' | 'divide' | 'multiply';
+  factor: number;
+}
+
+export type TraitCostModValue = TraitCostMod | TraitCostMultMode;
+
+export function normalizeTraitCostMod(raw?: TraitCostModValue | null): TraitCostMod {
+  if (!raw || raw === 'normal') return { kind: 'normal', factor: 1 };
+  if (raw === 'aptitude') return { kind: 'divide', factor: 2 };
+  if (raw === 'debility') return { kind: 'multiply', factor: 2 };
+  if (typeof raw === 'object') {
+    const kind = raw.kind === 'divide' || raw.kind === 'multiply' ? raw.kind : 'normal';
+    const rawFactor = Number(raw.factor);
+    const factor = Number.isFinite(rawFactor) && rawFactor > 1 ? Math.round(rawFactor * 100) / 100 : 1;
+    if (kind === 'normal' || factor <= 1) return { kind: 'normal', factor: 1 };
+    return { kind, factor };
+  }
+  return { kind: 'normal', factor: 1 };
+}
+
+export function applyTraitCostMod(baseCost: number, raw?: TraitCostModValue | null): number {
+  const m = normalizeTraitCostMod(raw);
+  if (baseCost <= 0 || m.kind === 'normal') return baseCost;
+  if (m.kind === 'divide') return Math.ceil(baseCost / Math.max(1, m.factor));
+  return Math.round(baseCost * Math.max(1, m.factor));
+}
+
+export function formatTraitCostModLabel(raw?: TraitCostModValue | null): string {
+  const m = normalizeTraitCostMod(raw);
+  if (m.kind === 'normal') return '1×';
+  return m.kind === 'divide' ? `÷${m.factor}` : `×${m.factor}`;
+}
+
+export interface CharAgingConfig {
+  maturityAge: number;
+  apPerYearOver: number;
+  spPerYearOver: number;
+  apLossPerYearUnder: number;
+  spLossPerYearUnder: number;
+  ageScaleStart: number;
+  ageScaleNum: number;
+  ageScaleDen: number;
+  ageScaleRounding: 'round' | 'floor' | 'ceil' | 'exact';
+}
+
+export const DEFAULT_AGING_CONFIG: CharAgingConfig = {
+  maturityAge: 16,
+  apPerYearOver: 2,
+  spPerYearOver: 4,
+  apLossPerYearUnder: 4,
+  spLossPerYearUnder: 8,
+  ageScaleStart: 16,
+  ageScaleNum: 1,
+  ageScaleDen: 1,
+  ageScaleRounding: 'round',
+};
+
+export const AGING_PRESETS: { id: string; label: string; desc: string; config: CharAgingConfig }[] = [
+  {
+    id: 'human_raw',
+    label: 'Human RAW (Mat 16, +2/+4)',
+    desc: 'CORPS Core p. 16 baseline: Mature at 16, +2 AP / +4 SP over, −4 AP / −8 SP under.',
+    config: { ...DEFAULT_AGING_CONFIG },
+  },
+  {
+    id: 'human_2_3_past_16',
+    label: 'Human 2/3 Past 16',
+    desc: 'Long-lived / slow-aging human: years past 16 count at 2/3 rate toward mechanical age.',
+    config: {
+      ...DEFAULT_AGING_CONFIG,
+      ageScaleStart: 16,
+      ageScaleNum: 2,
+      ageScaleDen: 3,
+      ageScaleRounding: 'round',
+    },
+  },
+  {
+    id: 'goblin',
+    label: 'Goblin (Mat 12, +4/+8, −4/−8)',
+    desc: 'Fast-maturing species: Mature at 12, +4 AP / +8 SP per year over, −4 AP / −8 SP under.',
+    config: {
+      maturityAge: 12,
+      apPerYearOver: 4,
+      spPerYearOver: 8,
+      apLossPerYearUnder: 4,
+      spLossPerYearUnder: 8,
+      ageScaleStart: 12,
+      ageScaleNum: 1,
+      ageScaleDen: 1,
+      ageScaleRounding: 'round',
+    },
+  },
+];
+
+export function resolveAgingConfig(raw?: Partial<CharAgingConfig> | null): CharAgingConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_AGING_CONFIG };
+  const num = (v: unknown, fb: number, minVal = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(minVal, n) : fb;
+  };
+  const rounding =
+    raw.ageScaleRounding === 'floor' ||
+    raw.ageScaleRounding === 'ceil' ||
+    raw.ageScaleRounding === 'exact'
+      ? raw.ageScaleRounding
+      : 'round';
+  return {
+    maturityAge: num(raw.maturityAge, DEFAULT_AGING_CONFIG.maturityAge, 0),
+    apPerYearOver: num(raw.apPerYearOver, DEFAULT_AGING_CONFIG.apPerYearOver, 0),
+    spPerYearOver: num(raw.spPerYearOver, DEFAULT_AGING_CONFIG.spPerYearOver, 0),
+    apLossPerYearUnder: num(raw.apLossPerYearUnder, DEFAULT_AGING_CONFIG.apLossPerYearUnder, 0),
+    spLossPerYearUnder: num(raw.spLossPerYearUnder, DEFAULT_AGING_CONFIG.spLossPerYearUnder, 0),
+    ageScaleStart: num(raw.ageScaleStart, DEFAULT_AGING_CONFIG.ageScaleStart, 0),
+    ageScaleNum: num(raw.ageScaleNum, DEFAULT_AGING_CONFIG.ageScaleNum, 0),
+    ageScaleDen: Math.max(1, num(raw.ageScaleDen, DEFAULT_AGING_CONFIG.ageScaleDen, 1)),
+    ageScaleRounding: rounding,
+  };
+}
+
 export interface CharSkill {
   id: string;
   name: string;
@@ -237,7 +357,7 @@ export interface CharSkill {
   exp: number;
   isFree?: boolean;      // CORPS p. 12: Native Language / Native Culture (0 SP)
   familiarity?: boolean; // CORPS p. 7: Familiarity (2 SP, credited when raising past Aptitude)
-  costMultMode?: TraitCostMultMode; // CORPS p. 23: Natural Aptitude (½× ceil) / Natural Debility (2×)
+  costMultMode?: TraitCostModValue; // CORPS p. 23: Natural Aptitude (÷N ceil) / Natural Debility (×N)
   secondary?: CharSubSkill[];
 }
 
@@ -429,12 +549,15 @@ export interface CorpsCharacter {
   background: string;
   heightCm: number;
   weightKg: number;
+  sizeLevel?: number; // CORPS p. 26: integer -10 to +20 (5 AP per level in Ads & Disads)
   age: number;
+  agingConfig?: Partial<CharAgingConfig>;
+  locked?: boolean;
   baseAp: number;
   baseSp: number;
   asp: number;
   attrs: Record<CharAttrKey, number>;
-  attrCostMods?: Partial<Record<CharAttrKey, TraitCostMultMode>>;
+  attrCostMods?: Partial<Record<CharAttrKey, TraitCostModValue>>;
   dodgeLvl: number;
   blockLvl: number;
   martialPunchBonus: number;
@@ -502,7 +625,10 @@ export function makeDefaultCharacter(): CorpsCharacter {
     background: '',
     heightCm: 175,
     weightKg: 60,
+    sizeLevel: 0,
     age: 20,
+    agingConfig: { ...DEFAULT_AGING_CONFIG },
+    locked: false,
     baseAp: 150,
     baseSp: 100,
     asp: 0,
@@ -515,12 +641,12 @@ export function makeDefaultCharacter(): CorpsCharacter {
       POW: 1,
     },
     attrCostMods: {
-      STR: 'normal',
-      AGL: 'normal',
-      AWR: 'normal',
-      WIL: 'normal',
-      HLT: 'normal',
-      POW: 'normal',
+      STR: { kind: 'normal', factor: 1 },
+      AGL: { kind: 'normal', factor: 1 },
+      AWR: { kind: 'normal', factor: 1 },
+      WIL: { kind: 'normal', factor: 1 },
+      HLT: { kind: 'normal', factor: 1 },
+      POW: { kind: 'normal', factor: 1 },
     },
     dodgeLvl: 0,
     blockLvl: 0,
@@ -690,6 +816,8 @@ export interface CharDerived {
   attrApt: Record<CharAttrKey, number>;
   attrCost: Record<CharAttrKey, number>;
   attrApSpent: number;
+  mechanicalAge: number;
+  resolvedAgingConfig: CharAgingConfig;
   ageBonusAp: number;
   ageBonusSp: number;
   advApSum: number;
@@ -709,6 +837,10 @@ export interface CharDerived {
   skillMiscSum: number;
   remainingSp: number;
   aspTotal: number;
+  sizeLevel: number;
+  sizeToHitMod: number;
+  sizeReachMod: number;
+  sizeReachHexBonus: number;
   heightPctVsAvg: number;
   normalWeightKg: number;
   weightPctVsAvg: number;
@@ -765,23 +897,37 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
     // CORPS p. 6: Aptitude = 1/4 of Attribute, rounded nearest
     attrApt[k] = Math.round(lvl / 4);
     const basePts = lvl * lvl;
-    const costMod = ch.attrCostMods?.[k] || 'normal';
-    // CORPS p. 23: Natural Aptitude = ½× cost rounded up; Natural Debility = 2× cost
-    const pts =
-      costMod === 'aptitude'
-        ? Math.ceil(basePts / 2)
-        : costMod === 'debility'
-          ? basePts * 2
-          : basePts;
+    // CORPS p. 23: Natural Aptitude = ÷N cost rounded up; Natural Debility = ×N cost
+    const pts = applyTraitCostMod(basePts, ch.attrCostMods?.[k]);
     attrCost[k] = pts;
     attrApSpent += pts;
   }
 
-  const rawAge = Math.max(0, Math.round(Number(ch.age) || 16));
-  const ageDiff = rawAge - 16;
-  // CORPS p. 16: +2 AP / +4 SP per yr > 16; -4 AP / -8 SP per yr < 16
-  const ageBonusAp = ageDiff >= 0 ? ageDiff * 2 : ageDiff * 4;
-  const ageBonusSp = ageDiff >= 0 ? ageDiff * 4 : ageDiff * 8;
+  // CORPS p. 16 + Customizable Species & Mechanical Aging Rules
+  const resolvedAgingConfig = resolveAgingConfig(ch.agingConfig);
+  const actualAge = Math.max(0, Number.isFinite(Number(ch.age)) ? Number(ch.age) : 16);
+  let mechanicalAge: number;
+  if (actualAge <= resolvedAgingConfig.ageScaleStart) {
+    mechanicalAge = actualAge;
+  } else {
+    const rawMech =
+      resolvedAgingConfig.ageScaleStart +
+      (actualAge - resolvedAgingConfig.ageScaleStart) *
+        (resolvedAgingConfig.ageScaleNum / Math.max(1, resolvedAgingConfig.ageScaleDen));
+    if (resolvedAgingConfig.ageScaleRounding === 'floor') mechanicalAge = Math.floor(rawMech);
+    else if (resolvedAgingConfig.ageScaleRounding === 'ceil') mechanicalAge = Math.ceil(rawMech);
+    else if (resolvedAgingConfig.ageScaleRounding === 'exact') mechanicalAge = r(rawMech, 2);
+    else mechanicalAge = Math.round(rawMech);
+  }
+  const ageDiff = mechanicalAge - resolvedAgingConfig.maturityAge;
+  const ageBonusAp =
+    ageDiff >= 0
+      ? Math.round(ageDiff * resolvedAgingConfig.apPerYearOver)
+      : Math.round(ageDiff * resolvedAgingConfig.apLossPerYearUnder);
+  const ageBonusSp =
+    ageDiff >= 0
+      ? Math.round(ageDiff * resolvedAgingConfig.spPerYearOver)
+      : Math.round(ageDiff * resolvedAgingConfig.spLossPerYearUnder);
 
   const journal = Array.isArray(ch.journal) ? ch.journal : [];
   const journalApDelta = journal.reduce((s, e) => s + (Number(e.apDelta) || 0), 0);
@@ -810,15 +956,8 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
     const shift = Number(sk.costShift) || 0;
     const effectiveLvl = Math.max(0, lvl + shift);
     const rawBaseCost = sk.isFree ? 0 : (lvl <= 0 ? 0 : Math.max(0, effectiveLvl * effectiveLvl - apt * apt));
-    const costMod: TraitCostMultMode = sk.costMultMode || 'normal';
-    // CORPS p. 23: Natural Aptitude (½× ceil) / Natural Debility (2×) applied BEFORE Familiarity
-    const baseCost = sk.isFree
-      ? 0
-      : costMod === 'aptitude'
-        ? Math.ceil(rawBaseCost / 2)
-        : costMod === 'debility'
-          ? rawBaseCost * 2
-          : rawBaseCost;
+    // CORPS p. 23: Natural Aptitude (÷N ceil) / Natural Debility (×N) applied BEFORE Familiarity
+    const baseCost = sk.isFree ? 0 : applyTraitCostMod(rawBaseCost, sk.costMultMode);
     // CORPS p. 7: Familiarity (2 SP) applies toward raising the skill past Aptitude
     const cost =
       !sk.isFree && sk.familiarity
@@ -929,11 +1068,18 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
   const remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum;
   const aspTotal = (Number(ch.asp) || 0) + journalAspDelta;
 
-  // Height & Weight % relative to 175 cm / (STR × 15 kg) CORPS baseline (CORPS p. 22)
+  // Height, Size Level (CORPS p. 26) & Weight % relative to 175 cm / STR×15×SizeFactor baseline
   const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 1));
-  const normalWeightKg = str * 15;
+  const sizeLevel = Math.max(-10, Math.min(20, Math.round(Number(ch.sizeLevel) || 0)));
+  const sizeMassFactor = sizeLevel >= 0 ? Math.pow(1.5, sizeLevel) : Math.pow(0.5, Math.abs(sizeLevel));
+  const normalWeightKg = r(str * 15 * sizeMassFactor, 1);
+  const sizeToHitMod = sizeLevel > 0 ? -Math.floor(sizeLevel / 2) : Math.abs(sizeLevel);
+  const sizeReachMod = sizeLevel;
+  const sizeReachHexBonus = sizeLevel >= 4 ? Math.floor(sizeLevel / 4) : 0;
   const heightPctVsAvg = Math.round(((Number(ch.heightCm) || 175) - 175) / 1.75);
-  const weightPctVsAvg = Math.round((((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / normalWeightKg) * 100);
+  const weightPctVsAvg = Math.round(
+    (((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / Math.max(0.1, normalWeightKg)) * 100
+  );
 
   // Equipment Weight, Carried Mass (including spare mags & loose bullets) & Funding Pools
   const equip = ch.equipment || [];
@@ -1160,6 +1306,8 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
     attrApt,
     attrCost,
     attrApSpent,
+    mechanicalAge,
+    resolvedAgingConfig,
     ageBonusAp,
     ageBonusSp,
     advApSum,
@@ -1179,6 +1327,10 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
     skillMiscSum,
     remainingSp,
     aspTotal,
+    sizeLevel,
+    sizeToHitMod,
+    sizeReachMod,
+    sizeReachHexBonus,
     heightPctVsAvg,
     normalWeightKg,
     weightPctVsAvg,
@@ -1762,7 +1914,9 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     .filter((a) => /lame/i.test(a.name))
     .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
   const encSpeedDrop = Math.min(8, Math.floor(Math.abs(derived.encumbrancePenalty) / 2));
-  const maxRunMs = Math.max(1, 9 - derived.exertionPenalty - encSpeedDrop - lamePenalty);
+  const sizeLevel = derived.sizeLevel ?? Math.max(-10, Math.min(20, Math.round(Number(ch.sizeLevel) || 0)));
+  const sizeRunMod = sizeLevel >= 0 ? Math.floor(sizeLevel / 2) : sizeLevel;
+  const maxRunMs = Math.max(1, 9 + sizeRunMod - derived.exertionPenalty - encSpeedDrop - lamePenalty);
   const standingJumpM = Math.max(1, strApt);
   const runningJumpM = Math.max(2, strApt * 2);
   const maxThrow1KgM = r((str * str) / 2, 1);

@@ -97,6 +97,8 @@ import {
 import {
   CorpsCharacter,
   makeDefaultCharacter,
+  normalizeTraitCostMod,
+  resolveAgingConfig,
   sanitizeEquipmentAmmo,
 } from './engine/characterMath';
 import {
@@ -188,11 +190,13 @@ import {
   CharShareCollection,
   CharShareScope,
   HexToken,
+  LivePresenceEntry,
   PartyCollection,
   SavedBuild,
   SavedCharacterRecord,
   SavedHexMap,
   SavedSubscription,
+  SharedCharacterSnapshot,
   SharedCollection,
   charMatchesCharShare,
   clearCharSharePresence,
@@ -232,6 +236,7 @@ import {
   saveCloudCharacter,
   saveCloudMap,
   saveUserSubscription,
+  subscribeToSingleSharedCharacter,
   subscribeUserSubscriptions,
   syncBuildToMyShares,
   syncCharacterToMySharesAndParties,
@@ -248,6 +253,8 @@ import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
+import { CharacterTabSession } from './components/CharacterSheetPopovers';
+import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -433,9 +440,68 @@ function WorkbenchApp() {
   const [shareCharModalScope, setShareCharModalScope] = useState<CharShareScope | undefined>(undefined);
   const [shareCharModalFolder, setShareCharModalFolder] = useState<string | undefined>(undefined);
 
-  const [character, setCharacter] = useState<CorpsCharacter>(() => makeDefaultCharacter());
-  const [activeCharRecordId, setActiveCharRecordId] = useState<string | null>(null);
-  const [activeCharStorage, setActiveCharStorage] = useState<'local' | 'cloud' | null>(null);
+  const [charTabs, setCharTabs] = useState<CharacterTabSession[]>(() => {
+    const initialChar = makeDefaultCharacter();
+    return [
+      {
+        tabId: makeSafeId('tab'),
+        kind: 'own',
+        character: initialChar,
+        recordId: null,
+        storage: null,
+        dirty: false,
+        locked: false,
+      },
+    ];
+  });
+  const [activeCharTabId, setActiveCharTabId] = useState<string>(() => charTabs[0]?.tabId || '');
+  const activeCharTab = useMemo(
+    () => charTabs.find((t) => t.tabId === activeCharTabId) || charTabs[0],
+    [charTabs, activeCharTabId]
+  );
+  const character = activeCharTab.character;
+  const activeCharRecordId = activeCharTab.kind === 'own' ? activeCharTab.recordId : null;
+  const activeCharStorage = activeCharTab.kind === 'own' ? activeCharTab.storage : null;
+  const isActiveSharedTab = activeCharTab.kind === 'shared';
+
+  const setCharacter: React.Dispatch<React.SetStateAction<CorpsCharacter>> = (updater) => {
+    const targetTabId = activeCharTab.tabId;
+    setCharTabs((prevTabs) =>
+      prevTabs.map((t) => {
+        if (t.tabId !== targetTabId) return t;
+        const nextChar =
+          typeof updater === 'function'
+            ? (updater as (prev: CorpsCharacter) => CorpsCharacter)(t.character)
+            : updater;
+        if (nextChar === t.character) return t;
+        // View-only portrait carousel fields are always permitted even in locked/shared tabs
+        const onlyPhotoViewChanged =
+          (nextChar.photoViewMode !== t.character.photoViewMode ||
+            nextChar.activePhotoIdx !== t.character.activePhotoIdx) &&
+          JSON.stringify({ ...nextChar, photoViewMode: t.character.photoViewMode, activePhotoIdx: t.character.activePhotoIdx }) ===
+            JSON.stringify(t.character);
+        if (t.kind === 'shared' || t.locked) {
+          if (onlyPhotoViewChanged) {
+            return {
+              ...t,
+              character: {
+                ...t.character,
+                photoViewMode: nextChar.photoViewMode,
+                activePhotoIdx: nextChar.activePhotoIdx,
+              },
+            };
+          }
+          return t;
+        }
+        return {
+          ...t,
+          character: nextChar,
+          dirty: onlyPhotoViewChanged ? t.dirty : true,
+        };
+      })
+    );
+  };
+
   const [localChars, setLocalChars] = useState<SavedCharacterRecord[]>(() => loadLocalCharacters());
   const [cloudChars, setCloudChars] = useState<SavedCharacterRecord[]>([]);
   const [charSaving, setCharSaving] = useState(false);
@@ -653,14 +719,110 @@ function WorkbenchApp() {
     return Array.from(set);
   }, [myParties, allSubscriptions, activePartyCode]);
 
-  // Mark active character edits (skipping initial mount & load events)
+  // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
+  const openSharedTabsKey = useMemo(
+    () =>
+      charTabs
+        .filter((t) => t.kind === 'shared' && t.shareSource)
+        .map((t) => `${t.tabId}|${t.shareSource!.sourceType}|${t.shareSource!.code}|${t.shareSource!.charId}`)
+        .join(';;'),
+    [charTabs]
+  );
+
   useEffect(() => {
+    if (!openSharedTabsKey) return;
+    const entries = openSharedTabsKey.split(';;').filter(Boolean);
+    const unsubs: (() => void)[] = [];
+
+    for (const entry of entries) {
+      const [tabId, rawSourceType, code, charId] = entry.split('|');
+      const sourceType = rawSourceType === 'party' ? 'party' : 'char_share';
+      const unsub = subscribeToSingleSharedCharacter(
+        sourceType,
+        code,
+        charId,
+        (snap) => {
+          setCharTabs((prev) =>
+            prev.map((t) => {
+              if (t.tabId !== tabId || t.kind !== 'shared' || !t.shareSource) return t;
+              if (!snap) {
+                return {
+                  ...t,
+                  shareSource: {
+                    ...t.shareSource,
+                    connectionError: 'Character was removed from this share or party.',
+                  },
+                };
+              }
+              const parsed = parseSharedCharacterPayload(snap);
+              const nextIdx =
+                parsed.photos.length > 0
+                  ? Math.min(t.character.activePhotoIdx, parsed.photos.length - 1)
+                  : 0;
+              return {
+                ...t,
+                character: {
+                  ...parsed,
+                  photoViewMode: t.character.photoViewMode,
+                  activePhotoIdx: nextIdx,
+                },
+                shareSource: {
+                  ...t.shareSource,
+                  ownerId: snap.ownerId,
+                  ownerName: snap.ownerName,
+                  presencePrivacy: sanitizePresencePrivacy(snap.presencePrivacy),
+                  connectionError: null,
+                },
+              };
+            })
+          );
+        },
+        (presenceList) => {
+          setCharTabs((prev) =>
+            prev.map((t) => {
+              if (t.tabId !== tabId || t.kind !== 'shared' || !t.shareSource) return t;
+              return {
+                ...t,
+                shareSource: {
+                  ...t.shareSource,
+                  livePresence: presenceList,
+                },
+              };
+            })
+          );
+        },
+        (errMsg) => {
+          setCharTabs((prev) =>
+            prev.map((t) => {
+              if (t.tabId !== tabId || t.kind !== 'shared' || !t.shareSource) return t;
+              return {
+                ...t,
+                shareSource: {
+                  ...t.shareSource,
+                  connectionError: errMsg,
+                },
+              };
+            })
+          );
+        }
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [openSharedTabsKey]);
+
+  // Mark active own character edits (skipping initial mount, load events, and shared tabs)
+  useEffect(() => {
+    if (isActiveSharedTab) return;
     if (suppressEditMarkRef.current) {
       suppressEditMarkRef.current = false;
       return;
     }
     lastCharEditAtRef.current = Date.now();
-  }, [character]);
+  }, [character, isActiveSharedTab]);
 
   // Throttled live presence heartbeat (~18s + edit/blur/unmount + 'hidden' privacy cleanup)
   useEffect(() => {
@@ -670,7 +832,7 @@ function WorkbenchApp() {
     }
     const uid = user.uid;
     const displayName = user.displayName || user.email?.split('@')[0] || 'Operative';
-    const privacy = sanitizePresencePrivacy(character.presencePrivacy);
+    const privacy = isActiveSharedTab ? 'viewing_only' : sanitizePresencePrivacy(character.presencePrivacy);
     const activeCharRec = activeCharRecordId
       ? cloudChars.find((c) => c.id === activeCharRecordId) || null
       : null;
@@ -751,6 +913,7 @@ function WorkbenchApp() {
     user?.email,
     workspaceMode,
     activeCharRecordId,
+    isActiveSharedTab,
     character.presencePrivacy,
     character.folder,
     activeCharShareCode,
@@ -762,7 +925,7 @@ function WorkbenchApp() {
 
   // Immediate transition to 'editing' when owner starts editing (debounced >= 4s between writes)
   useEffect(() => {
-    if (!user?.uid || workspaceMode !== 'character' || !activeCharRecordId) return;
+    if (!user?.uid || workspaceMode !== 'character' || isActiveSharedTab || !activeCharRecordId) return;
     if (sanitizePresencePrivacy(character.presencePrivacy) !== 'public') return;
     if (Date.now() - lastCharEditAtRef.current > 2_000) return;
     if (lastPresenceStateRef.current === 'editing') return;
@@ -1385,19 +1548,23 @@ function WorkbenchApp() {
     showToast(`Loaded "${b.name}"${rawBugs.length > 0 ? ` (${rawBugs.length} attached bug${rawBugs.length === 1 ? '' : 's'})` : ''}.`);
   };
 
-  const handleSaveCharacter = async (mode: 'local' | 'cloud', saveAsNew = false) => {
+  const handleSaveCharacter = async (tabId: string, mode: 'local' | 'cloud', saveAsNew = false) => {
+    const targetTab = charTabs.find((t) => t.tabId === tabId);
+    if (!targetTab || targetTab.kind === 'shared') return;
     setCharSaving(true);
     setCharSaveStatus('');
     try {
-      const recId = saveAsNew || !activeCharRecordId ? makeSafeId('chr') : activeCharRecordId;
-      const cleanFolder = sanitizeCharFolder(character.folder);
-      const cleanPrivacy = sanitizePresencePrivacy(character.presencePrivacy);
+      const srcChar = targetTab.character;
+      const recId = saveAsNew || !targetTab.recordId ? makeSafeId('chr') : targetTab.recordId;
+      const cleanFolder = sanitizeCharFolder(srcChar.folder);
+      const cleanPrivacy = sanitizePresencePrivacy(srcChar.presencePrivacy);
       const charPayload: CorpsCharacter = {
-        ...character,
+        ...srcChar,
         id: recId,
         folder: cleanFolder,
         presencePrivacy: cleanPrivacy,
-        name: saveAsNew && character.name.trim() ? `${character.name.trim()} (Copy)` : character.name,
+        locked: targetTab.locked,
+        name: saveAsNew && srcChar.name.trim() ? `${srcChar.name.trim()} (Copy)` : srcChar.name,
       };
       const existing = saveAsNew ? undefined : allChars.find((c) => c.id === recId && c.storage === mode);
       const rec: SavedCharacterRecord = {
@@ -1422,10 +1589,14 @@ function WorkbenchApp() {
             ? prev.map((c) => (c.id === saved.id ? saved : c))
             : [saved, ...prev]
         );
-        setActiveCharRecordId(saved.id);
-        setActiveCharStorage('cloud');
         suppressEditMarkRef.current = true;
-        setCharacter(charPayload);
+        setCharTabs((prev) =>
+          prev.map((t) =>
+            t.tabId === tabId
+              ? { ...t, character: charPayload, recordId: saved.id, storage: 'cloud', dirty: false }
+              : t
+          )
+        );
         // Auto-mirror updated character snapshot to all active Character Shares & joined Parties
         const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
         if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
@@ -1447,10 +1618,14 @@ function WorkbenchApp() {
       } else {
         const next = upsertLocalCharacter(rec);
         setLocalChars(next);
-        setActiveCharRecordId(rec.id);
-        setActiveCharStorage('local');
         suppressEditMarkRef.current = true;
-        setCharacter(charPayload);
+        setCharTabs((prev) =>
+          prev.map((t) =>
+            t.tabId === tabId
+              ? { ...t, character: charPayload, recordId: rec.id, storage: 'local', dirty: false }
+              : t
+          )
+        );
         const msg = saveAsNew
           ? `Saved new copy "${rec.name}" to Browser storage.`
           : `Saved "${rec.name}" to Browser storage.`;
@@ -1490,9 +1665,9 @@ function WorkbenchApp() {
           ? prev.map((c) => (c.id === saved.id ? saved : c))
           : [saved, ...prev]
       );
-      if (activeCharRecordId === rec.id) {
-        setActiveCharStorage('cloud');
-      }
+      setCharTabs((prev) =>
+        prev.map((t) => (t.kind === 'own' && t.recordId === rec.id ? { ...t, storage: 'cloud' } : t))
+      );
       const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
       if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
         void syncCharacterToMySharesAndParties(
@@ -1513,6 +1688,17 @@ function WorkbenchApp() {
 
   const handleLoadCharacter = (rec: SavedCharacterRecord) => {
     try {
+      // Focus existing own tab if this exact record is already open
+      const alreadyOpen = charTabs.find(
+        (t) => t.kind === 'own' && t.recordId === rec.id && t.storage === rec.storage
+      );
+      if (alreadyOpen) {
+        setActiveCharTabId(alreadyOpen.tabId);
+        setWorkspaceMode('character');
+        setCharSaveStatus(`Switched to open tab "${rec.name}".`);
+        return;
+      }
+
       const parsed = JSON.parse(rec.payloadJson) as Partial<CorpsCharacter>;
       const base = makeDefaultCharacter();
       const loadedHitLocs = { ...base.hitLocs };
@@ -1535,6 +1721,11 @@ function WorkbenchApp() {
         id: rec.id,
         folder: sanitizeCharFolder(rec.folder || parsed.folder),
         presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy || parsed.presencePrivacy),
+        sizeLevel: Number.isFinite(Number(parsed.sizeLevel))
+          ? Math.max(-10, Math.min(20, Math.round(Number(parsed.sizeLevel))))
+          : 0,
+        agingConfig: parsed.agingConfig ? resolveAgingConfig(parsed.agingConfig) : undefined,
+        locked: Boolean(parsed.locked),
         attrs: { ...base.attrs, ...(parsed.attrs || {}) },
         attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
         hitLocs: loadedHitLocs,
@@ -1551,10 +1742,7 @@ function WorkbenchApp() {
               ...sk,
               isFree: Boolean(sk.isFree),
               familiarity: Boolean(sk.familiarity),
-              costMultMode:
-                sk.costMultMode === 'aptitude' || sk.costMultMode === 'debility'
-                  ? sk.costMultMode
-                  : 'normal',
+              costMultMode: normalizeTraitCostMod(sk.costMultMode),
               secondary: Array.isArray(sk.secondary) ? sk.secondary : [],
             }))
           : base.skills,
@@ -1583,9 +1771,44 @@ function WorkbenchApp() {
       };
       suppressEditMarkRef.current = true;
       lastCharEditAtRef.current = 0;
-      setCharacter(loaded);
-      setActiveCharRecordId(rec.id);
-      setActiveCharStorage(rec.storage);
+
+      const isSinglePristineBlank =
+        charTabs.length === 1 &&
+        charTabs[0].kind === 'own' &&
+        !charTabs[0].dirty &&
+        !charTabs[0].recordId &&
+        !charTabs[0].character.name.trim();
+
+      if (isSinglePristineBlank) {
+        const reuseId = charTabs[0].tabId;
+        setCharTabs([
+          {
+            tabId: reuseId,
+            kind: 'own',
+            character: loaded,
+            recordId: rec.id,
+            storage: rec.storage,
+            dirty: false,
+            locked: Boolean(loaded.locked),
+          },
+        ]);
+        setActiveCharTabId(reuseId);
+      } else {
+        const newTabId = makeSafeId('tab');
+        setCharTabs((prev) => [
+          ...prev,
+          {
+            tabId: newTabId,
+            kind: 'own',
+            character: loaded,
+            recordId: rec.id,
+            storage: rec.storage,
+            dirty: false,
+            locked: Boolean(loaded.locked),
+          },
+        ]);
+        setActiveCharTabId(newTabId);
+      }
       setWorkspaceMode('character');
       setCharSaveStatus(`Loaded "${rec.name}" (${rec.storage === 'cloud' ? 'Cloud' : 'Local'}).`);
       showToast(`Loaded operative "${rec.name}".`);
@@ -1609,21 +1832,185 @@ function WorkbenchApp() {
     } else {
       setLocalChars(deleteLocalCharacter(rec.id));
     }
-    if (activeCharRecordId === rec.id && activeCharStorage === rec.storage) {
-      setActiveCharRecordId(null);
-      setActiveCharStorage(null);
-    }
+    setCharTabs((prev) =>
+      prev.map((t) =>
+        t.kind === 'own' && t.recordId === rec.id && t.storage === rec.storage
+          ? { ...t, recordId: null, storage: null }
+          : t
+      )
+    );
     showToast(`Deleted "${rec.name}".`);
   };
 
   const handleNewCharacter = (tpl: CorpsCharacter) => {
     suppressEditMarkRef.current = true;
     lastCharEditAtRef.current = 0;
-    setCharacter({ ...tpl, id: makeSafeId('chr') });
-    setActiveCharRecordId(null);
-    setActiveCharStorage(null);
+    const freshChar: CorpsCharacter = { ...tpl, id: makeSafeId('chr'), locked: false };
+    if (activeCharTab.kind === 'shared') {
+      const newTabId = makeSafeId('tab');
+      setCharTabs((prev) => [
+        ...prev,
+        {
+          tabId: newTabId,
+          kind: 'own',
+          character: freshChar,
+          recordId: null,
+          storage: null,
+          dirty: false,
+          locked: false,
+        },
+      ]);
+      setActiveCharTabId(newTabId);
+    } else {
+      const targetId = activeCharTab.tabId;
+      setCharTabs((prev) =>
+        prev.map((t) =>
+          t.tabId === targetId
+            ? { ...t, character: freshChar, recordId: null, storage: null, dirty: false, locked: false }
+            : t
+        )
+      );
+    }
     setCharSaveStatus('New blank operative started.');
     setWorkspaceMode('character');
+  };
+
+  const handleNewCharTab = () => {
+    suppressEditMarkRef.current = true;
+    lastCharEditAtRef.current = 0;
+    const newTabId = makeSafeId('tab');
+    setCharTabs((prev) => [
+      ...prev,
+      {
+        tabId: newTabId,
+        kind: 'own',
+        character: makeDefaultCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+        locked: false,
+      },
+    ]);
+    setActiveCharTabId(newTabId);
+    setCharSaveStatus('');
+  };
+
+  const handleCloseCharTab = (tabId: string) => {
+    suppressEditMarkRef.current = true;
+    setCharTabs((prev) => {
+      const idx = prev.findIndex((t) => t.tabId === tabId);
+      if (idx === -1) return prev;
+      if (prev.length === 1) {
+        const freshId = makeSafeId('tab');
+        setActiveCharTabId(freshId);
+        return [
+          {
+            tabId: freshId,
+            kind: 'own',
+            character: makeDefaultCharacter(),
+            recordId: null,
+            storage: null,
+            dirty: false,
+            locked: false,
+          },
+        ];
+      }
+      const nextTabs = prev.filter((t) => t.tabId !== tabId);
+      if (activeCharTabId === tabId) {
+        const fallbackIdx = Math.max(0, idx - 1);
+        setActiveCharTabId(nextTabs[fallbackIdx].tabId);
+      }
+      return nextTabs;
+    });
+  };
+
+  const handleToggleTabLock = (tabId: string) => {
+    setCharTabs((prev) =>
+      prev.map((t) => {
+        if (t.tabId !== tabId || t.kind === 'shared') return t;
+        const nextLocked = !t.locked;
+        return {
+          ...t,
+          locked: nextLocked,
+          character: { ...t.character, locked: nextLocked },
+        };
+      })
+    );
+  };
+
+  const handleOpenSharedCharTab = (
+    sourceType: 'char_share' | 'party',
+    code: string,
+    snap: SharedCharacterSnapshot,
+    initialPresence?: LivePresenceEntry[]
+  ) => {
+    const existing = charTabs.find(
+      (t) =>
+        t.kind === 'shared' &&
+        t.shareSource?.sourceType === sourceType &&
+        t.shareSource?.code === code &&
+        t.shareSource?.charId === snap.id
+    );
+    if (existing) {
+      setActiveCharTabId(existing.tabId);
+      setWorkspaceMode('character');
+      return;
+    }
+    const newTabId = makeSafeId('stab');
+    const parsed = parseSharedCharacterPayload(snap);
+    setCharTabs((prev) => [
+      ...prev,
+      {
+        tabId: newTabId,
+        kind: 'shared',
+        character: parsed,
+        recordId: null,
+        storage: null,
+        dirty: false,
+        locked: true,
+        shareSource: {
+          sourceType,
+          code,
+          charId: snap.id,
+          ownerId: snap.ownerId,
+          ownerName: snap.ownerName,
+          presencePrivacy: sanitizePresencePrivacy(snap.presencePrivacy),
+          livePresence: initialPresence || [],
+          connectionError: null,
+        },
+      },
+    ]);
+    setActiveCharTabId(newTabId);
+    setWorkspaceMode('character');
+    showToast(`Opened "${snap.name}" in a live read-only tab.`);
+  };
+
+  const handleSavePersonalCopyFromTab = (tabId: string) => {
+    const srcTab = charTabs.find((t) => t.tabId === tabId);
+    if (!srcTab) return;
+    const clonedChar: CorpsCharacter = {
+      ...JSON.parse(JSON.stringify(srcTab.character)),
+      id: makeSafeId('chr'),
+      name: srcTab.character.name.trim() ? `${srcTab.character.name.trim()} (Copy)` : 'Copied Operative',
+      locked: false,
+    };
+    const newTabId = makeSafeId('tab');
+    suppressEditMarkRef.current = true;
+    setCharTabs((prev) => [
+      ...prev,
+      {
+        tabId: newTabId,
+        kind: 'own',
+        character: clonedChar,
+        recordId: null,
+        storage: null,
+        dirty: true,
+        locked: false,
+      },
+    ]);
+    setActiveCharTabId(newTabId);
+    setCharSaveStatus(`Created personal editable copy "${clonedChar.name}".`);
+    showToast(`Copied "${srcTab.character.name || 'Operative'}" into a new editable tab.`);
   };
 
   const commitWizardPayload = (data: WizardCompletePayload) => {
@@ -2160,6 +2547,17 @@ function WorkbenchApp() {
           <CharacterSheetView
             character={character}
             setCharacter={setCharacter}
+            charTabs={charTabs}
+            activeTab={activeCharTab}
+            onSelectCharTab={(tabId) => {
+              setActiveCharTabId(tabId);
+              setCharSaveStatus('');
+            }}
+            onNewCharTab={handleNewCharTab}
+            onCloseCharTab={handleCloseCharTab}
+            onToggleTabLock={handleToggleTabLock}
+            onOpenSharedCharTab={handleOpenSharedCharTab}
+            onSavePersonalCopyFromTab={handleSavePersonalCopyFromTab}
             allBuilds={allBuilds}
             savedCharacters={allChars}
             activeRecordId={activeCharRecordId}

@@ -5,6 +5,9 @@ import {
   CharDerived,
   CorpsCharacter,
   EQUIP_SLOT_LABELS,
+  TraitCostModValue,
+  formatTraitCostModLabel,
+  normalizeTraitCostMod,
 } from '../engine/characterMath';
 
 export type DiscordFormatMode = 'code_full' | 'realistic_plain' | 'corps_only' | 'g3_only' | 'fancy_md' | 'compact';
@@ -1227,19 +1230,30 @@ export function formatCharacterDiscord(
   const companions = Array.isArray(ch.companions) ? ch.companions : [];
   const equipped = (ch.equipment || []).filter((it) => it.equipped && it.slot !== 'stowed');
   const stowed = (ch.equipment || []).filter((it) => !it.equipped || it.slot === 'stowed');
-  const costModTag = (m?: 'normal' | 'aptitude' | 'debility') =>
-    m === 'aptitude' ? '[½× Apt]' : m === 'debility' ? '[2× Deb]' : '';
+  const costModTag = (m?: TraitCostModValue | null) => {
+    const norm = normalizeTraitCostMod(m);
+    if (norm.kind === 'normal') return '';
+    return `[${formatTraitCostModLabel(norm)} ${norm.kind === 'divide' ? 'Apt' : 'Deb'}]`;
+  };
   const nonNormalAttrMods = CHAR_ATTR_KEYS.filter((k) => {
-    const m = ch.attrCostMods?.[k];
-    return m === 'aptitude' || m === 'debility';
+    const norm = normalizeTraitCostMod(ch.attrCostMods?.[k]);
+    return norm.kind !== 'normal';
   }).map((k) => `${k} ${costModTag(ch.attrCostMods?.[k])}`);
+  const ageStr =
+    derived.mechanicalAge !== ch.age
+      ? `${ch.age} (Mech ${derived.mechanicalAge})`
+      : String(ch.age);
+  const sizeStr =
+    derived.sizeLevel !== 0
+      ? ` · **Size:** ${signed(derived.sizeLevel)} (Hit ${signed(derived.sizeToHitMod)}, Reach ${signed(derived.sizeReachMod)})`
+      : '';
 
   // ── MODE 2: COMPACT COMBAT CARD (< 2,000 chars) ──
   if (mode === 'compact_combat') {
     const lines: string[] = [];
     lines.push(`## ${name} — ${occ}`);
     lines.push(
-      `> **Age:** ${ch.age} · **Ht/Wt:** ${ch.heightCm}cm / ${ch.weightKg}kg · **HLT:** ${derived.currentHlt}/${ch.attrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}`
+      `> **Age:** ${ageStr} · **Ht/Wt:** ${ch.heightCm}cm / ${ch.weightKg}kg${sizeStr} · **HLT:** ${derived.currentHlt}/${ch.attrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}`
     );
 
     // Narrow 42-char Attributes + Defense table
@@ -1334,7 +1348,11 @@ export function formatCharacterDiscord(
     lines.push(`Occupation : ${occ}`);
     if (ch.background.trim()) lines.push(`Background : ${ch.background.trim()}`);
     lines.push(
-      `Vitals     : Age ${ch.age} | Height ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) | Weight ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)`
+      `Vitals     : Age ${ageStr} | Height ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) | Weight ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)${
+        derived.sizeLevel !== 0
+          ? ` | Size ${signed(derived.sizeLevel)} (Hit ${signed(derived.sizeToHitMod)}, Reach ${signed(derived.sizeReachMod)})`
+          : ''
+      }`
     );
     lines.push(
       `Points     : AP ${derived.remainingAp}/${derived.totalApBudget} | SP ${derived.remainingSp}/${derived.totalSpBudget} | ASP ${derived.aspTotal}`
@@ -1472,7 +1490,7 @@ export function formatCharacterDiscord(
   // Header & Identity
   const headerLines = [
     `## ${name} — ${occ}`,
-    `> **Age:** ${ch.age} · **Height:** ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) · **Weight:** ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)`,
+    `> **Age:** ${ageStr} · **Height:** ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) · **Weight:** ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)${sizeStr}`,
     `> **AP:** ${derived.remainingAp}/${derived.totalApBudget} · **SP:** ${derived.remainingSp}/${derived.totalSpBudget} · **ASP:** ${derived.aspTotal}${ch.background.trim() ? ` · **Background:** ${ch.background.trim()}` : ''}`,
   ];
   sections.push(headerLines.join('\n'));
