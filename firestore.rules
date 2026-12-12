@@ -35,6 +35,10 @@ service cloud.firestore {
       return code is string && code.size() >= 6 && code.size() <= 32 && code.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPresencePrivacy(v) {
+      return v is string && v in ['public', 'viewing_only', 'hidden'];
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -102,7 +106,8 @@ service cloud.firestore {
         'id', 'ownerId', 'name', 'occupation', 'age', 'payloadJson', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'ownerId', 'name', 'occupation', 'age', 'payloadJson', 'createdAt', 'updatedAt'
+        'id', 'ownerId', 'name', 'occupation', 'age', 'folder', 'presencePrivacy',
+        'payloadJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == charId &&
@@ -112,7 +117,29 @@ service cloud.firestore {
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
       data.age is number && data.age >= 0 && data.age <= 10000 &&
+      (!('folder' in data) || (data.folder is string && data.folder.size() <= 48)) &&
+      (!('presencePrivacy' in data) || isValidPresencePrivacy(data.presencePrivacy)) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data, userId, subId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'kind', 'code', 'title', 'ownerName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'kind', 'code', 'title', 'ownerName', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == subId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.kind is string && data.kind in ['armory', 'character_share', 'party'] &&
+      isValidShareCode(data.code) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+      data.ownerName is string && data.ownerName.size() <= 64 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -169,12 +196,191 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidCharShare(data, shareCode) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'title', 'description',
+        'scope', 'folder', 'targetCharId', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'title', 'description',
+        'scope', 'folder', 'targetCharId', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidShareCode(data.id) &&
+      data.id == shareCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.scope is string && data.scope in ['single', 'folder', 'all'] &&
+      data.folder is string && data.folder.size() <= 48 &&
+      data.targetCharId is string && data.targetCharId.size() <= 64 &&
+      data.active is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCharShareItem(data, shareCode, charId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
+        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'shareId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
+        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == charId &&
+      isValidShareCode(data.shareId) &&
+      data.shareId == shareCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.occupation is string && data.occupation.size() <= 80 &&
+      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.folder is string && data.folder.size() <= 48 &&
+      isValidPresencePrivacy(data.presencePrivacy) &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCharSharePresence(data, shareCode, viewerKey) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'shareId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == viewerKey &&
+      isValidShareCode(data.shareId) &&
+      data.shareId == shareCode &&
+      isValidId(data.uid) &&
+      data.uid == viewerKey &&
+      data.uid == request.auth.uid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+      data.charId is string && data.charId.size() <= 64 &&
+      data.state is string && data.state in ['viewing', 'editing'] &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidParty(data, partyCode) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'name', 'description',
+        'partyCreditsCr', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'name', 'description',
+        'partyCreditsCr', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidShareCode(data.id) &&
+      data.id == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.partyCreditsCr is number && data.partyCreditsCr >= -1000000000 && data.partyCreditsCr <= 1000000000000 &&
+      data.active is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMember(data, partyCode, charId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
+        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
+        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == charId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.occupation is string && data.occupation.size() <= 80 &&
+      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.folder is string && data.folder.size() <= 48 &&
+      isValidPresencePrivacy(data.presencePrivacy) &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyStashItem(data, partyCode, itemId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'addedByUid', 'addedByName', 'name', 'qty',
+        'unitCostCr', 'unitMassKg', 'category', 'notes', 'itemJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'addedByUid', 'addedByName', 'name', 'qty',
+        'unitCostCr', 'unitMassKg', 'category', 'notes', 'itemJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == itemId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.addedByUid) &&
+      data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.qty is number && data.qty >= 1 && data.qty <= 100000 &&
+      data.unitCostCr is number && data.unitCostCr >= 0 && data.unitCostCr <= 10000000000 &&
+      data.unitMassKg is number && data.unitMassKg >= 0 && data.unitMassKg <= 10000000 &&
+      data.category is string && data.category.size() <= 32 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.itemJson is string && data.itemJson.size() >= 2 && data.itemJson.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyPresence(data, partyCode, uid) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == uid &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.uid == request.auth.uid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+      data.charId is string && data.charId.size() <= 64 &&
+      data.state is string && data.state in ['viewing', 'editing'] &&
+      data.updatedAt is timestamp;
+    }
+
     function getShare(shareCode) {
       return get(/databases/$(database)/documents/shares/$(shareCode)).data;
     }
 
     function shareExists(shareCode) {
       return exists(/databases/$(database)/documents/shares/$(shareCode));
+    }
+
+    function getCharShare(shareCode) {
+      return get(/databases/$(database)/documents/char_shares/$(shareCode)).data;
+    }
+
+    function charShareExists(shareCode) {
+      return exists(/databases/$(database)/documents/char_shares/$(shareCode));
+    }
+
+    function getParty(partyCode) {
+      return get(/databases/$(database)/documents/parties/$(partyCode)).data;
+    }
+
+    function partyExists(partyCode) {
+      return exists(/databases/$(database)/documents/parties/$(partyCode));
     }
 
     // User-owned saved builds library
@@ -260,9 +466,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update character sheet profile, stats, photos, or gear
+          // Action: Update character sheet profile, folder, privacy, stats, photos, or gear
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'occupation', 'age', 'payloadJson', 'updatedAt'
+            'name', 'occupation', 'age', 'folder', 'presencePrivacy', 'payloadJson', 'updatedAt'
           ])
         );
       allow delete: if isVerifiedOwner(userId)
@@ -271,12 +477,43 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
     }
 
+    // User-owned account-synced share & party bookmarks
+    match /users/{userId}/subscriptions/{subId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(subId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(subId)
+        && isValidSubscription(incoming(), userId, subId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(subId)
+        && existing().ownerId == request.auth.uid
+        && isValidSubscription(incoming(), userId, subId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().kind == existing().kind
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Refresh bookmarked share/party title or host alias
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'ownerName', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(subId)
+        && existing().ownerId == request.auth.uid;
+    }
+
     // Live-updating shared campaign folders & shared libraries (zero PII)
     match /shares/{shareCode} {
-      // Anyone with the exact shareCode can read if active (or get null for nonexistent code); owner can always read
       allow get: if isValidShareCode(shareCode)
         && (resource == null || existing().active == true || isOwner(existing().ownerId));
-      // Strict owner-only listing: prevents scraping other GMs' share codes
       allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidShareCode(shareCode)
@@ -301,9 +538,7 @@ service cloud.firestore {
         && isValidShareCode(shareCode)
         && existing().ownerId == request.auth.uid;
 
-      // Subcollection of live-synced items inside a shared folder/library
       match /items/{buildId} {
-        // Master Gate: reads require parent share doc to be active (or owned by caller)
         allow get: if isValidShareCode(shareCode)
           && isValidDocId(buildId)
           && shareExists(shareCode)
@@ -345,6 +580,282 @@ service cloud.firestore {
           && isValidDocId(buildId)
           && existing().ownerId == request.auth.uid
           && (!shareExists(shareCode) || getShare(shareCode).ownerId == request.auth.uid);
+      }
+    }
+
+    // Live character & character-folder shares (zero PII)
+    match /char_shares/{shareCode} {
+      allow get: if isValidShareCode(shareCode)
+        && (resource == null || existing().active == true || isOwner(existing().ownerId));
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidShareCode(shareCode)
+        && isValidCharShare(incoming(), shareCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidShareCode(shareCode)
+        && existing().ownerId == request.auth.uid
+        && isValidCharShare(incoming(), shareCode)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update character share metadata, scope, or active toggle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerName', 'title', 'description', 'scope', 'folder', 'targetCharId', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidShareCode(shareCode)
+        && existing().ownerId == request.auth.uid;
+
+      match /items/{charId} {
+        allow get: if isValidShareCode(shareCode)
+          && isValidDocId(charId)
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId))
+          && (resource == null || existing().shareId == shareCode);
+        allow list: if isValidShareCode(shareCode)
+          && resource.data.shareId == shareCode
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(charId)
+          && isValidCharShareItem(incoming(), shareCode, charId)
+          && charShareExists(shareCode)
+          && getCharShare(shareCode).ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && isValidCharShareItem(incoming(), shareCode, charId)
+          && charShareExists(shareCode)
+          && getCharShare(shareCode).ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Mirror updated character snapshot into live share
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'name', 'occupation', 'age', 'folder', 'presencePrivacy', 'payloadJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && (!charShareExists(shareCode) || getCharShare(shareCode).ownerId == request.auth.uid);
+      }
+
+      match /presence/{viewerKey} {
+        allow get: if isValidShareCode(shareCode)
+          && isValidId(viewerKey)
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId))
+          && (resource == null || existing().shareId == shareCode);
+        allow list: if isValidShareCode(shareCode)
+          && resource.data.shareId == shareCode
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidId(viewerKey)
+          && viewerKey == request.auth.uid
+          && isValidCharSharePresence(incoming(), shareCode, viewerKey)
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || getCharShare(shareCode).ownerId == request.auth.uid)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidId(viewerKey)
+          && viewerKey == request.auth.uid
+          && existing().uid == request.auth.uid
+          && isValidCharSharePresence(incoming(), shareCode, viewerKey)
+          && charShareExists(shareCode)
+          && (getCharShare(shareCode).active == true || getCharShare(shareCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Refresh viewer/editor heartbeat
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'charId', 'state', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(shareCode)
+          && isValidId(viewerKey)
+          && (existing().uid == request.auth.uid || (charShareExists(shareCode) && getCharShare(shareCode).ownerId == request.auth.uid));
+      }
+    }
+
+    // Real-time collaborative campaign parties (members, stash, credits pool, presence)
+    match /parties/{partyCode} {
+      allow get: if isValidShareCode(partyCode)
+        && (resource == null || existing().active == true || isOwner(existing().ownerId));
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidShareCode(partyCode)
+        && isValidParty(incoming(), partyCode)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidShareCode(partyCode)
+        && isValidParty(incoming(), partyCode)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1 (Party Owner): Update party metadata, active toggle, or credits pool
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerName', 'name', 'description', 'partyCreditsCr', 'active', 'updatedAt'
+          ])) ||
+          // Tier 2 (Signed-In Member on active party): Update shared party credits pool
+          (existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly([
+            'partyCreditsCr', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified()
+        && isValidShareCode(partyCode)
+        && existing().ownerId == request.auth.uid;
+
+      match /members/{charId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(charId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(charId)
+          && isValidPartyMember(incoming(), partyCode, charId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && isValidPartyMember(incoming(), partyCode, charId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Mirror updated character dossier snapshot into party
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'name', 'occupation', 'age', 'folder', 'presencePrivacy', 'payloadJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(charId)
+          && (
+            existing().ownerId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      match /stash/{itemId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && isValidPartyStashItem(incoming(), partyCode, itemId)
+          && incoming().addedByUid == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && isValidPartyStashItem(incoming(), partyCode, itemId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().addedByUid == existing().addedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update stash quantity, notes, or item metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'qty', 'unitCostCr', 'unitMassKg', 'category', 'notes', 'itemJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && (!partyExists(partyCode) || getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid);
+      }
+
+      match /presence/{uid} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidId(uid)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(uid)
+          && uid == request.auth.uid
+          && isValidPartyPresence(incoming(), partyCode, uid)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(uid)
+          && uid == request.auth.uid
+          && existing().uid == request.auth.uid
+          && isValidPartyPresence(incoming(), partyCode, uid)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Refresh party member presence heartbeat
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'charId', 'state', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(uid)
+          && (existing().uid == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid));
       }
     }
   }

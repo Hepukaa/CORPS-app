@@ -162,6 +162,7 @@ import { BugAttachmentPanel } from './components/BugAttachmentPanel';
 import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
 import { TemplatePickerModal } from './components/TemplatePickerModal';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
+import { ShareCharacterModal } from './components/ShareCharacterModal';
 import { ElectronAuthHandoff, ElectronAuthWaitModal } from './components/ElectronAuthHandoff';
 import { BuildTemplate } from './data/templates';
 import {
@@ -184,12 +185,21 @@ import {
 import {
   BuildCategory,
   BuildSummary,
+  CharShareCollection,
+  CharShareScope,
   HexToken,
+  PartyCollection,
   SavedBuild,
   SavedCharacterRecord,
   SavedHexMap,
+  SavedSubscription,
   SharedCollection,
+  charMatchesCharShare,
+  clearCharSharePresence,
+  clearPartyPresence,
+  createCharShare,
   createSharedCollection,
+  deleteCharShare,
   deleteCloudBuild,
   deleteCloudCharacter,
   deleteCloudMap,
@@ -200,22 +210,38 @@ import {
   listCloudBuilds,
   listCloudCharacters,
   listCloudMaps,
+  listMyCharShares,
+  listMyParties,
   listMyShares,
   loadLocalBuilds,
   loadLocalCharacters,
   loadLocalMaps,
+  loadLocalSubscriptions,
   makeSafeId,
+  normalizeCharShareCode,
+  normalizePartyCode,
   normalizeShareCode,
   removeBuildFromMyShares,
+  removeCharacterFromMySharesAndParties,
+  removeUserSubscription,
+  resyncCharShareItems,
   resyncShareItems,
+  sanitizeCharFolder,
+  sanitizePresencePrivacy,
   saveCloudBuild,
   saveCloudCharacter,
   saveCloudMap,
+  saveUserSubscription,
+  subscribeUserSubscriptions,
   syncBuildToMyShares,
+  syncCharacterToMySharesAndParties,
+  updateCharShare,
   updateSharedCollection,
+  upsertCharSharePresence,
   upsertLocalBuild,
   upsertLocalCharacter,
   upsertLocalMap,
+  upsertPartyPresence,
 } from './lib/storage';
 import { SaveBuildModal } from './components/SaveBuildModal';
 import { LibraryView } from './components/LibraryView';
@@ -335,8 +361,22 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
+  const initialCharShareCode = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('charShare');
+    const code = raw ? normalizeCharShareCode(raw) : '';
+    return code || null;
+  }, []);
+
+  const initialPartyCode = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('party');
+    const code = raw ? normalizePartyCode(raw) : '';
+    return code || null;
+  }, []);
+
   const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge'>(() =>
-    initialShareCode ? 'forge' : 'start'
+    initialPartyCode || initialCharShareCode ? 'character' : initialShareCode ? 'forge' : 'start'
   );
   const [tab, setTab] = useState<TabKey>(() => (initialShareCode ? 'library' : 'conventional'));
   const [lastCalcTab, setLastCalcTab] = useState<BuildCategory>('conventional');
@@ -369,7 +409,7 @@ function WorkbenchApp() {
   const [wizardInitialTemplate, setWizardInitialTemplate] = useState<BuildTemplate | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
 
-  // Firebase Auth + Local & Cloud Library + Characters + Live Campaign Shares State
+  // Firebase Auth + Local & Cloud Library + Characters + Live Campaign Shares + Parties State
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [cloudLoading, setCloudLoading] = useState(false);
@@ -378,9 +418,20 @@ function WorkbenchApp() {
   const [localMaps, setLocalMaps] = useState<SavedHexMap[]>(() => loadLocalMaps());
   const [cloudMaps, setCloudMaps] = useState<SavedHexMap[]>([]);
   const [myShares, setMyShares] = useState<SharedCollection[]>([]);
+  const [myCharShares, setMyCharShares] = useState<CharShareCollection[]>([]);
+  const [myParties, setMyParties] = useState<PartyCollection[]>([]);
+  const [localSubscriptions, setLocalSubscriptions] = useState<SavedSubscription[]>(() =>
+    loadLocalSubscriptions()
+  );
+  const [cloudSubscriptions, setCloudSubscriptions] = useState<SavedSubscription[]>([]);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareModalFolder, setShareModalFolder] = useState<string | undefined>(undefined);
   const [activeShareCode, setActiveShareCode] = useState<string | null>(initialShareCode);
+  const [activeCharShareCode, setActiveCharShareCode] = useState<string | null>(initialCharShareCode);
+  const [activePartyCode, setActivePartyCode] = useState<string | null>(initialPartyCode);
+  const [shareCharModalOpen, setShareCharModalOpen] = useState(false);
+  const [shareCharModalScope, setShareCharModalScope] = useState<CharShareScope | undefined>(undefined);
+  const [shareCharModalFolder, setShareCharModalFolder] = useState<string | undefined>(undefined);
 
   const [character, setCharacter] = useState<CorpsCharacter>(() => makeDefaultCharacter());
   const [activeCharRecordId, setActiveCharRecordId] = useState<string | null>(null);
@@ -389,6 +440,10 @@ function WorkbenchApp() {
   const [cloudChars, setCloudChars] = useState<SavedCharacterRecord[]>([]);
   const [charSaving, setCharSaving] = useState(false);
   const [charSaveStatus, setCharSaveStatus] = useState('');
+  const lastCharEditAtRef = useRef<number>(0);
+  const suppressEditMarkRef = useRef<boolean>(true);
+  const lastPresenceStateRef = useRef<'viewing' | 'editing' | null>(null);
+  const lastPresenceBeatAtRef = useRef<number>(0);
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [editingBuild, setEditingBuild] = useState<SavedBuild | null>(null);
@@ -433,7 +488,7 @@ function WorkbenchApp() {
     }
   }, [a11yLarge]);
 
-  // Keep ?share=CODE synced in browser URL without reloading
+  // Keep ?share= / ?charShare= / ?party= synced in browser URL without reloading
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -443,11 +498,21 @@ function WorkbenchApp() {
       } else {
         url.searchParams.delete('share');
       }
+      if (activeCharShareCode) {
+        url.searchParams.set('charShare', activeCharShareCode);
+      } else {
+        url.searchParams.delete('charShare');
+      }
+      if (activePartyCode) {
+        url.searchParams.set('party', activePartyCode);
+      } else {
+        url.searchParams.delete('party');
+      }
       window.history.replaceState({}, '', url.toString());
     } catch {
       // ignore history errors in sandboxed iframes
     }
-  }, [activeShareCode]);
+  }, [activeShareCode, activeCharShareCode, activePartyCode]);
 
   // Startup Firestore connectivity check & auth listener
   useEffect(() => {
@@ -466,12 +531,12 @@ function WorkbenchApp() {
     return unsub;
   }, []);
 
-  // Load Cloud builds, maps, characters & shares whenever user signs in
+  // Load Cloud builds, maps, characters, shares & parties whenever user signs in
   const refreshCloud = async (uid: string) => {
     setCloudLoading(true);
     try {
       let charErrMsg: string | null = null;
-      const [bList, mList, cList, sList] = await Promise.all([
+      const [bList, mList, cList, sList, csList, pList] = await Promise.all([
         listCloudBuilds(uid),
         listCloudMaps(uid),
         listCloudCharacters(uid).catch((err) => {
@@ -480,15 +545,19 @@ function WorkbenchApp() {
           return [] as SavedCharacterRecord[];
         }),
         listMyShares(uid).catch(() => [] as SharedCollection[]),
+        listMyCharShares(uid).catch(() => [] as CharShareCollection[]),
+        listMyParties(uid).catch(() => [] as PartyCollection[]),
       ]);
       setCloudBuilds(bList);
       setCloudMaps(mList);
       setCloudChars(cList);
       setMyShares(sList);
+      setMyCharShares(csList);
+      setMyParties(pList);
       if (charErrMsg) {
         showToast(charErrMsg);
       }
-      return { bList, mList, cList, sList };
+      return { bList, mList, cList, sList, csList, pList };
     } catch (err) {
       console.error('Failed loading cloud library:', err);
       showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
@@ -507,7 +576,19 @@ function WorkbenchApp() {
       setCloudMaps([]);
       setCloudChars([]);
       setMyShares([]);
+      setMyCharShares([]);
+      setMyParties([]);
+      setCloudSubscriptions([]);
     }
+  }, [authReady, user?.uid]);
+
+  // Real-time synced bookmarks & joined parties across Web & Desktop
+  useEffect(() => {
+    if (!authReady || !user?.uid) {
+      setCloudSubscriptions([]);
+      return;
+    }
+    return subscribeUserSubscriptions(user.uid, (subs) => setCloudSubscriptions(subs));
   }, [authReady, user?.uid]);
 
   // Track last calculator tab so Save/Map always know active build
@@ -552,6 +633,174 @@ function WorkbenchApp() {
   const allBuilds = useMemo(() => [...cloudBuilds, ...localBuilds], [cloudBuilds, localBuilds]);
   const allMaps = useMemo(() => [...cloudMaps, ...localMaps], [cloudMaps, localMaps]);
   const allChars = useMemo(() => [...cloudChars, ...localChars], [cloudChars, localChars]);
+  const allSubscriptions = useMemo(() => {
+    const map = new Map<string, SavedSubscription>();
+    for (const s of localSubscriptions) map.set(s.id, s);
+    for (const s of cloudSubscriptions) map.set(s.id, s);
+    return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }, [localSubscriptions, cloudSubscriptions]);
+  const savedArmorySubscriptions = useMemo(
+    () => allSubscriptions.filter((s) => s.kind === 'armory'),
+    [allSubscriptions]
+  );
+  const joinedPartyCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of myParties) set.add(p.id);
+    for (const s of allSubscriptions) {
+      if (s.kind === 'party') set.add(s.code);
+    }
+    if (activePartyCode) set.add(activePartyCode);
+    return Array.from(set);
+  }, [myParties, allSubscriptions, activePartyCode]);
+
+  // Mark active character edits (skipping initial mount & load events)
+  useEffect(() => {
+    if (suppressEditMarkRef.current) {
+      suppressEditMarkRef.current = false;
+      return;
+    }
+    lastCharEditAtRef.current = Date.now();
+  }, [character]);
+
+  // Throttled live presence heartbeat (~18s + edit/blur/unmount + 'hidden' privacy cleanup)
+  useEffect(() => {
+    if (!user?.uid || workspaceMode !== 'character') {
+      lastPresenceStateRef.current = null;
+      return;
+    }
+    const uid = user.uid;
+    const displayName = user.displayName || user.email?.split('@')[0] || 'Operative';
+    const privacy = sanitizePresencePrivacy(character.presencePrivacy);
+    const activeCharRec = activeCharRecordId
+      ? cloudChars.find((c) => c.id === activeCharRecordId) || null
+      : null;
+
+    const targetCharShareCodes = new Set<string>();
+    if (activeCharShareCode) targetCharShareCodes.add(activeCharShareCode);
+    if (activeCharRec) {
+      for (const s of myCharShares) {
+        if (s.active && charMatchesCharShare(activeCharRec, s)) {
+          targetCharShareCodes.add(s.id);
+        }
+      }
+    }
+    const shareTargets = Array.from(targetCharShareCodes).slice(0, 4);
+    const partyTargets = [
+      ...(activePartyCode ? [activePartyCode] : []),
+      ...joinedPartyCodes.filter((c) => c !== activePartyCode),
+    ].slice(0, 4);
+
+    if (shareTargets.length === 0 && partyTargets.length === 0) return;
+
+    const clearAll = () => {
+      lastPresenceStateRef.current = null;
+      for (const code of shareTargets) {
+        void clearCharSharePresence(code, uid).catch(() => {});
+      }
+      for (const code of partyTargets) {
+        void clearPartyPresence(code, uid).catch(() => {});
+      }
+    };
+
+    if (privacy === 'hidden') {
+      clearAll();
+      return;
+    }
+
+    const sendHeartbeat = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const recentlyEdited = Date.now() - lastCharEditAtRef.current < 25_000;
+      const state: 'viewing' | 'editing' =
+        privacy === 'public' && activeCharRecordId && recentlyEdited ? 'editing' : 'viewing';
+      lastPresenceStateRef.current = state;
+      lastPresenceBeatAtRef.current = Date.now();
+      for (const code of shareTargets) {
+        void upsertCharSharePresence(code, uid, displayName, activeCharRecordId || '', state).catch(() => {});
+      }
+      for (const code of partyTargets) {
+        void upsertPartyPresence(code, uid, displayName, activeCharRecordId || '', state).catch(() => {});
+      }
+    };
+
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 18_000);
+    const onVis = () => {
+      if (document.hidden) {
+        clearAll();
+      } else {
+        sendHeartbeat();
+      }
+    };
+    const onBlur = () => {
+      if (lastPresenceStateRef.current === 'editing') {
+        lastCharEditAtRef.current = 0;
+        sendHeartbeat();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('blur', onBlur);
+      clearAll();
+    };
+  }, [
+    user?.uid,
+    user?.displayName,
+    user?.email,
+    workspaceMode,
+    activeCharRecordId,
+    character.presencePrivacy,
+    character.folder,
+    activeCharShareCode,
+    activePartyCode,
+    myCharShares,
+    cloudChars,
+    joinedPartyCodes,
+  ]);
+
+  // Immediate transition to 'editing' when owner starts editing (debounced >= 4s between writes)
+  useEffect(() => {
+    if (!user?.uid || workspaceMode !== 'character' || !activeCharRecordId) return;
+    if (sanitizePresencePrivacy(character.presencePrivacy) !== 'public') return;
+    if (Date.now() - lastCharEditAtRef.current > 2_000) return;
+    if (lastPresenceStateRef.current === 'editing') return;
+    if (Date.now() - lastPresenceBeatAtRef.current < 4_000) return;
+
+    const uid = user.uid;
+    const displayName = user.displayName || user.email?.split('@')[0] || 'Operative';
+    const activeCharRec = cloudChars.find((c) => c.id === activeCharRecordId);
+    const shareTargets = myCharShares
+      .filter((s) => s.active && activeCharRec && charMatchesCharShare(activeCharRec, s))
+      .map((s) => s.id)
+      .slice(0, 4);
+    const partyTargets = [
+      ...(activePartyCode ? [activePartyCode] : []),
+      ...joinedPartyCodes.filter((c) => c !== activePartyCode),
+    ].slice(0, 4);
+
+    if (shareTargets.length === 0 && partyTargets.length === 0) return;
+    lastPresenceStateRef.current = 'editing';
+    lastPresenceBeatAtRef.current = Date.now();
+    for (const code of shareTargets) {
+      void upsertCharSharePresence(code, uid, displayName, activeCharRecordId, 'editing').catch(() => {});
+    }
+    for (const code of partyTargets) {
+      void upsertPartyPresence(code, uid, displayName, activeCharRecordId, 'editing').catch(() => {});
+    }
+  }, [
+    character,
+    user?.uid,
+    user?.displayName,
+    user?.email,
+    workspaceMode,
+    activeCharRecordId,
+    myCharShares,
+    cloudChars,
+    activePartyCode,
+    joinedPartyCodes,
+  ]);
 
   const activeCalcCategory: BuildCategory = tab === 'library' || tab === 'hexmap' ? lastCalcTab : tab;
 
@@ -946,6 +1195,83 @@ function WorkbenchApp() {
     showToast(`Deleted share "${share.title}".`);
   };
 
+  // Account-synced Saved Share & Party Bookmarks handlers
+  const handleSaveSubscription = async (sub: {
+    kind: 'armory' | 'character_share' | 'party';
+    code: string;
+    title: string;
+    ownerName?: string;
+  }) => {
+    try {
+      const saved = await saveUserSubscription(user?.uid || null, sub);
+      setLocalSubscriptions(loadLocalSubscriptions());
+      showToast(`Saved "${saved.title}" to your bookmarks${user ? ' (Cloud synced)' : ''}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save bookmark.');
+    }
+  };
+
+  const handleRemoveSubscription = async (subId: string) => {
+    try {
+      await removeUserSubscription(user?.uid || null, subId);
+      setLocalSubscriptions(loadLocalSubscriptions());
+      showToast('Removed bookmark.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove bookmark.');
+    }
+  };
+
+  // Live Character & Character-Folder Sharing handlers
+  const handleCreateCharShare = async (opts: {
+    ownerName: string;
+    title: string;
+    description: string;
+    scope: CharShareScope;
+    folder: string;
+    targetCharId: string;
+  }): Promise<CharShareCollection | null> => {
+    if (!user) return null;
+    const created = await createCharShare(
+      user.uid,
+      opts.ownerName,
+      {
+        title: opts.title,
+        description: opts.description,
+        scope: opts.scope,
+        folder: opts.folder,
+        targetCharId: opts.targetCharId,
+      },
+      cloudChars
+    );
+    setMyCharShares((prev) => [created, ...prev]);
+    showToast(`Live character share "${created.title}" created (${created.id}).`);
+    return created;
+  };
+
+  const handleToggleCharShareActive = async (share: CharShareCollection) => {
+    if (!user) return;
+    const updated = await updateCharShare(user.uid, share, { active: !share.active });
+    setMyCharShares((prev) => prev.map((s) => (s.id === share.id ? updated : s)));
+    showToast(share.active ? `Paused character share "${share.title}".` : `Resumed "${share.title}".`);
+  };
+
+  const handleResyncCharShare = async (share: CharShareCollection) => {
+    if (!user) return;
+    const count = await resyncCharShareItems(user.uid, share.ownerName, share, cloudChars);
+    setMyCharShares((prev) =>
+      prev.map((s) => (s.id === share.id ? { ...s, updatedAtMs: Date.now() } : s))
+    );
+    showToast(`Synced ${count} character(s) to live share "${share.title}".`);
+  };
+
+  const handleDeleteCharShare = async (share: CharShareCollection) => {
+    if (!user) return;
+    await deleteCharShare(user.uid, share.id);
+    setMyCharShares((prev) => prev.filter((s) => s.id !== share.id));
+    if (activeCharShareCode === share.id) setActiveCharShareCode(null);
+    showToast(`Deleted character share "${share.title}".`);
+  };
+
   const mergeTypedPayload = <T extends object>(defaults: T, raw: Record<string, unknown>): T => {
     const out = { ...defaults } as Record<string, unknown>;
     for (const key of Object.keys(defaults)) {
@@ -1064,9 +1390,13 @@ function WorkbenchApp() {
     setCharSaveStatus('');
     try {
       const recId = saveAsNew || !activeCharRecordId ? makeSafeId('chr') : activeCharRecordId;
+      const cleanFolder = sanitizeCharFolder(character.folder);
+      const cleanPrivacy = sanitizePresencePrivacy(character.presencePrivacy);
       const charPayload: CorpsCharacter = {
         ...character,
         id: recId,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
         name: saveAsNew && character.name.trim() ? `${character.name.trim()} (Copy)` : character.name,
       };
       const existing = saveAsNew ? undefined : allChars.find((c) => c.id === recId && c.storage === mode);
@@ -1076,6 +1406,8 @@ function WorkbenchApp() {
         name: charPayload.name.trim() || 'Unnamed Operative',
         occupation: charPayload.occupation.trim(),
         age: Math.max(0, Math.min(10000, Math.round(Number(charPayload.age) || 20))),
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
         payloadJson: JSON.stringify(charPayload),
         storage: mode,
         createdAtMs: existing?.createdAtMs || Date.now(),
@@ -1092,7 +1424,19 @@ function WorkbenchApp() {
         );
         setActiveCharRecordId(saved.id);
         setActiveCharStorage('cloud');
+        suppressEditMarkRef.current = true;
         setCharacter(charPayload);
+        // Auto-mirror updated character snapshot to all active Character Shares & joined Parties
+        const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+        if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+          void syncCharacterToMySharesAndParties(
+            user.uid,
+            ownerAlias,
+            saved,
+            myCharShares,
+            joinedPartyCodes
+          ).catch((err) => console.error('Live char share/party sync error:', err));
+        }
         const msg = saveAsNew
           ? `Saved new copy "${saved.name}" to Cloud.`
           : isExistingCloudDoc
@@ -1105,6 +1449,7 @@ function WorkbenchApp() {
         setLocalChars(next);
         setActiveCharRecordId(rec.id);
         setActiveCharStorage('local');
+        suppressEditMarkRef.current = true;
         setCharacter(charPayload);
         const msg = saveAsNew
           ? `Saved new copy "${rec.name}" to Browser storage.`
@@ -1131,7 +1476,13 @@ function WorkbenchApp() {
       const alreadyInCloud = cloudChars.some((c) => c.id === rec.id);
       const saved = await saveCloudCharacter(
         user.uid,
-        { ...rec, ownerId: user.uid, storage: 'cloud' },
+        {
+          ...rec,
+          ownerId: user.uid,
+          storage: 'cloud',
+          folder: sanitizeCharFolder(rec.folder),
+          presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy),
+        },
         alreadyInCloud
       );
       setCloudChars((prev) =>
@@ -1141,6 +1492,16 @@ function WorkbenchApp() {
       );
       if (activeCharRecordId === rec.id) {
         setActiveCharStorage('cloud');
+      }
+      const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+      if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+        void syncCharacterToMySharesAndParties(
+          user.uid,
+          ownerAlias,
+          saved,
+          myCharShares,
+          joinedPartyCodes
+        ).catch((err) => console.error('Live char share/party sync error:', err));
       }
       showToast(`Synced "${saved.name}" to Cloud.`);
     } catch (err) {
@@ -1172,6 +1533,8 @@ function WorkbenchApp() {
         ...base,
         ...parsed,
         id: rec.id,
+        folder: sanitizeCharFolder(rec.folder || parsed.folder),
+        presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy || parsed.presencePrivacy),
         attrs: { ...base.attrs, ...(parsed.attrs || {}) },
         attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
         hitLocs: loadedHitLocs,
@@ -1218,6 +1581,8 @@ function WorkbenchApp() {
             ? Math.max(0, Math.min(Math.round(Number(parsed.activePhotoIdx)), parsed.photos.length - 1))
             : 0,
       };
+      suppressEditMarkRef.current = true;
+      lastCharEditAtRef.current = 0;
       setCharacter(loaded);
       setActiveCharRecordId(rec.id);
       setActiveCharStorage(rec.storage);
@@ -1233,6 +1598,14 @@ function WorkbenchApp() {
     if (rec.storage === 'cloud' && user) {
       await deleteCloudCharacter(user.uid, rec.id);
       setCloudChars((prev) => prev.filter((c) => c.id !== rec.id));
+      if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+        void removeCharacterFromMySharesAndParties(
+          user.uid,
+          rec.id,
+          myCharShares,
+          joinedPartyCodes
+        ).catch((err) => console.error('Live char share/party delete sync error:', err));
+      }
     } else {
       setLocalChars(deleteLocalCharacter(rec.id));
     }
@@ -1244,6 +1617,8 @@ function WorkbenchApp() {
   };
 
   const handleNewCharacter = (tpl: CorpsCharacter) => {
+    suppressEditMarkRef.current = true;
+    lastCharEditAtRef.current = 0;
     setCharacter({ ...tpl, id: makeSafeId('chr') });
     setActiveCharRecordId(null);
     setActiveCharStorage(null);
@@ -1790,6 +2165,33 @@ function WorkbenchApp() {
             activeRecordId={activeCharRecordId}
             activeRecordStorage={activeCharStorage}
             user={user}
+            subscriptions={allSubscriptions}
+            myParties={myParties}
+            myCharShares={myCharShares}
+            activePartyCode={activePartyCode}
+            activeCharShareCode={activeCharShareCode}
+            onSelectPartyCode={(code) => setActivePartyCode(code)}
+            onSelectCharShareCode={(code) => setActiveCharShareCode(code)}
+            onOpenArmoryShare={(code) => {
+              setActiveShareCode(code);
+              setWorkspaceMode('forge');
+              setWizardOpen(false);
+              setTab('library');
+            }}
+            onSaveSubscription={handleSaveSubscription}
+            onRemoveSubscription={handleRemoveSubscription}
+            onPartyCreated={(party) => setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])}
+            onPartyDeleted={(code) => {
+              setMyParties((prev) => prev.filter((p) => p.id !== code));
+              if (activePartyCode === code) setActivePartyCode(null);
+            }}
+            onOpenShareCharacterModal={(opts) => {
+              setShareCharModalScope(opts?.scope);
+              setShareCharModalFolder(opts?.folder);
+              setShareCharModalOpen(true);
+            }}
+            onSignIn={handleSignIn}
+            onNotify={showToast}
             onSaveCharacter={handleSaveCharacter}
             onSyncCharToCloud={handleSyncLocalCharToCloud}
             onLoadCharacter={handleLoadCharacter}
@@ -2040,6 +2442,9 @@ function WorkbenchApp() {
             cloudLoading={cloudLoading}
             myShares={myShares}
             activeShareCode={activeShareCode}
+            savedArmorySubscriptions={savedArmorySubscriptions}
+            onSaveArmorySubscription={handleSaveSubscription}
+            onRemoveArmorySubscription={handleRemoveSubscription}
             onOpenShareCode={(code) => setActiveShareCode(code)}
             onOpenShareModal={(folder) => {
               setShareModalFolder(folder);
@@ -2378,6 +2783,28 @@ function WorkbenchApp() {
           setWorkspaceMode('forge');
           setTab('library');
           setActiveShareCode(code);
+        }}
+      />
+
+      {/* Live Character & Character-Folder Sharing Modal */}
+      <ShareCharacterModal
+        open={shareCharModalOpen}
+        onClose={() => setShareCharModalOpen(false)}
+        user={user}
+        characters={allChars}
+        activeCharId={activeCharRecordId}
+        shares={myCharShares}
+        initialScope={shareCharModalScope}
+        initialFolder={shareCharModalFolder}
+        onSignIn={handleSignIn}
+        onCreateShare={handleCreateCharShare}
+        onToggleShareActive={handleToggleCharShareActive}
+        onResyncShare={handleResyncCharShare}
+        onDeleteShare={handleDeleteCharShare}
+        onPreviewShare={(code) => {
+          setShareCharModalOpen(false);
+          setWorkspaceMode('character');
+          setActiveCharShareCode(code);
         }}
       />
 

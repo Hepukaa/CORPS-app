@@ -1076,12 +1076,16 @@ export function subscribeToSharedCollection(
 
 // ── CHARACTER DOSSIER PERSISTENCE (LOCAL + CLOUD FIRESTORE) ──────────────────
 
+export type PresencePrivacyMode = 'public' | 'viewing_only' | 'hidden';
+
 export interface SavedCharacterRecord {
   id: string;
   ownerId: string;
   name: string;
   occupation: string;
   age: number;
+  folder?: string;
+  presencePrivacy?: PresencePrivacyMode;
   payloadJson: string;
   storage: 'local' | 'cloud';
   createdAtMs: number;
@@ -1089,6 +1093,14 @@ export interface SavedCharacterRecord {
 }
 
 const LOCAL_CHARS_KEY = '3g3_corps_saved_chars_v1';
+
+export function sanitizePresencePrivacy(raw: unknown): PresencePrivacyMode {
+  return raw === 'viewing_only' || raw === 'hidden' ? raw : 'public';
+}
+
+export function sanitizeCharFolder(raw: unknown): string {
+  return clampStr(raw, MAX_FOLDER) || 'General';
+}
 
 export function loadLocalCharacters(): SavedCharacterRecord[] {
   try {
@@ -1098,19 +1110,30 @@ export function loadLocalCharacters(): SavedCharacterRecord[] {
     if (!Array.isArray(arr)) return [];
     return arr
       .filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && typeof x.payloadJson === 'string')
-      .map((x) => ({ ...x, storage: 'local' as const }));
+      .map((x) => ({
+        ...x,
+        folder: sanitizeCharFolder(x.folder),
+        presencePrivacy: sanitizePresencePrivacy(x.presencePrivacy),
+        storage: 'local' as const,
+      }));
   } catch {
     return [];
   }
 }
 
 export function upsertLocalCharacter(rec: SavedCharacterRecord): SavedCharacterRecord[] {
+  const cleanRec: SavedCharacterRecord = {
+    ...rec,
+    folder: sanitizeCharFolder(rec.folder),
+    presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy),
+    storage: 'local',
+  };
   const all = loadLocalCharacters();
-  const idx = all.findIndex((c) => c.id === rec.id);
+  const idx = all.findIndex((c) => c.id === cleanRec.id);
   const next =
     idx >= 0
-      ? all.map((c, i) => (i === idx ? { ...rec, storage: 'local' as const } : c))
-      : [{ ...rec, storage: 'local' as const }, ...all];
+      ? all.map((c, i) => (i === idx ? cleanRec : c))
+      : [cleanRec, ...all];
   localStorage.setItem(LOCAL_CHARS_KEY, JSON.stringify(next));
   return next;
 }
@@ -1133,12 +1156,30 @@ export async function listCloudCharacters(uid: string): Promise<SavedCharacterRe
     return snap.docs
       .map((d) => {
         const data = d.data();
+        let folder = sanitizeCharFolder(data.folder);
+        let presencePrivacy = sanitizePresencePrivacy(data.presencePrivacy);
+        if (!data.folder || !data.presencePrivacy) {
+          try {
+            const parsed = JSON.parse(String(data.payloadJson || '{}')) as {
+              folder?: unknown;
+              presencePrivacy?: unknown;
+            };
+            if (!data.folder && parsed.folder) folder = sanitizeCharFolder(parsed.folder);
+            if (!data.presencePrivacy && parsed.presencePrivacy) {
+              presencePrivacy = sanitizePresencePrivacy(parsed.presencePrivacy);
+            }
+          } catch {
+            // keep defaults
+          }
+        }
         return {
           id: String(data.id || d.id),
           ownerId: String(data.ownerId || uid),
           name: String(data.name || 'Unnamed Operative'),
           occupation: String(data.occupation || ''),
           age: Number(data.age || 20),
+          folder,
+          presencePrivacy,
           payloadJson: String(data.payloadJson || '{}'),
           storage: 'cloud' as const,
           createdAtMs: tsToMs(data.createdAt),
@@ -1167,6 +1208,8 @@ export async function saveCloudCharacter(
   const cleanName = clampStr(rec.name, MAX_NAME) || 'Unnamed Operative';
   const cleanOcc = clampStr(rec.occupation, 80);
   const cleanAge = Math.max(0, Math.min(10000, Math.round(Number.isFinite(rec.age) ? rec.age : 20)));
+  const cleanFolder = sanitizeCharFolder(rec.folder);
+  const cleanPrivacy = sanitizePresencePrivacy(rec.presencePrivacy);
   const cleanPayload = String(rec.payloadJson || '{}');
   if (cleanPayload.length > 790000) {
     throw new Error('Character dossier exceeds 790 KB cloud limit. Try removing or compressing a large photo.');
@@ -1182,6 +1225,8 @@ export async function saveCloudCharacter(
         name: cleanName,
         occupation: cleanOcc,
         age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
         payloadJson: cleanPayload,
         updatedAt: serverTimestamp(),
       });
@@ -1192,6 +1237,8 @@ export async function saveCloudCharacter(
         name: cleanName,
         occupation: cleanOcc,
         age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
         payloadJson: cleanPayload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1205,6 +1252,8 @@ export async function saveCloudCharacter(
       name: cleanName,
       occupation: cleanOcc,
       age: cleanAge,
+      folder: cleanFolder,
+      presencePrivacy: cleanPrivacy,
       payloadJson: cleanPayload,
       storage: 'cloud',
       createdAtMs: exists ? rec.createdAtMs || now : now,
@@ -1223,5 +1272,1278 @@ export async function deleteCloudCharacter(uid: string, charId: string): Promise
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ── ACCOUNT-SYNCED SHARE & PARTY BOOKMARKS (LOCAL + FIRESTORE) ───────────────
+
+export type SubscriptionKind = 'armory' | 'character_share' | 'party';
+
+export interface SavedSubscription {
+  id: string;
+  ownerId: string;
+  kind: SubscriptionKind;
+  code: string;
+  title: string;
+  ownerName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+const LOCAL_SUBS_KEY = '3g3_corps_subscriptions_v1';
+
+export function makeSubscriptionId(kind: SubscriptionKind, code: string): string {
+  const cleanCode = code.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  const prefix = kind === 'armory' ? 'arm' : kind === 'character_share' ? 'chr' : 'pty';
+  return `${prefix}_${cleanCode}`.slice(0, 64);
+}
+
+export function loadLocalSubscriptions(): SavedSubscription[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_SUBS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(
+      (x) =>
+        x &&
+        typeof x === 'object' &&
+        typeof x.id === 'string' &&
+        typeof x.code === 'string' &&
+        (x.kind === 'armory' || x.kind === 'character_share' || x.kind === 'party')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalSubscriptionsList(list: SavedSubscription[]): void {
+  try {
+    localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(list.slice(0, 60)));
+  } catch {
+    // ignore quota errors on small bookmarks
+  }
+}
+
+export function upsertLocalSubscription(sub: SavedSubscription): SavedSubscription[] {
+  const all = loadLocalSubscriptions();
+  const idx = all.findIndex((s) => s.id === sub.id || (s.kind === sub.kind && s.code === sub.code));
+  const next =
+    idx >= 0 ? all.map((s, i) => (i === idx ? sub : s)) : [sub, ...all];
+  saveLocalSubscriptionsList(next);
+  return next;
+}
+
+export function deleteLocalSubscription(subId: string): SavedSubscription[] {
+  const next = loadLocalSubscriptions().filter((s) => s.id !== subId);
+  saveLocalSubscriptionsList(next);
+  return next;
+}
+
+export function subscribeUserSubscriptions(
+  uid: string,
+  onList: (subs: SavedSubscription[]) => void
+): () => void {
+  const q = query(
+    collection(db, 'users', uid, 'subscriptions'),
+    where('ownerId', '==', uid),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const kind: SubscriptionKind =
+            data.kind === 'character_share' || data.kind === 'party' ? data.kind : 'armory';
+          return {
+            id: String(data.id || d.id),
+            ownerId: String(data.ownerId || uid),
+            kind,
+            code: String(data.code || ''),
+            title: String(data.title || data.code || 'Saved Share'),
+            ownerName: String(data.ownerName || ''),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onList(list);
+    },
+    (err) => {
+      console.warn('Subscriptions snapshot error:', err);
+    }
+  );
+}
+
+export async function saveUserSubscription(
+  uid: string | null,
+  opts: { kind: SubscriptionKind; code: string; title: string; ownerName?: string }
+): Promise<SavedSubscription> {
+  const cleanCode = opts.code.trim();
+  if (!SHARE_CODE_REGEX.test(cleanCode)) {
+    throw new Error('Invalid code format. Codes use 6–32 letters, numbers, dashes, or underscores.');
+  }
+  const id = makeSubscriptionId(opts.kind, cleanCode);
+  const cleanTitle = clampStr(opts.title || cleanCode, MAX_NAME) || cleanCode;
+  const cleanOwnerName = clampStr(opts.ownerName || '', 64);
+  const now = Date.now();
+  const sub: SavedSubscription = {
+    id,
+    ownerId: uid || 'local',
+    kind: opts.kind,
+    code: cleanCode,
+    title: cleanTitle,
+    ownerName: cleanOwnerName,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+  upsertLocalSubscription(sub);
+
+  if (uid && auth.currentUser && auth.currentUser.uid === uid && auth.currentUser.emailVerified !== false) {
+    const path = `users/${uid}/subscriptions/${id}`;
+    try {
+      const ref = doc(db, 'users', uid, 'subscriptions', id);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          title: cleanTitle,
+          ownerName: cleanOwnerName,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id,
+          ownerId: uid,
+          kind: opts.kind,
+          code: cleanCode,
+          title: cleanTitle,
+          ownerName: cleanOwnerName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+  return sub;
+}
+
+export async function removeUserSubscription(uid: string | null, subId: string): Promise<void> {
+  deleteLocalSubscription(subId);
+  if (uid && auth.currentUser && auth.currentUser.uid === uid && ID_REGEX.test(subId)) {
+    const path = `users/${uid}/subscriptions/${subId}`;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'subscriptions', subId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
+// ── LIVE PRESENCE HELPERS ────────────────────────────────────────────────────
+
+export type PresenceActivityState = 'viewing' | 'editing';
+
+export interface LivePresenceEntry {
+  id: string;
+  uid: string;
+  displayName: string;
+  charId: string;
+  state: PresenceActivityState;
+  updatedAtMs: number;
+}
+
+export const PRESENCE_STALE_MS = 65_000;
+
+export function filterFreshPresence(entries: LivePresenceEntry[], nowMs = Date.now()): LivePresenceEntry[] {
+  return entries.filter((e) => nowMs - e.updatedAtMs <= PRESENCE_STALE_MS);
+}
+
+// ── LIVE CHARACTER & CHARACTER-FOLDER SHARES (/char_shares/{shareCode}) ──────
+
+export type CharShareScope = 'single' | 'folder' | 'all';
+
+export interface CharShareCollection {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  description: string;
+  scope: CharShareScope;
+  folder: string;
+  targetCharId: string;
+  active: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SharedCharacterSnapshot {
+  id: string;
+  parentId: string;
+  ownerId: string;
+  ownerName: string;
+  name: string;
+  occupation: string;
+  age: number;
+  folder: string;
+  presencePrivacy: PresencePrivacyMode;
+  payloadJson: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function normalizeCharShareCode(raw: string): string {
+  const s = (raw || '').trim();
+  try {
+    if (s.includes('://') || s.includes('charShare=')) {
+      const url = new URL(s.includes('://') ? s : `https://x.local/?${s.replace(/^\?/, '')}`);
+      const param = url.searchParams.get('charShare');
+      if (param) return param.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return s;
+}
+
+export function buildCharShareUrl(shareCode: string): string {
+  if (typeof window === 'undefined') return `?charShare=${encodeURIComponent(shareCode)}`;
+  const url = new URL(window.location.origin + window.location.pathname);
+  url.searchParams.set('charShare', shareCode);
+  return url.toString();
+}
+
+export function charMatchesCharShare(
+  rec: Pick<SavedCharacterRecord, 'id' | 'folder' | 'storage'>,
+  share: Pick<CharShareCollection, 'scope' | 'folder' | 'targetCharId'>
+): boolean {
+  if (rec.storage !== 'cloud') return false;
+  if (share.scope === 'all') return true;
+  if (share.scope === 'single') return rec.id === share.targetCharId;
+  return sanitizeCharFolder(rec.folder) === sanitizeCharFolder(share.folder);
+}
+
+function parseSharedCharDoc(
+  d: { id: string; data: () => Record<string, unknown> },
+  parentField: 'shareId' | 'partyId'
+): SharedCharacterSnapshot {
+  const data = d.data();
+  return {
+    id: String(data.id || d.id),
+    parentId: String(data[parentField] || ''),
+    ownerId: String(data.ownerId || ''),
+    ownerName: String(data.ownerName || 'Player'),
+    name: String(data.name || 'Unnamed Operative'),
+    occupation: String(data.occupation || ''),
+    age: Number(data.age || 20),
+    folder: sanitizeCharFolder(data.folder),
+    presencePrivacy: sanitizePresencePrivacy(data.presencePrivacy),
+    payloadJson: String(data.payloadJson || '{}'),
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+function parsePresenceDoc(d: { id: string; data: () => Record<string, unknown> }): LivePresenceEntry {
+  const data = d.data();
+  return {
+    id: String(data.id || d.id),
+    uid: String(data.uid || d.id),
+    displayName: String(data.displayName || 'Player'),
+    charId: String(data.charId || ''),
+    state: data.state === 'editing' ? 'editing' : 'viewing',
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+async function upsertSingleCharShareItem(
+  uid: string,
+  ownerName: string,
+  shareCode: string,
+  rec: SavedCharacterRecord,
+  mode: 'auto' | 'create' | 'update' = 'auto'
+): Promise<void> {
+  const safeCharId = ID_REGEX.test(rec.id) ? rec.id.slice(0, 64) : makeSafeId('chr');
+  const itemPath = `char_shares/${shareCode}/items/${safeCharId}`;
+  const ref = doc(db, 'char_shares', shareCode, 'items', safeCharId);
+  const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
+  const cleanName = clampStr(rec.name, MAX_NAME) || 'Unnamed Operative';
+  const cleanOcc = clampStr(rec.occupation, 80);
+  const cleanAge = Math.max(0, Math.min(10000, Math.round(Number.isFinite(rec.age) ? rec.age : 20)));
+  const cleanFolder = sanitizeCharFolder(rec.folder);
+  const cleanPrivacy = sanitizePresencePrivacy(rec.presencePrivacy);
+  const cleanPayload = String(rec.payloadJson || '{}');
+  if (cleanPayload.length > 790000) {
+    throw new Error(`Character "${cleanName}" exceeds 790 KB limit for live sharing.`);
+  }
+
+  let exists = mode === 'update';
+  if (mode === 'auto') {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  }
+
+  try {
+    if (exists) {
+      await updateDoc(ref, {
+        ownerName: cleanOwnerName,
+        name: cleanName,
+        occupation: cleanOcc,
+        age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
+        payloadJson: cleanPayload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeCharId,
+        shareId: shareCode,
+        ownerId: uid,
+        ownerName: cleanOwnerName,
+        name: cleanName,
+        occupation: cleanOcc,
+        age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
+        payloadJson: cleanPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, itemPath);
+  }
+}
+
+export async function listMyCharShares(uid: string): Promise<CharShareCollection[]> {
+  const path = 'char_shares';
+  try {
+    const q = query(collection(db, 'char_shares'), where('ownerId', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const scope: CharShareScope =
+          data.scope === 'single' || data.scope === 'all' ? data.scope : 'folder';
+        return {
+          id: String(data.id || d.id),
+          ownerId: String(data.ownerId || uid),
+          ownerName: String(data.ownerName || 'Player'),
+          title: String(data.title || 'Shared Characters'),
+          description: String(data.description || ''),
+          scope,
+          folder: String(data.folder || ''),
+          targetCharId: String(data.targetCharId || ''),
+          active: data.active !== false,
+          createdAtMs: tsToMs(data.createdAt),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCharShare(
+  uid: string,
+  ownerName: string,
+  opts: {
+    title: string;
+    description: string;
+    scope: CharShareScope;
+    folder: string;
+    targetCharId: string;
+  },
+  cloudChars: SavedCharacterRecord[]
+): Promise<CharShareCollection> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to create a live character share.');
+  }
+  const shareCode = makeShareCode(opts.scope === 'single' ? 'CHAR' : opts.scope === 'folder' ? opts.folder : 'ROSTER');
+  const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
+  const cleanTitle =
+    clampStr(opts.title, MAX_NAME) ||
+    (opts.scope === 'all'
+      ? 'All Cloud Operatives'
+      : opts.scope === 'folder'
+        ? `${opts.folder || 'General'} Roster`
+        : 'Shared Character Sheet');
+  const cleanDesc = clampStr(opts.description, 300);
+  const cleanFolder = opts.scope === 'folder' ? sanitizeCharFolder(opts.folder) : '';
+  const cleanTargetId = opts.scope === 'single' ? clampStr(opts.targetCharId, 64) : '';
+
+  const path = `char_shares/${shareCode}`;
+  try {
+    await setDoc(doc(db, 'char_shares', shareCode), {
+      id: shareCode,
+      ownerId: uid,
+      ownerName: cleanOwnerName,
+      title: cleanTitle,
+      description: cleanDesc,
+      scope: opts.scope,
+      folder: cleanFolder,
+      targetCharId: cleanTargetId,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  const now = Date.now();
+  const created: CharShareCollection = {
+    id: shareCode,
+    ownerId: uid,
+    ownerName: cleanOwnerName,
+    title: cleanTitle,
+    description: cleanDesc,
+    scope: opts.scope,
+    folder: cleanFolder,
+    targetCharId: cleanTargetId,
+    active: true,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  const matching = cloudChars.filter((c) => charMatchesCharShare(c, created));
+  for (const c of matching) {
+    await upsertSingleCharShareItem(uid, cleanOwnerName, shareCode, c, 'create');
+  }
+
+  return created;
+}
+
+export async function updateCharShare(
+  uid: string,
+  share: CharShareCollection,
+  patch: Partial<Pick<CharShareCollection, 'title' | 'description' | 'active' | 'ownerName'>>
+): Promise<CharShareCollection> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first.');
+  }
+  const path = `char_shares/${share.id}`;
+  const next: CharShareCollection = {
+    ...share,
+    ownerName: clampStr(patch.ownerName ?? share.ownerName, 64) || 'Player',
+    title: clampStr(patch.title ?? share.title, MAX_NAME) || 'Shared Characters',
+    description: clampStr(patch.description ?? share.description, 300),
+    active: patch.active ?? share.active,
+    updatedAtMs: Date.now(),
+  };
+  try {
+    await updateDoc(doc(db, 'char_shares', share.id), {
+      ownerName: next.ownerName,
+      title: next.title,
+      description: next.description,
+      active: next.active,
+      updatedAt: serverTimestamp(),
+    });
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCharShare(uid: string, shareCode: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const itemsQ = query(collection(db, 'char_shares', shareCode, 'items'), where('shareId', '==', shareCode), limit(100));
+    const itemsSnap = await getDocs(itemsQ);
+    for (const d of itemsSnap.docs) {
+      await deleteDoc(doc(db, 'char_shares', shareCode, 'items', d.id));
+    }
+    const presQ = query(collection(db, 'char_shares', shareCode, 'presence'), where('shareId', '==', shareCode), limit(100));
+    const presSnap = await getDocs(presQ);
+    for (const d of presSnap.docs) {
+      await deleteDoc(doc(db, 'char_shares', shareCode, 'presence', d.id));
+    }
+    await deleteDoc(doc(db, 'char_shares', shareCode));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `char_shares/${shareCode}`);
+  }
+}
+
+export async function resyncCharShareItems(
+  uid: string,
+  ownerName: string,
+  share: CharShareCollection,
+  cloudChars: SavedCharacterRecord[]
+): Promise<number> {
+  const matching = cloudChars.filter((c) => charMatchesCharShare(c, share));
+  const wantedIds = new Set(matching.map((c) => c.id));
+
+  const q = query(collection(db, 'char_shares', share.id, 'items'), where('shareId', '==', share.id), limit(100));
+  const snap = await getDocs(q);
+  const existingIds = new Set<string>();
+  for (const d of snap.docs) {
+    if (!wantedIds.has(d.id)) {
+      await deleteDoc(doc(db, 'char_shares', share.id, 'items', d.id));
+    } else {
+      existingIds.add(d.id);
+    }
+  }
+  for (const c of matching) {
+    await upsertSingleCharShareItem(
+      uid,
+      ownerName || share.ownerName,
+      share.id,
+      c,
+      existingIds.has(c.id) ? 'update' : 'create'
+    );
+  }
+  return matching.length;
+}
+
+export function subscribeToCharShare(
+  rawCode: string,
+  onMeta: (share: CharShareCollection | null) => void,
+  onItems: (items: SharedCharacterSnapshot[]) => void,
+  onPresence: (presence: LivePresenceEntry[]) => void,
+  onError: (msg: string) => void
+): () => void {
+  const shareCode = normalizeCharShareCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(shareCode)) {
+    onError('Invalid character share code format.');
+    return () => {};
+  }
+
+  let unsubItems: (() => void) | null = null;
+  let unsubPresence: (() => void) | null = null;
+
+  const unsubMeta = onSnapshot(
+    doc(db, 'char_shares', shareCode),
+    (snap) => {
+      if (!snap.exists()) {
+        onMeta(null);
+        onItems([]);
+        onPresence([]);
+        onError('This shared character roster was not found or has been deleted.');
+        if (unsubItems) {
+          unsubItems();
+          unsubItems = null;
+        }
+        if (unsubPresence) {
+          unsubPresence();
+          unsubPresence = null;
+        }
+        return;
+      }
+      const data = snap.data();
+      const scope: CharShareScope =
+        data.scope === 'single' || data.scope === 'all' ? data.scope : 'folder';
+      onMeta({
+        id: String(data.id || snap.id),
+        ownerId: String(data.ownerId || ''),
+        ownerName: String(data.ownerName || 'Player'),
+        title: String(data.title || 'Shared Characters'),
+        description: String(data.description || ''),
+        scope,
+        folder: String(data.folder || ''),
+        targetCharId: String(data.targetCharId || ''),
+        active: data.active !== false,
+        createdAtMs: tsToMs(data.createdAt),
+        updatedAtMs: tsToMs(data.updatedAt),
+      });
+
+      if (!unsubItems) {
+        const itemsQ = query(
+          collection(db, 'char_shares', shareCode, 'items'),
+          where('shareId', '==', shareCode),
+          limit(60)
+        );
+        unsubItems = onSnapshot(
+          itemsQ,
+          (itemsSnap) => {
+            const list = itemsSnap.docs
+              .map((d) => parseSharedCharDoc(d, 'shareId'))
+              .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+            onItems(list);
+          },
+          (err) => {
+            console.warn('Char share items snapshot error:', err);
+            onItems([]);
+            onError('Live character access is paused or unavailable.');
+          }
+        );
+      }
+
+      if (!unsubPresence) {
+        const presQ = query(
+          collection(db, 'char_shares', shareCode, 'presence'),
+          where('shareId', '==', shareCode),
+          limit(40)
+        );
+        unsubPresence = onSnapshot(
+          presQ,
+          (presSnap) => {
+            onPresence(presSnap.docs.map((d) => parsePresenceDoc(d)));
+          },
+          () => {
+            onPresence([]);
+          }
+        );
+      }
+    },
+    (err) => {
+      console.warn('Char share snapshot error:', err);
+      onMeta(null);
+      onItems([]);
+      onPresence([]);
+      onError('Could not open this character share code. It may be paused, deleted, or mistyped.');
+    }
+  );
+
+  return () => {
+    unsubMeta();
+    if (unsubItems) unsubItems();
+    if (unsubPresence) unsubPresence();
+  };
+}
+
+export async function upsertCharSharePresence(
+  shareCode: string,
+  uid: string,
+  displayName: string,
+  charId: string,
+  state: PresenceActivityState
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || auth.currentUser.emailVerified === false) return;
+  if (!SHARE_CODE_REGEX.test(shareCode)) return;
+  const ref = doc(db, 'char_shares', shareCode, 'presence', uid);
+  try {
+    await setDoc(ref, {
+      id: uid,
+      shareId: shareCode,
+      uid,
+      displayName: clampStr(displayName || 'Player', 64) || 'Player',
+      charId: clampStr(charId, 64),
+      state,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal heartbeat error (e.g., share paused/deleted)
+  }
+}
+
+export async function clearCharSharePresence(shareCode: string, uid: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!SHARE_CODE_REGEX.test(shareCode)) return;
+  try {
+    await deleteDoc(doc(db, 'char_shares', shareCode, 'presence', uid));
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+// ── REAL-TIME PARTY SYSTEM (/parties/{partyCode}) ────────────────────────────
+
+export interface PartyCollection {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  name: string;
+  description: string;
+  partyCreditsCr: number;
+  active: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PartyStashItem {
+  id: string;
+  partyId: string;
+  addedByUid: string;
+  addedByName: string;
+  name: string;
+  qty: number;
+  unitCostCr: number;
+  unitMassKg: number;
+  category: string;
+  notes: string;
+  itemJson: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function normalizePartyCode(raw: string): string {
+  const s = (raw || '').trim();
+  try {
+    if (s.includes('://') || s.includes('party=')) {
+      const url = new URL(s.includes('://') ? s : `https://x.local/?${s.replace(/^\?/, '')}`);
+      const param = url.searchParams.get('party');
+      if (param) return param.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return s;
+}
+
+export function buildPartyUrl(partyCode: string): string {
+  if (typeof window === 'undefined') return `?party=${encodeURIComponent(partyCode)}`;
+  const url = new URL(window.location.origin + window.location.pathname);
+  url.searchParams.set('party', partyCode);
+  return url.toString();
+}
+
+export async function listMyParties(uid: string): Promise<PartyCollection[]> {
+  const path = 'parties';
+  try {
+    const q = query(collection(db, 'parties'), where('ownerId', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          ownerId: String(data.ownerId || uid),
+          ownerName: String(data.ownerName || 'GM'),
+          name: String(data.name || 'Unnamed Party'),
+          description: String(data.description || ''),
+          partyCreditsCr: Number(data.partyCreditsCr || 0),
+          active: data.active !== false,
+          createdAtMs: tsToMs(data.createdAt),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createParty(
+  uid: string,
+  ownerName: string,
+  opts: { name: string; description: string; initialCreditsCr?: number }
+): Promise<PartyCollection> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to create a Party.');
+  }
+  const partyCode = makeShareCode('PARTY');
+  const cleanOwnerName = clampStr(ownerName || 'GM', 64) || 'GM';
+  const cleanName = clampStr(opts.name, MAX_NAME) || 'Campaign Party';
+  const cleanDesc = clampStr(opts.description, 300);
+  const cleanCredits = Math.max(
+    -1_000_000_000,
+    Math.min(1_000_000_000_000, Math.round(Number(opts.initialCreditsCr) || 0))
+  );
+
+  const path = `parties/${partyCode}`;
+  try {
+    await setDoc(doc(db, 'parties', partyCode), {
+      id: partyCode,
+      ownerId: uid,
+      ownerName: cleanOwnerName,
+      name: cleanName,
+      description: cleanDesc,
+      partyCreditsCr: cleanCredits,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  const now = Date.now();
+  return {
+    id: partyCode,
+    ownerId: uid,
+    ownerName: cleanOwnerName,
+    name: cleanName,
+    description: cleanDesc,
+    partyCreditsCr: cleanCredits,
+    active: true,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+}
+
+export async function updatePartyCredits(partyCode: string, nextCreditsCr: number): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to update Party Credits.');
+  }
+  const cleanCredits = Math.max(
+    -1_000_000_000,
+    Math.min(1_000_000_000_000, Math.round(Number(nextCreditsCr) || 0))
+  );
+  const path = `parties/${partyCode}`;
+  try {
+    await updateDoc(doc(db, 'parties', partyCode), {
+      partyCreditsCr: cleanCredits,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updatePartyMeta(
+  uid: string,
+  party: PartyCollection,
+  patch: Partial<Pick<PartyCollection, 'name' | 'description' | 'active' | 'partyCreditsCr'>>
+): Promise<PartyCollection> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first.');
+  }
+  const next: PartyCollection = {
+    ...party,
+    name: clampStr(patch.name ?? party.name, MAX_NAME) || 'Campaign Party',
+    description: clampStr(patch.description ?? party.description, 300),
+    active: patch.active ?? party.active,
+    partyCreditsCr: Math.max(
+      -1_000_000_000,
+      Math.min(1_000_000_000_000, Math.round(Number(patch.partyCreditsCr ?? party.partyCreditsCr) || 0))
+    ),
+    updatedAtMs: Date.now(),
+  };
+  const path = `parties/${party.id}`;
+  try {
+    await updateDoc(doc(db, 'parties', party.id), {
+      ownerName: next.ownerName,
+      name: next.name,
+      description: next.description,
+      partyCreditsCr: next.partyCreditsCr,
+      active: next.active,
+      updatedAt: serverTimestamp(),
+    });
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteParty(uid: string, partyCode: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const membersSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'members'), where('partyId', '==', partyCode), limit(60))
+    );
+    for (const d of membersSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'members', d.id));
+    }
+    const stashSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'stash'), where('partyId', '==', partyCode), limit(100))
+    );
+    for (const d of stashSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'stash', d.id));
+    }
+    const presSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'presence'), where('partyId', '==', partyCode), limit(60))
+    );
+    for (const d of presSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'presence', d.id));
+    }
+    await deleteDoc(doc(db, 'parties', partyCode));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `parties/${partyCode}`);
+  }
+}
+
+export async function linkCharacterToParty(
+  uid: string,
+  ownerName: string,
+  partyCode: string,
+  rec: SavedCharacterRecord
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to link a character to a Party.');
+  }
+  const safeCharId = ID_REGEX.test(rec.id) ? rec.id.slice(0, 64) : makeSafeId('chr');
+  const cleanPayload = String(rec.payloadJson || '{}');
+  if (cleanPayload.length > 790000) {
+    throw new Error('Character dossier exceeds 790 KB cloud limit.');
+  }
+  const ref = doc(db, 'parties', partyCode, 'members', safeCharId);
+  const path = `parties/${partyCode}/members/${safeCharId}`;
+  const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
+  const cleanName = clampStr(rec.name, MAX_NAME) || 'Unnamed Operative';
+  const cleanOcc = clampStr(rec.occupation, 80);
+  const cleanAge = Math.max(0, Math.min(10000, Math.round(Number.isFinite(rec.age) ? rec.age : 20)));
+  const cleanFolder = sanitizeCharFolder(rec.folder);
+  const cleanPrivacy = sanitizePresencePrivacy(rec.presencePrivacy);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        ownerName: cleanOwnerName,
+        name: cleanName,
+        occupation: cleanOcc,
+        age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
+        payloadJson: cleanPayload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeCharId,
+        partyId: partyCode,
+        ownerId: uid,
+        ownerName: cleanOwnerName,
+        name: cleanName,
+        occupation: cleanOcc,
+        age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
+        payloadJson: cleanPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function unlinkCharacterFromParty(partyCode: string, charId: string): Promise<void> {
+  const path = `parties/${partyCode}/members/${charId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'members', charId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function addPartyStashItem(
+  uid: string,
+  displayName: string,
+  partyCode: string,
+  opts: {
+    name: string;
+    qty: number;
+    unitCostCr: number;
+    unitMassKg: number;
+    category: string;
+    notes: string;
+    itemJson: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to add items to the Party Stash.');
+  }
+  const itemId = makeSafeId('st');
+  const path = `parties/${partyCode}/stash/${itemId}`;
+  const cleanItemJson = String(opts.itemJson || '{}');
+  if (cleanItemJson.length > 158000) {
+    throw new Error('Item payload exceeds 158 KB stash limit. Try removing its thumbnail image first.');
+  }
+  try {
+    await setDoc(doc(db, 'parties', partyCode, 'stash', itemId), {
+      id: itemId,
+      partyId: partyCode,
+      addedByUid: uid,
+      addedByName: clampStr(displayName || 'Player', 64) || 'Player',
+      name: clampStr(opts.name, MAX_NAME) || 'Unnamed Item',
+      qty: Math.max(1, Math.min(100000, Math.round(Number(opts.qty) || 1))),
+      unitCostCr: Math.max(0, Math.min(10_000_000_000, Number(opts.unitCostCr) || 0)),
+      unitMassKg: Math.max(0, Math.min(10_000_000, Number(opts.unitMassKg) || 0)),
+      category: clampStr(opts.category || 'gear', 32) || 'gear',
+      notes: clampStr(opts.notes || '', MAX_NOTES),
+      itemJson: cleanItemJson,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function claimPartyStashItem(
+  partyCode: string,
+  item: PartyStashItem,
+  claimQty = 1
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to claim items from the Party Stash.');
+  }
+  const path = `parties/${partyCode}/stash/${item.id}`;
+  const remaining = Math.round(item.qty) - Math.max(1, Math.round(claimQty));
+  try {
+    const ref = doc(db, 'parties', partyCode, 'stash', item.id);
+    if (remaining <= 0) {
+      await deleteDoc(ref);
+    } else {
+      await updateDoc(ref, {
+        qty: remaining,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, remaining <= 0 ? OperationType.DELETE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartyStashItem(partyCode: string, itemId: string): Promise<void> {
+  const path = `parties/${partyCode}/stash/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'stash', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToParty(
+  rawCode: string,
+  onMeta: (party: PartyCollection | null) => void,
+  onMembers: (members: SharedCharacterSnapshot[]) => void,
+  onStash: (stash: PartyStashItem[]) => void,
+  onPresence: (presence: LivePresenceEntry[]) => void,
+  onError: (msg: string) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onError('Invalid Party code format.');
+    return () => {};
+  }
+
+  let unsubMembers: (() => void) | null = null;
+  let unsubStash: (() => void) | null = null;
+  let unsubPresence: (() => void) | null = null;
+
+  const cleanupSubs = () => {
+    if (unsubMembers) {
+      unsubMembers();
+      unsubMembers = null;
+    }
+    if (unsubStash) {
+      unsubStash();
+      unsubStash = null;
+    }
+    if (unsubPresence) {
+      unsubPresence();
+      unsubPresence = null;
+    }
+  };
+
+  const unsubMeta = onSnapshot(
+    doc(db, 'parties', partyCode),
+    (snap) => {
+      if (!snap.exists()) {
+        onMeta(null);
+        onMembers([]);
+        onStash([]);
+        onPresence([]);
+        onError('This Party was not found or has been deleted.');
+        cleanupSubs();
+        return;
+      }
+      const data = snap.data();
+      onMeta({
+        id: String(data.id || snap.id),
+        ownerId: String(data.ownerId || ''),
+        ownerName: String(data.ownerName || 'GM'),
+        name: String(data.name || 'Campaign Party'),
+        description: String(data.description || ''),
+        partyCreditsCr: Number(data.partyCreditsCr || 0),
+        active: data.active !== false,
+        createdAtMs: tsToMs(data.createdAt),
+        updatedAtMs: tsToMs(data.updatedAt),
+      });
+
+      if (!unsubMembers) {
+        unsubMembers = onSnapshot(
+          query(collection(db, 'parties', partyCode, 'members'), where('partyId', '==', partyCode), limit(40)),
+          (mSnap) => {
+            onMembers(
+              mSnap.docs
+                .map((d) => parseSharedCharDoc(d, 'partyId'))
+                .sort((a, b) => a.name.localeCompare(b.name))
+            );
+          },
+          (err) => {
+            console.warn('Party members snapshot error:', err);
+            onMembers([]);
+          }
+        );
+      }
+
+      if (!unsubStash) {
+        unsubStash = onSnapshot(
+          query(collection(db, 'parties', partyCode, 'stash'), where('partyId', '==', partyCode), limit(100)),
+          (sSnap) => {
+            onStash(
+              sSnap.docs
+                .map((d) => {
+                  const sd = d.data();
+                  return {
+                    id: String(sd.id || d.id),
+                    partyId: String(sd.partyId || partyCode),
+                    addedByUid: String(sd.addedByUid || ''),
+                    addedByName: String(sd.addedByName || 'Player'),
+                    name: String(sd.name || 'Item'),
+                    qty: Number(sd.qty || 1),
+                    unitCostCr: Number(sd.unitCostCr || 0),
+                    unitMassKg: Number(sd.unitMassKg || 0),
+                    category: String(sd.category || 'gear'),
+                    notes: String(sd.notes || ''),
+                    itemJson: String(sd.itemJson || '{}'),
+                    createdAtMs: tsToMs(sd.createdAt),
+                    updatedAtMs: tsToMs(sd.updatedAt),
+                  };
+                })
+                .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+            );
+          },
+          (err) => {
+            console.warn('Party stash snapshot error:', err);
+            onStash([]);
+          }
+        );
+      }
+
+      if (!unsubPresence) {
+        unsubPresence = onSnapshot(
+          query(collection(db, 'parties', partyCode, 'presence'), where('partyId', '==', partyCode), limit(40)),
+          (pSnap) => {
+            onPresence(pSnap.docs.map((d) => parsePresenceDoc(d)));
+          },
+          () => {
+            onPresence([]);
+          }
+        );
+      }
+    },
+    (err) => {
+      console.warn('Party snapshot error:', err);
+      onMeta(null);
+      onMembers([]);
+      onStash([]);
+      onPresence([]);
+      onError('Could not open this Party code. It may be paused, deleted, or mistyped.');
+    }
+  );
+
+  return () => {
+    unsubMeta();
+    cleanupSubs();
+  };
+}
+
+export async function upsertPartyPresence(
+  partyCode: string,
+  uid: string,
+  displayName: string,
+  charId: string,
+  state: PresenceActivityState
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || auth.currentUser.emailVerified === false) return;
+  if (!SHARE_CODE_REGEX.test(partyCode)) return;
+  try {
+    await setDoc(doc(db, 'parties', partyCode, 'presence', uid), {
+      id: uid,
+      partyId: partyCode,
+      uid,
+      displayName: clampStr(displayName || 'Player', 64) || 'Player',
+      charId: clampStr(charId, 64),
+      state,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal heartbeat error
+  }
+}
+
+export async function clearPartyPresence(partyCode: string, uid: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!SHARE_CODE_REGEX.test(partyCode)) return;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'presence', uid));
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+/**
+ * Automatically mirror an updated Cloud character snapshot to all matching active character shares
+ * owned by the user AND every joined/owned Party that currently contains this character.
+ */
+export async function syncCharacterToMySharesAndParties(
+  uid: string,
+  ownerName: string,
+  rec: SavedCharacterRecord,
+  myCharShares: CharShareCollection[],
+  partyCodes: string[]
+): Promise<{ sharesUpdated: number; partiesUpdated: number }> {
+  if (rec.storage !== 'cloud') return { sharesUpdated: 0, partiesUpdated: 0 };
+  let sharesUpdated = 0;
+  let partiesUpdated = 0;
+
+  for (const share of myCharShares) {
+    if (share.ownerId !== uid) continue;
+    const itemRef = doc(db, 'char_shares', share.id, 'items', rec.id);
+    if (charMatchesCharShare(rec, share)) {
+      try {
+        await upsertSingleCharShareItem(uid, ownerName || share.ownerName, share.id, rec, 'auto');
+        sharesUpdated += 1;
+      } catch (err) {
+        console.warn('Live char share sync warning:', err);
+      }
+    } else {
+      try {
+        const snap = await getDoc(itemRef);
+        if (snap.exists()) {
+          await deleteDoc(itemRef);
+        }
+      } catch {
+        // non-fatal cleanup
+      }
+    }
+  }
+
+  const uniqueParties = Array.from(new Set(partyCodes.filter((c) => SHARE_CODE_REGEX.test(c))));
+  for (const pCode of uniqueParties) {
+    try {
+      const memRef = doc(db, 'parties', pCode, 'members', rec.id);
+      const snap = await getDoc(memRef);
+      if (snap.exists() && snap.data()?.ownerId === uid) {
+        await linkCharacterToParty(uid, ownerName, pCode, rec);
+        partiesUpdated += 1;
+      }
+    } catch {
+      // non-fatal party sync warning
+    }
+  }
+
+  return { sharesUpdated, partiesUpdated };
+}
+
+export async function removeCharacterFromMySharesAndParties(
+  uid: string,
+  charId: string,
+  myCharShares: CharShareCollection[],
+  partyCodes: string[]
+): Promise<void> {
+  if (!ID_REGEX.test(charId)) return;
+  for (const share of myCharShares) {
+    if (share.ownerId !== uid) continue;
+    try {
+      const ref = doc(db, 'char_shares', share.id, 'items', charId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) await deleteDoc(ref);
+    } catch {
+      // ignore
+    }
+  }
+  const uniqueParties = Array.from(new Set(partyCodes.filter((c) => SHARE_CODE_REGEX.test(c))));
+  for (const pCode of uniqueParties) {
+    try {
+      const ref = doc(db, 'parties', pCode, 'members', charId);
+      const snap = await getDoc(ref);
+      if (snap.exists() && snap.data()?.ownerId === uid) {
+        await deleteDoc(ref);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 
 

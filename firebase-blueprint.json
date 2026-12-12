@@ -331,7 +331,7 @@
     },
     "SavedCharacter": {
       "title": "SavedCharacter",
-      "description": "A saved CORPS character dossier with attributes, skills, hit locations, equipment, photo gallery, and wealth.",
+      "description": "A saved CORPS character dossier with attributes, skills, hit locations, equipment, photo gallery, folder, privacy setting, and wealth.",
       "type": "object",
       "properties": {
         "id": {
@@ -361,7 +361,17 @@
         },
         "age": {
           "type": "number",
-          "description": "Character age in years (0 to 10000, supporting child, short-lifespan, and immortal characters)."
+          "description": "Character age in years (0 to 10000)."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Campaign or roster folder name (default 'General')."
+        },
+        "presencePrivacy": {
+          "type": "string",
+          "enum": ["public", "viewing_only", "hidden"],
+          "description": "Controls live viewing/editing presence visibility on shared links and parties."
         },
         "payloadJson": {
           "type": "string",
@@ -389,6 +399,585 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavedSubscription": {
+      "title": "SavedSubscription",
+      "description": "An account-synced bookmark for a joined Forge Armory share, Character/Folder share, or Party.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic subscription document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who saved the bookmark."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["armory", "character_share", "party"],
+          "description": "Target resource category."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Share code or party code."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display title for quick access."
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Display alias of the share/party host."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "kind",
+        "code",
+        "title",
+        "ownerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CharShare": {
+      "title": "CharShare",
+      "description": "A live-updating share link/code for a single character, a character folder, or all of a player's cloud characters. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Character share code matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character share owner."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Share title."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional campaign or character notes."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["single", "folder", "all"],
+          "description": "Scope of characters mirrored into this live share."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Folder name when scope is 'folder', otherwise empty string."
+        },
+        "targetCharId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Character ID when scope is 'single', otherwise empty string."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Master Gate flag controlling live viewer access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "description",
+        "scope",
+        "folder",
+        "targetCharId",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CharShareItem": {
+      "title": "CharShareItem",
+      "description": "A live-synced read-only character snapshot inside a CharShare subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Character ID matching document ID."
+        },
+        "shareId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shareCode matching the path wildcard."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character owner."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Character name."
+        },
+        "occupation": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Character occupation."
+        },
+        "age": {
+          "type": "number",
+          "description": "Character age (0 to 10000)."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Character folder tag."
+        },
+        "presencePrivacy": {
+          "type": "string",
+          "enum": ["public", "viewing_only", "hidden"],
+          "description": "Presence privacy setting for this character."
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 800000,
+          "description": "Serialized CorpsCharacter JSON snapshot (<= 790 KB client limit)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "shareId",
+        "ownerId",
+        "ownerName",
+        "name",
+        "occupation",
+        "age",
+        "folder",
+        "presencePrivacy",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CharSharePresence": {
+      "title": "CharSharePresence",
+      "description": "Lightweight heartbeat presence entry indicating who is currently viewing or editing a shared character.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Viewer key matching authenticated UID."
+        },
+        "shareId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shareCode."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the present user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias."
+        },
+        "charId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Character ID currently being viewed or edited."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["viewing", "editing"],
+          "description": "Current activity state."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp."
+        }
+      },
+      "required": ["id", "shareId", "uid", "displayName", "charId", "state", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "A real-time collaborative campaign party with linked member dossiers, shared stash, shared credits pool, and live presence.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Party join code matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the party creator/GM."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the party creator/GM."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Party display name."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional campaign summary or session notes."
+        },
+        "partyCreditsCr": {
+          "type": "number",
+          "description": "Shared party credits pool."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Master Gate flag controlling live party access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "name",
+        "description",
+        "partyCreditsCr",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyMember": {
+      "title": "PartyMember",
+      "description": "A live-synced character dossier linked to a collaborative Party.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Character ID matching document ID."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character's player."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the character's player."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Character name."
+        },
+        "occupation": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Character occupation."
+        },
+        "age": {
+          "type": "number",
+          "description": "Character age (0 to 10000)."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Character folder tag."
+        },
+        "presencePrivacy": {
+          "type": "string",
+          "enum": ["public", "viewing_only", "hidden"],
+          "description": "Presence privacy setting for this character."
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 800000,
+          "description": "Serialized CorpsCharacter JSON snapshot (<= 790 KB client limit)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "partyId",
+        "ownerId",
+        "ownerName",
+        "name",
+        "occupation",
+        "age",
+        "folder",
+        "presencePrivacy",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyStashItem": {
+      "title": "PartyStashItem",
+      "description": "An item stored in a Party's shared real-time inventory stash, claimable directly onto any member's character sheet.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique stash item identifier matching document ID."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member who deposited the item."
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the member who deposited the item."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Item display name."
+        },
+        "qty": {
+          "type": "number",
+          "description": "Quantity available in stash (1 to 100000)."
+        },
+        "unitCostCr": {
+          "type": "number",
+          "description": "Unit value in Credits."
+        },
+        "unitMassKg": {
+          "type": "number",
+          "description": "Unit mass in kg."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Item category tag (weapon, armor, gear, build, core)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional notes or item summary."
+        },
+        "itemJson": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Serialized CharEquipmentItem JSON for lossless claiming onto a character sheet."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "partyId",
+        "addedByUid",
+        "addedByName",
+        "name",
+        "qty",
+        "unitCostCr",
+        "unitMassKg",
+        "category",
+        "notes",
+        "itemJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyPresence": {
+      "title": "PartyPresence",
+      "description": "Lightweight heartbeat presence entry showing which party members are actively viewing or editing a character sheet.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document ID matching authenticated UID."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the present user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias."
+        },
+        "charId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Character ID currently being viewed or edited."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["viewing", "editing"],
+          "description": "Current activity state."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp."
+        }
+      },
+      "required": ["id", "partyId", "uid", "displayName", "charId", "state", "updatedAt"]
     }
   },
   "firestore": {
@@ -398,11 +987,15 @@
     },
     "/users/{userId}/characters/{charId}": {
       "schema": { "$ref": "#/entities/SavedCharacter" },
-      "description": "Private user roster of saved CORPS characters, photos, and equipped gear."
+      "description": "Private user roster of saved CORPS characters, folders, privacy settings, photos, and equipped gear."
     },
     "/users/{userId}/maps/{mapId}": {
       "schema": { "$ref": "#/entities/SavedHexMap" },
       "description": "Private user library of saved CORPS hexagonal tactical maps."
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/SavedSubscription" },
+      "description": "Private account-synced bookmarks for joined armory shares, character shares, and parties."
     },
     "/shares/{shareCode}": {
       "schema": { "$ref": "#/entities/SharedCollection" },
@@ -411,6 +1004,34 @@
     "/shares/{shareCode}/items/{buildId}": {
       "schema": { "$ref": "#/entities/SharedBuildItem" },
       "description": "Live-synced read-only builds belonging to a SharedCollection, gated by parent active flag."
+    },
+    "/char_shares/{shareCode}": {
+      "schema": { "$ref": "#/entities/CharShare" },
+      "description": "Live character and character-folder share links/codes."
+    },
+    "/char_shares/{shareCode}/items/{charId}": {
+      "schema": { "$ref": "#/entities/CharShareItem" },
+      "description": "Live-synced read-only character dossiers inside a CharShare, gated by parent active flag."
+    },
+    "/char_shares/{shareCode}/presence/{viewerKey}": {
+      "schema": { "$ref": "#/entities/CharSharePresence" },
+      "description": "Live presence heartbeats for viewers and editors on a CharShare."
+    },
+    "/parties/{partyCode}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Collaborative real-time campaign parties with shared credits pool."
+    },
+    "/parties/{partyCode}/members/{charId}": {
+      "schema": { "$ref": "#/entities/PartyMember" },
+      "description": "Live-synced character dossiers linked to a Party."
+    },
+    "/parties/{partyCode}/stash/{itemId}": {
+      "schema": { "$ref": "#/entities/PartyStashItem" },
+      "description": "Shared real-time party stash inventory claimable onto member sheets."
+    },
+    "/parties/{partyCode}/presence/{uid}": {
+      "schema": { "$ref": "#/entities/PartyPresence" },
+      "description": "Live presence heartbeats for party members viewing or editing sheets."
     }
   }
 }

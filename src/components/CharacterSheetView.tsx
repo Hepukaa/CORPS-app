@@ -20,6 +20,7 @@ import {
   EquipSlot,
   HIT_LOCATION_META,
   HitLocKey,
+  PresencePrivacy,
   TraitCostMultMode,
   calcCharacter,
   calcItemAmmoMassKg,
@@ -36,10 +37,16 @@ import {
   SkillTreeGenre,
 } from '../data/corpsSkills';
 import {
+  CharShareCollection,
+  CharShareScope,
+  PartyCollection,
   SavedBuild,
   SavedCharacterRecord,
+  SavedSubscription,
   compressCharImage,
   makeSafeId,
+  sanitizeCharFolder,
+  sanitizePresencePrivacy,
 } from '../lib/storage';
 import {
   CHAR_DISCORD_MODES,
@@ -58,6 +65,7 @@ import {
 import { AmmoTrackerBar } from './AmmoTrackerBar';
 import { BleedingTraumaPanel } from './BleedingTraumaPanel';
 import { ReferenceCompendiumPanel } from './ReferenceCompendiumPanel';
+import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
@@ -67,6 +75,26 @@ interface CharacterSheetViewProps {
   activeRecordId: string | null;
   activeRecordStorage: 'local' | 'cloud' | null;
   user: User | null;
+  subscriptions: SavedSubscription[];
+  myParties: PartyCollection[];
+  myCharShares: CharShareCollection[];
+  activePartyCode: string | null;
+  activeCharShareCode: string | null;
+  onSelectPartyCode: (code: string | null) => void;
+  onSelectCharShareCode: (code: string | null) => void;
+  onOpenArmoryShare: (code: string) => void;
+  onSaveSubscription: (sub: {
+    kind: 'armory' | 'character_share' | 'party';
+    code: string;
+    title: string;
+    ownerName?: string;
+  }) => Promise<void>;
+  onRemoveSubscription: (subId: string) => Promise<void>;
+  onPartyCreated: (party: PartyCollection) => void;
+  onPartyDeleted: (partyCode: string) => void;
+  onOpenShareCharacterModal: (opts?: { scope?: CharShareScope; folder?: string }) => void;
+  onSignIn: () => Promise<void>;
+  onNotify: (msg: string) => void;
   onSaveCharacter: (mode: 'local' | 'cloud', saveAsNew?: boolean) => Promise<void>;
   onSyncCharToCloud: (rec: SavedCharacterRecord) => Promise<void>;
   onLoadCharacter: (rec: SavedCharacterRecord) => void;
@@ -84,7 +112,8 @@ type CharSubTab =
   | 'calculators'
   | 'bestiary'
   | 'reference'
-  | 'roster';
+  | 'roster'
+  | 'party';
 
 /**
  * Unblocking numeric input:
@@ -205,6 +234,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   activeRecordId,
   activeRecordStorage,
   user,
+  subscriptions,
+  myParties,
+  myCharShares,
+  activePartyCode,
+  activeCharShareCode,
+  onSelectPartyCode,
+  onSelectCharShareCode,
+  onOpenArmoryShare,
+  onSaveSubscription,
+  onRemoveSubscription,
+  onPartyCreated,
+  onPartyDeleted,
+  onOpenShareCharacterModal,
+  onSignIn,
+  onNotify,
   onSaveCharacter,
   onSyncCharToCloud,
   onLoadCharacter,
@@ -214,9 +258,32 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   savingBusy,
   saveStatus,
 }) => {
-  const [subTab, setSubTab] = useState<CharSubTab>('sheet');
+  const [subTab, setSubTab] = useState<CharSubTab>(() =>
+    activePartyCode || activeCharShareCode ? 'party' : 'sheet'
+  );
+  const [rosterFolderFilter, setRosterFolderFilter] = useState<string>('all');
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
+
+  useEffect(() => {
+    if (activePartyCode || activeCharShareCode) {
+      setSubTab('party');
+    }
+  }, [activePartyCode, activeCharShareCode]);
+
+  const existingCharFolders = useMemo(() => {
+    const set = new Set<string>(['General']);
+    if (character.folder?.trim()) set.add(sanitizeCharFolder(character.folder));
+    for (const c of savedCharacters) {
+      set.add(sanitizeCharFolder(c.folder));
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [savedCharacters, character.folder]);
+
+  const filteredRosterChars = useMemo(() => {
+    if (rosterFolderFilter === 'all') return savedCharacters;
+    return savedCharacters.filter((c) => sanitizeCharFolder(c.folder) === rosterFolderFilter);
+  }, [savedCharacters, rosterFolderFilter]);
 
   // 2-step destructive confirmation states (3s auto-cancel)
   const [confirmReset, setConfirmReset] = useState(false);
@@ -1151,6 +1218,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               ['bestiary', 'Bestiary'],
               ['reference', 'Reference'],
               ['roster', `Roster (${savedCharacters.length})`],
+              [
+                'party',
+                `Party & Shares${
+                  subscriptions.length + myParties.length > 0
+                    ? ` (${subscriptions.length + myParties.length})`
+                    : ''
+                }`,
+              ],
             ] as [CharSubTab, string][]
           ).map(([id, label]) => (
             <button
@@ -1205,6 +1280,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               Save Copy
             </button>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              onOpenShareCharacterModal({
+                scope: isActiveInCloud ? 'single' : 'folder',
+                folder: sanitizeCharFolder(character.folder),
+              })
+            }
+            title="Share this operative, a character folder, or your roster live with other players"
+            className="px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] cursor-pointer hover:bg-[var(--accent-sec)] hover:text-white"
+          >
+            Share{myCharShares.filter((s) => s.active).length > 0 ? ` (${myCharShares.filter((s) => s.active).length})` : ''}
+          </button>
           <button
             type="button"
             onClick={() => setDiscordOpen(true)}
@@ -1534,6 +1622,54 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
                   Journal {signed(derived.journalAspDelta)}
                 </div>
+              </div>
+            </div>
+
+            {/* Folder & Live Presence Privacy Strip */}
+            <div className="lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-line)] text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                  <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">Folder</span>
+                  <input
+                    type="text"
+                    list="char-folder-list"
+                    maxLength={48}
+                    placeholder="General"
+                    value={character.folder ?? 'General'}
+                    onChange={(e) => upd('folder', e.target.value)}
+                    onBlur={(e) => upd('folder', sanitizeCharFolder(e.target.value))}
+                    className="w-36 sm:w-44 bg-transparent text-[var(--ink-main)] text-xs font-medium focus:outline-none"
+                  />
+                  <datalist id="char-folder-list">
+                    {existingCharFolders.map((f) => (
+                      <option key={f} value={f} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label
+                  className="flex items-center gap-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1"
+                  title="Controls what live presence status teammates and share viewers see when this character is open"
+                >
+                  <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">Live Presence</span>
+                  <select
+                    value={sanitizePresencePrivacy(character.presencePrivacy)}
+                    onChange={(e) => upd('presencePrivacy', e.target.value as PresencePrivacy)}
+                    className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1.5 py-0.5 text-[11px] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="public">Public (Viewing + Editing)</option>
+                    <option value="viewing_only">Viewing Only (Hide Editing)</option>
+                    <option value="hidden">Private / Hidden (Broadcast Nothing)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+                <span>
+                  {isActiveInCloud
+                    ? 'Cloud saves automatically mirror to active Character Shares & Parties.'
+                    : 'Save to Cloud to share live or join a Party.'}
+                </span>
               </div>
             </div>
           </div>
@@ -3771,20 +3907,78 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             ))}
           </div>
 
-          <div className="lg:col-span-8 border border-[var(--border-line)] bg-[var(--bg-surface)] p-3.5">
-            <h2 className="text-sm font-bold text-[var(--ink-main)] pb-1.5 mb-2 border-b border-[var(--border-line)]">
-              Saved Character Dossiers ({savedCharacters.length})
-            </h2>
-            {savedCharacters.length === 0 ? (
+          <div className="lg:col-span-8 border border-[var(--border-line)] bg-[var(--bg-surface)] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[var(--border-line)]">
+              <h2 className="text-sm font-bold text-[var(--ink-main)]">
+                Saved Character Dossiers ({filteredRosterChars.length}
+                {rosterFolderFilter !== 'all' ? ` / ${savedCharacters.length}` : ''})
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenShareCharacterModal({
+                    scope: rosterFolderFilter !== 'all' ? 'folder' : 'all',
+                    folder: rosterFolderFilter !== 'all' ? rosterFolderFilter : undefined,
+                  })
+                }
+                className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+              >
+                {rosterFolderFilter !== 'all'
+                  ? `Share Folder "${rosterFolderFilter}"`
+                  : 'Share Roster / Folder'}
+              </button>
+            </div>
+
+            {existingCharFolders.length > 0 && savedCharacters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRosterFolderFilter('all')}
+                  className={`px-2 py-1 border cursor-pointer ${
+                    rosterFolderFilter === 'all'
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  All Folders ({savedCharacters.length})
+                </button>
+                {existingCharFolders.map((folder) => {
+                  const count = savedCharacters.filter(
+                    (c) => sanitizeCharFolder(c.folder) === folder
+                  ).length;
+                  if (count === 0) return null;
+                  return (
+                    <button
+                      key={folder}
+                      type="button"
+                      onClick={() => setRosterFolderFilter(folder)}
+                      className={`px-2 py-1 border cursor-pointer ${
+                        rosterFolderFilter === folder
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {folder} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredRosterChars.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)] py-6 text-center">
-                No saved characters yet. Use &ldquo;Save Local&rdquo; or &ldquo;Save Cloud&rdquo; in the top bar.
+                {savedCharacters.length === 0
+                  ? 'No saved characters yet. Use "Save Local" or "Save Cloud" in the top bar.'
+                  : 'No characters in this folder yet.'}
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {savedCharacters.map((rec) => {
+                {filteredRosterChars.map((rec) => {
                   const recKey = `${rec.storage}:${rec.id}`;
                   const isActive = rec.id === activeRecordId && rec.storage === activeRecordStorage;
                   const confirming = confirmDelKey === recKey;
+                  const folderName = sanitizeCharFolder(rec.folder);
+                  const privacy = sanitizePresencePrivacy(rec.presencePrivacy);
                   return (
                     <div
                       key={recKey}
@@ -3795,10 +3989,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-[var(--ink-main)] truncate">
-                          {rec.name || 'Unnamed Operative'}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-[var(--ink-main)] truncate">
+                            {rec.name || 'Unnamed Operative'}
+                          </span>
+                          <span className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                            {folderName}
+                          </span>
+                          {privacy !== 'public' && (
+                            <span className="text-[10px] font-mono-num px-1 py-0.5 border border-[var(--border-line)] text-[var(--ink-muted)]">
+                              {privacy === 'hidden' ? 'Private' : 'View Only'}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                        <div className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
                           {rec.occupation || 'No occupation'} · Age {rec.age} ·{' '}
                           <span className="uppercase font-mono-num">{rec.storage}</span>
                         </div>
@@ -3851,6 +4055,50 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* ── SUB-TAB 8: LIVE PARTY, SHARED STASH, BEST-SKILL FINDER & SAVED SHARES ── */}
+      {subTab === 'party' && (
+        <PartyAndSharesPanel
+          user={user}
+          activeCharacter={character}
+          activeCharRecordId={activeRecordId}
+          savedCharacters={savedCharacters}
+          allBuilds={allBuilds}
+          subscriptions={subscriptions}
+          myParties={myParties}
+          myCharShares={myCharShares}
+          activePartyCode={activePartyCode}
+          activeCharShareCode={activeCharShareCode}
+          onSelectPartyCode={onSelectPartyCode}
+          onSelectCharShareCode={onSelectCharShareCode}
+          onOpenArmoryShare={onOpenArmoryShare}
+          onSaveSubscription={onSaveSubscription}
+          onRemoveSubscription={onRemoveSubscription}
+          onPartyCreated={onPartyCreated}
+          onPartyDeleted={onPartyDeleted}
+          onOpenShareCharacterModal={() =>
+            onOpenShareCharacterModal({
+              scope: isActiveInCloud ? 'single' : 'folder',
+              folder: sanitizeCharFolder(character.folder),
+            })
+          }
+          onClaimItemToActiveCharacter={(item) => {
+            setCharacter((prev) => ({
+              ...prev,
+              equipment: [item, ...prev.equipment],
+            }));
+            announce(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
+          }}
+          onDepositItemFromActiveCharacter={(equipId) => {
+            setCharacter((prev) => ({
+              ...prev,
+              equipment: prev.equipment.filter((it) => it.id !== equipId),
+            }));
+          }}
+          onSignIn={onSignIn}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

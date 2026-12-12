@@ -1,0 +1,521 @@
+import React, { useMemo } from 'react';
+import {
+  Activity,
+  Backpack,
+  Eye,
+  HeartPulse,
+  Lock,
+  Pencil,
+  Shield,
+  Sparkles,
+  User as UserIcon,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  CHAR_ATTR_KEYS,
+  CorpsCharacter,
+  HIT_LOCATION_META,
+  calcCharacter,
+  makeDefaultCharacter,
+} from '../engine/characterMath';
+import { signed } from '../engine/weaponMath';
+import {
+  LivePresenceEntry,
+  PresencePrivacyMode,
+  SharedCharacterSnapshot,
+  filterFreshPresence,
+} from '../lib/storage';
+
+export function parseSharedCharacterPayload(snap: SharedCharacterSnapshot): CorpsCharacter {
+  const base = makeDefaultCharacter();
+  try {
+    const parsed = JSON.parse(snap.payloadJson || '{}') as Partial<CorpsCharacter>;
+    const hitLocs = { ...base.hitLocs };
+    if (parsed.hitLocs) {
+      for (const k of Object.keys(base.hitLocs) as (keyof typeof base.hitLocs)[]) {
+        const rawLoc = parsed.hitLocs[k];
+        if (rawLoc) {
+          hitLocs[k] = {
+            ...base.hitLocs[k],
+            ...rawLoc,
+            modSoak: rawLoc.modSoak !== undefined ? rawLoc.modSoak : rawLoc.manualArmor || 0,
+            modBt: rawLoc.modBt !== undefined ? rawLoc.modBt : 0,
+          };
+        }
+      }
+    }
+    return {
+      ...base,
+      ...parsed,
+      id: snap.id,
+      name: parsed.name || snap.name,
+      occupation: parsed.occupation ?? snap.occupation,
+      age: Number.isFinite(Number(parsed.age)) ? Number(parsed.age) : snap.age,
+      folder: snap.folder || parsed.folder || 'General',
+      presencePrivacy: snap.presencePrivacy || parsed.presencePrivacy || 'public',
+      attrs: { ...base.attrs, ...(parsed.attrs || {}) },
+      attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
+      hitLocs,
+      advDisads: Array.isArray(parsed.advDisads) ? parsed.advDisads : [],
+      skills: Array.isArray(parsed.skills) ? parsed.skills : [],
+      equipment: Array.isArray(parsed.equipment) ? parsed.equipment : [],
+      bleedingWounds: Array.isArray(parsed.bleedingWounds) ? parsed.bleedingWounds : [],
+      companions: Array.isArray(parsed.companions) ? parsed.companions : [],
+      photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+      activePhotoIdx:
+        Number.isFinite(Number(parsed.activePhotoIdx)) && Array.isArray(parsed.photos) && parsed.photos.length > 0
+          ? Math.max(0, Math.min(Math.round(Number(parsed.activePhotoIdx)), parsed.photos.length - 1))
+          : 0,
+    };
+  } catch {
+    return {
+      ...base,
+      id: snap.id,
+      name: snap.name,
+      occupation: snap.occupation,
+      age: snap.age,
+      folder: snap.folder || 'General',
+      presencePrivacy: snap.presencePrivacy || 'public',
+    };
+  }
+}
+
+export function getCharacterPortraitSrc(ch: CorpsCharacter): string {
+  if (!ch.photos || ch.photos.length === 0) return '';
+  const idx = Math.max(0, Math.min(ch.activePhotoIdx || 0, ch.photos.length - 1));
+  return ch.photos[idx]?.imageData || ch.photos[0]?.imageData || '';
+}
+
+export const PresenceStatusBadge: React.FC<{
+  charId: string;
+  ownerId: string;
+  privacy: PresencePrivacyMode;
+  presence: LivePresenceEntry[];
+  nowMs?: number;
+}> = ({ charId, ownerId, privacy, presence, nowMs }) => {
+  const fresh = filterFreshPresence(presence, nowMs);
+  const matching = fresh.filter((p) => p.charId === charId);
+  const ownerEntry = matching.find((p) => p.uid === ownerId);
+  const otherViewers = matching.filter((p) => p.uid !== ownerId);
+
+  if (privacy === 'hidden') {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+        <Lock className="w-2.5 h-2.5" />
+        Private / Offline
+      </span>
+    );
+  }
+
+  if (ownerEntry && ownerEntry.state === 'editing' && privacy === 'public') {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]">
+        <Pencil className="w-2.5 h-2.5" />
+        Owner Editing Now
+        {otherViewers.length > 0 ? ` · ${otherViewers.length} Viewing` : ''}
+      </span>
+    );
+  }
+
+  const totalViewing = matching.length;
+  if (totalViewing > 0) {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]">
+        <Eye className="w-2.5 h-2.5" />
+        {ownerEntry ? 'Owner Viewing' : `${totalViewing} Viewing`}
+        {ownerEntry && otherViewers.length > 0 ? ` · +${otherViewers.length}` : ''}
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+      Offline
+    </span>
+  );
+};
+
+interface LiveCharacterViewerModalProps {
+  snapshot: SharedCharacterSnapshot | null;
+  presence: LivePresenceEntry[];
+  onClose: () => void;
+}
+
+export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> = ({
+  snapshot,
+  presence,
+  onClose,
+}) => {
+  const ch = useMemo(() => (snapshot ? parseSharedCharacterPayload(snapshot) : null), [snapshot]);
+  const derived = useMemo(() => (ch ? calcCharacter(ch) : null), [ch]);
+
+  if (!snapshot || !ch || !derived) return null;
+
+  const portrait = getCharacterPortraitSrc(ch);
+  const activeBleeders = (ch.bleedingWounds || []).filter((w) => w.status === 'bleeding');
+  const weapons = (ch.equipment || []).filter(
+    (it) => it.slot === 'weapon_hand' || it.dvSummary || it.clip || it.rof
+  );
+  const gear = (ch.equipment || []).filter((it) => !weapons.includes(it));
+  const apUsed = derived.attrApSpent + derived.advApSum;
+  const spUsed = derived.skillCostSum + derived.skillMiscSum + derived.advSpSum;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Live Character Sheet: ${ch.name}`}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-5xl max-h-[92vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
+              {portrait ? (
+                <img src={portrait} alt={ch.name} className="w-full h-full object-cover" />
+              ) : (
+                <UserIcon className="w-5 h-5 text-[var(--ink-muted)]" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-[var(--ink-main)] truncate">
+                  {ch.name || 'Unnamed Operative'}
+                </h2>
+                <span className="text-[10px] font-mono-num uppercase px-1.5 py-0.5 border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]">
+                  LIVE READ-ONLY
+                </span>
+                <PresenceStatusBadge
+                  charId={snapshot.id}
+                  ownerId={snapshot.ownerId}
+                  privacy={snapshot.presencePrivacy}
+                  presence={presence}
+                />
+              </div>
+              <div className="text-xs text-[var(--ink-muted)] font-mono-num truncate mt-0.5">
+                {ch.occupation || 'No occupation'} · Age {ch.age} · Folder: {snapshot.folder} · Player:{' '}
+                {snapshot.ownerName}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Live Character Viewer"
+            className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Scrollable Sheet Body */}
+        <div className="p-4 overflow-y-auto space-y-4 text-xs">
+          {/* Top Summary Strip: Attributes + Vitals/Defense */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Attributes */}
+            <div className="lg:col-span-5 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2 flex items-center justify-between">
+                <span>Attributes &amp; Aptitudes</span>
+                <span className="font-mono-num text-[var(--ink-muted)] font-normal">
+                  AP {apUsed}/{derived.totalApBudget} · SP {spUsed}/{derived.totalSpBudget}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {CHAR_ATTR_KEYS.map((k) => (
+                  <div
+                    key={k}
+                    className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5 flex items-center justify-between"
+                  >
+                    <span className="font-bold text-[var(--ink-main)]">{k}</span>
+                    <span className="font-mono-num text-[var(--ink-main)]">
+                      <strong>{ch.attrs[k]}</strong>{' '}
+                      <span className="text-[10px] text-[var(--ink-muted)]">(Apt {derived.attrApt[k]})</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Defense, Exertion & Health */}
+            <div className="lg:col-span-7 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5" />
+                <span>Combat Vitals, Defense &amp; Bleeders</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-num">
+                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
+                  <div className="text-[10px] text-[var(--ink-muted)]">Eff. HLT / Base</div>
+                  <div className="text-sm font-bold">
+                    {derived.currentHlt} / {ch.attrs.HLT}
+                  </div>
+                </div>
+                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
+                  <div className="text-[10px] text-[var(--ink-muted)]">Exertion Used</div>
+                  <div className="text-sm font-bold">
+                    {ch.exertionUsed} ({derived.exertionPenalty > 0 ? `-${derived.exertionPenalty} Pen` : '0 Pen'})
+                  </div>
+                </div>
+                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
+                  <div className="text-[10px] text-[var(--ink-muted)]">Dodge / Block</div>
+                  <div className="text-sm font-bold">
+                    {derived.plusDodge} / {derived.plusBlock}
+                  </div>
+                </div>
+                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
+                  <div className="text-[10px] text-[var(--ink-muted)]">Carry / Enc.</div>
+                  <div className="text-sm font-bold">
+                    {derived.carriedMassKg} kg ({derived.encumbrancePenalty})
+                  </div>
+                </div>
+              </div>
+
+              {activeBleeders.length > 0 && (
+                <div className="border border-[var(--danger)] bg-[var(--danger)]/10 p-2 space-y-1">
+                  <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
+                    <HeartPulse className="w-3.5 h-3.5" />
+                    Active Bleeding Wounds ({activeBleeders.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeBleeders.map((bw) => (
+                      <span
+                        key={bw.id}
+                        className="font-mono-num text-[10px] px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)]"
+                      >
+                        {bw.location}: {bw.nextTickMin}m next tick · -{bw.hltLost} HLT · FA Diff {bw.evFatalTarget}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Armor Soak/BT & Hit Locations */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2 flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5" />
+              <span>Armor Soak / BT &amp; Hit Location Damage</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse font-mono-num text-[11px]">
+                <thead>
+                  <tr className="border-b border-[var(--border-line)] text-[var(--ink-muted)]">
+                    <th className="py-1 pr-2">Location</th>
+                    <th className="py-1 px-2">Soak / BT</th>
+                    <th className="py-1 px-2">Lethal</th>
+                    <th className="py-1 px-2">Non-Lethal</th>
+                    <th className="py-1 px-2">Impairment</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {derived.hitLocRows.map((row) => (
+                    <tr key={row.key} className="border-b border-[var(--border-line)]/50">
+                      <td className="py-1 pr-2 font-sans font-medium text-[var(--ink-main)]">{row.label}</td>
+                      <td className="py-1 px-2">
+                        {row.soak}/{row.bt}
+                      </td>
+                      <td className={`py-1 px-2 ${row.lt > 0 ? 'text-[var(--danger)] font-bold' : ''}`}>
+                        {row.lt}
+                      </td>
+                      <td className={`py-1 px-2 ${row.nl > 0 ? 'text-[var(--warn)] font-bold' : ''}`}>
+                        {row.nl}
+                      </td>
+                      <td className={`py-1 px-2 ${row.imp > 0 ? 'text-[var(--danger)] font-bold' : ''}`}>
+                        {row.imp > 0 ? `-${row.imp}` : '0'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Weapons & Ammo */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2 flex items-center gap-1.5">
+              <Backpack className="w-3.5 h-3.5" />
+              <span>Weapons, Ammo &amp; Equipment ({ch.equipment.length})</span>
+            </div>
+            {weapons.length === 0 && gear.length === 0 ? (
+              <p className="text-[var(--ink-muted)]">No equipment listed.</p>
+            ) : (
+              <div className="space-y-2">
+                {weapons.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {weapons.map((w) => (
+                      <div
+                        key={w.id}
+                        className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[var(--ink-main)] truncate">{w.name}</span>
+                          <span className="font-mono-num text-[10px] text-[var(--ink-muted)]">
+                            {w.massKg} kg
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1 font-mono-num text-[10px] text-[var(--ink-muted)]">
+                          {w.dvSummary && <span className="px-1 border border-[var(--border-line)]">{w.dvSummary}</span>}
+                          {w.rm !== undefined && <span className="px-1 border border-[var(--border-line)]">RM {w.rm}</span>}
+                          {w.rof && <span className="px-1 border border-[var(--border-line)]">ROF {w.rof}</span>}
+                          {w.initMod !== 0 && (
+                            <span className="px-1 border border-[var(--border-line)]">Init {signed(w.initMod)}</span>
+                          )}
+                          {w.clip && <span className="px-1 border border-[var(--border-line)]">Clip {w.clip}</span>}
+                          {w.ammo && w.ammo.enabled && (
+                            <span className="px-1 border border-[var(--accent)] text-[var(--accent)]">
+                              Ammo: {w.ammo.loaded}/{w.ammo.capacity} (+{w.ammo.extraMags.length} mags,{' '}
+                              {w.ammo.looseRounds} loose)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {gear.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {gear.map((g) => (
+                      <span
+                        key={g.id}
+                        className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px]"
+                      >
+                        <strong>{g.name}</strong>{' '}
+                        <span className="font-mono-num text-[10px] text-[var(--ink-muted)]">
+                          ({g.slot}
+                          {(g.soak || g.av) ? ` · AV ${g.soak ?? g.av}/${g.bt ?? 0}` : ''})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Skills & Traits */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            <div className="lg:col-span-7 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2">
+                Skills ({derived.skillsComputed.length})
+              </div>
+              {derived.skillsComputed.length === 0 ? (
+                <p className="text-[var(--ink-muted)]">No trained skills.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {derived.skillsComputed.map((sk) => (
+                    <div
+                      key={sk.id}
+                      className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--ink-main)]">
+                          {sk.name}{' '}
+                          <span className="font-mono-num text-[10px] text-[var(--ink-muted)]">
+                            ({sk.attr}
+                            {sk.familiarity ? ' · Fam' : ''}
+                            {sk.isFree ? ' · Free' : ''})
+                          </span>
+                        </span>
+                        <span className="font-mono-num font-bold text-[var(--accent)]">Lvl {sk.level}</span>
+                      </div>
+                      {sk.secondaryComputed.length > 0 && (
+                        <div className="mt-1 pl-3 space-y-0.5 text-[11px]">
+                          {sk.secondaryComputed.map((sec) => (
+                            <div key={sec.id}>
+                              <span className="text-[var(--ink-main)]">↳ {sec.name}</span>{' '}
+                              <span className="font-mono-num text-[var(--ink-muted)]">
+                                ({sk.level}+{sec.level} = <strong>{sk.level + sec.level}</strong>)
+                              </span>
+                              {sec.tertiaryComputed.length > 0 && (
+                                <div className="pl-3 text-[10px] text-[var(--ink-muted)]">
+                                  {sec.tertiaryComputed.map((ter) => (
+                                    <div key={ter.id}>
+                                      ↳ {ter.name} ({sk.level + sec.level}+{ter.level} ={' '}
+                                      <strong>{sk.level + sec.level + ter.level}</strong>)
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 space-y-3">
+              <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Ads &amp; Disads ({ch.advDisads.length})</span>
+                </div>
+                {ch.advDisads.length === 0 ? (
+                  <p className="text-[var(--ink-muted)]">None listed.</p>
+                ) : (
+                  <div className="space-y-1">
+                    {ch.advDisads.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex items-start justify-between gap-2 border-b border-[var(--border-line)]/50 pb-1"
+                      >
+                        <div>
+                          <div className="font-medium text-[var(--ink-main)]">{a.name}</div>
+                          {a.note && <div className="text-[10px] text-[var(--ink-muted)]">{a.note}</div>}
+                        </div>
+                        <span className="font-mono-num text-[11px] shrink-0">
+                          {a.ap > 0 ? `+${a.ap}` : a.ap} AP
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(ch.companions || []).length > 0 && (
+                <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Companions ({ch.companions!.length})</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {ch.companions!.map((comp) => (
+                      <div key={comp.id} className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
+                        <div className="font-semibold text-[var(--ink-main)]">
+                          {comp.name} <span className="text-[10px] text-[var(--ink-muted)]">({comp.species})</span>
+                        </div>
+                        <div className="font-mono-num text-[10px] text-[var(--ink-muted)]">
+                          STR {comp.str} · AGL {comp.agl} · AWR {comp.awr} · WIL {comp.wil} · HLT{' '}
+                          {comp.hlt} · AV {comp.av || '0'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(ch.background || ch.notes) && (
+                <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                    Background &amp; Notes
+                  </div>
+                  {ch.background && <p className="text-[11px] whitespace-pre-wrap">{ch.background}</p>}
+                  {ch.notes && <p className="text-[11px] text-[var(--ink-muted)] whitespace-pre-wrap">{ch.notes}</p>}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

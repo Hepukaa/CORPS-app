@@ -418,10 +418,14 @@ export interface CharJournalEntry {
   traitAdded?: CharAdvDisad;
 }
 
+export type PresencePrivacy = 'public' | 'viewing_only' | 'hidden';
+
 export interface CorpsCharacter {
   id: string;
   name: string;
   occupation: string;
+  folder?: string;
+  presencePrivacy?: PresencePrivacy;
   background: string;
   heightCm: number;
   weightKg: number;
@@ -493,6 +497,8 @@ export function makeDefaultCharacter(): CorpsCharacter {
     id: '',
     name: '',
     occupation: '',
+    folder: 'General',
+    presencePrivacy: 'public',
     background: '',
     heightCm: 175,
     weightKg: 60,

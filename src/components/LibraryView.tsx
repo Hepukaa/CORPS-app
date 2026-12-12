@@ -30,8 +30,10 @@ import {
 import {
   BuildCategory,
   SavedBuild,
+  SavedSubscription,
   SharedCollection,
   buildShareUrl,
+  makeSubscriptionId,
   normalizeShareCode,
   subscribeToSharedCollection,
 } from '../lib/storage';
@@ -44,6 +46,14 @@ interface LibraryViewProps {
   cloudLoading: boolean;
   myShares: SharedCollection[];
   activeShareCode: string | null;
+  savedArmorySubscriptions?: SavedSubscription[];
+  onSaveArmorySubscription?: (sub: {
+    kind: 'armory';
+    code: string;
+    title: string;
+    ownerName?: string;
+  }) => Promise<void>;
+  onRemoveArmorySubscription?: (subId: string) => Promise<void>;
   onOpenShareCode: (code: string | null) => void;
   onOpenShareModal: (folder?: string) => void;
   onSignIn: () => Promise<void>;
@@ -204,6 +214,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   cloudLoading,
   myShares,
   activeShareCode,
+  savedArmorySubscriptions = [],
+  onSaveArmorySubscription,
+  onRemoveArmorySubscription,
   onOpenShareCode,
   onOpenShareModal,
   onSignIn,
@@ -428,6 +441,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {onSaveArmorySubscription && activeShareCode && (() => {
+                const subId = makeSubscriptionId('armory', activeShareCode);
+                const isPinned = savedArmorySubscriptions.some((s) => s.id === subId);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isPinned && onRemoveArmorySubscription) {
+                        void onRemoveArmorySubscription(subId);
+                      } else {
+                        void onSaveArmorySubscription({
+                          kind: 'armory',
+                          code: activeShareCode,
+                          title: sharedMeta?.title || activeShareCode,
+                          ownerName: sharedMeta?.ownerName || '',
+                        });
+                      }
+                    }}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border cursor-pointer ${
+                      isPinned
+                        ? 'border-[var(--ok)] bg-[var(--ok)]/10 text-[var(--ok)]'
+                        : 'border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white'
+                    }`}
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    {isPinned ? 'Saved to Account' : 'Save Bookmark'}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => void handleCopyCurrentShareLink()}
@@ -586,20 +628,47 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </form>
 
-            {recentShares.length > 0 && (
+            {(savedArmorySubscriptions.length > 0 || recentShares.length > 0) && (
               <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                <span className="text-[var(--ink-muted)]">Recent:</span>
-                {recentShares.slice(0, 3).map((rs) => (
-                  <button
-                    key={rs.code}
-                    type="button"
-                    onClick={() => onOpenShareCode(rs.code)}
-                    className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] truncate max-w-[160px] cursor-pointer"
-                    title={`Open live shared armory ${rs.title} (${rs.code})`}
-                  >
-                    {rs.title}
-                  </button>
+                <span className="text-[var(--ink-muted)]">
+                  {savedArmorySubscriptions.length > 0 ? 'Saved:' : 'Recent:'}
+                </span>
+                {savedArmorySubscriptions.slice(0, 6).map((sub) => (
+                  <div key={sub.id} className="inline-flex items-center border border-[var(--accent-sec)] bg-[var(--bg-surface)]">
+                    <button
+                      type="button"
+                      onClick={() => onOpenShareCode(sub.code)}
+                      className="px-2 py-1 hover:bg-[var(--bg-hover)] text-[var(--ink-main)] truncate max-w-[160px] cursor-pointer"
+                      title={`Open saved live armory ${sub.title} (${sub.code})`}
+                    >
+                      {sub.title}
+                    </button>
+                    {onRemoveArmorySubscription && (
+                      <button
+                        type="button"
+                        onClick={() => void onRemoveArmorySubscription(sub.id)}
+                        title="Remove saved bookmark"
+                        className="px-1 py-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer border-l border-[var(--border-line)]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 ))}
+                {recentShares
+                  .filter((rs) => !savedArmorySubscriptions.some((s) => s.code === rs.code))
+                  .slice(0, 3)
+                  .map((rs) => (
+                    <button
+                      key={rs.code}
+                      type="button"
+                      onClick={() => onOpenShareCode(rs.code)}
+                      className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] truncate max-w-[160px] cursor-pointer"
+                      title={`Open live shared armory ${rs.title} (${rs.code})`}
+                    >
+                      {rs.title}
+                    </button>
+                  ))}
               </div>
             )}
           </div>
