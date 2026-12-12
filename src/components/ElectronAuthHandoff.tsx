@@ -4,9 +4,13 @@ import { signInWithGooglePopupRaw } from '../lib/firebase';
 
 interface ElectronAuthHandoffProps {
   sessionId: string;
+  electronPort: number | null;
 }
 
-export const ElectronAuthHandoff: React.FC<ElectronAuthHandoffProps> = ({ sessionId }) => {
+export const ElectronAuthHandoff: React.FC<ElectronAuthHandoffProps> = ({
+  sessionId,
+  electronPort,
+}) => {
   const [busy, setBusy] = useState(false);
   const [signedInEmail, setSignedInEmail] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -20,18 +24,44 @@ export const ElectronAuthHandoff: React.FC<ElectronAuthHandoffProps> = ({ sessio
         throw new Error('Google sign-in succeeded, but no credential token was returned.');
       }
 
-      const resp = await fetch('/__electron-auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId,
-          idToken: idToken ?? null,
-          accessToken: accessToken ?? null,
-        }),
-      });
-      if (!resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || `Desktop handoff failed (HTTP ${resp.status}).`);
+      const targetOrigin = electronPort
+        ? `http://localhost:${electronPort}`
+        : window.location.origin;
+
+      let posted = false;
+      let explicitServerError: string | null = null;
+
+      try {
+        const resp = await fetch(`${targetOrigin}/__electron-auth`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId,
+            idToken: idToken ?? null,
+            accessToken: accessToken ?? null,
+          }),
+        });
+        if (resp.ok) {
+          posted = true;
+        } else if (resp.status >= 400 && resp.status < 500) {
+          const data = (await resp.json().catch(() => ({}))) as { error?: string };
+          explicitServerError = data.error || `Desktop handoff failed (HTTP ${resp.status}).`;
+        }
+      } catch {
+        // Blocked by browser CORS / mixed-content / Private Network Access:
+        // fall through to top-level GET callback redirect below.
+      }
+
+      if (explicitServerError) {
+        throw new Error(explicitServerError);
+      }
+
+      if (!posted) {
+        const cbParams = new URLSearchParams({ sessionId });
+        if (idToken) cbParams.set('idToken', idToken);
+        if (accessToken) cbParams.set('accessToken', accessToken);
+        window.location.assign(`${targetOrigin}/__electron-auth-callback?${cbParams.toString()}`);
+        return;
       }
 
       setSignedInEmail(user?.email || 'your Google account');

@@ -78,12 +78,83 @@ function readJsonRequestBody(req, maxBytes = MAX_AUTH_BODY_BYTES) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
+const AUTH_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Private-Network': 'true',
+};
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
+}
+
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function sendAuthCallbackHtml(res, statusCode, title, message, ok) {
+  const accent = ok ? '#15803d' : '#b91c1c';
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>${escapeHtml(title)} — 3G3 &amp; CORPS Workbench</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #eef4fb; color: #0f172a; padding: 16px;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0f172a; color: #f1f5f9; }
+      .card { background: #1e293b; border-color: #475569; }
+    }
+    .card {
+      max-width: 440px; width: 100%; background: #ffffff; border: 2px solid #334155; padding: 24px;
+    }
+    .eyebrow {
+      font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700; color: #2563eb;
+    }
+    h1 { margin: 6px 0 12px; font-size: 20px; }
+    .status {
+      border: 1px solid ${accent}; padding: 12px 14px; font-size: 14px; line-height: 1.5;
+    }
+    .status strong { color: ${accent}; display: block; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="eyebrow">BTRC Field Suite · Desktop Auth</div>
+    <h1>3G3 &amp; CORPS Workbench</h1>
+    <div class="status">
+      <strong>${escapeHtml(title)}</strong>
+      <span>${escapeHtml(message)}</span>
+    </div>
+  </div>
+  <script>
+    try { history.replaceState(null, '', '/__electron-auth-callback'); } catch (_) {}
+  </script>
+</body>
+</html>`;
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(html);
 }
 
 function focusMainWindow() {
@@ -654,9 +725,18 @@ function startLocalStaticServer() {
       const parsedUrl = new URL(req.url || '/', `http://localhost:${localServerPort}`);
       const pathname = parsedUrl.pathname;
 
-      // Local-only Google Sign-In handoff route (system browser -> Electron app)
+      // Local-only Google Sign-In handoff route (HTTPS relay or system browser -> Electron app)
       if (pathname === '/__electron-auth') {
         pruneExpiredAuthSessions();
+
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204, {
+            ...AUTH_CORS_HEADERS,
+            'Cache-Control': 'no-store',
+          });
+          res.end();
+          return;
+        }
 
         if (req.method === 'POST') {
           try {
@@ -667,11 +747,11 @@ function startLocalStaticServer() {
               typeof body.accessToken === 'string' && body.accessToken.trim() ? body.accessToken.trim() : null;
 
             if (!SESSION_ID_REGEX.test(sessionId)) {
-              sendJson(res, 400, { ok: false, error: 'Invalid auth sessionId.' });
+              sendJson(res, 400, { ok: false, error: 'Invalid auth sessionId.' }, AUTH_CORS_HEADERS);
               return;
             }
             if (!idToken && !accessToken) {
-              sendJson(res, 400, { ok: false, error: 'Missing Google credential token.' });
+              sendJson(res, 400, { ok: false, error: 'Missing Google credential token.' }, AUTH_CORS_HEADERS);
               return;
             }
 
@@ -681,12 +761,17 @@ function startLocalStaticServer() {
               expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
             });
             focusMainWindow();
-            sendJson(res, 200, { ok: true });
+            sendJson(res, 200, { ok: true }, AUTH_CORS_HEADERS);
           } catch (err) {
-            sendJson(res, 400, {
-              ok: false,
-              error: err instanceof Error ? err.message : 'Could not store auth credential.',
-            });
+            sendJson(
+              res,
+              400,
+              {
+                ok: false,
+                error: err instanceof Error ? err.message : 'Could not store auth credential.',
+              },
+              AUTH_CORS_HEADERS
+            );
           }
           return;
         }
@@ -694,24 +779,73 @@ function startLocalStaticServer() {
         if (req.method === 'GET') {
           const sessionId = (parsedUrl.searchParams.get('sessionId') || '').trim();
           if (!SESSION_ID_REGEX.test(sessionId)) {
-            sendJson(res, 400, { ready: false, error: 'Invalid sessionId.' });
+            sendJson(res, 400, { ready: false, error: 'Invalid sessionId.' }, AUTH_CORS_HEADERS);
             return;
           }
           const entry = authSessions.get(sessionId);
           if (entry && entry.expiresAt > Date.now()) {
             authSessions.delete(sessionId); // Single-use consumption
-            sendJson(res, 200, {
-              ready: true,
-              idToken: entry.idToken,
-              accessToken: entry.accessToken,
-            });
+            sendJson(
+              res,
+              200,
+              {
+                ready: true,
+                idToken: entry.idToken,
+                accessToken: entry.accessToken,
+              },
+              AUTH_CORS_HEADERS
+            );
           } else {
-            sendJson(res, 200, { ready: false });
+            sendJson(res, 200, { ready: false }, AUTH_CORS_HEADERS);
           }
           return;
         }
 
-        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, AUTH_CORS_HEADERS);
+        return;
+      }
+
+      // Top-level GET fallback when HTTPS relay cannot fetch http://localhost due to mixed-content/PNA
+      if (pathname === '/__electron-auth-callback' && req.method === 'GET') {
+        pruneExpiredAuthSessions();
+        const sessionId = (parsedUrl.searchParams.get('sessionId') || '').trim();
+        const idToken = (parsedUrl.searchParams.get('idToken') || '').trim() || null;
+        const accessToken = (parsedUrl.searchParams.get('accessToken') || '').trim() || null;
+
+        if (!SESSION_ID_REGEX.test(sessionId)) {
+          sendAuthCallbackHtml(
+            res,
+            400,
+            'Desktop Sign-In Failed',
+            'Invalid or missing desktop sign-in session ID. Return to the desktop app and try signing in again.',
+            false
+          );
+          return;
+        }
+        if (!idToken && !accessToken) {
+          sendAuthCallbackHtml(
+            res,
+            400,
+            'Desktop Sign-In Failed',
+            'No Google credential token was received. Return to the desktop app and try signing in again.',
+            false
+          );
+          return;
+        }
+
+        authSessions.set(sessionId, {
+          idToken,
+          accessToken,
+          expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
+        });
+        focusMainWindow();
+        sendAuthCallbackHtml(
+          res,
+          200,
+          'Signed in!',
+          'Signed in! You can close this tab and return to 3G3 & CORPS Workbench.',
+          true
+        );
         return;
       }
 

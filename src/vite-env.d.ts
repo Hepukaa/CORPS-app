@@ -47,6 +47,15 @@ export interface CorpsDesktopBridge {
   focusWindow: () => Promise<boolean>;
 }
 
+interface ImportMetaEnv {
+  readonly VITE_AUTH_RELAY_URL?: string;
+  readonly VITE_GITHUB_REPO?: string;
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv;
+}
+
 declare global {
   const __APP_VERSION__: string;
   interface Window {

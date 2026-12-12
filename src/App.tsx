@@ -297,16 +297,29 @@ const CONV_PRESETS: { name: string; input: ConventionalInput }[] = [
   },
 ];
 
-function getElectronAuthSessionId(): string | null {
+function getElectronAuthParams(): { sessionId: string; electronPort: number | null } | null {
   if (typeof window === 'undefined' || isElectronApp()) return null;
-  const raw = new URLSearchParams(window.location.search).get('electronAuth')?.trim() || '';
-  return /^[a-zA-Z0-9_-]{12,128}$/.test(raw) ? raw : null;
+  const qs = new URLSearchParams(window.location.search);
+  const rawSid = qs.get('electronAuth')?.trim() || '';
+  if (!/^[a-zA-Z0-9_-]{12,128}$/.test(rawSid)) return null;
+  const rawPort = qs.get('electronPort')?.trim() || '';
+  let electronPort: number | null = null;
+  if (/^\d{1,5}$/.test(rawPort)) {
+    const parsed = Number.parseInt(rawPort, 10);
+    if (parsed >= 1 && parsed <= 65535) electronPort = parsed;
+  }
+  return { sessionId: rawSid, electronPort };
 }
 
 export default function App() {
-  const electronAuthSession = getElectronAuthSessionId();
-  if (electronAuthSession) {
-    return <ElectronAuthHandoff sessionId={electronAuthSession} />;
+  const electronAuth = getElectronAuthParams();
+  if (electronAuth) {
+    return (
+      <ElectronAuthHandoff
+        sessionId={electronAuth.sessionId}
+        electronPort={electronAuth.electronPort}
+      />
+    );
   }
   return <WorkbenchApp />;
 }

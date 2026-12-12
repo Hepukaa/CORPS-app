@@ -253,19 +253,41 @@ export async function signInWithGooglePopupRaw(): Promise<{
   }
 }
 
+const DEFAULT_AUTH_RELAY_URL = 'https://ais-pre-kyp6rptus5knyskrh4xehs-293963305593.us-west2.run.app';
+
+export function getAuthRelayOrigin(fallbackOrigin: string): string {
+  const rawEnv = import.meta.env.VITE_AUTH_RELAY_URL;
+  if (typeof rawEnv === 'string') {
+    const trimmed = rawEnv.trim().replace(/\/+$/, '');
+    if (!trimmed) return fallbackOrigin;
+    if (trimmed.includes('YOUR-PUBLISHED-URL')) return DEFAULT_AUTH_RELAY_URL || fallbackOrigin;
+    return trimmed;
+  }
+  return DEFAULT_AUTH_RELAY_URL || fallbackOrigin;
+}
+
 export async function signInWithGoogle(opts?: {
   onBrowserOpened?: () => void;
 }): Promise<User | null> {
   if (isElectronApp()) {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const localPort = typeof window !== 'undefined' ? window.location.port : '';
     if (!origin.startsWith('http://localhost:') && !origin.startsWith('http://127.0.0.1:')) {
       throw new Error(
         `Desktop sign-in requires the local localhost server (current origin: ${origin || 'unknown'}).`
       );
     }
+    if (!/^\d{1,5}$/.test(localPort)) {
+      throw new Error('Could not determine local desktop server port for Google Sign-In handoff.');
+    }
 
     const sessionId = generateAuthSessionId();
-    const authUrl = `${origin}/?electronAuth=${encodeURIComponent(sessionId)}`;
+    const relayOrigin = getAuthRelayOrigin(origin);
+    const params = new URLSearchParams({
+      electronAuth: sessionId,
+      electronPort: localPort,
+    });
+    const authUrl = `${relayOrigin}/?${params.toString()}`;
     const bridge = window.corpsDesktop || window.electronAPI;
 
     if (bridge?.openExternal) {
