@@ -161,6 +161,7 @@ import { BugAttachmentPanel } from './components/BugAttachmentPanel';
 import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
 import { TemplatePickerModal } from './components/TemplatePickerModal';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
+import { ElectronAuthHandoff } from './components/ElectronAuthHandoff';
 import { BuildTemplate } from './data/templates';
 import {
   DISCORD_FORMAT_OPTS,
@@ -172,6 +173,7 @@ import {
 import {
   User,
   consumeAuthRedirect,
+  isElectronApp,
   signInWithGoogle,
   signOutAccount,
   subscribeAuth,
@@ -295,7 +297,21 @@ const CONV_PRESETS: { name: string; input: ConventionalInput }[] = [
   },
 ];
 
+function getElectronAuthSessionId(): string | null {
+  if (typeof window === 'undefined' || isElectronApp()) return null;
+  const raw = new URLSearchParams(window.location.search).get('electronAuth')?.trim() || '';
+  return /^[a-zA-Z0-9_-]{12,128}$/.test(raw) ? raw : null;
+}
+
 export default function App() {
+  const electronAuthSession = getElectronAuthSessionId();
+  if (electronAuthSession) {
+    return <ElectronAuthHandoff sessionId={electronAuthSession} />;
+  }
+  return <WorkbenchApp />;
+}
+
+function WorkbenchApp() {
   const initialShareCode = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const raw = new URLSearchParams(window.location.search).get('share');
@@ -811,7 +827,10 @@ export default function App() {
   // Save / Load / Sync / JSON Handlers
   const handleSignIn = async () => {
     try {
-      const u = await signInWithGoogle();
+      const u = await signInWithGoogle({
+        onBrowserOpened: () =>
+          showToast('Opened Google Sign-In in your browser — finish signing in there to connect.'),
+      });
       if (u) showToast(`Signed in as ${u.email} — syncing cloud data...`);
     } catch (err) {
       console.error('Google Sign-In failed:', err);

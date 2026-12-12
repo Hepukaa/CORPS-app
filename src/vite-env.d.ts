@@ -44,11 +44,13 @@ export interface CorpsDesktopBridge {
   applyUpdate: (repoSlug?: string, githubToken?: string) => Promise<ApplyUpdateResult>;
   saveRepoConfig: (repoSlug: string, githubToken?: string) => Promise<{ ok: boolean; repoSlug: string; hasToken?: boolean }>;
   openExternal: (url: string) => Promise<boolean>;
+  focusWindow: () => Promise<boolean>;
 }
 
 declare global {
   const __APP_VERSION__: string;
   interface Window {
     corpsDesktop?: CorpsDesktopBridge;
+    electronAPI?: CorpsDesktopBridge;
   }
 }

@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('corpsDesktop', {
+const desktopBridge = {
   isDesktop: true,
   platform: process.platform,
   getInfo: () => ipcRenderer.invoke('corps:get-info'),
@@ -13,4 +13,8 @@ contextBridge.exposeInMainWorld('corpsDesktop', {
   saveRepoConfig: (repoSlug, githubToken) =>
     ipcRenderer.invoke('corps:save-repo', repoSlug, githubToken),
   openExternal: (url) => ipcRenderer.invoke('corps:open-external', url),
-});
+  focusWindow: () => ipcRenderer.invoke('corps:focus-window'),
+};
+
+contextBridge.exposeInMainWorld('corpsDesktop', desktopBridge);
+contextBridge.exposeInMainWorld('electronAPI', desktopBridge);

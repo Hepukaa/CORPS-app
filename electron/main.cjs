@@ -11,8 +11,11 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 
 const REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
-const PREFERRED_PORT = 4173;
+const SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{12,128}$/;
+const PREFERRED_PORT = 41735;
 const BUNDLE_ASSET_NAME = 'corps-web-update.zip';
+const AUTH_SESSION_TTL_MS = 2 * 60 * 1000;
+const MAX_AUTH_BODY_BYTES = 32 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -37,6 +40,59 @@ let mainWindow = null;
 let localServer = null;
 let localServerPort = PREFERRED_PORT;
 let cleanChromeUserAgent = '';
+
+/** In-memory single-use auth handoff store: sessionId -> { idToken, accessToken, expiresAt } */
+const authSessions = new Map();
+
+function pruneExpiredAuthSessions() {
+  const now = Date.now();
+  for (const [sid, entry] of authSessions.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      authSessions.delete(sid);
+    }
+  }
+}
+
+function readJsonRequestBody(req, maxBytes = MAX_AUTH_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Request payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function focusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  return true;
+}
 
 function getRepoRoot() {
   return path.resolve(__dirname, '..');
@@ -353,7 +409,7 @@ async function checkForUpdates(rawSlug, rawToken) {
   const currentVersion = getCurrentEffectiveVersion();
   const gitRoot = detectGitRepoDir();
 
-  // 1. When running from a cloned git repo, use local git directly (works for both private & public repos, with or without GitHub Releases!)
+  // 1. When running from a cloned git repo, use local git directly (works for both private & public repos!)
   if (gitRoot) {
     try {
       await execFileAsync('git', ['fetch', '--quiet', 'origin'], { cwd: gitRoot, timeout: 25000 });
@@ -398,7 +454,7 @@ async function checkForUpdates(rawSlug, rawToken) {
         };
       }
     } catch {
-      // If git fetch fails (e.g. no git on PATH), fall through to GitHub API check
+      // Fall through to GitHub API check
     }
   }
 
@@ -428,7 +484,6 @@ async function checkForUpdates(rawSlug, rawToken) {
         (a.name.toLowerCase() === BUNDLE_ASSET_NAME || a.name.toLowerCase().endsWith('web-update.zip'))
     );
 
-    // For private repos, downloading via API asset URL with Bearer token works cleanly
     const downloadUrl = bundleAsset
       ? token && bundleAsset.url
         ? String(bundleAsset.url)
@@ -499,7 +554,6 @@ async function applyUpdate(rawSlug, rawToken) {
   const token = (typeof rawToken === 'string' && rawToken.trim()) || getSavedGithubToken();
   const gitRoot = detectGitRepoDir();
 
-  // Fast git pull + rebuild when running natively from a cloned GitHub repo
   if (gitRoot && status.mode === 'git') {
     const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     const prevPkg = fs.existsSync(path.join(gitRoot, 'package.json'))
@@ -532,7 +586,6 @@ async function applyUpdate(rawSlug, rawToken) {
     };
   }
 
-  // Fast hot-bundle swap from GitHub Release (~1-2 MB zip instead of full Electron installer)
   if (status.mode === 'release-bundle' && status.assetUrl) {
     const tmpZip = path.join(app.getPath('temp'), `corps-update-${Date.now()}.zip`);
     const stagingDir = path.join(app.getPath('userData'), `web-bundle-staging-${Date.now()}`);
@@ -584,12 +637,102 @@ async function applyUpdate(rawSlug, rawToken) {
   };
 }
 
+function isSafeExternalOpenUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function startLocalStaticServer() {
   return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
+      const parsedUrl = new URL(req.url || '/', `http://localhost:${localServerPort}`);
+      const pathname = parsedUrl.pathname;
+
+      // Local-only Google Sign-In handoff route (system browser -> Electron app)
+      if (pathname === '/__electron-auth') {
+        pruneExpiredAuthSessions();
+
+        if (req.method === 'POST') {
+          try {
+            const body = await readJsonRequestBody(req);
+            const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+            const idToken = typeof body.idToken === 'string' && body.idToken.trim() ? body.idToken.trim() : null;
+            const accessToken =
+              typeof body.accessToken === 'string' && body.accessToken.trim() ? body.accessToken.trim() : null;
+
+            if (!SESSION_ID_REGEX.test(sessionId)) {
+              sendJson(res, 400, { ok: false, error: 'Invalid auth sessionId.' });
+              return;
+            }
+            if (!idToken && !accessToken) {
+              sendJson(res, 400, { ok: false, error: 'Missing Google credential token.' });
+              return;
+            }
+
+            authSessions.set(sessionId, {
+              idToken,
+              accessToken,
+              expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
+            });
+            focusMainWindow();
+            sendJson(res, 200, { ok: true });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Could not store auth credential.',
+            });
+          }
+          return;
+        }
+
+        if (req.method === 'GET') {
+          const sessionId = (parsedUrl.searchParams.get('sessionId') || '').trim();
+          if (!SESSION_ID_REGEX.test(sessionId)) {
+            sendJson(res, 400, { ready: false, error: 'Invalid sessionId.' });
+            return;
+          }
+          const entry = authSessions.get(sessionId);
+          if (entry && entry.expiresAt > Date.now()) {
+            authSessions.delete(sessionId); // Single-use consumption
+            sendJson(res, 200, {
+              ready: true,
+              idToken: entry.idToken,
+              accessToken: entry.accessToken,
+            });
+          } else {
+            sendJson(res, 200, { ready: false });
+          }
+          return;
+        }
+
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+
+      // Local-only helper to open the user's real default browser
+      if (pathname === '/__electron-open-external' && req.method === 'GET') {
+        const target = parsedUrl.searchParams.get('url') || '';
+        if (!isSafeExternalOpenUrl(target)) {
+          sendJson(res, 400, { ok: false, error: 'Unsupported URL.' });
+          return;
+        }
+        try {
+          await shell.openExternal(target);
+          sendJson(res, 200, { ok: true });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Failed to open browser.' });
+        }
+        return;
+      }
+
       const rootDir = getActiveWebDir();
-      const rawUrl = (req.url || '/').split('?')[0];
-      let relPath = decodeURIComponent(rawUrl);
+      let relPath = decodeURIComponent(pathname);
       if (relPath === '/' || !relPath) relPath = '/index.html';
 
       const safePath = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
@@ -623,13 +766,13 @@ function startLocalStaticServer() {
     server.on('error', (err) => {
       if (err.code === 'EADDRINUSE' && localServerPort === PREFERRED_PORT) {
         localServerPort = 0;
-        server.listen(0, '127.0.0.1');
+        server.listen(0, 'localhost');
       } else {
         reject(err);
       }
     });
 
-    server.listen(PREFERRED_PORT, '127.0.0.1', () => {
+    server.listen(PREFERRED_PORT, 'localhost', () => {
       const addr = server.address();
       localServerPort = typeof addr === 'object' && addr ? addr.port : PREFERRED_PORT;
       localServer = server;
@@ -639,7 +782,6 @@ function startLocalStaticServer() {
 }
 
 function isAllowedAuthPopup(urlStr) {
-  // Firebase signInWithPopup opens an empty / about:blank window FIRST, then navigates it to the auth handler!
   if (!urlStr || urlStr === 'about:blank') return true;
   try {
     const u = new URL(urlStr);
@@ -647,15 +789,13 @@ function isAllowedAuthPopup(urlStr) {
     const host = u.hostname.toLowerCase();
     return (
       host === 'localhost' ||
-      host === '127.0.0.1' ||
       host.endsWith('.google.com') ||
       host === 'google.com' ||
       host.endsWith('.firebaseapp.com') ||
       host.endsWith('.web.app') ||
       host.endsWith('.googleapis.com') ||
       host.endsWith('.gstatic.com') ||
-      host.endsWith('.googleusercontent.com') ||
-      host.endsWith('.youtube.com')
+      host.endsWith('.googleusercontent.com')
     );
   } catch {
     return false;
@@ -671,7 +811,6 @@ function configureCleanChromeHeaders() {
   app.userAgentFallback = cleanChromeUserAgent;
   session.defaultSession.setUserAgent(cleanChromeUserAgent);
 
-  // Strip Electron identifiers from User-Agent / Sec-CH-UA on Google & Firebase Auth requests
   session.defaultSession.webRequest.onBeforeSendHeaders(
     {
       urls: [
@@ -714,7 +853,7 @@ function attachAuthPopupHandlers(webContents) {
         },
       };
     }
-    if (/^https?:\/\//i.test(url)) {
+    if (isSafeExternalOpenUrl(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
@@ -781,7 +920,7 @@ async function createWindow() {
     await mainWindow.loadURL(devUrl);
   } else {
     const port = await startLocalStaticServer();
-    // Use localhost so Firebase Authentication recognizes an authorized local origin
+    // Always serve over http://localhost:<port> (authorized by default in Firebase Auth)
     await mainWindow.loadURL(`http://localhost:${port}/`);
   }
 }
@@ -832,11 +971,15 @@ ipcMain.handle('corps:apply-update', async (_evt, rawSlug, rawToken) => {
 });
 
 ipcMain.handle('corps:open-external', async (_evt, url) => {
-  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+  if (isSafeExternalOpenUrl(url)) {
     await shell.openExternal(url);
     return true;
   }
   return false;
+});
+
+ipcMain.handle('corps:focus-window', async () => {
+  return focusMainWindow();
 });
 
 app.whenReady().then(async () => {
