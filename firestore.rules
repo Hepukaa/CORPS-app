@@ -262,7 +262,7 @@ service cloud.firestore {
       data.uid == request.auth.uid &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
       data.charId is string && data.charId.size() <= 64 &&
-      data.state is string && data.state in ['viewing', 'editing'] &&
+      data.state is string && data.state in ['online', 'viewing', 'editing'] &&
       data.updatedAt is timestamp;
     }
 
@@ -294,7 +294,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
-        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
+        'folder', 'presencePrivacy', 'payloadJson', 'allowCarry', 'blockedCarrierUids',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == charId &&
@@ -309,6 +310,12 @@ service cloud.firestore {
       data.folder is string && data.folder.size() <= 48 &&
       isValidPresencePrivacy(data.presencePrivacy) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      (!('allowCarry' in data) || data.allowCarry is bool) &&
+      (!('blockedCarrierUids' in data) || (
+        data.blockedCarrierUids is list &&
+        data.blockedCarrierUids.size() <= 30 &&
+        (data.blockedCarrierUids.size() == 0 || data.blockedCarrierUids[0] is string)
+      )) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -355,8 +362,147 @@ service cloud.firestore {
       data.uid == request.auth.uid &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
       data.charId is string && data.charId.size() <= 64 &&
-      data.state is string && data.state in ['viewing', 'editing'] &&
+      data.state is string && data.state in ['online', 'viewing', 'editing'] &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidPartyCarry(data, partyCode, carryId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'carrierUid', 'carrierName', 'carrierCharId', 'carrierCharName',
+        'targetUid', 'targetCharId', 'targetCharName', 'carryBody', 'bodyMassKg',
+        'itemIds', 'itemsJson', 'totalCarriedMassKg', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'carrierUid', 'carrierName', 'carrierCharId', 'carrierCharName',
+        'targetUid', 'targetCharId', 'targetCharName', 'carryBody', 'bodyMassKg',
+        'itemIds', 'itemsJson', 'totalCarriedMassKg', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == carryId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.carrierUid) &&
+      data.carrierUid == request.auth.uid &&
+      data.carrierName is string && data.carrierName.size() >= 1 && data.carrierName.size() <= 64 &&
+      isValidDocId(data.carrierCharId) &&
+      data.carrierCharName is string && data.carrierCharName.size() >= 1 && data.carrierCharName.size() <= 100 &&
+      isValidId(data.targetUid) &&
+      isValidDocId(data.targetCharId) &&
+      data.targetCharId != data.carrierCharId &&
+      data.targetCharName is string && data.targetCharName.size() >= 1 && data.targetCharName.size() <= 100 &&
+      data.carryBody is bool &&
+      data.bodyMassKg is number && data.bodyMassKg >= 0 && data.bodyMassKg <= 100000 &&
+      data.itemIds is list && data.itemIds.size() <= 60 &&
+      (data.itemIds.size() == 0 || data.itemIds[0] is string) &&
+      data.itemsJson is string && data.itemsJson.size() >= 2 && data.itemsJson.size() <= 300000 &&
+      data.totalCarriedMassKg is number && data.totalCarriedMassKg >= 0 && data.totalCarriedMassKg <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartySplitPurchase(data, partyCode, purchaseId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'createdByUid', 'createdByName', 'itemName', 'totalCostCr',
+        'unitMassKg', 'category', 'notes', 'itemJson', 'deliveryTarget',
+        'recipientCharId', 'recipientCharName', 'contributionsJson', 'status',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'createdByUid', 'createdByName', 'itemName', 'totalCostCr',
+        'unitMassKg', 'category', 'notes', 'itemJson', 'deliveryTarget',
+        'recipientCharId', 'recipientCharName', 'contributionsJson', 'status',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == purchaseId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.createdByUid) &&
+      data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 64 &&
+      data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+      data.totalCostCr is number && data.totalCostCr >= 0 && data.totalCostCr <= 100000000000 &&
+      data.unitMassKg is number && data.unitMassKg >= 0 && data.unitMassKg <= 10000000 &&
+      data.category is string && data.category.size() <= 32 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.itemJson is string && data.itemJson.size() >= 2 && data.itemJson.size() <= 160000 &&
+      data.deliveryTarget is string && data.deliveryTarget in ['stash', 'member'] &&
+      data.recipientCharId is string && data.recipientCharId.size() <= 64 &&
+      data.recipientCharName is string && data.recipientCharName.size() <= 100 &&
+      data.contributionsJson is string && data.contributionsJson.size() >= 2 && data.contributionsJson.size() <= 64000 &&
+      data.status is string && data.status in ['open', 'purchased', 'settled'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublicKey(data, uid) {
+      return data.keys().hasAll([
+        'id', 'displayName', 'publicKeyJwk', 'fingerprint', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'displayName', 'publicKeyJwk', 'fingerprint', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == uid &&
+      data.id == request.auth.uid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+      data.publicKeyJwk is string && data.publicKeyJwk.size() >= 10 && data.publicKeyJwk.size() <= 1024 &&
+      data.fingerprint is string && data.fingerprint.size() >= 4 && data.fingerprint.size() <= 64 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDmThread(data, threadId) {
+      return data.keys().hasAll([
+        'id', 'participants', 'p0Uid', 'p1Uid', 'p0Name', 'p1Name', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'participants', 'p0Uid', 'p1Uid', 'p0Name', 'p1Name', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == threadId &&
+      data.participants is list &&
+      data.participants.size() == 2 &&
+      isValidId(data.participants[0]) &&
+      isValidId(data.participants[1]) &&
+      data.participants[0] != data.participants[1] &&
+      data.p0Uid == data.participants[0] &&
+      data.p1Uid == data.participants[1] &&
+      request.auth.uid in data.participants &&
+      data.p0Name is string && data.p0Name.size() >= 1 && data.p0Name.size() <= 64 &&
+      data.p1Name is string && data.p1Name.size() >= 1 && data.p1Name.size() <= 64 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDmMessage(data, threadId, msgId) {
+      return data.keys().hasAll([
+        'id', 'threadId', 'participants', 'senderId', 'senderName', 'recipientId',
+        'ciphertext', 'iv', 'senderPubKeyJwk', 'recipientPubKeyJwk', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'threadId', 'participants', 'senderId', 'senderName', 'recipientId',
+        'ciphertext', 'iv', 'senderPubKeyJwk', 'recipientPubKeyJwk', 'createdAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == msgId &&
+      isValidId(data.threadId) &&
+      data.threadId == threadId &&
+      data.participants is list &&
+      data.participants.size() == 2 &&
+      isValidId(data.participants[0]) &&
+      isValidId(data.participants[1]) &&
+      data.participants[0] != data.participants[1] &&
+      isValidId(data.senderId) &&
+      data.senderId == request.auth.uid &&
+      isValidId(data.recipientId) &&
+      data.recipientId != data.senderId &&
+      data.senderId in data.participants &&
+      data.recipientId in data.participants &&
+      data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+      data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 16000 &&
+      data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
+      data.senderPubKeyJwk is string && data.senderPubKeyJwk.size() >= 10 && data.senderPubKeyJwk.size() <= 1024 &&
+      data.recipientPubKeyJwk is string && data.recipientPubKeyJwk.size() >= 10 && data.recipientPubKeyJwk.size() <= 1024 &&
+      data.createdAt is timestamp;
     }
 
     function getShare(shareCode) {
@@ -381,6 +527,28 @@ service cloud.firestore {
 
     function partyExists(partyCode) {
       return exists(/databases/$(database)/documents/parties/$(partyCode));
+    }
+
+    function partyMemberExists(partyCode, charId) {
+      return exists(/databases/$(database)/documents/parties/$(partyCode)/members/$(charId));
+    }
+
+    function getPartyMember(partyCode, charId) {
+      return get(/databases/$(database)/documents/parties/$(partyCode)/members/$(charId)).data;
+    }
+
+    function targetPermitsCarry(partyCode, targetCharId) {
+      return partyMemberExists(partyCode, targetCharId) &&
+        (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true) &&
+        (!('blockedCarrierUids' in getPartyMember(partyCode, targetCharId)) || !(request.auth.uid in getPartyMember(partyCode, targetCharId).blockedCarrierUids));
+    }
+
+    function dmThreadExists(threadId) {
+      return exists(/databases/$(database)/documents/dm_threads/$(threadId));
+    }
+
+    function getDmThread(threadId) {
+      return get(/databases/$(database)/documents/dm_threads/$(threadId)).data;
     }
 
     // User-owned saved builds library
@@ -760,9 +928,10 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Mirror updated character dossier snapshot into party
+            // Action: Mirror updated character dossier snapshot or carry policy into party
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerName', 'name', 'occupation', 'age', 'folder', 'presencePrivacy', 'payloadJson', 'updatedAt'
+              'ownerName', 'name', 'occupation', 'age', 'folder', 'presencePrivacy',
+              'payloadJson', 'allowCarry', 'blockedCarrierUids', 'updatedAt'
             ])
           );
         allow delete: if isVerified()
@@ -856,6 +1025,196 @@ service cloud.firestore {
           && isValidShareCode(partyCode)
           && isValidId(uid)
           && (existing().uid == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid));
+      }
+
+      // Teammate body & item carry records (owner consent enforced at rules layer; revocable by carrier or target owner)
+      match /carries/{carryId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidId(carryId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(carryId)
+          && isValidPartyCarry(incoming(), partyCode, carryId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && targetPermitsCarry(partyCode, incoming().targetCharId)
+          && getPartyMember(partyCode, incoming().targetCharId).ownerId == incoming().targetUid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(carryId)
+          && existing().carrierUid == request.auth.uid
+          && isValidPartyCarry(incoming(), partyCode, carryId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && targetPermitsCarry(partyCode, incoming().targetCharId)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().carrierUid == existing().carrierUid
+          && incoming().carrierCharId == existing().carrierCharId
+          && incoming().targetUid == existing().targetUid
+          && incoming().targetCharId == existing().targetCharId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update carried body flag or carried item list
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'carrierName', 'carrierCharName', 'targetCharName', 'carryBody',
+              'bodyMassKg', 'itemIds', 'itemsJson', 'totalCarriedMassKg', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidId(carryId)
+          && (
+            existing().carrierUid == request.auth.uid ||
+            existing().targetUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Split-cost collaborative purchases (terminal state locked once settled)
+      match /split_purchases/{purchaseId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(purchaseId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(purchaseId)
+          && isValidPartySplitPurchase(incoming(), partyCode, purchaseId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status in ['open', 'purchased']
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(purchaseId)
+          && existing().status != 'settled'
+          && isValidPartySplitPurchase(incoming(), partyCode, purchaseId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Update open split contributions, delivery target, or execute purchase
+            (existing().status == 'open' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'itemName', 'totalCostCr', 'unitMassKg', 'category', 'notes', 'itemJson',
+              'deliveryTarget', 'recipientCharId', 'recipientCharName', 'contributionsJson',
+              'status', 'updatedAt'
+            ])) ||
+            // Action 2: Mark individual member payment deduction applied after purchase (until settled)
+            (existing().status == 'purchased' && incoming().status in ['purchased', 'settled'] && incoming().diff(existing()).affectedKeys().hasOnly([
+              'contributionsJson', 'status', 'updatedAt'
+            ]))
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(purchaseId)
+          && (
+            existing().createdByUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+    }
+
+    // End-to-End Encrypted Messaging Public Keys (no PII; single-doc lookup only, no list scraping)
+    match /e2e_keys/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserPublicKey(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserPublicKey(incoming(), uid)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Rotate or refresh public encryption key / display alias
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'publicKeyJwk', 'fingerprint', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(uid) && isValidId(uid);
+    }
+
+    // End-to-End Encrypted Two-Party Direct Message Threads
+    match /dm_threads/{threadId} {
+      allow get: if isSignedIn()
+        && isValidId(threadId)
+        && (resource == null || request.auth.uid in existing().participants);
+      allow list: if isSignedIn()
+        && request.auth.uid in resource.data.participants;
+      allow create: if isVerified()
+        && isValidId(threadId)
+        && isValidDmThread(incoming(), threadId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(threadId)
+        && request.auth.uid in existing().participants
+        && isValidDmThread(incoming(), threadId)
+        && incoming().id == existing().id
+        && incoming().participants == existing().participants
+        && incoming().p0Uid == existing().p0Uid
+        && incoming().p1Uid == existing().p1Uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Bump thread timestamp or update display aliases
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'p0Name', 'p1Name', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidId(threadId)
+        && request.auth.uid in existing().participants;
+
+      match /messages/{msgId} {
+        allow get: if isSignedIn()
+          && isValidId(threadId)
+          && isValidDocId(msgId)
+          && dmThreadExists(threadId)
+          && request.auth.uid in getDmThread(threadId).participants
+          && (resource == null || request.auth.uid in existing().participants);
+        allow list: if isSignedIn()
+          && isValidId(threadId)
+          && request.auth.uid in resource.data.participants
+          && dmThreadExists(threadId)
+          && request.auth.uid in getDmThread(threadId).participants;
+        allow create: if isVerified()
+          && isValidId(threadId)
+          && isValidDocId(msgId)
+          && isValidDmMessage(incoming(), threadId, msgId)
+          && dmThreadExists(threadId)
+          && request.auth.uid in getDmThread(threadId).participants
+          && incoming().participants == getDmThread(threadId).participants
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(threadId)
+          && isValidDocId(msgId)
+          && existing().senderId == request.auth.uid;
       }
     }
   }

@@ -1,0 +1,1874 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Backpack,
+  Check,
+  Coins,
+  Copy,
+  Hand,
+  HeartPulse,
+  Package,
+  Search,
+  Shield,
+  ShieldAlert,
+  Split,
+  Trash2,
+  Undo2,
+  UserCheck,
+  UserX,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  CHAR_ATTR_KEYS,
+  CharEquipmentItem,
+  CharJournalEntry,
+  CorpsCharacter,
+  calcCharacter,
+  calcItemTotalMassKg,
+  savedBuildToEquipment,
+} from '../engine/characterMath';
+import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
+import {
+  PartyCarryRecord,
+  PartyCollection,
+  PartySplitPurchase,
+  SavedBuild,
+  SharedCharacterSnapshot,
+  SplitContribution,
+  SplitFundingSource,
+  addPartyStashItem,
+  createPartySplitPurchase,
+  deletePartyCarry,
+  deletePartySplitPurchase,
+  makeSafeId,
+  updatePartyCredits,
+  updatePartyMemberCarryPolicy,
+  updatePartySplitPurchase,
+  upsertPartyCarry,
+} from '../lib/storage';
+
+export interface ParsedPartyMember {
+  snap: SharedCharacterSnapshot;
+  ch: CorpsCharacter;
+}
+
+export function getMemberCarryAdjustment(
+  charId: string,
+  carries: PartyCarryRecord[]
+): {
+  extraMassKg: number;
+  excludedItemIds: string[];
+  carryingRecords: PartyCarryRecord[];
+  carriedByRecords: PartyCarryRecord[];
+} {
+  const carryingRecords = carries.filter((c) => c.carrierCharId === charId);
+  const carriedByRecords = carries.filter((c) => c.targetCharId === charId);
+  const extraMassKg = carryingRecords.reduce((s, c) => s + Math.max(0, Number(c.totalCarriedMassKg) || 0), 0);
+  const excludedSet = new Set<string>();
+  for (const c of carriedByRecords) {
+    for (const id of c.itemIds || []) excludedSet.add(id);
+  }
+  return {
+    extraMassKg: Math.round(extraMassKg * 100) / 100,
+    excludedItemIds: Array.from(excludedSet),
+    carryingRecords,
+    carriedByRecords,
+  };
+}
+
+export function parseCarryItemsJson(itemsJson: string): CharEquipmentItem[] {
+  try {
+    const parsed = JSON.parse(itemsJson || '[]');
+    return Array.isArray(parsed) ? (parsed as CharEquipmentItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function computeMemberDamageSummary(ch: CorpsCharacter) {
+  const locs = Object.values(ch.hitLocs || {});
+  const totalNl = locs.reduce((s, l) => s + Math.max(0, Number(l?.nl) || 0), 0);
+  const totalLt = locs.reduce((s, l) => s + Math.max(0, Number(l?.lt) || 0), 0);
+  const maxImp = locs.reduce((mx, l) => Math.max(mx, Math.max(0, Number(l?.imp) || 0)), 0);
+  const wholeImp = Math.max(0, Number(ch.hitLocs?.wholeBody?.imp) || 0);
+  const activeBleeders = (ch.bleedingWounds || []).filter((w) => w.status === 'bleeding').length;
+  return { totalNl, totalLt, maxImp, wholeImp, activeBleeders };
+}
+
+// ── 1. COMBINED PARTY FINANCES BANNER ────────────────────────────────────────
+
+export const PartyCombinedWealthBanner: React.FC<{
+  partyMeta: PartyCollection;
+  members: ParsedPartyMember[];
+}> = ({ partyMeta, members }) => {
+  const totals = useMemo(() => {
+    let bank = 0;
+    let goods = 0;
+    let income = 0;
+    let maxLoaned = 0;
+    for (const { ch } of members) {
+      const d = calcCharacter(ch);
+      bank += d.inTheBankCr;
+      goods += d.materialGoodsCr;
+      income += d.monthlyIncomeCr;
+      maxLoaned += d.maxLoanedGoodsCr;
+    }
+    const partyPool = Number(partyMeta.partyCreditsCr) || 0;
+    return {
+      memberBank: bank,
+      partyPool,
+      totalBankAndPool: bank + partyPool,
+      goods,
+      income,
+      maxLoaned,
+      totalLiquidAndGoods: bank + partyPool + goods,
+    };
+  }, [partyMeta.partyCreditsCr, members]);
+
+  return (
+    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+          <Wallet className="w-3.5 h-3.5" />
+          <span>Combined Party Wealth ({members.length} Operative{members.length === 1 ? '' : 's'} + Pool)</span>
+        </div>
+        <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+          Total Purchasing Power (Bank + Pool + Goods):{' '}
+          <strong className="text-[var(--ink-main)]">
+            {totals.totalLiquidAndGoods.toLocaleString()} Cr
+          </strong>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono-num">
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+          <div className="text-[10px] text-[var(--ink-muted)]">Combined Bank + Pool</div>
+          <div className="text-xs font-bold text-[var(--ink-main)]">
+            {totals.totalBankAndPool.toLocaleString()} Cr
+          </div>
+          <div className="text-[9px] text-[var(--ink-muted)]">
+            Members {totals.memberBank.toLocaleString()} · Pool {totals.partyPool.toLocaleString()}
+          </div>
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+          <div className="text-[10px] text-[var(--ink-muted)]">Combined Material Goods</div>
+          <div className="text-xs font-bold text-[var(--ink-main)]">
+            {totals.goods.toLocaleString()} Cr
+          </div>
+          <div className="text-[9px] text-[var(--ink-muted)]">Across all party sheets</div>
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+          <div className="text-[10px] text-[var(--ink-muted)]">Combined Monthly Income</div>
+          <div className="text-xs font-bold text-[var(--ok)]">
+            {totals.income.toLocaleString()} Cr/mo
+          </div>
+          <div className="text-[9px] text-[var(--ink-muted)]">Net after upkeep</div>
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+          <div className="text-[10px] text-[var(--ink-muted)]">Combined Max Loaned</div>
+          <div className="text-xs font-bold text-[var(--ink-main)]">
+            {totals.maxLoaned.toLocaleString()} Cr
+          </div>
+          <div className="text-[9px] text-[var(--ink-muted)]">10× base goods ceiling</div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ── 2. SIMPLIFIED INLINE CHARACTER SHEET PREVIEW ─────────────────────────────
+
+export const PartyMemberSimplifiedSheet: React.FC<{
+  ch: CorpsCharacter;
+  carryAdj: ReturnType<typeof getMemberCarryAdjustment>;
+}> = ({ ch, carryAdj }) => {
+  const d = useMemo(() => calcCharacter(ch, carryAdj), [ch, carryAdj]);
+  const topSkills = useMemo(() => {
+    return [...d.skillsComputed]
+      .sort((a, b) => b.level - a.level)
+      .slice(0, 8);
+  }, [d.skillsComputed]);
+  const equippedGear = useMemo(
+    () => (ch.equipment || []).filter((it) => it.equipped && it.slot !== 'stowed').slice(0, 8),
+    [ch.equipment]
+  );
+  const damagedLocs = useMemo(
+    () => d.hitLocRows.filter((row) => row.nl > 0 || row.lt > 0 || row.imp > 0 || row.soak > 0 || row.bt > 0),
+    [d.hitLocRows]
+  );
+
+  return (
+    <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-2 text-[11px]">
+      {/* Attributes Strip */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 font-mono-num">
+        {CHAR_ATTR_KEYS.map((k) => (
+          <div
+            key={k}
+            className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-1 flex items-center justify-between"
+          >
+            <span className="font-bold text-[var(--ink-muted)]">{k}</span>
+            <span className="text-[var(--ink-main)]">
+              <strong>{ch.attrs[k]}</strong>
+              <span className="text-[9px] text-[var(--ink-muted)]">/{d.attrApt[k]}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Vitals, Defense & Wealth Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono-num text-[10px]">
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-1">
+          <span className="text-[var(--ink-muted)]">Def/Dodge:</span>{' '}
+          <strong>{d.baseDefense} / {d.plusDodge}</strong>
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-1">
+          <span className="text-[var(--ink-muted)]">Carry:</span>{' '}
+          <strong>{d.carriedMassKg} kg</strong> ({d.encumbrancePenalty === 0 ? 'OK' : d.encumbrancePenalty})
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-1">
+          <span className="text-[var(--ink-muted)]">Bank:</span>{' '}
+          <strong>{d.inTheBankCr.toLocaleString()} Cr</strong>
+        </div>
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-1">
+          <span className="text-[var(--ink-muted)]">Goods/Inc:</span>{' '}
+          <strong>{d.materialGoodsCr.toLocaleString()}</strong> / {d.monthlyIncomeCr.toLocaleString()}
+        </div>
+      </div>
+
+      {/* Hit Locations Damage / Impairment / Armor */}
+      {damagedLocs.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
+            <HeartPulse className="w-3 h-3 text-[var(--danger)]" />
+            <span>Hit Locations (Soak/BT · NL / LT / Imp)</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono-num text-[10px]">
+            {damagedLocs.map((row) => {
+              const hurt = row.nl > 0 || row.lt > 0 || row.imp > 0;
+              return (
+                <div
+                  key={row.key}
+                  className={`border px-1.5 py-1 ${
+                    hurt
+                      ? 'border-[var(--danger)]/60 bg-[var(--danger)]/8'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold truncate">{row.label}</span>
+                    <span className="text-[9px] text-[var(--ink-muted)]">
+                      AV {row.soak}/{row.bt}
+                    </span>
+                  </div>
+                  <div className={hurt ? 'text-[var(--danger)] font-semibold' : 'text-[var(--ink-muted)]'}>
+                    NL {row.nl} · LT {row.lt} · Imp {row.imp}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Top Skills & Equipped Gear */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1.5">
+          <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-1">
+            Top Skills ({d.skillsComputed.length})
+          </div>
+          {topSkills.length === 0 ? (
+            <div className="text-[10px] text-[var(--ink-muted)]">No trained skills yet.</div>
+          ) : (
+            <div className="flex flex-wrap gap-1 font-mono-num text-[10px]">
+              {topSkills.map((sk) => (
+                <span
+                  key={sk.id}
+                  className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                >
+                  {sk.name} <strong>{sk.level}</strong>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1.5">
+          <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-1">
+            Equipped Gear ({equippedGear.length}/{(ch.equipment || []).length})
+          </div>
+          {equippedGear.length === 0 ? (
+            <div className="text-[10px] text-[var(--ink-muted)]">No equipped gear.</div>
+          ) : (
+            <div className="space-y-0.5 text-[10px]">
+              {equippedGear.map((it) => (
+                <div key={it.id} className="flex items-center justify-between gap-1 truncate">
+                  <span className="truncate font-medium">{it.name}</span>
+                  <span className="font-mono-num text-[var(--ink-muted)] shrink-0">
+                    {calcItemTotalMassKg(it).toFixed(1)} kg
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ── 3. PARTY-WIDE EQUIPMENT DIRECTORY TAB ────────────────────────────────────
+
+export const PartyEquipmentDirectoryTab: React.FC<{
+  user: User | null;
+  partyCode: string;
+  members: ParsedPartyMember[];
+  carries: PartyCarryRecord[];
+  myCarrierChar: ParsedPartyMember | null;
+  onNotify: (msg: string) => void;
+}> = ({ user, partyCode, members, carries, myCarrierChar, onNotify }) => {
+  const [search, setSearch] = useState('');
+  const [ownerFilter, setOwnerFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'equipped' | 'stowed'>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Build map: `${targetCharId}:${itemId}` -> carrier carry record
+  const carriedByMap = useMemo(() => {
+    const map = new Map<string, PartyCarryRecord>();
+    for (const c of carries) {
+      for (const itemId of c.itemIds || []) {
+        map.set(`${c.targetCharId}:${itemId}`, c);
+      }
+    }
+    return map;
+  }, [carries]);
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const out: Array<{
+      ownerSnap: SharedCharacterSnapshot;
+      ownerCh: CorpsCharacter;
+      item: CharEquipmentItem;
+      massKg: number;
+      carriedBy: PartyCarryRecord | null;
+    }> = [];
+    for (const { snap, ch } of members) {
+      if (ownerFilter !== 'all' && snap.id !== ownerFilter) continue;
+      for (const item of ch.equipment || []) {
+        const isEq = Boolean(item.equipped && item.slot !== 'stowed');
+        if (statusFilter === 'equipped' && !isEq) continue;
+        if (statusFilter === 'stowed' && isEq) continue;
+        if (
+          q &&
+          !item.name.toLowerCase().includes(q) &&
+          !(item.notes || '').toLowerCase().includes(q) &&
+          !(item.summaryText || '').toLowerCase().includes(q) &&
+          !snap.name.toLowerCase().includes(q) &&
+          !snap.ownerName.toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        out.push({
+          ownerSnap: snap,
+          ownerCh: ch,
+          item,
+          massKg: Math.round(calcItemTotalMassKg(item) * 100) / 100,
+          carriedBy: carriedByMap.get(`${snap.id}:${item.id}`) || null,
+        });
+      }
+    }
+    return out;
+  }, [members, ownerFilter, statusFilter, search, carriedByMap]);
+
+  const handleToggleCarrySingleItem = async (
+    ownerSnap: SharedCharacterSnapshot,
+    ownerCh: CorpsCharacter,
+    item: CharEquipmentItem,
+    currentlyCarriedByMe: boolean
+  ) => {
+    if (!user || !myCarrierChar) {
+      onNotify('Link your Cloud character to this Party first so you can carry teammate gear.');
+      return;
+    }
+    if (ownerSnap.id === myCarrierChar.snap.id) return;
+    if (ownerSnap.allowCarry === false || (ownerSnap.blockedCarrierUids || []).includes(user.uid)) {
+      onNotify(`${ownerSnap.name} has disabled carrying for your account.`);
+      return;
+    }
+    setBusyId(`${ownerSnap.id}:${item.id}`);
+    try {
+      const existing = carries.find(
+        (c) => c.carrierCharId === myCarrierChar.snap.id && c.targetCharId === ownerSnap.id
+      );
+      const nextIds = new Set(existing?.itemIds || []);
+      if (currentlyCarriedByMe) nextIds.delete(item.id);
+      else nextIds.add(item.id);
+
+      const nextItems = (ownerCh.equipment || []).filter((e) => nextIds.has(e.id));
+      const compactItems = nextItems.map((e) => ({ ...e, imageData: '' }));
+      const itemsMass = compactItems.reduce((s, e) => s + calcItemTotalMassKg(e), 0);
+      const bodyMass = existing?.carryBody ? Math.max(0, Number(ownerCh.weightKg) || 0) : 0;
+
+      await upsertPartyCarry(partyCode, {
+        carrierUid: user.uid,
+        carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
+        carrierCharId: myCarrierChar.snap.id,
+        carrierCharName: myCarrierChar.snap.name,
+        targetUid: ownerSnap.ownerId,
+        targetCharId: ownerSnap.id,
+        targetCharName: ownerSnap.name,
+        carryBody: Boolean(existing?.carryBody),
+        bodyMassKg: bodyMass,
+        itemIds: Array.from(nextIds),
+        itemsJson: JSON.stringify(compactItems),
+        totalCarriedMassKg: Math.round((bodyMass + itemsMass) * 100) / 100,
+      });
+      onNotify(
+        currentlyCarriedByMe
+          ? `Stopped carrying "${item.name}" for ${ownerSnap.name}.`
+          : `Now carrying "${item.name}" for ${ownerSnap.name} (+${calcItemTotalMassKg(item).toFixed(1)} kg).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update carry state.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Filter Bar */}
+      <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search all party gear, weapons, armor, or owner…"
+            className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          />
+        </div>
+        <select
+          value={ownerFilter}
+          onChange={(e) => setOwnerFilter(e.target.value)}
+          className="px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+        >
+          <option value="all">All Party Members ({members.length})</option>
+          {members.map(({ snap, ch }) => (
+            <option key={snap.id} value={snap.id}>
+              {snap.name} ({(ch.equipment || []).length})
+            </option>
+          ))}
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | 'equipped' | 'stowed')}
+          className="px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+        >
+          <option value="all">Equipped &amp; Stowed</option>
+          <option value="equipped">Equipped / Carried Only</option>
+          <option value="stowed">Stowed Only</option>
+        </select>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="text-center text-[var(--ink-muted)] py-6 border border-dashed border-[var(--border-line)]">
+          No party equipment matches your filter.
+        </p>
+      ) : (
+        <div className="space-y-1.5 max-h-[520px] overflow-y-auto pr-0.5">
+          {rows.map(({ ownerSnap, ownerCh, item, massKg, carriedBy }) => {
+            const isOwn = Boolean(user && ownerSnap.ownerId === user.uid);
+            const carriedByMe = Boolean(
+              myCarrierChar && carriedBy && carriedBy.carrierCharId === myCarrierChar.snap.id
+            );
+            const permitted =
+              ownerSnap.allowCarry !== false &&
+              !(user && (ownerSnap.blockedCarrierUids || []).includes(user.uid));
+            const rowKey = `${ownerSnap.id}:${item.id}`;
+            return (
+              <div
+                key={rowKey}
+                className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-[var(--ink-main)]">{item.name}</span>
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]">
+                      {ownerSnap.name} ({ownerSnap.ownerName})
+                    </span>
+                    <span className="text-[10px] font-mono-num px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]">
+                      {item.equipped && item.slot !== 'stowed' ? item.slot : 'stowed'}
+                    </span>
+                    {carriedBy && (
+                      <span className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--warn)] bg-[var(--warn)]/12 text-[var(--warn)] font-semibold">
+                        Carried by {carriedBy.carrierCharName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-[var(--ink-muted)] mt-0.5 truncate">
+                    {massKg} kg · {(item.costCr || 0).toLocaleString()} Cr
+                    {item.summaryText ? ` · ${item.summaryText}` : item.notes ? ` · ${item.notes}` : ''}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {!isOwn && myCarrierChar && permitted && (!carriedBy || carriedByMe) && (
+                    <button
+                      type="button"
+                      disabled={busyId === rowKey}
+                      onClick={() => void handleToggleCarrySingleItem(ownerSnap, ownerCh, item, carriedByMe)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer disabled:opacity-40 ${
+                        carriedByMe
+                          ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      <Hand className="w-3 h-3" />
+                      <span>{carriedByMe ? 'Return Item' : 'Carry For Them'}</span>
+                    </button>
+                  )}
+                  {!isOwn && !permitted && (
+                    <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                      Carry Locked
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ── 4. SPLIT-COST PURCHASING PANEL ───────────────────────────────────────────
+
+export const PartySplitPurchasePanel: React.FC<{
+  user: User | null;
+  partyMeta: PartyCollection;
+  members: ParsedPartyMember[];
+  allBuilds: SavedBuild[];
+  splitPurchases: PartySplitPurchase[];
+  activeCharacter: CorpsCharacter;
+  activeCharRecordId: string | null;
+  onApplyJournalEntry: (entry: CharJournalEntry) => void;
+  onDeliverItemToActiveCharacter: (item: CharEquipmentItem) => void;
+  onNotify: (msg: string) => void;
+}> = ({
+  user,
+  partyMeta,
+  members,
+  allBuilds,
+  splitPurchases,
+  activeCharacter,
+  activeCharRecordId,
+  onApplyJournalEntry,
+  onDeliverItemToActiveCharacter,
+  onNotify,
+}) => {
+  const displayName = user?.displayName || user?.email?.split('@')[0] || 'Player';
+  const [sourceMode, setSourceMode] = useState<'custom' | 'build' | 'core'>('custom');
+  const [itemName, setItemName] = useState('');
+  const [totalCostCr, setTotalCostCr] = useState('10000');
+  const [unitMassKg, setUnitMassKg] = useState('0');
+  const [itemNotes, setItemNotes] = useState('');
+  const [selectedBuildId, setSelectedBuildId] = useState('');
+  const [coreQuery, setCoreQuery] = useState('');
+  const [selectedCoreId, setSelectedCoreId] = useState('');
+  const [deliveryTarget, setDeliveryTarget] = useState<'stash' | 'member'>('stash');
+  const [recipientCharId, setRecipientCharId] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // Per-contributor inputs: keyed by member charId OR '__party_pool__'
+  const [contribAmounts, setContribAmounts] = useState<Record<string, string>>({});
+  const [contribSources, setContribSources] = useState<Record<string, SplitFundingSource>>({});
+
+  const memberBalances = useMemo(() => {
+    return members.map(({ snap, ch }) => {
+      const d = calcCharacter(ch);
+      return {
+        snap,
+        ch,
+        bank: d.inTheBankCr,
+        goods: d.materialGoodsCr,
+        income: d.monthlyIncomeCr,
+      };
+    });
+  }, [members]);
+
+  const numericTotalCost = Math.max(0, Math.round(Number(totalCostCr) || 0));
+
+  const builtContributions = useMemo<SplitContribution[]>(() => {
+    const list: SplitContribution[] = [];
+    const poolAmt = Math.max(0, Math.round(Number(contribAmounts['__party_pool__']) || 0));
+    if (poolAmt > 0) {
+      list.push({
+        uid: '__party_pool__',
+        charId: '__party_pool__',
+        charName: 'Party Credits Pool',
+        source: 'party_credits',
+        amountCr: poolAmt,
+        applied: false,
+      });
+    }
+    for (const m of memberBalances) {
+      const amt = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
+      if (amt > 0) {
+        list.push({
+          uid: m.snap.ownerId,
+          charId: m.snap.id,
+          charName: m.snap.name,
+          source: contribSources[m.snap.id] || 'bank',
+          amountCr: amt,
+          applied: false,
+        });
+      }
+    }
+    return list;
+  }, [contribAmounts, contribSources, memberBalances]);
+
+  const totalAllocated = useMemo(
+    () => builtContributions.reduce((s, c) => s + c.amountCr, 0),
+    [builtContributions]
+  );
+  const remainingCr = numericTotalCost - totalAllocated;
+
+  const filteredCore = useMemo(() => {
+    const q = coreQuery.trim().toLowerCase();
+    const arr = q
+      ? CORPS_CORE_ITEMS.filter(
+          (i) => i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)
+        )
+      : CORPS_CORE_ITEMS;
+    return arr.slice(0, 16);
+  }, [coreQuery]);
+
+  const pickForgeBuild = (buildId: string) => {
+    setSelectedBuildId(buildId);
+    const b = allBuilds.find((x) => x.id === buildId);
+    if (b) {
+      setItemName(b.name);
+      setTotalCostCr(String(Math.round(b.summary.costCr || 0)));
+      setUnitMassKg(String(b.summary.massKg || 0));
+      setItemNotes(b.summary.primaryStat || b.notes || '');
+    }
+  };
+
+  const pickCoreItem = (coreId: string) => {
+    setSelectedCoreId(coreId);
+    const ci = CORPS_CORE_ITEMS.find((x) => x.id === coreId);
+    if (ci) {
+      setItemName(ci.name);
+      setTotalCostCr(String(Math.round(ci.costCr || 0)));
+      setUnitMassKg(String(ci.massKg || 0));
+      setItemNotes(ci.notes || '');
+    }
+  };
+
+  const handleSplitEvenly = () => {
+    if (memberBalances.length === 0 || numericTotalCost <= 0) return;
+    const each = Math.floor(numericTotalCost / memberBalances.length);
+    let rem = numericTotalCost - each * memberBalances.length;
+    const next: Record<string, string> = {};
+    for (const m of memberBalances) {
+      const share = each + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem -= 1;
+      next[m.snap.id] = String(share);
+    }
+    setContribAmounts(next);
+  };
+
+  const buildEquipmentPayload = (): { equip: CharEquipmentItem; category: string } => {
+    if (sourceMode === 'build') {
+      const b = allBuilds.find((x) => x.id === selectedBuildId);
+      if (b) {
+        const eq = savedBuildToEquipment(b, false, 'free');
+        eq.imageData = '';
+        return { equip: eq, category: b.category };
+      }
+    }
+    if (sourceMode === 'core') {
+      const ci = CORPS_CORE_ITEMS.find((x) => x.id === selectedCoreId);
+      if (ci) {
+        const eq = coreItemToEquipment(ci, false, 'free', false);
+        return { equip: eq, category: ci.category };
+      }
+    }
+    const eq: CharEquipmentItem = {
+      id: makeSafeId('eq'),
+      name: itemName.trim() || 'Shared Purchase',
+      summaryText: itemNotes.trim(),
+      size: 1,
+      massKg: Math.max(0, Number(unitMassKg) || 0),
+      costCr: numericTotalCost,
+      equipped: false,
+      slot: 'stowed',
+      av: 0,
+      soak: 0,
+      bt: 0,
+      avPer10mm: 0,
+      avPer1mm: 0,
+      armorMm: 0,
+      volMult: 1,
+      dvSummary: '',
+      rmM: 0,
+      rof: '',
+      initMod: 0,
+      imageData: '',
+      notes: itemNotes.trim(),
+      chargeTo: 'free',
+    };
+    return { equip: eq, category: 'split' };
+  };
+
+  const makeDeductionJournalEntry = (
+    purchaseName: string,
+    c: SplitContribution
+  ): CharJournalEntry => {
+    const today = new Date().toISOString().slice(0, 10);
+    const srcLabel =
+      c.source === 'goods'
+        ? 'Material Goods'
+        : c.source === 'income'
+          ? 'Monthly Income'
+          : 'Bank';
+    return {
+      id: makeSafeId('jrn'),
+      date: today,
+      title: `Split Purchase: ${purchaseName}`,
+      notes: `Paid ${c.amountCr.toLocaleString()} Cr from ${srcLabel} in Party "${partyMeta.name}".`,
+      apDelta: 0,
+      spDelta: 0,
+      aspDelta: 0,
+      bankDelta: c.source === 'bank' ? -c.amountCr : 0,
+      goodsDelta: c.source === 'goods' ? -c.amountCr : 0,
+      incomeDelta: c.source === 'income' ? -c.amountCr : 0,
+    };
+  };
+
+  const handleSubmitSplit = async (executeNow: boolean) => {
+    if (!user) {
+      onNotify('Sign in with Google first.');
+      return;
+    }
+    if (!itemName.trim()) {
+      onNotify('Enter an item name for the split purchase.');
+      return;
+    }
+    if (executeNow && remainingCr !== 0) {
+      onNotify(`Allocated contributions must match the total cost (${remainingCr > 0 ? `${remainingCr.toLocaleString()} Cr short` : `${Math.abs(remainingCr).toLocaleString()} Cr over`}).`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const { equip, category } = buildEquipmentPayload();
+      const targetMember =
+        deliveryTarget === 'member'
+          ? members.find((m) => m.snap.id === (recipientCharId || members[0]?.snap.id))
+          : null;
+
+      let finalContribs = [...builtContributions];
+
+      if (executeNow) {
+        // Deduct party credits pool contribution immediately
+        const poolContrib = finalContribs.find((c) => c.source === 'party_credits');
+        if (poolContrib && poolContrib.amountCr > 0) {
+          await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - poolContrib.amountCr);
+          finalContribs = finalContribs.map((c) =>
+            c.source === 'party_credits' ? { ...c, applied: true } : c
+          );
+        }
+
+        // Apply active user's own character contribution right away if their active character matches
+        let appliedMine = false;
+        finalContribs = finalContribs.map((c) => {
+          if (
+            c.uid === user.uid &&
+            c.source !== 'party_credits' &&
+            activeCharRecordId &&
+            c.charId === activeCharRecordId
+          ) {
+            onApplyJournalEntry(makeDeductionJournalEntry(itemName.trim(), c));
+            appliedMine = true;
+            return { ...c, applied: true };
+          }
+          return c;
+        });
+
+        // Deliver the purchased item
+        if (deliveryTarget === 'member' && targetMember && targetMember.snap.id === activeCharRecordId) {
+          onDeliverItemToActiveCharacter(equip);
+        } else {
+          await addPartyStashItem(user.uid, displayName, partyMeta.id, {
+            name: equip.name,
+            qty: 1,
+            unitCostCr: numericTotalCost,
+            unitMassKg: equip.massKg || 0,
+            category,
+            notes:
+              deliveryTarget === 'member' && targetMember
+                ? `Split Purchase for ${targetMember.snap.name}${equip.notes ? ` · ${equip.notes}` : ''}`
+                : `Split Purchase${equip.notes ? ` · ${equip.notes}` : ''}`,
+            itemJson: JSON.stringify(equip),
+          });
+        }
+
+        const allApplied = finalContribs.every((c) => c.applied);
+        await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
+          itemName: itemName.trim(),
+          totalCostCr: numericTotalCost,
+          unitMassKg: equip.massKg || 0,
+          category,
+          notes: itemNotes.trim(),
+          itemJson: JSON.stringify(equip),
+          deliveryTarget,
+          recipientCharId: targetMember?.snap.id || '',
+          recipientCharName: targetMember?.snap.name || '',
+          contributions: finalContribs,
+          status: 'purchased',
+        });
+        onNotify(
+          `Split purchase "${itemName.trim()}" completed!${appliedMine ? ' Your share was deducted on your sheet.' : ''}${allApplied ? '' : ' Other contributors can click "Apply My Share" below.'}`
+        );
+      } else {
+        await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
+          itemName: itemName.trim(),
+          totalCostCr: numericTotalCost,
+          unitMassKg: equip.massKg || 0,
+          category,
+          notes: itemNotes.trim(),
+          itemJson: JSON.stringify(equip),
+          deliveryTarget,
+          recipientCharId: targetMember?.snap.id || '',
+          recipientCharName: targetMember?.snap.name || '',
+          contributions: finalContribs,
+          status: 'open',
+        });
+        onNotify(`Saved split purchase proposal for "${itemName.trim()}".`);
+      }
+
+      setItemName('');
+      setItemNotes('');
+      setContribAmounts({});
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Split purchase failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyMyShare = async (sp: PartySplitPurchase) => {
+    if (!user) return;
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      return;
+    }
+    const mine = list.filter(
+      (c) => c.uid === user.uid && !c.applied && c.source !== 'party_credits'
+    );
+    if (mine.length === 0) return;
+
+    // Warn if active sheet doesn't match the paying character
+    const matchingActive = mine.filter(
+      (c) => !activeCharRecordId || c.charId === activeCharRecordId
+    );
+    const toApply = matchingActive.length > 0 ? matchingActive : [mine[0]];
+    for (const c of toApply) {
+      onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, c));
+    }
+
+    const updated = list.map((c) =>
+      toApply.some((a) => a.charId === c.charId && a.source === c.source && a.amountCr === c.amountCr)
+        ? { ...c, applied: true }
+        : c
+    );
+    const allDone = updated.every((c) => c.applied);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: updated,
+        status: allDone ? 'settled' : 'purchased',
+      });
+      onNotify(
+        `Applied your split share onto ${activeCharacter.name || 'active sheet'}'s Wealth Journal! Remember to save your character.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update split ledger.');
+    }
+  };
+
+  const handleExecuteOpenProposal = async (sp: PartySplitPurchase) => {
+    if (!user) return;
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      return;
+    }
+    const sum = list.reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+    if (sum !== sp.totalCostCr) {
+      onNotify(`Contributions (${sum.toLocaleString()} Cr) do not match total cost (${sp.totalCostCr.toLocaleString()} Cr).`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const poolShare = list.find((c) => c.source === 'party_credits' && !c.applied);
+      if (poolShare && poolShare.amountCr > 0) {
+        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - poolShare.amountCr);
+        list = list.map((c) => (c.source === 'party_credits' ? { ...c, applied: true } : c));
+      }
+      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
+        name: sp.itemName,
+        qty: 1,
+        unitCostCr: sp.totalCostCr,
+        unitMassKg: sp.unitMassKg,
+        category: sp.category,
+        notes: sp.recipientCharName
+          ? `Split Purchase for ${sp.recipientCharName}${sp.notes ? ` · ${sp.notes}` : ''}`
+          : `Split Purchase${sp.notes ? ` · ${sp.notes}` : ''}`,
+        itemJson: sp.itemJson,
+      });
+      const allDone = list.every((c) => c.applied);
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: list,
+        status: allDone ? 'settled' : 'purchased',
+      });
+      onNotify(`Executed split purchase "${sp.itemName}" and added item to Party Stash!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to execute split purchase.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Split Purchase Composer */}
+      <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+            <Split className="w-3.5 h-3.5" />
+            <span>Split-Cost Group Purchase (Ships, Vehicles, Gear)</span>
+          </div>
+          <div className="flex gap-1">
+            {(
+              [
+                ['custom', 'Custom Item'],
+                ['build', `Forge Build (${allBuilds.length})`],
+                ['core', 'Core Book'],
+              ] as const
+            ).map(([m, lbl]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setSourceMode(m)}
+                className={`px-2 py-0.5 text-[10px] border cursor-pointer ${
+                  sourceMode === m
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {sourceMode === 'build' && (
+          <select
+            value={selectedBuildId}
+            onChange={(e) => pickForgeBuild(e.target.value)}
+            className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          >
+            <option value="">Select a saved Forge build (vehicle, ship, weapon, armor)…</option>
+            {allBuilds.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.category} · {(b.summary.costCr || 0).toLocaleString()} Cr)
+              </option>
+            ))}
+          </select>
+        )}
+
+        {sourceMode === 'core' && (
+          <div className="space-y-1.5">
+            <input
+              type="text"
+              value={coreQuery}
+              onChange={(e) => setCoreQuery(e.target.value)}
+              placeholder="Search Core Book item…"
+              className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+            />
+            <div className="max-h-28 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1">
+              {filteredCore.map((ci) => (
+                <button
+                  key={ci.id}
+                  type="button"
+                  onClick={() => pickCoreItem(ci.id)}
+                  className={`text-left px-2 py-1 text-[11px] border flex justify-between gap-2 cursor-pointer ${
+                    selectedCoreId === ci.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <span className="truncate">{ci.name}</span>
+                  <span className="font-mono-num text-[var(--ink-muted)] shrink-0">
+                    {ci.costCr.toLocaleString()} Cr
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+          <input
+            type="text"
+            value={itemName}
+            onChange={(e) => setItemName(e.target.value)}
+            placeholder="Item / Ship / Vehicle Name"
+            className="col-span-2 sm:col-span-5 px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          />
+          <input
+            type="number"
+            min={0}
+            value={totalCostCr}
+            onChange={(e) => setTotalCostCr(e.target.value)}
+            placeholder="Total Cost (Cr)"
+            className="sm:col-span-3 px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          />
+          <input
+            type="number"
+            min={0}
+            step="0.1"
+            value={unitMassKg}
+            onChange={(e) => setUnitMassKg(e.target.value)}
+            placeholder="Mass (kg)"
+            className="sm:col-span-2 px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          />
+          <select
+            value={deliveryTarget}
+            onChange={(e) => setDeliveryTarget(e.target.value as 'stash' | 'member')}
+            className="col-span-2 sm:col-span-2 px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          >
+            <option value="stash">→ Party Stash</option>
+            <option value="member">→ Member</option>
+          </select>
+        </div>
+
+        {deliveryTarget === 'member' && members.length > 0 && (
+          <select
+            value={recipientCharId || members[0]?.snap.id || ''}
+            onChange={(e) => setRecipientCharId(e.target.value)}
+            className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          >
+            {members.map((m) => (
+              <option key={m.snap.id} value={m.snap.id}>
+                Deliver to: {m.snap.name} ({m.snap.ownerName})
+              </option>
+            ))}
+          </select>
+        )}
+
+        {/* Per-Player Split Rows */}
+        <div className="space-y-1.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              Who Pays What? (Pick Source &amp; Amount)
+            </span>
+            <button
+              type="button"
+              onClick={handleSplitEvenly}
+              className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+            >
+              Split Evenly
+            </button>
+          </div>
+
+          {/* Party Pool Row */}
+          <div className="grid grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+            <div className="col-span-5 min-w-0">
+              <div className="font-semibold truncate flex items-center gap-1">
+                <Coins className="w-3 h-3 text-[var(--accent)]" />
+                <span>Party Credits Pool</span>
+              </div>
+              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                Avail: {partyMeta.partyCreditsCr.toLocaleString()} Cr
+              </div>
+            </div>
+            <div className="col-span-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
+              Shared Pool
+            </div>
+            <div className="col-span-4">
+              <input
+                type="number"
+                min={0}
+                value={contribAmounts['__party_pool__'] || ''}
+                onChange={(e) =>
+                  setContribAmounts((prev) => ({ ...prev, __party_pool__: e.target.value }))
+                }
+                placeholder="0 Cr"
+                className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+              />
+            </div>
+          </div>
+
+          {/* Member Rows */}
+          {memberBalances.map((m) => {
+            const src = contribSources[m.snap.id] || 'bank';
+            const avail = src === 'goods' ? m.goods : src === 'income' ? m.income : m.bank;
+            const amt = Number(contribAmounts[m.snap.id]) || 0;
+            const overBudget = amt > avail;
+            return (
+              <div
+                key={m.snap.id}
+                className="grid grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5"
+              >
+                <div className="col-span-4 min-w-0">
+                  <div className="font-semibold truncate">{m.snap.name}</div>
+                  <div
+                    className={`text-[10px] font-mono-num ${
+                      overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Avail: {avail.toLocaleString()} Cr
+                  </div>
+                </div>
+                <div className="col-span-4">
+                  <select
+                    value={src}
+                    onChange={(e) =>
+                      setContribSources((prev) => ({
+                        ...prev,
+                        [m.snap.id]: e.target.value as SplitFundingSource,
+                      }))
+                    }
+                    className="w-full px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                  >
+                    <option value="bank">Bank ({m.bank.toLocaleString()})</option>
+                    <option value="goods">Material Goods ({m.goods.toLocaleString()})</option>
+                    <option value="income">Monthly Income ({m.income.toLocaleString()})</option>
+                  </select>
+                </div>
+                <div className="col-span-4">
+                  <input
+                    type="number"
+                    min={0}
+                    value={contribAmounts[m.snap.id] || ''}
+                    onChange={(e) =>
+                      setContribAmounts((prev) => ({ ...prev, [m.snap.id]: e.target.value }))
+                    }
+                    placeholder="0 Cr"
+                    className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Summary & Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-line)]">
+          <div className="font-mono-num text-[11px]">
+            Allocated: <strong>{totalAllocated.toLocaleString()} Cr</strong> /{' '}
+            {numericTotalCost.toLocaleString()} Cr ·{' '}
+            <span
+              className={
+                remainingCr === 0
+                  ? 'text-[var(--ok)] font-bold'
+                  : 'text-[var(--warn)] font-bold'
+              }
+            >
+              {remainingCr === 0
+                ? 'Fully Covered!'
+                : remainingCr > 0
+                  ? `${remainingCr.toLocaleString()} Cr Remaining`
+                  : `${Math.abs(remainingCr).toLocaleString()} Cr Over`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy || !user || !itemName.trim()}
+              onClick={() => void handleSubmitSplit(false)}
+              className="px-2.5 py-1.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+            >
+              Save Proposal
+            </button>
+            <button
+              type="button"
+              disabled={busy || !user || !itemName.trim() || remainingCr !== 0}
+              onClick={() => void handleSubmitSplit(true)}
+              className="px-3 py-1.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+            >
+              Complete Split Purchase
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Active & Past Split Purchases Ledger */}
+      {splitPurchases.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+            Party Split Purchase Ledger ({splitPurchases.length})
+          </div>
+          {splitPurchases.map((sp) => {
+            let contribs: SplitContribution[] = [];
+            try {
+              contribs = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+            } catch {
+              contribs = [];
+            }
+            const hasMyPending = Boolean(
+              user &&
+                sp.status === 'purchased' &&
+                contribs.some((c) => c.uid === user.uid && !c.applied && c.source !== 'party_credits')
+            );
+            const canDelete = Boolean(
+              user && (user.uid === sp.createdByUid || user.uid === partyMeta.ownerId)
+            );
+            return (
+              <div
+                key={sp.id}
+                className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-[var(--ink-main)]">{sp.itemName}</span>{' '}
+                    <span className="font-mono-num text-[var(--accent)] font-semibold">
+                      {sp.totalCostCr.toLocaleString()} Cr
+                    </span>{' '}
+                    <span
+                      className={`text-[10px] font-mono-num uppercase px-1.5 py-0.5 border ${
+                        sp.status === 'settled'
+                          ? 'border-[var(--ok)] text-[var(--ok)]'
+                          : sp.status === 'purchased'
+                            ? 'border-[var(--accent)] text-[var(--accent)]'
+                            : 'border-[var(--warn)] text-[var(--warn)]'
+                      }`}
+                    >
+                      {sp.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {sp.status === 'open' && user && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleExecuteOpenProposal(sp)}
+                        className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer"
+                      >
+                        Buy Now → Stash
+                      </button>
+                    )}
+                    {hasMyPending && (
+                      <button
+                        type="button"
+                        onClick={() => void handleApplyMyShare(sp)}
+                        className="px-2 py-1 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        Apply My Share to Sheet
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => void deletePartySplitPurchase(partyMeta.id, sp.id)}
+                        title="Delete record"
+                        className="p-1 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1 font-mono-num text-[10px]">
+                  {contribs.map((c, idx) => (
+                    <span
+                      key={`${c.charId}-${c.source}-${idx}`}
+                      className={`px-1.5 py-0.5 border ${
+                        c.applied
+                          ? 'border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                      }`}
+                    >
+                      {c.charName}: {c.amountCr.toLocaleString()} Cr ({c.source.replace('_', ' ')})
+                      {c.applied ? ' ✓' : ' (pending)'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ── 5. OWNER CARRY POLICY & ACTIVE CARRY RECLAIM CONTROLS ────────────────────
+
+export const OwnerCarryPolicyPanel: React.FC<{
+  partyCode: string;
+  myMember: ParsedPartyMember;
+  otherMembers: ParsedPartyMember[];
+  carriesTargetingMe: PartyCarryRecord[];
+  onNotify: (msg: string) => void;
+}> = ({ partyCode, myMember, otherMembers, carriesTargetingMe, onNotify }) => {
+  const [busy, setBusy] = useState(false);
+  const allowCarry = myMember.snap.allowCarry !== false;
+  const blockedUids = myMember.snap.blockedCarrierUids || [];
+
+  const uniqueOtherPlayers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of otherMembers) {
+      if (m.snap.ownerId !== myMember.snap.ownerId && !map.has(m.snap.ownerId)) {
+        map.set(m.snap.ownerId, `${m.snap.ownerName} (${m.snap.name})`);
+      }
+    }
+    return Array.from(map.entries());
+  }, [otherMembers, myMember.snap.ownerId]);
+
+  const handleToggleAllow = async () => {
+    setBusy(true);
+    try {
+      const nextAllow = !allowCarry;
+      await updatePartyMemberCarryPolicy(partyCode, myMember.snap.id, {
+        allowCarry: nextAllow,
+        blockedCarrierUids: blockedUids,
+      });
+      if (!nextAllow) {
+        // Immediately revoke any active carries targeting this character
+        for (const c of carriesTargetingMe) {
+          await deletePartyCarry(partyCode, c.id).catch(() => {});
+        }
+      }
+      onNotify(
+        nextAllow
+          ? `Enabled teammate carrying for ${myMember.snap.name}.`
+          : `Disabled carrying for ${myMember.snap.name} and reclaimed all carried items.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to update carry settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleBlockUid = async (targetUid: string, label: string) => {
+    setBusy(true);
+    try {
+      const isBlocked = blockedUids.includes(targetUid);
+      const nextBlocked = isBlocked
+        ? blockedUids.filter((u) => u !== targetUid)
+        : [...blockedUids, targetUid];
+      await updatePartyMemberCarryPolicy(partyCode, myMember.snap.id, {
+        allowCarry,
+        blockedCarrierUids: nextBlocked,
+      });
+      if (!isBlocked) {
+        // Immediately undo any carries by that blocked user
+        for (const c of carriesTargetingMe.filter((x) => x.carrierUid === targetUid)) {
+          await deletePartyCarry(partyCode, c.id).catch(() => {});
+        }
+      }
+      onNotify(isBlocked ? `Unblocked ${label} from carrying.` : `Blocked ${label} from carrying your character/items.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update blocklist.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1">
+          <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span>Carry Permissions for {myMember.snap.name}</span>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleToggleAllow()}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+            allowCarry
+              ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]'
+              : 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
+          }`}
+        >
+          {allowCarry ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
+          <span>{allowCarry ? 'Carrying Allowed' : 'Carrying Disallowed'}</span>
+        </button>
+      </div>
+
+      {/* Active carries targeting this character — 1-click Undo / Reclaim */}
+      {carriesTargetingMe.length > 0 && (
+        <div className="space-y-1">
+          {carriesTargetingMe.map((c) => (
+            <div
+              key={c.id}
+              className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/60 bg-[var(--warn)]/10 px-2 py-1"
+            >
+              <span className="text-[10px]">
+                <strong>{c.carrierCharName}</strong> ({c.carrierName}) is carrying{' '}
+                {c.carryBody ? `your body (${c.bodyMassKg} kg)` : ''}
+                {c.carryBody && c.itemIds.length > 0 ? ' + ' : ''}
+                {c.itemIds.length > 0 ? `${c.itemIds.length} item${c.itemIds.length === 1 ? '' : 's'}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void deletePartyCarry(partyCode, c.id).then(() =>
+                    onNotify(`Reclaimed from ${c.carrierCharName}. Weights restored!`)
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-[var(--danger)] text-white cursor-pointer"
+              >
+                <Undo2 className="w-3 h-3" /> Undo / Reclaim
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Per-Player Blocklist */}
+      {uniqueOtherPlayers.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-[10px] text-[var(--ink-muted)] mr-1">Block specific player:</span>
+          {uniqueOtherPlayers.map(([uid, lbl]) => {
+            const blocked = blockedUids.includes(uid);
+            return (
+              <button
+                key={uid}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleToggleBlockUid(uid, lbl)}
+                className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                  blocked
+                    ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)] font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                }`}
+              >
+                {blocked ? `Blocked: ${lbl}` : `Block ${lbl}`}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ── 6. CARRY TEAMMATE / GEAR MODAL ───────────────────────────────────────────
+
+export const PartyCarryManagerModal: React.FC<{
+  open: boolean;
+  partyCode: string;
+  user: User | null;
+  carrier: ParsedPartyMember | null;
+  target: ParsedPartyMember | null;
+  existingCarry: PartyCarryRecord | null;
+  otherCarriesByMe: PartyCarryRecord[];
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}> = ({
+  open,
+  partyCode,
+  user,
+  carrier,
+  target,
+  existingCarry,
+  otherCarriesByMe,
+  onClose,
+  onNotify,
+}) => {
+  const [carryBody, setCarryBody] = useState(Boolean(existingCarry?.carryBody));
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>(existingCarry?.itemIds || []);
+  const [saving, setSaving] = useState(false);
+
+  // Sync local selection whenever modal opens on a target
+  React.useEffect(() => {
+    if (open) {
+      setCarryBody(Boolean(existingCarry?.carryBody));
+      setSelectedItemIds(existingCarry?.itemIds || []);
+    }
+  }, [open, existingCarry, target?.snap.id]);
+
+  if (!open || !user || !carrier || !target) return null;
+
+  const targetBodyKg = Math.max(0, Number(target.ch.weightKg) || 70);
+  const targetItems = target.ch.equipment || [];
+  const selectedSet = new Set(selectedItemIds);
+
+  const selectedItemsMass = targetItems
+    .filter((it) => selectedSet.has(it.id))
+    .reduce((s, it) => s + calcItemTotalMassKg(it), 0);
+  const thisCarryTotalKg = Math.round(((carryBody ? targetBodyKg : 0) + selectedItemsMass) * 100) / 100;
+
+  const otherExtraKg = otherCarriesByMe
+    .filter((c) => c.targetCharId !== target.snap.id)
+    .reduce((s, c) => s + (Number(c.totalCarriedMassKg) || 0), 0);
+
+  const previewDerived = calcCharacter(carrier.ch, {
+    extraMassKg: otherExtraKg + thisCarryTotalKg,
+  });
+
+  const toggleItem = (id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleCarryWholePerson = () => {
+    setCarryBody(true);
+    setSelectedItemIds(
+      targetItems.filter((it) => it.equipped && it.slot !== 'stowed').map((it) => it.id)
+    );
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const pickedItems = targetItems
+        .filter((it) => selectedSet.has(it.id))
+        .map((it) => ({ ...it, imageData: '' }));
+      await upsertPartyCarry(partyCode, {
+        carrierUid: user.uid,
+        carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
+        carrierCharId: carrier.snap.id,
+        carrierCharName: carrier.snap.name,
+        targetUid: target.snap.ownerId,
+        targetCharId: target.snap.id,
+        targetCharName: target.snap.name,
+        carryBody,
+        bodyMassKg: carryBody ? targetBodyKg : 0,
+        itemIds: selectedItemIds,
+        itemsJson: JSON.stringify(pickedItems),
+        totalCarriedMassKg: thisCarryTotalKg,
+      });
+      onNotify(
+        thisCarryTotalKg > 0
+          ? `${carrier.snap.name} is now carrying ${thisCarryTotalKg} kg from ${target.snap.name}.`
+          : `${carrier.snap.name} put down everything from ${target.snap.name}.`
+      );
+      onClose();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update carry state.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Carry Teammate or Gear: ${target.snap.name}`}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl max-h-[86vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold flex items-center gap-1.5">
+              <Hand className="w-4 h-4 text-[var(--accent)]" />
+              <span>Carry {target.snap.name} / Their Gear</span>
+            </h3>
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              Carrier: <strong>{carrier.snap.name}</strong> · Owner can undo/reclaim anytime
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 border border-[var(--border-line)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-3 text-xs">
+          {/* Quick Presets */}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={handleCarryWholePerson}
+              className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+            >
+              Lift/Drag Person + All Worn Gear
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCarryBody(false);
+                setSelectedItemIds([]);
+              }}
+              className="px-2.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
+            >
+              Release All
+            </button>
+          </div>
+
+          {/* Carry Body Checkbox */}
+          <label className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 cursor-pointer">
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={carryBody}
+                onChange={(e) => setCarryBody(e.target.checked)}
+              />
+              <div>
+                <div className="font-bold">Carry / Drag {target.snap.name}&apos;s Body</div>
+                <div className="text-[10px] text-[var(--ink-muted)]">
+                  Adds their body weight to your character&apos;s carried load
+                </div>
+              </div>
+            </div>
+            <span className="font-mono-num font-bold text-[var(--accent)]">{targetBodyKg} kg</span>
+          </label>
+
+          {/* Individual Items List */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              Select Items to Carry For {target.snap.name} ({selectedItemIds.length}/{targetItems.length})
+            </div>
+            {targetItems.length === 0 ? (
+              <p className="text-[11px] text-[var(--ink-muted)] py-3 text-center border border-dashed border-[var(--border-line)]">
+                {target.snap.name} has no equipment items listed.
+              </p>
+            ) : (
+              <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
+                {targetItems.map((it) => {
+                  const checked = selectedSet.has(it.id);
+                  const mass = Math.round(calcItemTotalMassKg(it) * 100) / 100;
+                  return (
+                    <label
+                      key={it.id}
+                      className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 cursor-pointer ${
+                        checked
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleItem(it.id)}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{it.name}</div>
+                          <div className="text-[10px] text-[var(--ink-muted)]">
+                            {it.equipped && it.slot !== 'stowed' ? `Equipped (${it.slot})` : 'Stowed'}
+                            {it.sourceBuildSnapshot ? ' · Forge Build' : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono-num text-[11px] shrink-0">{mass} kg</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Live Encumbrance Preview */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
+            <span>
+              Adding: <strong>+{thisCarryTotalKg} kg</strong> → New Load:{' '}
+              <strong>{previewDerived.carriedMassKg} kg</strong>
+            </span>
+            <span
+              className={
+                previewDerived.encumbrancePenalty < -4
+                  ? 'text-[var(--danger)] font-bold'
+                  : previewDerived.encumbrancePenalty < 0
+                    ? 'text-[var(--warn)] font-semibold'
+                    : 'text-[var(--ok)] font-semibold'
+              }
+            >
+              {previewDerived.encumbranceLabel} ({previewDerived.encumbrancePenalty})
+            </span>
+          </div>
+        </div>
+
+        <div className="px-4 py-3 border-t border-[var(--border-line)] bg-[var(--bg-canvas)] flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+          >
+            {saving ? 'Updating…' : thisCarryTotalKg > 0 ? 'Save Carry State' : 'Put Down / Clear'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ── 7. LEAVE PARTY SAFEGUARD MODAL (REVERT WEIGHTS + OPTIONAL COPY + FORGE DESIGN) ──
+
+export const LeavePartySafeguardModal: React.FC<{
+  open: boolean;
+  partyName: string;
+  actionLabel: string;
+  borrowedItems: Array<{
+    carryId: string;
+    ownerName: string;
+    ownerCharName: string;
+    item: CharEquipmentItem;
+  }>;
+  onCancel: () => void;
+  onConfirmLeave: (itemsToCopyPermanently: CharEquipmentItem[]) => Promise<void>;
+}> = ({ open, partyName, actionLabel, borrowedItems, onCancel, onConfirmLeave }) => {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  React.useEffect(() => {
+    if (open) setSelectedIds([]);
+  }, [open]);
+
+  if (!open) return null;
+
+  const toggle = (key: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleConfirm = async () => {
+    setBusy(true);
+    try {
+      const picked = borrowedItems
+        .filter((b) => selectedIds.includes(`${b.carryId}:${b.item.id}`))
+        .map((b) => b.item);
+      await onConfirmLeave(picked);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[1px] flex items-center justify-center p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Leave Party Safeguard"
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-sm">
+            <ShieldAlert className="w-4 h-4 text-[var(--warn)]" />
+            <span>{actionLabel}: {partyName}</span>
+          </div>
+          <button type="button" onClick={onCancel} className="p-1 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3 text-xs">
+          <div className="border border-[var(--warn)]/60 bg-[var(--warn)]/10 p-2.5 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-[var(--warn)] shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-relaxed">
+              Leaving or unlinking from <strong>{partyName}</strong> will automatically release all
+              teammate carries and revert your carried weight &amp; stats back to your individual
+              character baseline.
+            </p>
+          </div>
+
+          {borrowedItems.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-[var(--ink-main)] flex items-center gap-1.5">
+                <Copy className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>Optional: Copy Carried Teammate Items Permanently Before Leaving?</span>
+              </div>
+              <p className="text-[10px] text-[var(--ink-muted)]">
+                Checked items will be copied onto your character sheet. If an item is a custom Forge
+                design, its Forge blueprint will also be copied to your Forge Library!
+              </p>
+              <div className="max-h-52 overflow-y-auto space-y-1">
+                {borrowedItems.map((b) => {
+                  const key = `${b.carryId}:${b.item.id}`;
+                  const checked = selectedIds.includes(key);
+                  return (
+                    <label
+                      key={key}
+                      className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 cursor-pointer ${
+                        checked
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggle(key)}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{b.item.name}</div>
+                          <div className="text-[10px] text-[var(--ink-muted)]">
+                            From {b.ownerCharName} ({b.ownerName}) · {b.item.massKg} kg
+                            {b.item.sourceBuildSnapshot && (
+                              <span className="ml-1 text-[var(--accent)] font-semibold">
+                                · + Forge Design
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      {checked && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-[var(--border-line)] bg-[var(--bg-canvas)] flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+          >
+            Stay in Party
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleConfirm()}
+            className="px-3.5 py-1.5 text-xs font-semibold bg-[var(--danger)] text-white cursor-pointer disabled:opacity-40"
+          >
+            {busy
+              ? 'Cleaning Up…'
+              : selectedIds.length > 0
+                ? `Copy ${selectedIds.length} Item${selectedIds.length === 1 ? '' : 's'} & Leave`
+                : actionLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Unlock } from 'lucide-react';
+import { Hand, Lock, Undo2, Unlock, Users } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   BleedingWound,
@@ -25,6 +25,7 @@ import {
   TraitCostMod,
   calcCharacter,
   calcItemAmmoMassKg,
+  calcItemTotalMassKg,
   makeDefaultCharacter,
   parseClipToAmmoState,
   savedBuildToEquipment,
@@ -42,15 +43,18 @@ import {
   CharShareCollection,
   CharShareScope,
   LivePresenceEntry,
+  PartyCarryRecord,
   PartyCollection,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
   SharedCharacterSnapshot,
   compressCharImage,
+  deletePartyCarry,
   makeSafeId,
   sanitizeCharFolder,
   sanitizePresencePrivacy,
+  upsertPartyCarry,
 } from '../lib/storage';
 import {
   CHAR_DISCORD_MODES,
@@ -70,6 +74,8 @@ import { AmmoTrackerBar } from './AmmoTrackerBar';
 import { BleedingTraumaPanel } from './BleedingTraumaPanel';
 import { ReferenceCompendiumPanel } from './ReferenceCompendiumPanel';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
+import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
+import { getMemberCarryAdjustment, parseCarryItemsJson } from './PartyCollaborationPanels';
 import {
   AgingRulesPopover,
   CharacterTabSession,
@@ -125,6 +131,10 @@ interface CharacterSheetViewProps {
   onDeleteCharacter: (rec: SavedCharacterRecord) => Promise<void>;
   onNewCharacter: (tpl: CorpsCharacter) => void;
   onOpenForge: () => void;
+  activePartyMembers?: SharedCharacterSnapshot[];
+  activePartyCarries?: PartyCarryRecord[];
+  onOpenDmWithUser?: (uid: string, displayName: string) => void;
+  onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   savingBusy: boolean;
   saveStatus: string;
 }
@@ -334,6 +344,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onDeleteCharacter,
   onNewCharacter,
   onOpenForge,
+  activePartyMembers,
+  activePartyCarries,
+  onOpenDmWithUser,
+  onCopyBorrowedItemsPermanently,
   savingBusy,
   saveStatus,
 }) => {
@@ -478,7 +492,136 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   // Unified CORPS RAW Field Calculators state
   const [calcInputs, setCalcInputs] = useState<FieldCalcInputs>(() => makeDefaultFieldCalcInputs());
 
-  const derived = useMemo(() => calcCharacter(character), [character]);
+  // Multi-player equipment pool filter & party carry live weight integration
+  const [equipPoolFilter, setEquipPoolFilter] = useState<string>('mine');
+  const [equipPoolSearch, setEquipPoolSearch] = useState('');
+  const [carryPoolBusyKey, setCarryPoolBusyKey] = useState<string | null>(null);
+
+  const activeCarryCharId = isSharedTab
+    ? activeTab.shareSource?.charId || null
+    : activeRecordId;
+
+  const activeCarryInfo = useMemo(() => {
+    if (!activeCarryCharId || !activePartyCarries || activePartyCarries.length === 0) return null;
+    const adj = getMemberCarryAdjustment(activeCarryCharId, activePartyCarries);
+    if (adj.carryingRecords.length === 0 && adj.carriedByRecords.length === 0) return null;
+    return adj;
+  }, [activeCarryCharId, activePartyCarries]);
+
+  const parsedPartyTeammates = useMemo(() => {
+    if (!activePartyMembers || activePartyMembers.length === 0) return [];
+    return activePartyMembers
+      .filter((snap) => snap.id !== activeCarryCharId)
+      .map((snap) => ({
+        snap,
+        ch: parseSharedCharacterPayload(snap),
+      }));
+  }, [activePartyMembers, activeCarryCharId]);
+
+  useEffect(() => {
+    if (equipPoolFilter === 'mine' || equipPoolFilter === 'all_party') return;
+    if (!parsedPartyTeammates.some((t) => t.snap.id === equipPoolFilter)) {
+      setEquipPoolFilter('mine');
+    }
+  }, [equipPoolFilter, parsedPartyTeammates]);
+
+  const handleReleaseCarryFromSheet = async (carry: PartyCarryRecord, isReclaim: boolean) => {
+    if (!activePartyCode) return;
+    setCarryPoolBusyKey(carry.id);
+    try {
+      await deletePartyCarry(activePartyCode, carry.id);
+      onNotify(
+        isReclaim
+          ? `Reclaimed your gear from ${carry.carrierCharName}.`
+          : `Released carried load from ${carry.targetCharName}.`
+      );
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : 'Failed to update party carry.');
+    } finally {
+      setCarryPoolBusyKey(null);
+    }
+  };
+
+  const handleToggleCarryTeammateItem = async (
+    targetSnap: SharedCharacterSnapshot,
+    targetCh: CorpsCharacter,
+    item: CharEquipmentItem
+  ) => {
+    if (!activePartyCode || !user?.uid || !activeRecordId || isSharedTab) {
+      onNotify('Link and save your character to this party in Cloud to carry teammate items.');
+      return;
+    }
+    if (targetSnap.allowCarry === false || (targetSnap.blockedCarrierUids || []).includes(user.uid)) {
+      onNotify(`${targetSnap.name} has disabled carrying for your account.`);
+      return;
+    }
+    const busyKey = `${targetSnap.id}:${item.id}`;
+    setCarryPoolBusyKey(busyKey);
+    try {
+      const existing = (activePartyCarries || []).find(
+        (c) => c.carrierCharId === activeRecordId && c.targetCharId === targetSnap.id
+      );
+      const curIds = new Set(existing?.itemIds || []);
+      const removing = curIds.has(item.id);
+      if (removing) {
+        curIds.delete(item.id);
+      } else {
+        curIds.add(item.id);
+      }
+      const nextCarryBody = Boolean(existing?.carryBody);
+      if (!nextCarryBody && curIds.size === 0) {
+        if (existing) {
+          await deletePartyCarry(activePartyCode, existing.id);
+        }
+        onNotify(`Returned "${item.name}" to ${targetSnap.name}.`);
+        return;
+      }
+      const nextItems = targetCh.equipment.filter((eq) => curIds.has(eq.id));
+      const itemsMassKg = nextItems.reduce((s, eq) => s + calcItemTotalMassKg(eq), 0);
+      const bodyMassKg = nextCarryBody
+        ? Math.max(0, Number(targetCh.weightKg) || 70)
+        : 0;
+      const totalCarriedMassKg = Math.round((itemsMassKg + bodyMassKg) * 100) / 100;
+
+      await upsertPartyCarry(activePartyCode, {
+        carrierUid: user.uid,
+        carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
+        carrierCharId: activeRecordId,
+        carrierCharName: character.name || 'Operative',
+        targetUid: targetSnap.ownerId,
+        targetCharId: targetSnap.id,
+        targetCharName: targetSnap.name || targetCh.name || 'Teammate',
+        carryBody: nextCarryBody,
+        bodyMassKg,
+        itemIds: Array.from(curIds),
+        itemsJson: JSON.stringify(nextItems),
+        totalCarriedMassKg,
+      });
+      onNotify(
+        removing
+          ? `Returned "${item.name}" to ${targetSnap.name}.`
+          : `Now carrying "${item.name}" for ${targetSnap.name} (+${calcItemTotalMassKg(item).toFixed(2)} kg).`
+      );
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : 'Failed to update carried item.');
+    } finally {
+      setCarryPoolBusyKey(null);
+    }
+  };
+
+  const derived = useMemo(
+    () =>
+      calcCharacter(
+        character,
+        activeCarryInfo
+          ? {
+              extraMassKg: activeCarryInfo.extraMassKg,
+              excludedItemIds: activeCarryInfo.excludedItemIds,
+            }
+          : undefined
+      ),
+    [character, activeCarryInfo]
+  );
   const calcResults = useMemo(
     () => computeAllFieldCalcs(calcInputs, character, derived),
     [calcInputs, character, derived]
@@ -3938,6 +4081,253 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             </div>
           </div>
 
+          {/* Active Party Carries Banner (Body & Items Carried For / By Teammates) */}
+          {activeCarryInfo && (
+            <div className="border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+                  <Hand className="w-3.5 h-3.5" />
+                  <span>Active Party Carry Load Adjustment</span>
+                </div>
+                <span className="font-mono-num text-[11px] text-[var(--ink-main)]">
+                  Total Carried: <strong>{derived.carriedMassKg} kg</strong> ({derived.encumbranceLabel})
+                  {activeCarryInfo.extraMassKg > 0 && ` · +${activeCarryInfo.extraMassKg} kg party load`}
+                </span>
+              </div>
+
+              {activeCarryInfo.carryingRecords.length > 0 && (
+                <div className="space-y-1">
+                  {activeCarryInfo.carryingRecords.map((rec) => {
+                    const carriedItems = parseCarryItemsJson(rec.itemsJson);
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--ink-main)]">
+                            Carrying for {rec.targetCharName}:
+                          </span>{' '}
+                          <span className="text-[var(--ink-muted)]">
+                            {rec.carryBody ? `Body (${rec.bodyMassKg} kg)` : ''}
+                            {rec.carryBody && carriedItems.length > 0 ? ' + ' : ''}
+                            {carriedItems.length > 0
+                              ? `${carriedItems.length} item${carriedItems.length === 1 ? '' : 's'} (${carriedItems
+                                  .slice(0, 3)
+                                  .map((i) => i.name)
+                                  .join(', ')}${carriedItems.length > 3 ? '…' : ''})`
+                              : ''}
+                          </span>{' '}
+                          <span className="font-mono-num font-semibold text-[var(--accent)]">
+                            (+{rec.totalCarriedMassKg} kg)
+                          </span>
+                        </div>
+                        {!isSharedTab && user?.uid === rec.carrierUid && (
+                          <button
+                            type="button"
+                            disabled={carryPoolBusyKey === rec.id}
+                            onClick={() => void handleReleaseCarryFromSheet(rec, false)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer disabled:opacity-50"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            Put Down
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeCarryInfo.carriedByRecords.length > 0 && (
+                <div className="space-y-1">
+                  {activeCarryInfo.carriedByRecords.map((rec) => {
+                    const carriedItems = parseCarryItemsJson(rec.itemsJson);
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--accent-sec)]">
+                            {rec.carrierCharName} is carrying:
+                          </span>{' '}
+                          <span className="text-[var(--ink-muted)]">
+                            {rec.carryBody ? 'Your body' : ''}
+                            {rec.carryBody && carriedItems.length > 0 ? ' + ' : ''}
+                            {carriedItems.length > 0
+                              ? `${carriedItems.length} of your item${carriedItems.length === 1 ? '' : 's'} (excluded from your Carried Weight)`
+                              : ''}
+                          </span>
+                        </div>
+                        {!isSharedTab && user?.uid === rec.targetUid && (
+                          <button
+                            type="button"
+                            disabled={carryPoolBusyKey === rec.id}
+                            onClick={() => void handleReleaseCarryFromSheet(rec, true)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer disabled:opacity-50"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            Undo / Reclaim
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Multi-Player Equipment Pool Filter (when in an Active Party) */}
+          {activePartyCode && parsedPartyTeammates.length > 0 && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--ink-main)]">
+                  <Users className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Equipment Pool View</span>
+                  <span className="text-[11px] font-normal text-[var(--ink-muted)]">
+                    (Filter teammate gear &amp; carry items for consenting party members)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter equipment pool by party member"
+                    value={equipPoolFilter}
+                    onChange={(e) => setEquipPoolFilter(e.target.value)}
+                    className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  >
+                    <option value="mine">My Items Only (Default)</option>
+                    <option value="all_party">
+                      All Party Gear ({parsedPartyTeammates.length} teammate{parsedPartyTeammates.length === 1 ? '' : 's'})
+                    </option>
+                    {parsedPartyTeammates.map(({ snap, ch }) => (
+                      <option key={snap.id} value={snap.id}>
+                        {snap.name || ch.name || 'Teammate'} ({snap.ownerName}) — {ch.equipment.length} items
+                      </option>
+                    ))}
+                  </select>
+                  {equipPoolFilter !== 'mine' && (
+                    <input
+                      type="text"
+                      value={equipPoolSearch}
+                      onChange={(e) => setEquipPoolSearch(e.target.value)}
+                      placeholder="Filter teammate items..."
+                      className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] w-44"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {equipPoolFilter !== 'mine' && (() => {
+                const q = equipPoolSearch.trim().toLowerCase();
+                const visibleMembers =
+                  equipPoolFilter === 'all_party'
+                    ? parsedPartyTeammates
+                    : parsedPartyTeammates.filter((t) => t.snap.id === equipPoolFilter);
+                const rows = visibleMembers.flatMap(({ snap, ch }) =>
+                  ch.equipment
+                    .filter(
+                      (it) =>
+                        !q ||
+                        it.name.toLowerCase().includes(q) ||
+                        (it.summaryText || '').toLowerCase().includes(q) ||
+                        (snap.name || '').toLowerCase().includes(q)
+                    )
+                    .map((it) => ({ snap, ch, item: it }))
+                );
+
+                if (rows.length === 0) {
+                  return (
+                    <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 text-[11px] text-[var(--ink-muted)] text-center">
+                      No teammate equipment items match the current filter.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                    {rows.map(({ snap, ch, item }) => {
+                      const massKg = calcItemTotalMassKg(item);
+                      const ownerAllows =
+                        snap.allowCarry !== false &&
+                        !(snap.blockedCarrierUids || []).includes(user?.uid || '');
+                      const carriedByMe = (activePartyCarries || []).some(
+                        (c) =>
+                          c.carrierCharId === activeRecordId &&
+                          c.targetCharId === snap.id &&
+                          (c.itemIds || []).includes(item.id)
+                      );
+                      const otherCarrier = (activePartyCarries || []).find(
+                        (c) =>
+                          c.carrierCharId !== activeRecordId &&
+                          c.targetCharId === snap.id &&
+                          (c.itemIds || []).includes(item.id)
+                      );
+                      const busyKey = `${snap.id}:${item.id}`;
+                      return (
+                        <div
+                          key={`${snap.id}-${item.id}`}
+                          className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--ink-main)] truncate">
+                                {item.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                {snap.name || ch.name} · {item.equipped ? 'Equipped' : 'Stowed'}
+                              </span>
+                              {carriedByMe && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]">
+                                  Carried by You
+                                </span>
+                              )}
+                              {otherCarrier && (
+                                <span className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)]">
+                                  Carried by {otherCarrier.carrierCharName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
+                              {massKg.toFixed(2)} kg · {EQUIP_SLOT_LABELS[item.slot] || item.slot}
+                              {item.dvSummary ? ` · ${item.dvSummary}` : ''}
+                              {item.summaryText ? ` · ${item.summaryText}` : ''}
+                            </div>
+                          </div>
+                          <div className="shrink-0">
+                            {isSharedTab || !user || !activeRecordId ? (
+                              <span className="text-[10px] text-[var(--ink-muted)]">
+                                Link cloud sheet to carry
+                              </span>
+                            ) : !ownerAllows ? (
+                              <span className="text-[10px] text-[var(--ink-muted)]">
+                                Carry disabled by owner
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={carryPoolBusyKey === busyKey}
+                                onClick={() => void handleToggleCarryTeammateItem(snap, ch, item)}
+                                className={`px-2 py-1 text-[11px] font-semibold border cursor-pointer disabled:opacity-50 ${
+                                  carriedByMe
+                                    ? 'border-[var(--danger)] text-[var(--danger)] bg-[var(--bg-surface)] hover:bg-[var(--bg-well)]'
+                                    : 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                                }`}
+                              >
+                                {carriedByMe ? 'Return Item' : 'Carry For Them'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Left Column: 3-Mode Source Dock (Forge Builds | Core Book Items | Custom Item) */}
             <div className="lg:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-3">
@@ -4833,6 +5223,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               equipment: prev.equipment.filter((it) => it.id !== equipId),
             }));
           }}
+          onApplyJournalEntry={(entry) => {
+            setCharacter((prev) => ({
+              ...prev,
+              journal: [entry, ...(prev.journal || [])],
+            }));
+            announce(`Logged split purchase journal entry: ${entry.title}`);
+          }}
+          onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}
+          onOpenDmWithUser={onOpenDmWithUser}
           onOpenInLiveTab={(sourceType, code, snap, presence) => {
             onOpenSharedCharTab(sourceType, code, snap, presence);
             setSubTab('sheet');

@@ -522,6 +522,23 @@ export interface CharEquipmentItem {
   ammo?: WeaponAmmoState;
   imageData: string;
   notes: string;
+  /** Compact Forge build metadata so teammates who carry & copy this custom item can also copy the Forge design */
+  sourceBuildSnapshot?: {
+    name: string;
+    category: string;
+    subTab: string;
+    tl: number;
+    notes: string;
+    summary: Record<string, unknown>;
+    payload: Record<string, unknown>;
+  };
+}
+
+export interface PartyCarryAdjustment {
+  /** Extra kg carried from teammates' bodies and/or carried teammate items */
+  extraMassKg?: number;
+  /** Own equipment item IDs currently being carried by a teammate (subtracted from owner's carried mass) */
+  excludedItemIds?: string[];
 }
 
 export interface CharJournalEntry {
@@ -887,7 +904,13 @@ export interface CharDerived {
   totalEquipmentCostCr: number;
 }
 
-export function calcCharacter(ch: CorpsCharacter): CharDerived {
+export function calcItemTotalMassKg(it: CharEquipmentItem): number {
+  const base = Math.max(0, Number(it.massKg) || 0);
+  const ammoMass = calcItemAmmoMassKg(it.ammo);
+  return base + ammoMass;
+}
+
+export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjustment): CharDerived {
   const attrApt = {} as Record<CharAttrKey, number>;
   const attrCost = {} as Record<CharAttrKey, number>;
   let attrApSpent = 0;
@@ -1081,20 +1104,22 @@ export function calcCharacter(ch: CorpsCharacter): CharDerived {
     (((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / Math.max(0.1, normalWeightKg)) * 100
   );
 
-  // Equipment Weight, Carried Mass (including spare mags & loose bullets) & Funding Pools
+  // Equipment Weight, Carried Mass (including spare mags & loose bullets + live party carry adjustments) & Funding Pools
   const equip = ch.equipment || [];
-  const itemTotalMass = (it: CharEquipmentItem): number => {
-    const base = Math.max(0, Number(it.massKg) || 0);
-    const ammoMass = calcItemAmmoMassKg(it.ammo);
-    return base + ammoMass;
-  };
-  const carriedItems = equip.filter((it) => it.equipped && it.slot !== 'stowed');
+  const excludedSet =
+    carryAdjust?.excludedItemIds && carryAdjust.excludedItemIds.length > 0
+      ? new Set(carryAdjust.excludedItemIds)
+      : null;
+  const extraCarryKg = Math.max(0, Number(carryAdjust?.extraMassKg) || 0);
+  const carriedItems = equip.filter(
+    (it) => it.equipped && it.slot !== 'stowed' && (!excludedSet || !excludedSet.has(it.id))
+  );
   const carriedMassKg = r(
-    carriedItems.reduce((s, it) => s + itemTotalMass(it), 0),
+    carriedItems.reduce((s, it) => s + calcItemTotalMassKg(it), 0) + extraCarryKg,
     2
   );
   const ownedMassKg = r(
-    equip.reduce((s, it) => s + itemTotalMass(it), 0),
+    equip.reduce((s, it) => s + calcItemTotalMassKg(it), 0),
     2
   );
   const totalEquipmentCostCr = Math.round(
@@ -1762,6 +1787,23 @@ export function savedBuildToEquipment(
     ),
     imageData: safeImageData,
     notes: build.notes || '',
+    sourceBuildSnapshot: (() => {
+      try {
+        const snap = {
+          name: build.name,
+          category: build.category,
+          subTab: build.subTab || '',
+          tl: Number(build.tl) || 10,
+          notes: (build.notes || '').slice(0, 500),
+          summary: (build.summary || {}) as unknown as Record<string, unknown>,
+          payload: (build.payload || {}) as unknown as Record<string, unknown>,
+        };
+        if (JSON.stringify(snap).length <= 36000) return snap;
+      } catch {
+        // skip oversized snapshot
+      }
+      return undefined;
+    })(),
   };
 }
 

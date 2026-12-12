@@ -1443,7 +1443,7 @@ export async function removeUserSubscription(uid: string | null, subId: string):
 
 // ── LIVE PRESENCE HELPERS ────────────────────────────────────────────────────
 
-export type PresenceActivityState = 'viewing' | 'editing';
+export type PresenceActivityState = 'online' | 'viewing' | 'editing';
 
 export interface LivePresenceEntry {
   id: string;
@@ -1489,6 +1489,8 @@ export interface SharedCharacterSnapshot {
   folder: string;
   presencePrivacy: PresencePrivacyMode;
   payloadJson: string;
+  allowCarry?: boolean;
+  blockedCarrierUids?: string[];
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -1540,6 +1542,10 @@ function parseSharedCharDoc(
     folder: sanitizeCharFolder(data.folder),
     presencePrivacy: sanitizePresencePrivacy(data.presencePrivacy),
     payloadJson: String(data.payloadJson || '{}'),
+    allowCarry: data.allowCarry !== false,
+    blockedCarrierUids: Array.isArray(data.blockedCarrierUids)
+      ? data.blockedCarrierUids.filter((u): u is string => typeof u === 'string').slice(0, 30)
+      : [],
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -1547,12 +1553,14 @@ function parseSharedCharDoc(
 
 function parsePresenceDoc(d: { id: string; data: () => Record<string, unknown> }): LivePresenceEntry {
   const data = d.data();
+  const state: PresenceActivityState =
+    data.state === 'editing' ? 'editing' : data.state === 'online' ? 'online' : 'viewing';
   return {
     id: String(data.id || d.id),
     uid: String(data.uid || d.id),
     displayName: String(data.displayName || 'Player'),
     charId: String(data.charId || ''),
-    state: data.state === 'editing' ? 'editing' : 'viewing',
+    state,
     updatedAtMs: tsToMs(data.updatedAt),
   };
 }
@@ -2139,6 +2147,18 @@ export async function deleteParty(uid: string, partyCode: string): Promise<void>
     for (const d of presSnap.docs) {
       await deleteDoc(doc(db, 'parties', partyCode, 'presence', d.id));
     }
+    const carriesSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'carries'), where('partyId', '==', partyCode), limit(100))
+    );
+    for (const d of carriesSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'carries', d.id));
+    }
+    const splitsSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'split_purchases'), where('partyId', '==', partyCode), limit(100))
+    );
+    for (const d of splitsSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'split_purchases', d.id));
+    }
     await deleteDoc(doc(db, 'parties', partyCode));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `parties/${partyCode}`);
@@ -2597,6 +2617,661 @@ export function subscribeToSingleSharedCharacter(
     unsubPresence();
   };
 }
+
+// ── PARTY CARRY & BORROW SYSTEM (/parties/{partyCode}/carries/{carryId}) ─────
+
+export interface PartyCarryRecord {
+  id: string;
+  partyId: string;
+  carrierUid: string;
+  carrierName: string;
+  carrierCharId: string;
+  carrierCharName: string;
+  targetUid: string;
+  targetCharId: string;
+  targetCharName: string;
+  carryBody: boolean;
+  bodyMassKg: number;
+  itemIds: string[];
+  itemsJson: string;
+  totalCarriedMassKg: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function makePartyCarryId(carrierCharId: string, targetCharId: string): string {
+  const a = carrierCharId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  const b = targetCharId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  return `${a}__${b}`;
+}
+
+export async function updatePartyMemberCarryPolicy(
+  partyCode: string,
+  charId: string,
+  opts: { allowCarry: boolean; blockedCarrierUids: string[] }
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to update carry permissions.');
+  }
+  const cleanBlocked = Array.from(
+    new Set(opts.blockedCarrierUids.filter((u) => typeof u === 'string' && ID_REGEX.test(u)))
+  ).slice(0, 30);
+  const path = `parties/${partyCode}/members/${charId}`;
+  try {
+    await updateDoc(doc(db, 'parties', partyCode, 'members', charId), {
+      allowCarry: Boolean(opts.allowCarry),
+      blockedCarrierUids: cleanBlocked,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upsertPartyCarry(
+  partyCode: string,
+  opts: {
+    carrierUid: string;
+    carrierName: string;
+    carrierCharId: string;
+    carrierCharName: string;
+    targetUid: string;
+    targetCharId: string;
+    targetCharName: string;
+    carryBody: boolean;
+    bodyMassKg: number;
+    itemIds: string[];
+    itemsJson: string;
+    totalCarriedMassKg: number;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.carrierUid) {
+    throw new Error('Sign in with Google first to carry teammates or items.');
+  }
+  const carryId = makePartyCarryId(opts.carrierCharId, opts.targetCharId);
+  const ref = doc(db, 'parties', partyCode, 'carries', carryId);
+  const path = `parties/${partyCode}/carries/${carryId}`;
+  const cleanItemIds = Array.from(new Set(opts.itemIds.filter((s) => typeof s === 'string' && s.length > 0))).slice(0, 60);
+  const cleanItemsJson = String(opts.itemsJson || '[]');
+  if (cleanItemsJson.length > 295000) {
+    throw new Error('Carried items snapshot exceeds 295 KB limit.');
+  }
+
+  // If carrying neither body nor any item, remove the carry record cleanly
+  if (!opts.carryBody && cleanItemIds.length === 0) {
+    try {
+      await deleteDoc(ref);
+    } catch {
+      // ignore if already deleted
+    }
+    return;
+  }
+
+  const bodyKg = opts.carryBody ? Math.max(0, Math.min(100000, Number(opts.bodyMassKg) || 0)) : 0;
+  const totalKg = Math.max(0, Math.min(1000000, Math.round((Number(opts.totalCarriedMassKg) || 0) * 100) / 100));
+  const cleanCarrierName = clampStr(opts.carrierName || 'Player', 64) || 'Player';
+  const cleanCarrierCharName = clampStr(opts.carrierCharName || 'Operative', MAX_NAME) || 'Operative';
+  const cleanTargetCharName = clampStr(opts.targetCharName || 'Teammate', MAX_NAME) || 'Teammate';
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        carrierName: cleanCarrierName,
+        carrierCharName: cleanCarrierCharName,
+        targetCharName: cleanTargetCharName,
+        carryBody: Boolean(opts.carryBody),
+        bodyMassKg: bodyKg,
+        itemIds: cleanItemIds,
+        itemsJson: cleanItemsJson,
+        totalCarriedMassKg: totalKg,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: carryId,
+        partyId: partyCode,
+        carrierUid: opts.carrierUid,
+        carrierName: cleanCarrierName,
+        carrierCharId: opts.carrierCharId,
+        carrierCharName: cleanCarrierCharName,
+        targetUid: opts.targetUid,
+        targetCharId: opts.targetCharId,
+        targetCharName: cleanTargetCharName,
+        carryBody: Boolean(opts.carryBody),
+        bodyMassKg: bodyKg,
+        itemIds: cleanItemIds,
+        itemsJson: cleanItemsJson,
+        totalCarriedMassKg: totalKg,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePartyCarry(partyCode: string, carryId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/carries/${carryId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'carries', carryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyCarries(
+  rawCode: string,
+  onCarries: (carries: PartyCarryRecord[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onCarries([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'carries'),
+    where('partyId', '==', partyCode),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyCarryRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            carrierUid: String(data.carrierUid || ''),
+            carrierName: String(data.carrierName || 'Player'),
+            carrierCharId: String(data.carrierCharId || ''),
+            carrierCharName: String(data.carrierCharName || 'Operative'),
+            targetUid: String(data.targetUid || ''),
+            targetCharId: String(data.targetCharId || ''),
+            targetCharName: String(data.targetCharName || 'Teammate'),
+            carryBody: Boolean(data.carryBody),
+            bodyMassKg: Number(data.bodyMassKg || 0),
+            itemIds: Array.isArray(data.itemIds)
+              ? data.itemIds.filter((s): s is string => typeof s === 'string')
+              : [],
+            itemsJson: String(data.itemsJson || '[]'),
+            totalCarriedMassKg: Number(data.totalCarriedMassKg || 0),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onCarries(list);
+    },
+    (err) => {
+      console.warn('Party carries snapshot error:', err);
+      onCarries([]);
+    }
+  );
+}
+
+/** Delete all carry records involving this user/character in a party (called when leaving or unlinking) */
+export async function cleanupPartyCarriesForUser(
+  partyCode: string,
+  uid: string,
+  onlyCharId?: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!SHARE_CODE_REGEX.test(partyCode)) return;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'carries'), where('partyId', '==', partyCode), limit(80))
+    );
+    for (const d of snap.docs) {
+      const data = d.data();
+      const matchesUser = data.carrierUid === uid || data.targetUid === uid;
+      const matchesChar =
+        !onlyCharId || data.carrierCharId === onlyCharId || data.targetCharId === onlyCharId;
+      if (matchesUser && matchesChar) {
+        await deleteDoc(doc(db, 'parties', partyCode, 'carries', d.id)).catch(() => {});
+      }
+    }
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+// ── PARTY SPLIT-COST PURCHASES (/parties/{partyCode}/split_purchases/{id}) ───
+
+export type SplitFundingSource = 'bank' | 'goods' | 'income' | 'party_credits';
+
+export interface SplitContribution {
+  uid: string;
+  charId: string;
+  charName: string;
+  source: SplitFundingSource;
+  amountCr: number;
+  applied: boolean;
+}
+
+export interface PartySplitPurchase {
+  id: string;
+  partyId: string;
+  createdByUid: string;
+  createdByName: string;
+  itemName: string;
+  totalCostCr: number;
+  unitMassKg: number;
+  category: string;
+  notes: string;
+  itemJson: string;
+  deliveryTarget: 'stash' | 'member';
+  recipientCharId: string;
+  recipientCharName: string;
+  contributionsJson: string;
+  status: 'open' | 'purchased' | 'settled';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function createPartySplitPurchase(
+  uid: string,
+  displayName: string,
+  partyCode: string,
+  opts: {
+    itemName: string;
+    totalCostCr: number;
+    unitMassKg: number;
+    category: string;
+    notes: string;
+    itemJson: string;
+    deliveryTarget: 'stash' | 'member';
+    recipientCharId: string;
+    recipientCharName: string;
+    contributions: SplitContribution[];
+    status?: 'open' | 'purchased';
+  }
+): Promise<string> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to create a split purchase.');
+  }
+  const purchaseId = makeSafeId('sp');
+  const path = `parties/${partyCode}/split_purchases/${purchaseId}`;
+  const cleanItemJson = String(opts.itemJson || '{}');
+  if (cleanItemJson.length > 158000) {
+    throw new Error('Item payload exceeds 158 KB limit.');
+  }
+  const contributionsJson = JSON.stringify(opts.contributions || []);
+  try {
+    await setDoc(doc(db, 'parties', partyCode, 'split_purchases', purchaseId), {
+      id: purchaseId,
+      partyId: partyCode,
+      createdByUid: uid,
+      createdByName: clampStr(displayName || 'Player', 64) || 'Player',
+      itemName: clampStr(opts.itemName, MAX_NAME) || 'Shared Purchase',
+      totalCostCr: Math.max(0, Math.min(100_000_000_000, Math.round(Number(opts.totalCostCr) || 0))),
+      unitMassKg: Math.max(0, Math.min(10_000_000, Number(opts.unitMassKg) || 0)),
+      category: clampStr(opts.category || 'gear', 32) || 'gear',
+      notes: clampStr(opts.notes || '', MAX_NOTES),
+      itemJson: cleanItemJson,
+      deliveryTarget: opts.deliveryTarget === 'member' ? 'member' : 'stash',
+      recipientCharId: clampStr(opts.recipientCharId || '', 64),
+      recipientCharName: clampStr(opts.recipientCharName || '', MAX_NAME),
+      contributionsJson,
+      status: opts.status === 'purchased' ? 'purchased' : 'open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return purchaseId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePartySplitPurchase(
+  partyCode: string,
+  purchaseId: string,
+  patch: {
+    contributions?: SplitContribution[];
+    status?: 'open' | 'purchased' | 'settled';
+    deliveryTarget?: 'stash' | 'member';
+    recipientCharId?: string;
+    recipientCharName?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first.');
+  }
+  const path = `parties/${partyCode}/split_purchases/${purchaseId}`;
+  const updateData: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.contributions !== undefined) {
+    updateData.contributionsJson = JSON.stringify(patch.contributions);
+  }
+  if (patch.status !== undefined) {
+    updateData.status = patch.status;
+  }
+  if (patch.deliveryTarget !== undefined) {
+    updateData.deliveryTarget = patch.deliveryTarget;
+  }
+  if (patch.recipientCharId !== undefined) {
+    updateData.recipientCharId = clampStr(patch.recipientCharId, 64);
+  }
+  if (patch.recipientCharName !== undefined) {
+    updateData.recipientCharName = clampStr(patch.recipientCharName, MAX_NAME);
+  }
+  try {
+    await updateDoc(doc(db, 'parties', partyCode, 'split_purchases', purchaseId), updateData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartySplitPurchase(partyCode: string, purchaseId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/split_purchases/${purchaseId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'split_purchases', purchaseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartySplitPurchases(
+  rawCode: string,
+  onPurchases: (list: PartySplitPurchase[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onPurchases([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'split_purchases'),
+    where('partyId', '==', partyCode),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartySplitPurchase[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const st: 'open' | 'purchased' | 'settled' =
+            data.status === 'settled'
+              ? 'settled'
+              : data.status === 'purchased'
+                ? 'purchased'
+                : 'open';
+          const dt: 'stash' | 'member' = data.deliveryTarget === 'member' ? 'member' : 'stash';
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            createdByUid: String(data.createdByUid || ''),
+            createdByName: String(data.createdByName || 'Player'),
+            itemName: String(data.itemName || 'Item'),
+            totalCostCr: Number(data.totalCostCr || 0),
+            unitMassKg: Number(data.unitMassKg || 0),
+            category: String(data.category || 'gear'),
+            notes: String(data.notes || ''),
+            itemJson: String(data.itemJson || '{}'),
+            deliveryTarget: dt,
+            recipientCharId: String(data.recipientCharId || ''),
+            recipientCharName: String(data.recipientCharName || ''),
+            contributionsJson: String(data.contributionsJson || '[]'),
+            status: st,
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onPurchases(list);
+    },
+    (err) => {
+      console.warn('Party split purchases snapshot error:', err);
+      onPurchases([]);
+    }
+  );
+}
+
+// ── E2E ENCRYPTED DIRECT MESSAGING (/e2e_keys/{uid} & /dm_threads/{threadId}) ─
+
+export interface UserPublicKeyRecord {
+  id: string;
+  displayName: string;
+  publicKeyJwk: string;
+  fingerprint: string;
+  updatedAtMs: number;
+}
+
+export interface DmThreadRecord {
+  id: string;
+  participants: string[];
+  p0Uid: string;
+  p1Uid: string;
+  p0Name: string;
+  p1Name: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface DmMessageRecord {
+  id: string;
+  threadId: string;
+  participants: string[];
+  senderId: string;
+  senderName: string;
+  recipientId: string;
+  ciphertext: string;
+  iv: string;
+  senderPubKeyJwk: string;
+  recipientPubKeyJwk: string;
+  createdAtMs: number;
+}
+
+export function makeDmThreadId(uidA: string, uidB: string): string {
+  const sorted = [uidA, uidB].sort();
+  return `${sorted[0]}__${sorted[1]}`.slice(0, 128);
+}
+
+export async function publishUserPublicKey(
+  uid: string,
+  displayName: string,
+  publicKeyJwk: string,
+  fingerprint: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || auth.currentUser.emailVerified === false) return;
+  const ref = doc(db, 'e2e_keys', uid);
+  const cleanName = clampStr(displayName || 'Player', 64) || 'Player';
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        displayName: cleanName,
+        publicKeyJwk: clampStr(publicKeyJwk, 1024),
+        fingerprint: clampStr(fingerprint, 64),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: uid,
+        displayName: cleanName,
+        publicKeyJwk: clampStr(publicKeyJwk, 1024),
+        fingerprint: clampStr(fingerprint, 64),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Could not publish E2E public key:', err);
+  }
+}
+
+export async function getUserPublicKey(uid: string): Promise<UserPublicKeyRecord | null> {
+  if (!auth.currentUser || !ID_REGEX.test(uid)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'e2e_keys', uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      id: String(d.id || snap.id),
+      displayName: String(d.displayName || 'Player'),
+      publicKeyJwk: String(d.publicKeyJwk || ''),
+      fingerprint: String(d.fingerprint || ''),
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeMyDmThreads(
+  uid: string,
+  onThreads: (threads: DmThreadRecord[]) => void
+): () => void {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    onThreads([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'dm_threads'),
+    where('participants', 'array-contains', uid),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DmThreadRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            participants: Array.isArray(data.participants)
+              ? data.participants.filter((p): p is string => typeof p === 'string')
+              : [],
+            p0Uid: String(data.p0Uid || ''),
+            p1Uid: String(data.p1Uid || ''),
+            p0Name: String(data.p0Name || 'Player'),
+            p1Name: String(data.p1Name || 'Player'),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onThreads(list);
+    },
+    (err) => {
+      console.warn('DM threads snapshot error:', err);
+      onThreads([]);
+    }
+  );
+}
+
+export function subscribeDmMessages(
+  threadId: string,
+  myUid: string,
+  onMessages: (msgs: DmMessageRecord[]) => void
+): () => void {
+  if (!auth.currentUser || auth.currentUser.uid !== myUid || !ID_REGEX.test(threadId)) {
+    onMessages([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'dm_threads', threadId, 'messages'),
+    where('participants', 'array-contains', myUid),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DmMessageRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            threadId: String(data.threadId || threadId),
+            participants: Array.isArray(data.participants)
+              ? data.participants.filter((p): p is string => typeof p === 'string')
+              : [],
+            senderId: String(data.senderId || ''),
+            senderName: String(data.senderName || 'Player'),
+            recipientId: String(data.recipientId || ''),
+            ciphertext: String(data.ciphertext || ''),
+            iv: String(data.iv || ''),
+            senderPubKeyJwk: String(data.senderPubKeyJwk || ''),
+            recipientPubKeyJwk: String(data.recipientPubKeyJwk || ''),
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      onMessages(list);
+    },
+    (err) => {
+      console.warn('DM messages snapshot error:', err);
+      onMessages([]);
+    }
+  );
+}
+
+export async function sendEncryptedDmMessage(opts: {
+  senderUid: string;
+  senderName: string;
+  recipientUid: string;
+  recipientName: string;
+  ciphertext: string;
+  iv: string;
+  senderPubKeyJwk: string;
+  recipientPubKeyJwk: string;
+}): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.senderUid) {
+    throw new Error('Sign in with Google first to send encrypted messages.');
+  }
+  const sorted = [opts.senderUid, opts.recipientUid].sort();
+  const threadId = makeDmThreadId(opts.senderUid, opts.recipientUid);
+  const p0Name = clampStr(
+    sorted[0] === opts.senderUid ? opts.senderName : opts.recipientName,
+    64
+  ) || 'Player';
+  const p1Name = clampStr(
+    sorted[1] === opts.senderUid ? opts.senderName : opts.recipientName,
+    64
+  ) || 'Player';
+
+  const threadRef = doc(db, 'dm_threads', threadId);
+  const threadSnap = await getDoc(threadRef);
+  if (threadSnap.exists()) {
+    await updateDoc(threadRef, {
+      p0Name,
+      p1Name,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(threadRef, {
+      id: threadId,
+      participants: sorted,
+      p0Uid: sorted[0],
+      p1Uid: sorted[1],
+      p0Name,
+      p1Name,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const msgId = makeSafeId('dm');
+  await setDoc(doc(db, 'dm_threads', threadId, 'messages', msgId), {
+    id: msgId,
+    threadId,
+    participants: sorted,
+    senderId: opts.senderUid,
+    senderName: clampStr(opts.senderName || 'Player', 64) || 'Player',
+    recipientId: opts.recipientUid,
+    ciphertext: opts.ciphertext,
+    iv: opts.iv,
+    senderPubKeyJwk: opts.senderPubKeyJwk,
+    recipientPubKeyJwk: opts.recipientPubKeyJwk,
+    createdAt: serverTimestamp(),
+  });
+}
+
 
 
 

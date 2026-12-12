@@ -671,8 +671,8 @@
         },
         "state": {
           "type": "string",
-          "enum": ["viewing", "editing"],
-          "description": "Current activity state."
+          "enum": ["online", "viewing", "editing"],
+          "description": "Current activity state (online in app, viewing sheet, or editing sheet)."
         },
         "updatedAt": {
           "type": "string",
@@ -810,6 +810,14 @@
           "type": "string",
           "maxLength": 800000,
           "description": "Serialized CorpsCharacter JSON snapshot (<= 790 KB client limit)."
+        },
+        "allowCarry": {
+          "type": "boolean",
+          "description": "Whether teammates are permitted to carry this character or their items (defaults true)."
+        },
+        "blockedCarrierUids": {
+          "type": "array",
+          "description": "List of up to 30 user UIDs blocked from carrying this character or their items."
         },
         "createdAt": {
           "type": "string",
@@ -968,8 +976,8 @@
         },
         "state": {
           "type": "string",
-          "enum": ["viewing", "editing"],
-          "description": "Current activity state."
+          "enum": ["online", "viewing", "editing"],
+          "description": "Current activity state (online in app, viewing sheet, or editing sheet)."
         },
         "updatedAt": {
           "type": "string",
@@ -978,6 +986,419 @@
         }
       },
       "required": ["id", "partyId", "uid", "displayName", "charId", "state", "updatedAt"]
+    },
+    "UserPublicKey": {
+      "title": "UserPublicKey",
+      "description": "Public ECDH P-256 encryption key published by a user for end-to-end encrypted direct messaging (no PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document ID matching Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias."
+        },
+        "publicKeyJwk": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1024,
+          "description": "Serialized ECDH P-256 public key JWK."
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "description": "Short key fingerprint for user verification."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last key publication."
+        }
+      },
+      "required": ["id", "displayName", "publicKeyJwk", "fingerprint", "updatedAt"]
+    },
+    "DirectMessageThread": {
+      "title": "DirectMessageThread",
+      "description": "Two-party direct messaging thread header for end-to-end encrypted messages.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic sorted participant thread ID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Exactly two distinct participant Firebase Auth UIDs."
+        },
+        "p0Uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "First participant UID."
+        },
+        "p1Uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Second participant UID."
+        },
+        "p0Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "First participant display alias."
+        },
+        "p1Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Second participant display alias."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest message activity."
+        }
+      },
+      "required": ["id", "participants", "p0Uid", "p1Uid", "p0Name", "p1Name", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "An end-to-end encrypted message stored as AES-GCM ciphertext and IV inside a two-party DM thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique message identifier matching document ID."
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent DirectMessageThread ID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Exactly two participant UIDs matching parent thread for secure list enforcement."
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sender Firebase Auth UID."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Sender display alias."
+        },
+        "recipientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Recipient Firebase Auth UID."
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000,
+          "description": "Base64-encoded AES-GCM 256 ciphertext (never plaintext)."
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Base64-encoded 12-byte AES-GCM initialization vector."
+        },
+        "senderPubKeyJwk": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1024,
+          "description": "Sender ECDH P-256 public JWK used to derive the shared secret."
+        },
+        "recipientPubKeyJwk": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1024,
+          "description": "Recipient ECDH P-256 public JWK used when encrypting so sender can also decrypt sent history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "threadId",
+        "participants",
+        "senderId",
+        "senderName",
+        "recipientId",
+        "ciphertext",
+        "iv",
+        "senderPubKeyJwk",
+        "recipientPubKeyJwk",
+        "createdAt"
+      ]
+    },
+    "PartyCarry": {
+      "title": "PartyCarry",
+      "description": "Real-time record of one party member carrying another character's body and/or specific equipment items, revocable by either party.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic carry ID matching document ID."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "carrierUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the carrier."
+        },
+        "carrierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Display alias of the carrier."
+        },
+        "carrierCharId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Character ID of the carrier."
+        },
+        "carrierCharName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Character name of the carrier."
+        },
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the character/item owner."
+        },
+        "targetCharId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Character ID whose body/items are being carried."
+        },
+        "targetCharName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Character name of the target."
+        },
+        "carryBody": {
+          "type": "boolean",
+          "description": "Whether the carrier is carrying/dragging the target character's body mass."
+        },
+        "bodyMassKg": {
+          "type": "number",
+          "description": "Target character body mass in kg when carryBody is true."
+        },
+        "itemIds": {
+          "type": "array",
+          "description": "Array of up to 60 target equipment item IDs being carried."
+        },
+        "itemsJson": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Serialized snapshot of carried equipment items including optional Forge design metadata."
+        },
+        "totalCarriedMassKg": {
+          "type": "number",
+          "description": "Computed total mass (body + items) in kg."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "partyId",
+        "carrierUid",
+        "carrierName",
+        "carrierCharId",
+        "carrierCharName",
+        "targetUid",
+        "targetCharId",
+        "targetCharName",
+        "carryBody",
+        "bodyMassKg",
+        "itemIds",
+        "itemsJson",
+        "totalCarriedMassKg",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartySplitPurchase": {
+      "title": "PartySplitPurchase",
+      "description": "Collaborative split-cost purchase record where party members pool Bank, Material Goods, Monthly Income, or Party Credits to acquire an item.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique split purchase identifier."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player who proposed the split purchase."
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Display alias of creator."
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Name of the item, vehicle, or ship being purchased."
+        },
+        "totalCostCr": {
+          "type": "number",
+          "description": "Total item cost in Credits."
+        },
+        "unitMassKg": {
+          "type": "number",
+          "description": "Unit mass in kg."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Category tag."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional notes."
+        },
+        "itemJson": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Serialized CharEquipmentItem JSON for delivery to Party Stash or a character."
+        },
+        "deliveryTarget": {
+          "type": "string",
+          "enum": ["stash", "member"],
+          "description": "Whether the purchased item goes to Party Stash or a specific member."
+        },
+        "recipientCharId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Recipient character ID when deliveryTarget is member."
+        },
+        "recipientCharName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Recipient character name when deliveryTarget is member."
+        },
+        "contributionsJson": {
+          "type": "string",
+          "maxLength": 64000,
+          "description": "JSON array of member contribution splits and applied flags."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "purchased", "settled"],
+          "description": "Purchase lifecycle state (settled is terminal)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "partyId",
+        "createdByUid",
+        "createdByName",
+        "itemName",
+        "totalCostCr",
+        "unitMassKg",
+        "category",
+        "notes",
+        "itemJson",
+        "deliveryTarget",
+        "recipientCharId",
+        "recipientCharName",
+        "contributionsJson",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1031,7 +1452,27 @@
     },
     "/parties/{partyCode}/presence/{uid}": {
       "schema": { "$ref": "#/entities/PartyPresence" },
-      "description": "Live presence heartbeats for party members viewing or editing sheets."
+      "description": "Live presence heartbeats for party members online, viewing, or editing sheets."
+    },
+    "/parties/{partyCode}/carries/{carryId}": {
+      "schema": { "$ref": "#/entities/PartyCarry" },
+      "description": "Real-time teammate body and item carry records within a Party."
+    },
+    "/parties/{partyCode}/split_purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/PartySplitPurchase" },
+      "description": "Collaborative split-cost item purchases within a Party."
+    },
+    "/e2e_keys/{uid}": {
+      "schema": { "$ref": "#/entities/UserPublicKey" },
+      "description": "Public ECDH P-256 keys published by users for end-to-end encrypted direct messaging."
+    },
+    "/dm_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/DirectMessageThread" },
+      "description": "Two-party direct message threads restricted strictly to the two participants."
+    },
+    "/dm_threads/{threadId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "End-to-end encrypted direct messages inside a two-party thread."
     }
   }
 }

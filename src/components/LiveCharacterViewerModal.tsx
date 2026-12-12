@@ -96,35 +96,54 @@ export const PresenceStatusBadge: React.FC<{
 }> = ({ charId, ownerId, privacy, presence, nowMs }) => {
   const fresh = filterFreshPresence(presence, nowMs);
   const matching = fresh.filter((p) => p.charId === charId);
-  const ownerEntry = matching.find((p) => p.uid === ownerId);
-  const otherViewers = matching.filter((p) => p.uid !== ownerId);
+  const ownerSheetEntry = matching.find((p) => p.uid === ownerId && p.state !== 'online');
+  const ownerAnyEntry = fresh.find((p) => p.uid === ownerId);
+  const otherViewers = matching.filter((p) => p.uid !== ownerId && p.state !== 'online');
 
   if (privacy === 'hidden') {
     return (
       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
         <Lock className="w-2.5 h-2.5" />
-        Private / Offline
+        Invisible / Offline
       </span>
     );
   }
 
-  if (ownerEntry && ownerEntry.state === 'editing' && privacy === 'public') {
+  if (ownerSheetEntry && ownerSheetEntry.state === 'editing' && privacy === 'public') {
     return (
       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]">
         <Pencil className="w-2.5 h-2.5" />
-        Owner Editing Now
+        Editing Sheet
         {otherViewers.length > 0 ? ` · ${otherViewers.length} Viewing` : ''}
       </span>
     );
   }
 
-  const totalViewing = matching.length;
-  if (totalViewing > 0) {
+  if (ownerSheetEntry && ownerSheetEntry.state === 'viewing') {
     return (
       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]">
         <Eye className="w-2.5 h-2.5" />
-        {ownerEntry ? 'Owner Viewing' : `${totalViewing} Viewing`}
-        {ownerEntry && otherViewers.length > 0 ? ` · +${otherViewers.length}` : ''}
+        Viewing Sheet
+        {otherViewers.length > 0 ? ` · +${otherViewers.length}` : ''}
+      </span>
+    );
+  }
+
+  if (ownerAnyEntry) {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-emerald-500/60 bg-emerald-500/12 text-emerald-500">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+        Online (In App)
+        {otherViewers.length > 0 ? ` · ${otherViewers.length} Viewing` : ''}
+      </span>
+    );
+  }
+
+  if (otherViewers.length > 0) {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]">
+        <Eye className="w-2.5 h-2.5" />
+        {otherViewers.length} Viewing
       </span>
     );
   }

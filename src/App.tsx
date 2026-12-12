@@ -20,6 +20,9 @@ import {
   Monitor,
   Plus,
   Trash2,
+  MessageSquare,
+  EyeOff,
+  Radio,
 } from 'lucide-react';
 import {
   ACT_OPTS,
@@ -95,6 +98,7 @@ import {
   reactionMaxFuelMult,
 } from './engine/vehicleMath';
 import {
+  CharEquipmentItem,
   CorpsCharacter,
   makeDefaultCharacter,
   normalizeTraitCostMod,
@@ -191,7 +195,9 @@ import {
   CharShareScope,
   HexToken,
   LivePresenceEntry,
+  PartyCarryRecord,
   PartyCollection,
+  PresenceActivityState,
   SavedBuild,
   SavedCharacterRecord,
   SavedHexMap,
@@ -225,6 +231,7 @@ import {
   normalizeCharShareCode,
   normalizePartyCode,
   normalizeShareCode,
+  publishUserPublicKey,
   removeBuildFromMyShares,
   removeCharacterFromMySharesAndParties,
   removeUserSubscription,
@@ -236,6 +243,8 @@ import {
   saveCloudCharacter,
   saveCloudMap,
   saveUserSubscription,
+  subscribeToParty,
+  subscribeToPartyCarries,
   subscribeToSingleSharedCharacter,
   subscribeUserSubscriptions,
   syncBuildToMyShares,
@@ -248,6 +257,7 @@ import {
   upsertLocalMap,
   upsertPartyPresence,
 } from './lib/storage';
+import { getOrCreateLocalIdentity, isWebCryptoAvailable } from './lib/e2eCrypto';
 import { SaveBuildModal } from './components/SaveBuildModal';
 import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
@@ -255,6 +265,7 @@ import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
+import { DirectMessagesModal, DmPeerContact } from './components/DirectMessagesModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -508,8 +519,33 @@ function WorkbenchApp() {
   const [charSaveStatus, setCharSaveStatus] = useState('');
   const lastCharEditAtRef = useRef<number>(0);
   const suppressEditMarkRef = useRef<boolean>(true);
-  const lastPresenceStateRef = useRef<'viewing' | 'editing' | null>(null);
+  const lastPresenceStateRef = useRef<PresenceActivityState | null>(null);
   const lastPresenceBeatAtRef = useRef<number>(0);
+
+  // Global Invisible Mode (hides Online / Viewing / Editing status across the whole app)
+  const [globalInvisible, setGlobalInvisible] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('corps_global_invisible_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('corps_global_invisible_v1', globalInvisible ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [globalInvisible]);
+
+  // Encrypted Direct Messaging modal & known peers
+  const [dmOpen, setDmOpen] = useState(false);
+  const [dmInitialPeerUid, setDmInitialPeerUid] = useState<string | null>(null);
+  const [dmExtraPeers, setDmExtraPeers] = useState<DmPeerContact[]>([]);
+
+  // Active Party live members & carries (shared across Sheet Equipment Pool, Carried Weight, & DM contacts)
+  const [activePartyMembers, setActivePartyMembers] = useState<SharedCharacterSnapshot[]>([]);
+  const [activePartyCarries, setActivePartyCarries] = useState<PartyCarryRecord[]>([]);
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [editingBuild, setEditingBuild] = useState<SavedBuild | null>(null);
@@ -824,9 +860,158 @@ function WorkbenchApp() {
     lastCharEditAtRef.current = Date.now();
   }, [character, isActiveSharedTab]);
 
-  // Throttled live presence heartbeat (~18s + edit/blur/unmount + 'hidden' privacy cleanup)
+  // Auto-publish E2E public key on sign-in so party members can message you immediately
   useEffect(() => {
-    if (!user?.uid || workspaceMode !== 'character') {
+    if (!user?.uid || !isWebCryptoAvailable()) return;
+    const displayName = user.displayName || user.email?.split('@')[0] || 'Operative';
+    let cancelled = false;
+    void (async () => {
+      try {
+        const id = await getOrCreateLocalIdentity(user.uid);
+        if (!cancelled) {
+          await publishUserPublicKey(user.uid, displayName, id.publicKeyJwk, id.fingerprint);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, user?.displayName, user?.email]);
+
+  // Subscribe to active party's live members & carries (for live carry weight + Equipment Pool + DM peers)
+  useEffect(() => {
+    if (!activePartyCode) {
+      setActivePartyMembers([]);
+      setActivePartyCarries([]);
+      return;
+    }
+    const unsubParty = subscribeToParty(
+      activePartyCode,
+      () => {},
+      (members) => setActivePartyMembers(members),
+      () => {},
+      () => {},
+      () => {}
+    );
+    const unsubCarries = subscribeToPartyCarries(activePartyCode, (carries) =>
+      setActivePartyCarries(carries)
+    );
+    return () => {
+      unsubParty();
+      unsubCarries();
+    };
+  }, [activePartyCode]);
+
+  const dmKnownPeers = useMemo<DmPeerContact[]>(() => {
+    const map = new Map<string, DmPeerContact>();
+    for (const m of activePartyMembers) {
+      if (!m.ownerId || m.ownerId === user?.uid) continue;
+      if (!map.has(m.ownerId)) {
+        map.set(m.ownerId, {
+          uid: m.ownerId,
+          displayName: m.ownerName || 'Player',
+          subtitle: m.name ? `Party: ${m.name}` : 'Party Member',
+        });
+      }
+    }
+    for (const p of dmExtraPeers) {
+      if (!p.uid || p.uid === user?.uid) continue;
+      if (!map.has(p.uid)) map.set(p.uid, p);
+    }
+    return Array.from(map.values());
+  }, [activePartyMembers, dmExtraPeers, user?.uid]);
+
+  const handleOpenDmWithUser = (uid: string, displayName: string) => {
+    if (!uid) return;
+    setDmExtraPeers((prev) =>
+      prev.some((p) => p.uid === uid) ? prev : [{ uid, displayName: displayName || 'Player' }, ...prev]
+    );
+    setDmInitialPeerUid(uid);
+    setDmOpen(true);
+  };
+
+  // Permanently copy borrowed/carried party items onto the active character + copy any custom Forge build designs
+  const handleCopyBorrowedItemsPermanently = async (items: CharEquipmentItem[]) => {
+    if (!items || items.length === 0) return;
+    let copiedBuildsCount = 0;
+    const clonedItems: CharEquipmentItem[] = [];
+
+    for (const srcItem of items) {
+      let nextSourceBuildId = srcItem.sourceBuildId;
+      if (srcItem.sourceBuildSnapshot) {
+        const snap = srcItem.sourceBuildSnapshot;
+        const now = Date.now();
+        const newBuildId = makeSafeId('bld');
+        const newBuild: SavedBuild = {
+          id: newBuildId,
+          name: snap.name || srcItem.name || 'Copied Party Design',
+          category: (snap.category as BuildCategory) || 'conventional',
+          subTab: snap.subTab || '',
+          tl: Number(snap.tl) || 10,
+          folder: 'Party Copies',
+          notes: snap.notes || '',
+          summary: (snap.summary as unknown as BuildSummary) || {
+            massKg: srcItem.massKg || 0,
+            sizeMod: srcItem.size || 0,
+            costCr: srcItem.costCr || 0,
+            primaryStat: srcItem.dvSummary || srcItem.summaryText || '',
+          },
+          payload: snap.payload || {},
+          imageData: srcItem.imageData || '',
+          ownerId: user?.uid || 'local',
+          storage: user ? 'cloud' : 'local',
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        try {
+          if (user) {
+            const saved = await saveCloudBuild(user.uid, newBuild, false);
+            setCloudBuilds((prev) => [saved, ...prev.filter((b) => b.id !== saved.id)]);
+            nextSourceBuildId = saved.id;
+          } else {
+            const updatedLocal = upsertLocalBuild(newBuild);
+            setLocalBuilds(updatedLocal);
+            nextSourceBuildId = newBuild.id;
+          }
+          copiedBuildsCount++;
+        } catch (err) {
+          console.error('Failed saving copied Forge build:', err);
+          const fallbackLocal = upsertLocalBuild({ ...newBuild, ownerId: 'local', storage: 'local' });
+          setLocalBuilds(fallbackLocal);
+          nextSourceBuildId = newBuild.id;
+          copiedBuildsCount++;
+        }
+      }
+
+      clonedItems.push({
+        ...srcItem,
+        id: makeSafeId('eq'),
+        equipped: false,
+        chargeTo: 'free',
+        chargeMonthlyTo: 'none',
+        sourceBuildId: nextSourceBuildId,
+      });
+    }
+
+    setCharacter((prev) => ({
+      ...prev,
+      equipment: [...clonedItems, ...prev.equipment],
+    }));
+
+    showToast(
+      `Copied ${clonedItems.length} item${clonedItems.length === 1 ? '' : 's'} to your sheet${
+        copiedBuildsCount > 0
+          ? ` + saved ${copiedBuildsCount} custom Forge design${copiedBuildsCount === 1 ? '' : 's'} to Library!`
+          : '!'
+      }`
+    );
+  };
+
+  // Throttled live presence heartbeat across ALL workspace modes (~18s + edit/blur/unmount + invisible/hidden cleanup)
+  useEffect(() => {
+    if (!user?.uid) {
       lastPresenceStateRef.current = null;
       return;
     }
@@ -839,11 +1024,12 @@ function WorkbenchApp() {
 
     const targetCharShareCodes = new Set<string>();
     if (activeCharShareCode) targetCharShareCodes.add(activeCharShareCode);
-    if (activeCharRec) {
-      for (const s of myCharShares) {
-        if (s.active && charMatchesCharShare(activeCharRec, s)) {
-          targetCharShareCodes.add(s.id);
-        }
+    for (const s of myCharShares) {
+      if (!s.active) continue;
+      if (activeCharRec && charMatchesCharShare(activeCharRec, s)) {
+        targetCharShareCodes.add(s.id);
+      } else if (workspaceMode !== 'character') {
+        targetCharShareCodes.add(s.id);
       }
     }
     const shareTargets = Array.from(targetCharShareCodes).slice(0, 4);
@@ -864,23 +1050,34 @@ function WorkbenchApp() {
       }
     };
 
-    if (privacy === 'hidden') {
+    if (globalInvisible || privacy === 'hidden') {
       clearAll();
       return;
     }
 
     const sendHeartbeat = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      const inSheet = workspaceMode === 'character';
       const recentlyEdited = Date.now() - lastCharEditAtRef.current < 25_000;
-      const state: 'viewing' | 'editing' =
-        privacy === 'public' && activeCharRecordId && recentlyEdited ? 'editing' : 'viewing';
+      let state: PresenceActivityState;
+      let charIdForPresence = '';
+      if (!inSheet) {
+        state = 'online';
+        charIdForPresence = '';
+      } else if (privacy === 'public' && !isActiveSharedTab && activeCharRecordId && recentlyEdited) {
+        state = 'editing';
+        charIdForPresence = activeCharRecordId;
+      } else {
+        state = 'viewing';
+        charIdForPresence = isActiveSharedTab ? '' : activeCharRecordId || '';
+      }
       lastPresenceStateRef.current = state;
       lastPresenceBeatAtRef.current = Date.now();
       for (const code of shareTargets) {
-        void upsertCharSharePresence(code, uid, displayName, activeCharRecordId || '', state).catch(() => {});
+        void upsertCharSharePresence(code, uid, displayName, charIdForPresence, state).catch(() => {});
       }
       for (const code of partyTargets) {
-        void upsertPartyPresence(code, uid, displayName, activeCharRecordId || '', state).catch(() => {});
+        void upsertPartyPresence(code, uid, displayName, charIdForPresence, state).catch(() => {});
       }
     };
 
@@ -912,6 +1109,7 @@ function WorkbenchApp() {
     user?.displayName,
     user?.email,
     workspaceMode,
+    globalInvisible,
     activeCharRecordId,
     isActiveSharedTab,
     character.presencePrivacy,
@@ -925,7 +1123,7 @@ function WorkbenchApp() {
 
   // Immediate transition to 'editing' when owner starts editing (debounced >= 4s between writes)
   useEffect(() => {
-    if (!user?.uid || workspaceMode !== 'character' || isActiveSharedTab || !activeCharRecordId) return;
+    if (!user?.uid || globalInvisible || workspaceMode !== 'character' || isActiveSharedTab || !activeCharRecordId) return;
     if (sanitizePresencePrivacy(character.presencePrivacy) !== 'public') return;
     if (Date.now() - lastCharEditAtRef.current > 2_000) return;
     if (lastPresenceStateRef.current === 'editing') return;
@@ -957,6 +1155,7 @@ function WorkbenchApp() {
     user?.uid,
     user?.displayName,
     user?.email,
+    globalInvisible,
     workspaceMode,
     activeCharRecordId,
     myCharShares,
@@ -2301,66 +2500,25 @@ function WorkbenchApp() {
     if (matchingLoadedBuild) setLoadedBuild(null);
   };
 
-  const presetBtnClass =
-    'px-2.5 py-1 sm:px-2 sm:py-0.5 min-h-[34px] sm:min-h-0 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] transition-colors whitespace-nowrap shrink-0 cursor-pointer touch-manipulation';
-
-  const renderSystemPresets = () => {
-    if (tab !== 'systems') return null;
-    if (sysSub === 'armor') {
-      return ARMOR_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setArm(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
+  const activeForgePresets = useMemo<Array<{ name: string; apply: () => void }>>(() => {
+    if (tab === 'conventional') {
+      return CONV_PRESETS.map((p) => ({ name: p.name, apply: () => setConv(p.input) }));
     }
-    if (sysSub === 'explosion') {
-      return EXPLOSION_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setExp(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
+    if (tab === 'vehicle') {
+      return VEHICLE_PRESETS.map((p) => ({ name: p.name, apply: () => setVeh(p.input) }));
     }
-    if (sysSub === 'veh_weapon') {
-      return VEH_WEAPON_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setVw(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
+    if (tab === 'systems') {
+      if (sysSub === 'armor') return ARMOR_PRESETS.map((p) => ({ name: p.name, apply: () => setArm(p.input) }));
+      if (sysSub === 'explosion') return EXPLOSION_PRESETS.map((p) => ({ name: p.name, apply: () => setExp(p.input) }));
+      if (sysSub === 'veh_weapon') return VEH_WEAPON_PRESETS.map((p) => ({ name: p.name, apply: () => setVw(p.input) }));
+      if (sysSub === 'crafting') return CRAFTING_PRESETS.map((p) => ({ name: p.name, apply: () => setCrf(p.input) }));
+      if (sysSub === 'power_plant') return POWER_PLANT_PRESETS.map((p) => ({ name: p.name, apply: () => setPp(p.input) }));
+      if (sysSub === 'train') return TRAIN_PRESETS.map((p) => ({ name: p.name, apply: () => setTrn(p.input) }));
+      if (sysSub === 'ai_comp') return AI_COMP_PRESETS.map((p) => ({ name: p.name, apply: () => setAi(p.input) }));
+      return BUILDING_PRESETS.map((p) => ({ name: p.name, apply: () => setBld(p.input) }));
     }
-    if (sysSub === 'crafting') {
-      return CRAFTING_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setCrf(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
-    }
-    if (sysSub === 'power_plant') {
-      return POWER_PLANT_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setPp(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
-    }
-    if (sysSub === 'train') {
-      return TRAIN_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setTrn(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
-    }
-    if (sysSub === 'ai_comp') {
-      return AI_COMP_PRESETS.map((p) => (
-        <button key={p.name} type="button" onClick={() => setAi(p.input)} className={presetBtnClass}>
-          {p.name}
-        </button>
-      ));
-    }
-    return BUILDING_PRESETS.map((p) => (
-      <button key={p.name} type="button" onClick={() => setBld(p.input)} className={presetBtnClass}>
-        {p.name}
-      </button>
-    ));
-  };
+    return [];
+  }, [tab, sysSub]);
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-main)]">
@@ -2424,6 +2582,56 @@ function WorkbenchApp() {
               <Cloud className={`w-3.5 h-3.5 ${user ? 'text-[var(--ok)]' : 'text-[var(--ink-muted)]'}`} />
               <span className="max-w-[96px] truncate">{user ? user.email?.split('@')[0] : 'Sign In'}</span>
             </button>
+
+            {user && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGlobalInvisible((inv) => {
+                      const next = !inv;
+                      showToast(
+                        next
+                          ? 'Presence set to Invisible — others cannot see you online.'
+                          : 'Presence set to Online — teammates can see when you have the app open.'
+                      );
+                      return next;
+                    });
+                  }}
+                  title={
+                    globalInvisible
+                      ? 'Invisible Mode ON — click to appear Online to party & share viewers'
+                      : 'Online Mode ON — click to switch to Invisible'
+                  }
+                  aria-pressed={globalInvisible}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs border cursor-pointer whitespace-nowrap ${
+                    globalInvisible
+                      ? 'border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {globalInvisible ? (
+                    <EyeOff className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                  ) : (
+                    <Radio className="w-3.5 h-3.5 text-[var(--ok)]" />
+                  )}
+                  <span className="hidden md:inline">{globalInvisible ? 'Invisible' : 'Online'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDmInitialPeerUid(null);
+                    setDmOpen(true);
+                  }}
+                  title="End-to-End Encrypted Direct Messages"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span className="hidden sm:inline">Messages</span>
+                </button>
+              </>
+            )}
 
             {!runningInElectron && (
               <button
@@ -2599,6 +2807,10 @@ function WorkbenchApp() {
               setWorkspaceMode('forge');
               setWizardOpen(false);
             }}
+            activePartyMembers={activePartyMembers}
+            activePartyCarries={activePartyCarries}
+            onOpenDmWithUser={handleOpenDmWithUser}
+            onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
           />
@@ -2660,35 +2872,32 @@ function WorkbenchApp() {
 
         {/* Compact Workspace Utility Toolbar */}
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pb-2.5 mb-3 border-b border-[var(--border-line)]">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
             <span className="hidden sm:inline font-mono-num whitespace-nowrap">3G3 v1.1 · CORPS &amp; VDS 1.0</span>
-            {tab === 'conventional' && (
+            {activeForgePresets.length > 0 && (
               <>
                 <span className="hidden sm:inline" aria-hidden="true">·</span>
-                <span className="shrink-0">Presets:</span>
-                {CONV_PRESETS.map((p) => (
-                  <button key={p.name} type="button" onClick={() => setConv(p.input)} className={presetBtnClass}>
-                    {p.name}
-                  </button>
-                ))}
-              </>
-            )}
-            {tab === 'vehicle' && (
-              <>
-                <span className="hidden sm:inline" aria-hidden="true">·</span>
-                <span className="shrink-0">Presets:</span>
-                {VEHICLE_PRESETS.map((p) => (
-                  <button key={p.name} type="button" onClick={() => setVeh(p.input)} className={presetBtnClass}>
-                    {p.name}
-                  </button>
-                ))}
-              </>
-            )}
-            {tab === 'systems' && (
-              <>
-                <span className="hidden sm:inline" aria-hidden="true">·</span>
-                <span className="shrink-0">Presets:</span>
-                {renderSystemPresets()}
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="shrink-0 font-medium">Preset:</span>
+                  <select
+                    aria-label="Load Forge Preset"
+                    value=""
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      if (!Number.isNaN(idx) && activeForgePresets[idx]) {
+                        activeForgePresets[idx].apply();
+                      }
+                    }}
+                    className="px-2.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] focus:outline-none focus:border-[var(--accent)] max-w-[240px] cursor-pointer"
+                  >
+                    <option value="">Choose a preset ({activeForgePresets.length})…</option>
+                    {activeForgePresets.map((p, idx) => (
+                      <option key={p.name} value={idx}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </>
             )}
           </div>
@@ -3204,6 +3413,16 @@ function WorkbenchApp() {
           setWorkspaceMode('character');
           setActiveCharShareCode(code);
         }}
+      />
+
+      {/* End-to-End Encrypted Direct Messages Modal */}
+      <DirectMessagesModal
+        open={dmOpen}
+        user={user}
+        knownPeers={dmKnownPeers}
+        initialPeerUid={dmInitialPeerUid}
+        onClose={() => setDmOpen(false)}
+        onSignIn={handleSignIn}
       />
 
       {/* Save / Edit Build Modal */}

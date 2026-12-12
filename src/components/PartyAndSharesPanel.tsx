@@ -1,18 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  Backpack,
   Bookmark,
   BookmarkCheck,
   Check,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Copy,
   Eye,
   FolderOpen,
+  Hand,
   Link2,
+  LogOut,
+  MessageSquare,
   Package,
   Plus,
   Search,
   Share2,
+  Shield,
+  Split,
   Trash2,
   UserPlus,
   Users,
@@ -23,17 +31,19 @@ import {
   CHAR_ATTR_KEYS,
   CharAttrKey,
   CharEquipmentItem,
+  CharJournalEntry,
   CorpsCharacter,
   calcCharacter,
   corpsRollTarget,
   savedBuildToEquipment,
 } from '../engine/characterMath';
-import { CORPS_SKILL_CATALOG } from '../data/corpsSkills';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CharShareCollection,
   LivePresenceEntry,
+  PartyCarryRecord,
   PartyCollection,
+  PartySplitPurchase,
   PartyStashItem,
   SavedBuild,
   SavedCharacterRecord,
@@ -43,6 +53,7 @@ import {
   buildCharShareUrl,
   buildPartyUrl,
   claimPartyStashItem,
+  cleanupPartyCarriesForUser,
   createParty,
   deleteParty,
   deletePartyStashItem,
@@ -52,6 +63,8 @@ import {
   normalizePartyCode,
   subscribeToCharShare,
   subscribeToParty,
+  subscribeToPartyCarries,
+  subscribeToPartySplitPurchases,
   unlinkCharacterFromParty,
   updatePartyCredits,
 } from '../lib/storage';
@@ -61,6 +74,19 @@ import {
   getCharacterPortraitSrc,
   parseSharedCharacterPayload,
 } from './LiveCharacterViewerModal';
+import {
+  LeavePartySafeguardModal,
+  OwnerCarryPolicyPanel,
+  ParsedPartyMember,
+  PartyCarryManagerModal,
+  PartyCombinedWealthBanner,
+  PartyEquipmentDirectoryTab,
+  PartyMemberSimplifiedSheet,
+  PartySplitPurchasePanel,
+  computeMemberDamageSummary,
+  getMemberCarryAdjustment,
+  parseCarryItemsJson,
+} from './PartyCollaborationPanels';
 
 interface PartyAndSharesPanelProps {
   user: User | null;
@@ -87,6 +113,9 @@ interface PartyAndSharesPanelProps {
   onPartyDeleted: (partyCode: string) => void;
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
+  onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
+  onOpenDmWithUser?: (uid: string, displayName: string) => void;
   onOpenShareCharacterModal: () => void;
   onOpenInLiveTab?: (
     sourceType: 'char_share' | 'party',
@@ -101,57 +130,116 @@ interface PartyAndSharesPanelProps {
 interface SkillCandidateOption {
   key: string;
   label: string;
+  searchValue: string;
   kind: 'attr' | 'primary' | 'secondary' | 'tertiary';
   attr: CharAttrKey;
   primaryName?: string;
   secondaryName?: string;
   tertiaryName?: string;
+  memberCount: number;
+  maxLevel: number;
 }
 
-function buildSkillFinderCatalog(): SkillCandidateOption[] {
-  const out: SkillCandidateOption[] = [];
-  for (const attr of CHAR_ATTR_KEYS) {
-    out.push({
-      key: `attr:${attr}`,
-      label: `${attr} (Attribute Check)`,
-      kind: 'attr',
-      attr,
-    });
-  }
-  for (const sk of CORPS_SKILL_CATALOG) {
-    out.push({
-      key: `pri:${sk.name}`,
-      label: `${sk.name} (${sk.attr})`,
-      kind: 'primary',
-      attr: sk.attr,
-      primaryName: sk.name,
-    });
-    for (const sec of sk.secondary || []) {
-      out.push({
-        key: `sec:${sk.name}:${sec.name}`,
-        label: `${sec.name} — ${sk.name} (${sk.attr})`,
-        kind: 'secondary',
-        attr: sk.attr,
-        primaryName: sk.name,
-        secondaryName: sec.name,
-      });
-      for (const ter of sec.tertiary || []) {
-        out.push({
-          key: `ter:${sk.name}:${sec.name}:${ter.name}`,
-          label: `${ter.name} — ${sk.name} → ${sec.name} (${sk.attr})`,
-          kind: 'tertiary',
-          attr: sk.attr,
-          primaryName: sk.name,
-          secondaryName: sec.name,
-          tertiaryName: ter.name,
-        });
+/** Build the Skill Finder options dynamically from the skills party members actually possess */
+function buildDynamicPartySkillCandidates(members: ParsedPartyMember[]): SkillCandidateOption[] {
+  const map = new Map<string, SkillCandidateOption>();
+
+  const record = (cand: Omit<SkillCandidateOption, 'memberCount' | 'maxLevel'>, level: number) => {
+    const existing = map.get(cand.key);
+    if (existing) {
+      existing.memberCount += 1;
+      existing.maxLevel = Math.max(existing.maxLevel, level);
+    } else {
+      map.set(cand.key, { ...cand, memberCount: 1, maxLevel: level });
+    }
+  };
+
+  for (const { ch } of members) {
+    const derived = calcCharacter(ch);
+    const seenForMember = new Set<string>();
+
+    for (const sk of derived.skillsComputed) {
+      const pName = sk.name.trim();
+      if (!pName) continue;
+      const pKey = `pri:${pName.toLowerCase()}`;
+      if (!seenForMember.has(pKey)) {
+        seenForMember.add(pKey);
+        record(
+          {
+            key: pKey,
+            label: `${pName} (${sk.attr})`,
+            searchValue: pName,
+            kind: 'primary',
+            attr: sk.attr,
+            primaryName: pName,
+          },
+          sk.level
+        );
+      }
+
+      for (const sec of sk.secondaryComputed) {
+        const sName = sec.name.trim();
+        if (!sName) continue;
+        const sKey = `sec:${pName.toLowerCase()}:${sName.toLowerCase()}`;
+        if (!seenForMember.has(sKey)) {
+          seenForMember.add(sKey);
+          record(
+            {
+              key: sKey,
+              label: `${sName} — ${pName} (${sk.attr})`,
+              searchValue: sName,
+              kind: 'secondary',
+              attr: sk.attr,
+              primaryName: pName,
+              secondaryName: sName,
+            },
+            sk.level + sec.level
+          );
+        }
+
+        for (const ter of sec.tertiaryComputed) {
+          const tName = ter.name.trim();
+          if (!tName) continue;
+          const tKey = `ter:${pName.toLowerCase()}:${sName.toLowerCase()}:${tName.toLowerCase()}`;
+          if (!seenForMember.has(tKey)) {
+            seenForMember.add(tKey);
+            record(
+              {
+                key: tKey,
+                label: `${tName} — ${pName} → ${sName} (${sk.attr})`,
+                searchValue: tName,
+                kind: 'tertiary',
+                attr: sk.attr,
+                primaryName: pName,
+                secondaryName: sName,
+                tertiaryName: tName,
+              },
+              sk.level + sec.level + ter.level
+            );
+          }
+        }
       }
     }
   }
-  return out;
-}
 
-const ALL_SKILL_CANDIDATES = buildSkillFinderCatalog();
+  const skillsSorted = Array.from(map.values()).sort((a, b) => {
+    if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+    if (b.maxLevel !== a.maxLevel) return b.maxLevel - a.maxLevel;
+    return a.label.localeCompare(b.label);
+  });
+
+  const attrs: SkillCandidateOption[] = CHAR_ATTR_KEYS.map((attr) => ({
+    key: `attr:${attr}`,
+    label: `${attr} (Attribute Check)`,
+    searchValue: attr,
+    kind: 'attr',
+    attr,
+    memberCount: members.length,
+    maxLevel: members.reduce((mx, m) => Math.max(mx, Number(m.ch.attrs[attr]) || 0), 0),
+  }));
+
+  return [...skillsSorted, ...attrs];
+}
 
 interface PartySkillEval {
   member: SharedCharacterSnapshot;
@@ -169,7 +257,8 @@ function evaluateCharacterForSkillQuery(
   ch: CorpsCharacter,
   queryText: string,
   difficulty: number,
-  factorPenalties: boolean
+  factorPenalties: boolean,
+  dynamicCandidates: SkillCandidateOption[]
 ): PartySkillEval {
   const derived = calcCharacter(ch);
   const q = queryText.trim().toLowerCase();
@@ -196,8 +285,8 @@ function evaluateCharacterForSkillQuery(
     };
   }
 
-  // Determine governing attribute from CORPS_SKILL_CATALOG if query matches a catalog entry
-  const catalogMatch = ALL_SKILL_CANDIDATES.find(
+  // Determine governing attribute dynamically from the party's active skills
+  const catalogMatch = dynamicCandidates.find(
     (c) =>
       c.kind !== 'attr' &&
       (c.label.toLowerCase() === q ||
@@ -301,6 +390,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onPartyDeleted,
   onClaimItemToActiveCharacter,
   onDepositItemFromActiveCharacter,
+  onApplyJournalEntry,
+  onCopyBorrowedItemsPermanently,
+  onOpenDmWithUser,
   onOpenShareCharacterModal,
   onOpenInLiveTab,
   onSignIn,
@@ -325,8 +417,20 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyMembers, setPartyMembers] = useState<SharedCharacterSnapshot[]>([]);
   const [partyStash, setPartyStash] = useState<PartyStashItem[]>([]);
   const [partyPresence, setPartyPresence] = useState<LivePresenceEntry[]>([]);
+  const [partyCarries, setPartyCarries] = useState<PartyCarryRecord[]>([]);
+  const [partySplitPurchases, setPartySplitPurchases] = useState<PartySplitPurchase[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
-  const [partyTab, setPartyTab] = useState<'roster' | 'finder' | 'stash'>('roster');
+  const [partyTab, setPartyTab] = useState<'roster' | 'equipment' | 'finder' | 'stash' | 'split'>('roster');
+
+  // Expanded simplified sheet previews & carry policy toggles on roster cards
+  const [expandedSheetIds, setExpandedSheetIds] = useState<Record<string, boolean>>({});
+  const [expandedPolicyIds, setExpandedPolicyIds] = useState<Record<string, boolean>>({});
+  const [carryTargetCharId, setCarryTargetCharId] = useState<string | null>(null);
+  const [leavePrompt, setLeavePrompt] = useState<{
+    mode: 'leave_party' | 'unlink_char';
+    charId?: string;
+    charName?: string;
+  } | null>(null);
 
   // Live Char Share subscription state
   const [charShareMeta, setCharShareMeta] = useState<CharShareCollection | null>(null);
@@ -358,8 +462,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [removeFromCharOnDeposit, setRemoveFromCharOnDeposit] = useState(true);
   const [stashBusy, setStashBusy] = useState(false);
 
-  // Skill Finder state
-  const [skillQuery, setSkillQuery] = useState('Investigative Research');
+  // Skill Finder state (dynamically populated from party members' active skills)
+  const [skillQuery, setSkillQuery] = useState('');
   const [taskDifficulty, setTaskDifficulty] = useState<number>(6);
   const [factorPenalties, setFactorPenalties] = useState<boolean>(true);
   const [showSuggestions, setShowSuggestions] = useState<boolean>(false);
@@ -367,25 +471,27 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [confirmDeleteParty, setConfirmDeleteParty] = useState(false);
 
-  // Periodic tick every 15s to refresh stale presence filter (>60s)
+  // Periodic tick every 15s to refresh stale presence filter (>65s)
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Subscribe to Active Party
+  // Subscribe to Active Party (meta, members, stash, presence, carries, split purchases)
   useEffect(() => {
     if (!activePartyCode) {
       setPartyMeta(null);
       setPartyMembers([]);
       setPartyStash([]);
       setPartyPresence([]);
+      setPartyCarries([]);
+      setPartySplitPurchases([]);
       setPartyError(null);
       return;
     }
     setPartyError(null);
-    return subscribeToParty(
+    const unsubMain = subscribeToParty(
       activePartyCode,
       (meta) => setPartyMeta(meta),
       (members) => setPartyMembers(members),
@@ -393,6 +499,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       (pres) => setPartyPresence(pres),
       (err) => setPartyError(err)
     );
+    const unsubCarries = subscribeToPartyCarries(activePartyCode, (c) => setPartyCarries(c));
+    const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (s) =>
+      setPartySplitPurchases(s)
+    );
+    return () => {
+      unsubMain();
+      unsubCarries();
+      unsubSplits();
+    };
   }, [activePartyCode]);
 
   // Subscribe to Active Character Share
@@ -421,29 +536,97 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return pool.find((c) => c.id === viewingCharId) || null;
   }, [viewingCharId, viewingSource, partyMembers, charShareItems]);
 
-  const parsedPartyMembers = useMemo(
+  const parsedPartyMembers = useMemo<ParsedPartyMember[]>(
     () => partyMembers.map((m) => ({ snap: m, ch: parseSharedCharacterPayload(m) })),
     [partyMembers]
   );
 
+  // My active carrier character in this party (preferring currently loaded activeCharRecordId)
+  const myCarrierMember = useMemo(() => {
+    if (!user) return null;
+    const myLinked = parsedPartyMembers.filter((m) => m.snap.ownerId === user.uid);
+    if (myLinked.length === 0) return null;
+    return myLinked.find((m) => m.snap.id === activeCharRecordId) || myLinked[0];
+  }, [user, parsedPartyMembers, activeCharRecordId]);
+
+  const carryTargetMember = useMemo(
+    () => parsedPartyMembers.find((m) => m.snap.id === carryTargetCharId) || null,
+    [parsedPartyMembers, carryTargetCharId]
+  );
+
+  // Dynamic Skill Finder catalog built ONLY from skills party characters actively have (+ attributes)
+  const dynamicPartySkillCandidates = useMemo(
+    () => buildDynamicPartySkillCandidates(parsedPartyMembers),
+    [parsedPartyMembers]
+  );
+
+  // Default skill query to the first active party skill when party loads and query is empty
+  useEffect(() => {
+    if (!skillQuery && dynamicPartySkillCandidates.length > 0) {
+      setSkillQuery(dynamicPartySkillCandidates[0].searchValue);
+    }
+  }, [skillQuery, dynamicPartySkillCandidates]);
+
   // Skill Finder evaluation
   const skillRankings = useMemo(() => {
-    if (!parsedPartyMembers.length) return [];
+    if (!parsedPartyMembers.length || !skillQuery.trim()) return [];
     const evals = parsedPartyMembers.map(({ snap, ch }) =>
-      evaluateCharacterForSkillQuery(snap, ch, skillQuery, taskDifficulty, factorPenalties)
+      evaluateCharacterForSkillQuery(
+        snap,
+        ch,
+        skillQuery,
+        taskDifficulty,
+        factorPenalties,
+        dynamicPartySkillCandidates
+      )
     );
     return evals.sort((a, b) => {
       if (b.effectiveLevel !== a.effectiveLevel) return b.effectiveLevel - a.effectiveLevel;
       if (b.odds.oddsPct !== a.odds.oddsPct) return b.odds.oddsPct - a.odds.oddsPct;
       return a.member.name.localeCompare(b.member.name);
     });
-  }, [parsedPartyMembers, skillQuery, taskDifficulty, factorPenalties]);
+  }, [parsedPartyMembers, skillQuery, taskDifficulty, factorPenalties, dynamicPartySkillCandidates]);
 
   const skillSuggestions = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
-    if (!q) return ALL_SKILL_CANDIDATES.slice(0, 14);
-    return ALL_SKILL_CANDIDATES.filter((c) => c.label.toLowerCase().includes(q)).slice(0, 14);
-  }, [skillQuery]);
+    if (!q) return dynamicPartySkillCandidates.slice(0, 18);
+    return dynamicPartySkillCandidates
+      .filter((c) => c.label.toLowerCase().includes(q) || c.searchValue.toLowerCase().includes(q))
+      .slice(0, 18);
+  }, [skillQuery, dynamicPartySkillCandidates]);
+
+  const activePartySkillQuickChips = useMemo(() => {
+    const trained = dynamicPartySkillCandidates
+      .filter((c) => c.kind !== 'attr')
+      .slice(0, 10)
+      .map((c) => c.searchValue);
+    return [...trained, 'AWR', 'STR', 'AGL', 'WIL'].slice(0, 12);
+  }, [dynamicPartySkillCandidates]);
+
+  // Collect all teammate items currently carried by the signed-in user in this party (for Leave Safeguard Modal)
+  const myBorrowedItemsInParty = useMemo(() => {
+    if (!user) return [];
+    const out: Array<{
+      carryId: string;
+      ownerName: string;
+      ownerCharName: string;
+      item: CharEquipmentItem;
+    }> = [];
+    for (const c of partyCarries) {
+      if (c.carrierUid !== user.uid) continue;
+      const items = parseCarryItemsJson(c.itemsJson);
+      const ownerSnap = partyMembers.find((m) => m.id === c.targetCharId);
+      for (const item of items) {
+        out.push({
+          carryId: c.id,
+          ownerName: ownerSnap?.ownerName || 'Teammate',
+          ownerCharName: c.targetCharName,
+          item,
+        });
+      }
+    }
+    return out;
+  }, [user, partyCarries, partyMembers]);
 
   const filteredCoreItems = useMemo(() => {
     const q = coreSearch.trim().toLowerCase();
@@ -1040,6 +1223,17 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                       )}
                       <span>{isPartyPinned ? 'Pinned' : 'Pin Party'}</span>
                     </button>
+                    {user && (
+                      <button
+                        type="button"
+                        onClick={() => setLeavePrompt({ mode: 'leave_party' })}
+                        title="Leave this Party (automatically cleans up carried items and restores weights)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--warn)] hover:border-[var(--warn)] cursor-pointer"
+                      >
+                        <LogOut className="w-3 h-3" />
+                        <span>Leave</span>
+                      </button>
+                    )}
                     {user?.uid === partyMeta.ownerId && (
                       <button
                         type="button"
@@ -1068,27 +1262,32 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Combined Party Finances Summary */}
+                <PartyCombinedWealthBanner partyMeta={partyMeta} members={parsedPartyMembers} />
+
                 {/* Party Internal Sub-Tabs */}
                 <div className="flex flex-wrap border border-[var(--border-line)] bg-[var(--bg-well)]">
                   {(
                     [
-                      ['roster', `Party Roster (${partyMembers.length})`, Users],
-                      ['finder', 'Best Skill Finder', Award],
-                      ['stash', `Party Stash (${partyStash.length}) & Cr`, Package],
+                      ['roster', `Roster (${partyMembers.length})`, Users],
+                      ['equipment', 'Party Gear', Backpack],
+                      ['finder', 'Skill Finder', Award],
+                      ['stash', `Stash (${partyStash.length}) & Cr`, Package],
+                      ['split', `Split Buy (${partySplitPurchases.length})`, Split],
                     ] as const
                   ).map(([id, label, Icon]) => (
                     <button
                       key={id}
                       type="button"
                       onClick={() => setPartyTab(id)}
-                      className={`flex-1 min-w-[140px] py-2 px-3 text-xs font-medium flex items-center justify-center gap-1.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                      className={`flex-1 min-w-[110px] py-2 px-2.5 text-xs font-medium flex items-center justify-center gap-1.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
                         partyTab === id
                           ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                           : 'text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{label}</span>
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
                     </button>
                   ))}
                 </div>
@@ -1143,94 +1342,262 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                         No characters linked to this Party yet. Link a Cloud character above to collaborate live!
                       </p>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 gap-2.5">
                         {parsedPartyMembers.map(({ snap, ch }) => {
-                          const d = calcCharacter(ch);
+                          const carryAdj = getMemberCarryAdjustment(snap.id, partyCarries);
+                          const d = calcCharacter(ch, carryAdj);
+                          const dmg = computeMemberDamageSummary(ch);
                           const portrait = getCharacterPortraitSrc(ch);
-                          const bleeders = (ch.bleedingWounds || []).filter((w) => w.status === 'bleeding').length;
-                          const canUnlink =
-                            user && (user.uid === snap.ownerId || user.uid === partyMeta.ownerId);
+                          const isOwn = Boolean(user && user.uid === snap.ownerId);
+                          const canUnlink = Boolean(
+                            user && (user.uid === snap.ownerId || user.uid === partyMeta.ownerId)
+                          );
+                          const isExpanded = Boolean(expandedSheetIds[snap.id]);
+                          const isPolicyOpen = Boolean(expandedPolicyIds[snap.id]);
+                          const carryAllowed =
+                            snap.allowCarry !== false &&
+                            !(user && (snap.blockedCarrierUids || []).includes(user.uid));
+                          const myCarryOfTarget = myCarrierMember
+                            ? partyCarries.find(
+                                (c) =>
+                                  c.carrierCharId === myCarrierMember.snap.id &&
+                                  c.targetCharId === snap.id
+                              ) || null
+                            : null;
+
                           return (
                             <div
                               key={snap.id}
-                              className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 flex items-start justify-between gap-2.5"
+                              className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5"
                             >
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
-                                  {portrait ? (
-                                    <img
-                                      src={portrait}
-                                      alt={snap.name}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <Users className="w-4 h-4 text-[var(--ink-muted)]" />
-                                  )}
-                                </div>
-                                <div className="min-w-0 space-y-1">
-                                  <div className="font-bold text-[var(--ink-main)] truncate">
-                                    {snap.name}
-                                  </div>
-                                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                                    {snap.occupation || 'Operative'} · {snap.ownerName}
-                                  </div>
-                                  <div className="font-mono-num text-[10px] text-[var(--ink-main)] flex flex-wrap gap-1.5">
-                                    <span>HLT {d.currentHlt}/{ch.attrs.HLT}</span>
-                                    <span>Exert {ch.exertionUsed}</span>
-                                    <span>Dodge {d.plusDodge}</span>
-                                    {bleeders > 0 && (
-                                      <span className="text-[var(--danger)] font-bold">
-                                        {bleeders} Bleed!
-                                      </span>
+                              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
+                                    {portrait ? (
+                                      <img
+                                        src={portrait}
+                                        alt={snap.name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <Users className="w-4 h-4 text-[var(--ink-muted)]" />
                                     )}
                                   </div>
-                                  <PresenceStatusBadge
-                                    charId={snap.id}
-                                    ownerId={snap.ownerId}
-                                    privacy={snap.presencePrivacy}
-                                    presence={partyPresence}
-                                    nowMs={nowTick}
-                                  />
+                                  <div className="min-w-0 space-y-1 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-bold text-[var(--ink-main)] truncate">
+                                        {snap.name}
+                                      </span>
+                                      <span className="text-[11px] text-[var(--ink-muted)] truncate">
+                                        {snap.occupation || 'Operative'} · {snap.ownerName}
+                                      </span>
+                                    </div>
+
+                                    {/* Instant Combat Vitals, Impairment & Damage Indicators */}
+                                    <div className="font-mono-num text-[10px] text-[var(--ink-main)] flex flex-wrap gap-1.5">
+                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                        HLT <strong>{d.currentHlt}</strong>/{ch.attrs.HLT}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 border ${
+                                          dmg.totalNl > 0 || dmg.totalLt > 0
+                                            ? 'border-[var(--danger)]/60 bg-[var(--danger)]/10 text-[var(--danger)] font-bold'
+                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                        }`}
+                                      >
+                                        Dmg NL {dmg.totalNl} / LT {dmg.totalLt}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 border ${
+                                          dmg.maxImp > 0 || dmg.wholeImp > 0
+                                            ? 'border-[var(--warn)]/70 bg-[var(--warn)]/12 text-[var(--warn)] font-bold'
+                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                        }`}
+                                      >
+                                        Imp {dmg.wholeImp > 0 ? `Body -${dmg.wholeImp}` : dmg.maxImp > 0 ? `Max -${dmg.maxImp}` : '0'}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                        Exert {ch.exertionUsed}
+                                        {d.exertionPenalty > 0 ? ` (-${d.exertionPenalty})` : ''}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                        Load {d.carriedMassKg} kg
+                                        {d.encumbrancePenalty !== 0 ? ` (${d.encumbrancePenalty})` : ''}
+                                      </span>
+                                      {dmg.activeBleeders > 0 && (
+                                        <span className="px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--danger)] text-white font-bold">
+                                          {dmg.activeBleeders} Bleed!
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {/* Live Presence & Active Carry Badges */}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <PresenceStatusBadge
+                                        charId={snap.id}
+                                        ownerId={snap.ownerId}
+                                        privacy={snap.presencePrivacy}
+                                        presence={partyPresence}
+                                        nowMs={nowTick}
+                                      />
+                                      {carryAdj.carryingRecords.map((cr) => (
+                                        <span
+                                          key={cr.id}
+                                          className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        >
+                                          Carrying {cr.targetCharName}
+                                          {cr.carryBody ? ' (Body' : ' ('}
+                                          {cr.carryBody && cr.itemIds.length > 0 ? ' + ' : ''}
+                                          {cr.itemIds.length > 0 ? `${cr.itemIds.length} gear` : ''}
+                                          {`, +${cr.totalCarriedMassKg} kg)`}
+                                        </span>
+                                      ))}
+                                      {carryAdj.carriedByRecords.map((cr) => (
+                                        <span
+                                          key={cr.id}
+                                          className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--warn)]/60 bg-[var(--warn)]/12 text-[var(--warn)]"
+                                        >
+                                          {cr.carryBody ? 'Carried' : `${cr.itemIds.length} gear carried`} by{' '}
+                                          {cr.carrierCharName}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Action Buttons */}
+                                <div className="flex flex-wrap sm:flex-col gap-1 shrink-0">
+                                  <div className="flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedSheetIds((prev) => ({
+                                          ...prev,
+                                          [snap.id]: !prev[snap.id],
+                                        }))
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                                    >
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-3 h-3" />
+                                      ) : (
+                                        <ChevronDown className="w-3 h-3" />
+                                      )}
+                                      <span>{isExpanded ? 'Hide Sheet' : 'Simple Sheet'}</span>
+                                    </button>
+                                    {onOpenInLiveTab && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenInLiveTab('party', partyMeta.id, snap, partyPresence)
+                                        }
+                                        title="Open this operative as a live-updating read-only Character Tab"
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                                      >
+                                        <FolderOpen className="w-3 h-3" /> Tab
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setViewingSource('party');
+                                        setViewingCharId(snap.id);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer"
+                                    >
+                                      <Eye className="w-3 h-3" /> Full
+                                    </button>
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1">
+                                    {!isOwn && user && onOpenDmWithUser && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenDmWithUser(snap.ownerId, snap.ownerName)}
+                                        title="Send an end-to-end encrypted direct message"
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                                      >
+                                        <MessageSquare className="w-3 h-3 text-[var(--accent)]" /> DM
+                                      </button>
+                                    )}
+                                    {!isOwn && myCarrierMember && carryAllowed && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCarryTargetCharId(snap.id)}
+                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
+                                          myCarryOfTarget
+                                            ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]'
+                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                        }`}
+                                      >
+                                        <Hand className="w-3 h-3" />
+                                        <span>{myCarryOfTarget ? 'Carrying…' : 'Carry / Gear'}</span>
+                                      </button>
+                                    )}
+                                    {isOwn && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedPolicyIds((prev) => ({
+                                            ...prev,
+                                            [snap.id]: !prev[snap.id],
+                                          }))
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] border cursor-pointer ${
+                                          carryAdj.carriedByRecords.length > 0
+                                            ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)] font-semibold'
+                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                        }`}
+                                      >
+                                        <Shield className="w-3 h-3" />
+                                        <span>
+                                          Carry Rules
+                                          {carryAdj.carriedByRecords.length > 0
+                                            ? ` (${carryAdj.carriedByRecords.length})`
+                                            : ''}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {canUnlink && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (isOwn) {
+                                            setLeavePrompt({
+                                              mode: 'unlink_char',
+                                              charId: snap.id,
+                                              charName: snap.name,
+                                            });
+                                          } else {
+                                            void unlinkCharacterFromParty(partyMeta.id, snap.id).then(
+                                              () => onNotify(`Unlinked "${snap.name}" from Party.`)
+                                            );
+                                          }
+                                        }}
+                                        className="px-2 py-1 text-[10px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                                      >
+                                        Unlink
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
 
-                              <div className="flex flex-col gap-1 shrink-0">
-                                {onOpenInLiveTab && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenInLiveTab('party', partyMeta.id, snap, partyPresence)
-                                    }
-                                    title="Open this operative as a live-updating read-only Character Tab"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
-                                  >
-                                    <FolderOpen className="w-3 h-3" /> Open Tab
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setViewingSource('party');
-                                    setViewingCharId(snap.id);
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" /> Quick View
-                                </button>
-                                {canUnlink && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void unlinkCharacterFromParty(partyMeta.id, snap.id).then(() =>
-                                        onNotify(`Unlinked "${snap.name}" from Party.`)
-                                      )
-                                    }
-                                    className="px-2 py-1 text-[10px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
-                                  >
-                                    Unlink
-                                  </button>
-                                )}
-                              </div>
+                              {/* Inline Simplified Character Sheet Preview */}
+                              {isExpanded && (
+                                <PartyMemberSimplifiedSheet ch={ch} carryAdj={carryAdj} />
+                              )}
+
+                              {/* Owner Carry Policy, Blocklist & Undo/Reclaim */}
+                              {isOwn && (isPolicyOpen || carryAdj.carriedByRecords.length > 0) && (
+                                <OwnerCarryPolicyPanel
+                                  partyCode={partyMeta.id}
+                                  myMember={{ snap, ch }}
+                                  otherMembers={parsedPartyMembers.filter((m) => m.snap.id !== snap.id)}
+                                  carriesTargetingMe={carryAdj.carriedByRecords}
+                                  onNotify={onNotify}
+                                />
+                              )}
                             </div>
                           );
                         })}
@@ -1239,18 +1606,36 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
                 )}
 
-                {/* TAB 2: WHO HAS THE BEST SKILL FOR X TEST? */}
+                {/* TAB 2: PARTY-WIDE EQUIPMENT DIRECTORY */}
+                {partyTab === 'equipment' && (
+                  <PartyEquipmentDirectoryTab
+                    user={user}
+                    partyCode={partyMeta.id}
+                    members={parsedPartyMembers}
+                    carries={partyCarries}
+                    myCarrierChar={myCarrierMember}
+                    onNotify={onNotify}
+                  />
+                )}
+
+                {/* TAB 3: WHO HAS THE BEST SKILL FOR X TEST? (DYNAMICALLY BUILT FROM ACTIVE PARTY SKILLS) */}
                 {partyTab === 'finder' && (
                   <div className="space-y-3">
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
-                        Who Has the Best Skill for X Test? (Live Party Finder)
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                          Who Has the Best Skill for X Test? (Active Party Skills)
+                        </div>
+                        <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                          {dynamicPartySkillCandidates.filter((c) => c.kind !== 'attr').length} unique skills across{' '}
+                          {parsedPartyMembers.length} operative{parsedPartyMembers.length === 1 ? '' : 's'}
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                         <div className="sm:col-span-8 relative">
                           <label className="block text-[10px] text-[var(--ink-muted)] mb-0.5">
-                            Skill, Sub-Skill, or Attribute (STR / AGL / AWR / WIL / HLT / POW)
+                            Pick an active party skill, sub-skill, or Attribute (or type any custom skill)
                           </label>
                           <div className="relative">
                             <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1263,31 +1648,28 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                 setSkillQuery(e.target.value);
                                 setShowSuggestions(true);
                               }}
-                              placeholder="e.g. Streetwise, Firearms, First Aid, AWR…"
+                              placeholder="Search skills your party actively has, or type an attribute (AWR, STR)…"
                               className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             />
                           </div>
                           {showSuggestions && skillSuggestions.length > 0 && (
-                            <div className="absolute z-20 left-0 right-0 mt-0.5 max-h-52 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
+                            <div className="absolute z-20 left-0 right-0 mt-0.5 max-h-56 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
                               {skillSuggestions.map((cand) => (
                                 <button
                                   key={cand.key}
                                   type="button"
                                   onMouseDown={(e) => {
                                     e.preventDefault();
-                                    setSkillQuery(
-                                      cand.tertiaryName ||
-                                        cand.secondaryName ||
-                                        cand.primaryName ||
-                                        cand.attr
-                                    );
+                                    setSkillQuery(cand.searchValue);
                                     setShowSuggestions(false);
                                   }}
                                   className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-[var(--accent-soft)] border-b border-[var(--border-line)]/40 cursor-pointer flex items-center justify-between gap-2"
                                 >
                                   <span className="truncate">{cand.label}</span>
-                                  <span className="text-[10px] font-mono-num uppercase text-[var(--ink-muted)]">
-                                    {cand.kind}
+                                  <span className="text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0">
+                                    {cand.kind === 'attr'
+                                      ? `Max ${cand.maxLevel}`
+                                      : `${cand.memberCount}× · Top ${cand.maxLevel}`}
                                   </span>
                                 </button>
                               ))}
@@ -1312,20 +1694,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                         </div>
                       </div>
 
-                      {/* Quick-pick chips */}
+                      {/* Dynamic Quick-Pick Chips from Active Party Skills */}
                       <div className="flex flex-wrap gap-1">
-                        {[
-                          'AWR',
-                          'STR',
-                          'AGL',
-                          'WIL',
-                          'First Aid',
-                          'Stealth',
-                          'Streetwise',
-                          'Small Arms',
-                          'Electronics',
-                          'Driving',
-                        ].map((preset) => (
+                        {activePartySkillQuickChips.map((preset) => (
                           <button
                             key={preset}
                             type="button"
@@ -1703,6 +2074,22 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* TAB 5: SPLIT-COST PURCHASING */}
+                {partyTab === 'split' && (
+                  <PartySplitPurchasePanel
+                    user={user}
+                    partyMeta={partyMeta}
+                    members={parsedPartyMembers}
+                    allBuilds={allBuilds}
+                    splitPurchases={partySplitPurchases}
+                    activeCharacter={activeCharacter}
+                    activeCharRecordId={activeCharRecordId}
+                    onApplyJournalEntry={(entry) => onApplyJournalEntry?.(entry)}
+                    onDeliverItemToActiveCharacter={onClaimItemToActiveCharacter}
+                    onNotify={onNotify}
+                  />
+                )}
               </>
             )}
           </div>
@@ -1878,6 +2265,86 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
         presence={viewingSource === 'party' ? partyPresence : charSharePresence}
         onClose={() => setViewingCharId(null)}
       />
+
+      {/* Carry Teammate / Teammate Gear Modal */}
+      {partyMeta && (
+        <PartyCarryManagerModal
+          open={Boolean(carryTargetMember)}
+          partyCode={partyMeta.id}
+          user={user}
+          carrier={myCarrierMember}
+          target={carryTargetMember}
+          existingCarry={
+            myCarrierMember && carryTargetMember
+              ? partyCarries.find(
+                  (c) =>
+                    c.carrierCharId === myCarrierMember.snap.id &&
+                    c.targetCharId === carryTargetMember.snap.id
+                ) || null
+              : null
+          }
+          otherCarriesByMe={
+            myCarrierMember
+              ? partyCarries.filter((c) => c.carrierCharId === myCarrierMember.snap.id)
+              : []
+          }
+          onClose={() => setCarryTargetCharId(null)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Leave Party / Unlink Character Safeguard Modal */}
+      {partyMeta && (
+        <LeavePartySafeguardModal
+          open={Boolean(leavePrompt)}
+          partyName={partyMeta.name}
+          actionLabel={
+            leavePrompt?.mode === 'unlink_char'
+              ? `Unlink ${leavePrompt.charName || 'Character'}`
+              : 'Leave Party'
+          }
+          borrowedItems={
+            leavePrompt?.mode === 'unlink_char' && leavePrompt.charId
+              ? myBorrowedItemsInParty.filter((b) => {
+                  const cr = partyCarries.find((c) => c.id === b.carryId);
+                  return cr?.carrierCharId === leavePrompt.charId;
+                })
+              : myBorrowedItemsInParty
+          }
+          onCancel={() => setLeavePrompt(null)}
+          onConfirmLeave={async (itemsToCopy) => {
+            if (!user || !partyMeta) return;
+            try {
+              if (itemsToCopy.length > 0 && onCopyBorrowedItemsPermanently) {
+                await onCopyBorrowedItemsPermanently(itemsToCopy);
+              }
+              if (leavePrompt?.mode === 'unlink_char' && leavePrompt.charId) {
+                await cleanupPartyCarriesForUser(partyMeta.id, user.uid, leavePrompt.charId);
+                await unlinkCharacterFromParty(partyMeta.id, leavePrompt.charId);
+                onNotify(
+                  `Unlinked "${leavePrompt.charName || 'Character'}" and reset all teammate carry weights.`
+                );
+              } else {
+                await cleanupPartyCarriesForUser(partyMeta.id, user.uid);
+                const myLinked = partyMembers.filter((m) => m.ownerId === user.uid);
+                for (const m of myLinked) {
+                  await unlinkCharacterFromParty(partyMeta.id, m.id).catch(() => {});
+                }
+                const sub = subscriptions.find(
+                  (s) => s.kind === 'party' && s.code === partyMeta.id
+                );
+                if (sub) {
+                  await onRemoveSubscription(sub.id).catch(() => {});
+                }
+                onSelectPartyCode(null);
+                onNotify(`Left Party "${partyMeta.name}". All temporary carries were cleared.`);
+              }
+            } finally {
+              setLeavePrompt(null);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };
