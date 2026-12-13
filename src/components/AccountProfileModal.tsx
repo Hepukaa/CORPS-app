@@ -321,25 +321,16 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     }
   }
 
-  async function handleConnectDiscord() {
+  function handleConnectDiscord() {
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
-      const resp = await fetch('/api/auth/discord/url', { credentials: 'include' });
-      const data = (await resp.json()) as { url?: string; error?: string };
-      if (!resp.ok || !data.url) {
-        setDiscordMsg(
-          data.error ||
-            'Discord OAuth is not configured on this server yet. Add DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in AI Studio Secrets.'
-        );
-        return;
-      }
       const w = 520;
       const h = 700;
       const left = window.screenX + Math.max(0, (window.outerWidth - w) / 2);
       const top = window.screenY + Math.max(0, (window.outerHeight - h) / 2);
       const popup = window.open(
-        data.url,
+        '/api/auth/discord/start',
         'discord_oauth_popup',
         `width=${w},height=${h},left=${left},top=${top},popup=yes`
       );
