@@ -104,8 +104,9 @@ async function startServer() {
       });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const { state, nonce } = createOAuthState();
-    setOAuthCookie(res, STATE_COOKIE_NAME, nonce, 600, req);
+    setOAuthCookie(res, `${STATE_COOKIE_NAME}_${state}`, nonce, 600, req);
 
     const redirectUri = `${getAppBaseUrl(req)}/auth/callback`;
     const params = new URLSearchParams({
@@ -166,19 +167,16 @@ async function startServer() {
     const state = typeof req.query.state === 'string' ? req.query.state : '';
     const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
 
+    const stateCookieName = /^[a-f0-9]{48}$/.test(state) ? `${STATE_COOKIE_NAME}_${state}` : null;
+    const cookieNonce = stateCookieName ? req.cookies?.[stateCookieName] : undefined;
+    if (stateCookieName) clearOAuthCookie(res, stateCookieName, req);
+
     if (oauthErr) {
-      clearOAuthCookie(res, STATE_COOKIE_NAME, req);
       sendPopupResult(false, `Discord returned: ${oauthErr}`);
       return;
     }
 
-    const cookieNonce =
-      typeof req.cookies?.[STATE_COOKIE_NAME] === 'string'
-        ? req.cookies[STATE_COOKIE_NAME]
-        : undefined;
-    clearOAuthCookie(res, STATE_COOKIE_NAME, req);
-
-    if (!code || !verifyAndConsumeState(state, cookieNonce)) {
+    if (!code || !verifyAndConsumeState(state, typeof cookieNonce === 'string' ? cookieNonce : undefined)) {
       sendPopupResult(false, 'Invalid or expired OAuth state. Please try connecting again.');
       return;
     }
@@ -250,6 +248,7 @@ async function startServer() {
 
   // ── Discord OAuth2: Session status & logout ────────────────────────────────
   const handleStatus = (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const cfg = getDiscordConfig();
     const session = getOAuthSession(req);
     const syncedCount = session ? (discordCharStore.get(session.discordUser.id)?.length ?? 0) : 0;
