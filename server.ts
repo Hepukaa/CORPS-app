@@ -128,6 +128,7 @@ async function startServer() {
 
   // ── Discord OAuth2: Callback (both with and without trailing slash) ────────
   const handleOAuthCallback = async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const cfg = getDiscordConfig();
     const expectedOrigin = getExpectedOrigin(req);
     const sendPopupResult = (ok: boolean, message: string) => {
@@ -176,7 +177,17 @@ async function startServer() {
       return;
     }
 
-    if (!code || !verifyAndConsumeState(state, typeof cookieNonce === 'string' ? cookieNonce : undefined)) {
+    if (!code || !stateCookieName) {
+      sendPopupResult(false, 'Discord callback is missing a code or valid OAuth state. Start a fresh login.');
+      return;
+    }
+
+    if (typeof cookieNonce !== 'string' || !cookieNonce) {
+      sendPopupResult(false, 'The cookie for this Discord login attempt is missing. Start a fresh login directly from the deployed app.');
+      return;
+    }
+
+    if (!verifyAndConsumeState(state, cookieNonce)) {
       sendPopupResult(false, 'Invalid or expired OAuth state. Please try connecting again.');
       return;
     }
