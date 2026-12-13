@@ -94,7 +94,8 @@ async function startServer() {
   );
 
   // ── Discord OAuth2: Get authorization URL ──────────────────────────────────
-  const handleGetAuthUrl = (req: Request, res: Response) => {
+  const handleGetAuthUrl = (req: Request, res: Response, redirect = false) => {
+    res.setHeader('Cache-Control', 'no-store');
     const cfg = getDiscordConfig();
     if (!cfg.clientId || !cfg.clientSecret) {
       res.status(503).json({
@@ -104,7 +105,6 @@ async function startServer() {
       });
       return;
     }
-    res.setHeader('Cache-Control', 'no-store');
     const { state, nonce } = createOAuthState();
     setOAuthCookie(res, `${STATE_COOKIE_NAME}_${state}`, nonce, 600, req);
 
@@ -117,14 +117,16 @@ async function startServer() {
       state,
       prompt: 'consent',
     });
-    res.json({
-      configured: true,
-      url: `https://discord.com/oauth2/authorize?${params.toString()}`,
-    });
+    const url = `https://discord.com/oauth2/authorize?${params.toString()}`;
+    if (redirect) {
+      res.redirect(url);
+      return;
+    }
+    res.json({ configured: true, url });
   };
 
-  app.get('/api/auth/url', handleGetAuthUrl);
-  app.get('/api/auth/discord/url', handleGetAuthUrl);
+  app.get(['/api/auth/url', '/api/auth/discord/url'], (req, res) => handleGetAuthUrl(req, res));
+  app.get('/api/auth/discord/start', (req, res) => handleGetAuthUrl(req, res, true));
 
   // ── Discord OAuth2: Callback (both with and without trailing slash) ────────
   const handleOAuthCallback = async (req: Request, res: Response) => {
