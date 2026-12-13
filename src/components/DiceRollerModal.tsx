@@ -42,6 +42,7 @@ interface DiceRollerModalProps {
   initialRequest?: DiceRollPresetRequest | null;
   canShareToParty?: boolean;
   onShareRollToParty?: (summaryText: string, roll: DiceRollRecord) => Promise<void>;
+  onRollCompleted?: (roll: DiceRollRecord) => void;
 }
 
 const POLY_DICE = [4, 6, 8, 10, 12, 20, 100];
@@ -73,6 +74,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   initialRequest,
   canShareToParty,
   onShareRollToParty,
+  onRollCompleted,
 }) => {
   const derived = useMemo(() => calcCharacter(character), [character]);
   const [mode, setMode] = useState<'corps_test' | 'vs_target' | 'poly'>('corps_test');
@@ -101,10 +103,11 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const skillOptions = useMemo(() => {
     const opts: { key: string; label: string; level: number; group: string }[] = [];
     for (const k of CHAR_ATTR_KEYS) {
+      const eff = derived.effectiveAttrs[k];
       opts.push({
         key: `attr:${k}`,
-        label: `${k} Attribute (${character.attrs[k]})`,
-        level: character.attrs[k],
+        label: `${k} Attribute (${eff})`,
+        level: eff,
         group: 'Attributes',
       });
     }
@@ -138,7 +141,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
       }
     }
     return opts;
-  }, [character.attrs, derived.skillsComputed]);
+  }, [derived.effectiveAttrs, derived.skillsComputed]);
 
   const [customCorpsLabel, setCustomCorpsLabel] = useState<string>('');
   const [customCorpsLevel, setCustomCorpsLevel] = useState<number | null>(null);
@@ -197,6 +200,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
 
   const pushRecord = (rec: DiceRollRecord) => {
     setHistory((prev) => [rec, ...prev].slice(0, 40));
+    onRollCompleted?.(rec);
   };
 
   const handleRollCorpsTest = () => {

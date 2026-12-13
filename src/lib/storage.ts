@@ -14,6 +14,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
+import type { CustomSkillTree, SkillCatalogEntry } from '../data/corpsSkills';
 
 export type BuildCategory =
   | 'conventional'
@@ -2012,6 +2013,8 @@ export interface PartyCollection {
   description: string;
   partyCreditsCr: number;
   active: boolean;
+  campaignActive?: boolean;
+  campaignStartedAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -2069,6 +2072,8 @@ export async function listMyParties(uid: string): Promise<PartyCollection[]> {
           description: String(data.description || ''),
           partyCreditsCr: Number(data.partyCreditsCr || 0),
           active: data.active !== false,
+          campaignActive: data.campaignActive === true,
+          campaignStartedAtMs: Number(data.campaignStartedAtMs || 0),
           createdAtMs: tsToMs(data.createdAt),
           updatedAtMs: tsToMs(data.updatedAt),
         };
@@ -2139,6 +2144,22 @@ export async function updatePartyCredits(partyCode: string, nextCreditsCr: numbe
   try {
     await updateDoc(doc(db, 'parties', partyCode), {
       partyCreditsCr: cleanCredits,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setPartyCampaignActive(partyCode: string, active: boolean): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to start or end a Campaign Session.');
+  }
+  const path = `parties/${partyCode}`;
+  try {
+    await updateDoc(doc(db, 'parties', partyCode), {
+      campaignActive: Boolean(active),
+      ...(active ? { campaignStartedAtMs: Date.now() } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -2243,6 +2264,18 @@ export async function deleteParty(uid: string, partyCode: string): Promise<void>
         await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id, 'cursors', c.id)).catch(() => {});
       }
       await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id)).catch(() => {});
+    }
+    const treesSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'skill_trees'), where('partyId', '==', partyCode), limit(40))
+    );
+    for (const d of treesSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'skill_trees', d.id)).catch(() => {});
+    }
+    const logsSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'activity_logs'), where('partyId', '==', partyCode), limit(200))
+    );
+    for (const d of logsSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'activity_logs', d.id)).catch(() => {});
     }
     await deleteDoc(doc(db, 'parties', partyCode));
   } catch (error) {
@@ -2448,6 +2481,8 @@ export function subscribeToParty(
         description: String(data.description || ''),
         partyCreditsCr: Number(data.partyCreditsCr || 0),
         active: data.active !== false,
+        campaignActive: data.campaignActive === true,
+        campaignStartedAtMs: Number(data.campaignStartedAtMs || 0),
         createdAtMs: tsToMs(data.createdAt),
         updatedAtMs: tsToMs(data.updatedAt),
       });
@@ -4309,6 +4344,383 @@ export async function deleteCloudNpcEncounter(uid: string, encId: string): Promi
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ── CAMPAIGN ACTIVITY & DICE LOG (/parties/{partyCode}/activity_logs/{logId}) ─
+
+export type PartyActivityLogKind =
+  | 'dice'
+  | 'equip'
+  | 'stash'
+  | 'purchase'
+  | 'carry'
+  | 'medical'
+  | 'system';
+
+export interface PartyActivityLog {
+  id: string;
+  partyId: string;
+  actorUid: string;
+  actorName: string;
+  charName: string;
+  kind: PartyActivityLogKind;
+  summary: string;
+  detail: string;
+  createdAtMs: number;
+}
+
+export async function addPartyActivityLog(
+  partyCode: string,
+  opts: {
+    actorUid: string;
+    actorName: string;
+    charName?: string;
+    kind: PartyActivityLogKind;
+    summary: string;
+    detail?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.actorUid) return;
+  const code = normalizePartyCode(partyCode);
+  if (!SHARE_CODE_REGEX.test(code)) return;
+  const logId = makeSafeId('log');
+  try {
+    await setDoc(doc(db, 'parties', code, 'activity_logs', logId), {
+      id: logId,
+      partyId: code,
+      actorUid: opts.actorUid,
+      actorName: clampStr(opts.actorName || 'Player', 64) || 'Player',
+      charName: clampStr(opts.charName || '', MAX_NAME),
+      kind: opts.kind,
+      summary: clampStr(opts.summary || 'Action', 300) || 'Action',
+      detail: clampStr(opts.detail || '', 1000),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    // Non-fatal: rules will reject if campaignActive !== true
+    console.warn('Activity log skipped or rejected:', err);
+  }
+}
+
+export function subscribeToPartyActivityLogs(
+  rawCode: string,
+  onLogs: (logs: PartyActivityLog[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onLogs([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'activity_logs'),
+    where('partyId', '==', partyCode),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyActivityLog[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const rawKind = String(data.kind || 'system');
+          const kind: PartyActivityLogKind =
+            rawKind === 'dice' ||
+            rawKind === 'equip' ||
+            rawKind === 'stash' ||
+            rawKind === 'purchase' ||
+            rawKind === 'carry' ||
+            rawKind === 'medical'
+              ? rawKind
+              : 'system';
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            actorUid: String(data.actorUid || ''),
+            actorName: String(data.actorName || 'Player'),
+            charName: String(data.charName || ''),
+            kind,
+            summary: String(data.summary || ''),
+            detail: String(data.detail || ''),
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onLogs(list);
+    },
+    (err) => {
+      console.warn('Party activity log snapshot error:', err);
+      onLogs([]);
+    }
+  );
+}
+
+// ── CUSTOM SKILL TREES (Local, Cloud Account, and Live Party) ────────────────
+
+const LOCAL_SKILL_TREES_KEY = 'corps_custom_skill_trees_v1';
+
+export function loadLocalSkillTrees(): CustomSkillTree[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_SKILL_TREES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((t) => t && typeof t.id === 'string' && typeof t.name === 'string')
+      .map((t) => ({
+        id: String(t.id),
+        name: String(t.name),
+        description: String(t.description || ''),
+        skills: Array.isArray(t.skills) ? (t.skills as SkillCatalogEntry[]) : [],
+        storage: 'local' as const,
+        updatedAtMs: Number(t.updatedAtMs || Date.now()),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function upsertLocalSkillTree(tree: CustomSkillTree): CustomSkillTree[] {
+  const safeId = ID_REGEX.test(tree.id) ? tree.id.slice(0, 64) : makeSafeId('tree');
+  const clean: CustomSkillTree = {
+    id: safeId,
+    name: clampStr(tree.name, 80) || 'Custom Skill Tree',
+    description: clampStr(tree.description || '', 300),
+    skills: Array.isArray(tree.skills) ? tree.skills : [],
+    storage: 'local',
+    updatedAtMs: Date.now(),
+  };
+  const all = loadLocalSkillTrees();
+  const idx = all.findIndex((t) => t.id === safeId);
+  const next = idx >= 0 ? all.map((t, i) => (i === idx ? clean : t)) : [clean, ...all];
+  try {
+    localStorage.setItem(LOCAL_SKILL_TREES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota error
+  }
+  return next;
+}
+
+export function deleteLocalSkillTree(id: string): CustomSkillTree[] {
+  const next = loadLocalSkillTrees().filter((t) => t.id !== id);
+  try {
+    localStorage.setItem(LOCAL_SKILL_TREES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export async function listCloudSkillTrees(uid: string): Promise<CustomSkillTree[]> {
+  const path = `users/${uid}/skill_trees`;
+  try {
+    const q = query(collection(db, 'users', uid, 'skill_trees'), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        let skills: SkillCatalogEntry[] = [];
+        try {
+          const parsed = JSON.parse(String(data.skillsJson || '[]'));
+          if (Array.isArray(parsed)) skills = parsed as SkillCatalogEntry[];
+        } catch {
+          skills = [];
+        }
+        return {
+          id: String(data.id || d.id),
+          name: String(data.name || 'Custom Skill Tree'),
+          description: String(data.description || ''),
+          skills,
+          storage: 'cloud' as const,
+          ownerId: String(data.ownerId || uid),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudSkillTree(
+  uid: string,
+  tree: CustomSkillTree
+): Promise<CustomSkillTree> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to save custom skill trees to Cloud.');
+  }
+  const safeId = ID_REGEX.test(tree.id) ? tree.id.slice(0, 64) : makeSafeId('tree');
+  const cleanName = clampStr(tree.name, 80) || 'Custom Skill Tree';
+  const cleanDesc = clampStr(tree.description || '', 300);
+  const skillsJson = JSON.stringify(tree.skills || []);
+  if (skillsJson.length > 158000) {
+    throw new Error('Custom skill tree exceeds 158 KB cloud limit.');
+  }
+  const path = `users/${uid}/skill_trees/${safeId}`;
+  let exists = false;
+  try {
+    const ref = doc(db, 'users', uid, 'skill_trees', safeId);
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+    if (exists) {
+      await updateDoc(ref, {
+        name: cleanName,
+        description: cleanDesc,
+        skillsJson,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        ownerId: uid,
+        name: cleanName,
+        description: cleanDesc,
+        skillsJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      ...tree,
+      id: safeId,
+      name: cleanName,
+      description: cleanDesc,
+      storage: 'cloud',
+      ownerId: uid,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudSkillTree(uid: string, treeId: string): Promise<void> {
+  const path = `users/${uid}/skill_trees/${treeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'skill_trees', treeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertPartySkillTree(
+  partyCode: string,
+  uid: string,
+  ownerName: string,
+  tree: CustomSkillTree
+): Promise<CustomSkillTree> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to share custom skill trees to a Party.');
+  }
+  const code = normalizePartyCode(partyCode);
+  const safeId = ID_REGEX.test(tree.id) ? tree.id.slice(0, 64) : makeSafeId('ptree');
+  const cleanName = clampStr(tree.name, 80) || 'Party Skill Tree';
+  const cleanDesc = clampStr(tree.description || '', 300);
+  const cleanOwner = clampStr(ownerName || 'GM', 64) || 'GM';
+  const skillsJson = JSON.stringify(tree.skills || []);
+  if (skillsJson.length > 158000) {
+    throw new Error('Custom skill tree exceeds 158 KB party limit.');
+  }
+  const path = `parties/${code}/skill_trees/${safeId}`;
+  let exists = false;
+  try {
+    const ref = doc(db, 'parties', code, 'skill_trees', safeId);
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+    if (exists) {
+      await updateDoc(ref, {
+        ownerName: cleanOwner,
+        name: cleanName,
+        description: cleanDesc,
+        skillsJson,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        partyId: code,
+        ownerId: uid,
+        ownerName: cleanOwner,
+        name: cleanName,
+        description: cleanDesc,
+        skillsJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      ...tree,
+      id: safeId,
+      name: cleanName,
+      description: cleanDesc,
+      storage: 'party',
+      ownerId: uid,
+      ownerName: cleanOwner,
+      partyId: code,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deletePartySkillTree(partyCode: string, treeId: string): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const path = `parties/${code}/skill_trees/${treeId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', code, 'skill_trees', treeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartySkillTrees(
+  rawCode: string,
+  onTrees: (trees: CustomSkillTree[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onTrees([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'skill_trees'),
+    where('partyId', '==', partyCode),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CustomSkillTree[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          let skills: SkillCatalogEntry[] = [];
+          try {
+            const parsed = JSON.parse(String(data.skillsJson || '[]'));
+            if (Array.isArray(parsed)) skills = parsed as SkillCatalogEntry[];
+          } catch {
+            skills = [];
+          }
+          return {
+            id: String(data.id || d.id),
+            name: String(data.name || 'Party Skill Tree'),
+            description: String(data.description || ''),
+            skills,
+            storage: 'party' as const,
+            ownerId: String(data.ownerId || ''),
+            ownerName: String(data.ownerName || 'GM'),
+            partyId: String(data.partyId || partyCode),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onTrees(list);
+    },
+    (err) => {
+      console.warn('Party skill trees snapshot error:', err);
+      onTrees([]);
+    }
+  );
+}
+
 
 
 

@@ -20,9 +20,9 @@ import {
   Monitor,
   Plus,
   Trash2,
-  MessageSquare,
   EyeOff,
   Radio,
+  Menu,
 } from 'lucide-react';
 import {
   ACT_OPTS,
@@ -197,6 +197,8 @@ import {
   LivePresenceEntry,
   NpcEncounterGroup,
   PartyActionRequest,
+  PartyActivityLog,
+  PartyActivityLogKind,
   PartyCarryRecord,
   PartyChatMessage,
   PartyCollection,
@@ -207,6 +209,7 @@ import {
   SavedSubscription,
   SharedCharacterSnapshot,
   SharedCollection,
+  addPartyActivityLog,
   charMatchesCharShare,
   clearCharSharePresence,
   clearPartyPresence,
@@ -217,16 +220,20 @@ import {
   deleteCloudCharacter,
   deleteCloudMap,
   deleteCloudNpcEncounter,
+  deleteCloudSkillTree,
   deleteLocalBuild,
   deleteLocalCharacter,
   deleteLocalMap,
   deleteLocalNpcEncounter,
+  deleteLocalSkillTree,
   deletePartyCarry,
+  deletePartySkillTree,
   deleteSharedCollection,
   listCloudBuilds,
   listCloudCharacters,
   listCloudMaps,
   listCloudNpcEncounters,
+  listCloudSkillTrees,
   listMyCharShares,
   listMyParties,
   listMyShares,
@@ -234,6 +241,7 @@ import {
   loadLocalCharacters,
   loadLocalMaps,
   loadLocalNpcEncounters,
+  loadLocalSkillTrees,
   loadLocalSubscriptions,
   makePartyCarryId,
   makeSafeId,
@@ -252,13 +260,17 @@ import {
   saveCloudCharacter,
   saveCloudMap,
   saveCloudNpcEncounter,
+  saveCloudSkillTree,
   saveUserSubscription,
   sendPartyChatMessage,
+  setPartyCampaignActive,
   subscribeMyDmThreads,
   subscribeToParty,
   subscribeToPartyActionRequests,
+  subscribeToPartyActivityLogs,
   subscribeToPartyCarries,
   subscribeToPartyChat,
+  subscribeToPartySkillTrees,
   subscribeToSingleSharedCharacter,
   subscribeUserSubscriptions,
   syncBuildToMyShares,
@@ -271,9 +283,12 @@ import {
   upsertLocalCharacter,
   upsertLocalMap,
   upsertLocalNpcEncounter,
+  upsertLocalSkillTree,
   upsertPartyCarry,
   upsertPartyPresence,
+  upsertPartySkillTree,
 } from './lib/storage';
+import { CustomSkillTree } from './data/corpsSkills';
 import { playNotificationPing } from './lib/audioNotify';
 import { getOrCreateLocalIdentity, isWebCryptoAvailable } from './lib/e2eCrypto';
 import { SaveBuildModal } from './components/SaveBuildModal';
@@ -283,7 +298,10 @@ import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
-import { CommsTab, DirectMessagesModal, DmPeerContact } from './components/DirectMessagesModal';
+import { CommsTab, DmPeerContact } from './components/DirectMessagesModal';
+import { CampaignGmView } from './components/CampaignGmView';
+import { RightWorkbenchSidebar, SidebarPanelId } from './components/RightWorkbenchSidebar';
+import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -409,15 +427,48 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'hexmap'>(() =>
-    initialPartyCode || initialCharShareCode ? 'character' : initialShareCode ? 'forge' : 'start'
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'hexmap' | 'campaign'>(() =>
+    initialPartyCode || initialCharShareCode ? 'campaign' : initialShareCode ? 'forge' : 'start'
   );
-  const [tab, setTab] = useState<TabKey>(() => (initialShareCode ? 'library' : 'conventional'));
+  const [tab, setTab] = useState<TabKey>(() => {
+    if (initialShareCode) return 'library';
+    try {
+      const saved = localStorage.getItem('corps_forge_tab_v1') as TabKey | null;
+      if (saved && TABS.some((t) => t.key === saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'conventional';
+  });
   const [lastCalcTab, setLastCalcTab] = useState<BuildCategory>('conventional');
-  const [sysSub, setSysSub] = useState<SystemSubTab>('armor');
+  const [sysSub, setSysSub] = useState<SystemSubTab>(() => {
+    try {
+      const saved = localStorage.getItem('corps_forge_syssub_v1') as SystemSubTab | null;
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'armor';
+  });
   const [mobilePane, setMobilePane] = useState<'params' | 'results'>('params');
   const mobileScrollRef = useRef<{ params: number; results: number }>({ params: 0, results: 0 });
   const isFirstPaneRender = useRef(true);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('corps_forge_tab_v1', tab);
+    } catch {
+      // ignore
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('corps_forge_syssub_v1', sysSub);
+    } catch {
+      // ignore
+    }
+  }, [sysSub]);
 
   const [dark, setDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -554,18 +605,54 @@ function WorkbenchApp() {
     }
   }, [globalInvisible]);
 
-  // Encrypted Direct Messaging, Party Chat & Action Requests modal
-  const [dmOpen, setDmOpen] = useState(false);
+  // Collapsible Right Workbench Sidebar (Party Quick Panel + E2E DMs + Party Chat + Requests)
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarPanel, setSidebarPanel] = useState<SidebarPanelId>(() => {
+    try {
+      const raw = localStorage.getItem('corps_sidebar_panel_v1') as SidebarPanelId | null;
+      if (raw === 'party' || raw === 'dm' || raw === 'party_chat' || raw === 'requests') {
+        return raw;
+      }
+    } catch {
+      // ignore
+    }
+    return 'party';
+  });
   const [dmInitialPeerUid, setDmInitialPeerUid] = useState<string | null>(null);
-  const [dmInitialTab, setDmInitialTab] = useState<CommsTab>('dm');
   const [dmExtraPeers, setDmExtraPeers] = useState<DmPeerContact[]>([]);
 
-  // Active Party live meta, members, carries, chat & action requests
+  useEffect(() => {
+    try {
+      localStorage.setItem('corps_sidebar_panel_v1', sidebarPanel);
+    } catch {
+      // ignore
+    }
+  }, [sidebarPanel]);
+
+  // Active Party live meta, members, presence, carries, chat, activity logs & action requests
+  const [activePartyMeta, setActivePartyMeta] = useState<PartyCollection | null>(null);
   const [activePartyName, setActivePartyName] = useState<string>('');
   const [activePartyMembers, setActivePartyMembers] = useState<SharedCharacterSnapshot[]>([]);
+  const [activePartyPresence, setActivePartyPresence] = useState<LivePresenceEntry[]>([]);
   const [activePartyCarries, setActivePartyCarries] = useState<PartyCarryRecord[]>([]);
   const [activePartyChatMessages, setActivePartyChatMessages] = useState<PartyChatMessage[]>([]);
   const [activePartyActionRequests, setActivePartyActionRequests] = useState<PartyActionRequest[]>([]);
+  const [activePartyActivityLogs, setActivePartyActivityLogs] = useState<PartyActivityLog[]>([]);
+
+  // Custom Skill Trees (Local + Cloud + Active Party)
+  const [localSkillTrees, setLocalSkillTrees] = useState<CustomSkillTree[]>(() =>
+    loadLocalSkillTrees()
+  );
+  const [cloudSkillTrees, setCloudSkillTrees] = useState<CustomSkillTree[]>([]);
+  const [partySkillTrees, setPartySkillTrees] = useState<CustomSkillTree[]>([]);
+
+  const allCustomSkillTrees = useMemo<CustomSkillTree[]>(() => {
+    const map = new Map<string, CustomSkillTree>();
+    for (const t of localSkillTrees) map.set(t.id, t);
+    for (const t of cloudSkillTrees) map.set(t.id, t);
+    for (const t of partySkillTrees) map.set(t.id, t);
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [localSkillTrees, cloudSkillTrees, partySkillTrees]);
 
   // Unread tracking for DMs, Party Chat, and Incoming Requests (with audible pings)
   const [dmUnreadCount, setDmUnreadCount] = useState(0);
@@ -700,7 +787,7 @@ function WorkbenchApp() {
     setCloudLoading(true);
     try {
       let charErrMsg: string | null = null;
-      const [bList, mList, cList, sList, csList, pList, nList] = await Promise.all([
+      const [bList, mList, cList, sList, csList, pList, nList, stList] = await Promise.all([
         listCloudBuilds(uid),
         listCloudMaps(uid),
         listCloudCharacters(uid).catch((err) => {
@@ -712,6 +799,7 @@ function WorkbenchApp() {
         listMyCharShares(uid).catch(() => [] as CharShareCollection[]),
         listMyParties(uid).catch(() => [] as PartyCollection[]),
         listCloudNpcEncounters(uid).catch(() => [] as NpcEncounterGroup[]),
+        listCloudSkillTrees(uid).catch(() => [] as CustomSkillTree[]),
       ]);
       setCloudBuilds(bList);
       setCloudMaps(mList);
@@ -720,10 +808,11 @@ function WorkbenchApp() {
       setMyCharShares(csList);
       setMyParties(pList);
       setCloudNpcEncounters(nList);
+      setCloudSkillTrees(stList);
       if (charErrMsg) {
         showToast(charErrMsg);
       }
-      return { bList, mList, cList, sList, csList, pList, nList };
+      return { bList, mList, cList, sList, csList, pList, nList, stList };
     } catch (err) {
       console.error('Failed loading cloud library:', err);
       showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
@@ -746,6 +835,7 @@ function WorkbenchApp() {
       setMyParties([]);
       setCloudSubscriptions([]);
       setCloudNpcEncounters([]);
+      setCloudSkillTrees([]);
     }
   }, [authReady, user?.uid]);
 
@@ -961,7 +1051,7 @@ function WorkbenchApp() {
     }
     dmThreadsHydratedRef.current = false;
     const unsub = subscribeMyDmThreads(user.uid, (threads) => {
-      if (dmOpen && dmInitialTab === 'dm') {
+      if (sidebarOpen && sidebarPanel === 'dm') {
         lastSeenDmMsRef.current = Date.now();
         try {
           localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
@@ -984,16 +1074,20 @@ function WorkbenchApp() {
       dmThreadsHydratedRef.current = true;
     });
     return () => unsub();
-  }, [user?.uid, dmOpen, dmInitialTab]);
+  }, [user?.uid, sidebarOpen, sidebarPanel]);
 
-  // Subscribe to active party's live meta, members, carries, chat & action requests
+  // Subscribe to active party's live meta, members, presence, carries, chat, skill trees, activity logs & action requests
   useEffect(() => {
     if (!activePartyCode) {
+      setActivePartyMeta(null);
       setActivePartyName('');
       setActivePartyMembers([]);
+      setActivePartyPresence([]);
       setActivePartyCarries([]);
       setActivePartyChatMessages([]);
       setActivePartyActionRequests([]);
+      setActivePartyActivityLogs([]);
+      setPartySkillTrees([]);
       setPartyChatUnreadCount(0);
       return;
     }
@@ -1002,18 +1096,27 @@ function WorkbenchApp() {
 
     const unsubParty = subscribeToParty(
       activePartyCode,
-      (meta) => setActivePartyName(meta?.name || activePartyCode),
+      (meta) => {
+        setActivePartyMeta(meta);
+        setActivePartyName(meta?.name || activePartyCode);
+      },
       (members) => setActivePartyMembers(members),
       () => {},
-      () => {},
+      (presence) => setActivePartyPresence(presence),
       () => {}
     );
     const unsubCarries = subscribeToPartyCarries(activePartyCode, (carries) =>
       setActivePartyCarries(carries)
     );
+    const unsubSkillTrees = subscribeToPartySkillTrees(activePartyCode, (trees) =>
+      setPartySkillTrees(trees)
+    );
+    const unsubLogs = subscribeToPartyActivityLogs(activePartyCode, (logs) =>
+      setActivePartyActivityLogs(logs)
+    );
     const unsubChat = subscribeToPartyChat(activePartyCode, (msgs) => {
       setActivePartyChatMessages(msgs);
-      if (dmOpen && dmInitialTab === 'party') {
+      if (sidebarOpen && sidebarPanel === 'party_chat') {
         lastSeenPartyChatMsRef.current = Date.now();
         try {
           localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
@@ -1056,7 +1159,7 @@ function WorkbenchApp() {
         }
         if (hasBrandNew) {
           playNotificationPing('request');
-          showToast('New party permission request — open Messages → Requests to review.');
+          showToast('New party permission request — open the sidebar Requests tab to review.');
         }
       } else {
         for (const r of incomingPending) seenPendingReqIdsRef.current.add(r.id);
@@ -1066,10 +1169,101 @@ function WorkbenchApp() {
     return () => {
       unsubParty();
       unsubCarries();
+      unsubSkillTrees();
+      unsubLogs();
       unsubChat();
       unsubReqs();
     };
-  }, [activePartyCode, user?.uid, dmOpen, dmInitialTab]);
+  }, [activePartyCode, user?.uid, sidebarOpen, sidebarPanel]);
+
+  const emitCampaignLog = (
+    kind: PartyActivityLogKind,
+    summary: string,
+    detail?: string
+  ) => {
+    if (!activePartyCode || !activePartyMeta?.campaignActive || !user) return;
+    const actorName = user.displayName || user.email?.split('@')[0] || 'Player';
+    void addPartyActivityLog(activePartyCode, {
+      actorUid: user.uid,
+      actorName,
+      charName: character.name || undefined,
+      kind,
+      summary,
+      detail,
+    }).catch((err) => console.warn('Could not record campaign activity log:', err));
+  };
+
+  const handleToggleCampaignActive = async (nextActive: boolean) => {
+    if (!activePartyCode || !user) return;
+    try {
+      await setPartyCampaignActive(activePartyCode, nextActive);
+      if (nextActive) {
+        const actorName = user.displayName || user.email?.split('@')[0] || 'GM';
+        await addPartyActivityLog(activePartyCode, {
+          actorUid: user.uid,
+          actorName,
+          kind: 'system',
+          summary: `${actorName} started the Campaign Session`,
+          detail: 'Live dice rolls & player actions are now being logged.',
+        });
+        showToast('Campaign Started! Floating Activity & Dice Log is now active.');
+      } else {
+        showToast('Campaign Session ended. Activity log paused.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not toggle Campaign Session.');
+    }
+  };
+
+  const handleSaveSkillTreeLocal = (tree: CustomSkillTree) => {
+    const next = upsertLocalSkillTree(tree);
+    setLocalSkillTrees(next);
+    showToast(`Saved Custom Skill Tree "${tree.name}" locally.`);
+  };
+
+  const handleSaveSkillTreeCloud = async (tree: CustomSkillTree) => {
+    if (!user) return;
+    try {
+      await saveCloudSkillTree(user.uid, tree);
+      const list = await listCloudSkillTrees(user.uid);
+      setCloudSkillTrees(list);
+      showToast(`Saved Custom Skill Tree "${tree.name}" to Cloud.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save skill tree to Cloud.');
+    }
+  };
+
+  const handlePublishSkillTreeToParty = async (tree: CustomSkillTree) => {
+    if (!user || !activePartyCode) return;
+    try {
+      const ownerName = user.displayName || user.email?.split('@')[0] || 'GM';
+      await upsertPartySkillTree(activePartyCode, user.uid, ownerName, tree);
+      showToast(`Published Custom Skill Tree "${tree.name}" to Party ${activePartyCode}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not publish skill tree to Party.');
+    }
+  };
+
+  const handleDeleteSkillTree = async (
+    tree: CustomSkillTree,
+    scope: 'local' | 'cloud' | 'party'
+  ) => {
+    try {
+      if (scope === 'local') {
+        setLocalSkillTrees(deleteLocalSkillTree(tree.id));
+        showToast(`Deleted local skill tree "${tree.name}".`);
+      } else if (scope === 'cloud' && user) {
+        await deleteCloudSkillTree(user.uid, tree.id);
+        setCloudSkillTrees((prev) => prev.filter((t) => t.id !== tree.id));
+        showToast(`Deleted cloud skill tree "${tree.name}".`);
+      } else if (scope === 'party' && activePartyCode) {
+        await deletePartySkillTree(activePartyCode, tree.id);
+        showToast(`Removed skill tree "${tree.name}" from Party.`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete skill tree.');
+    }
+  };
 
   const pendingIncomingReqCount = useMemo(
     () =>
@@ -1100,10 +1294,9 @@ function WorkbenchApp() {
     return Array.from(map.values());
   }, [activePartyMembers, dmExtraPeers, user?.uid]);
 
-  const openCommsModal = (nextTab: CommsTab, peerUid: string | null = null) => {
-    setDmInitialTab(nextTab);
-    setDmInitialPeerUid(peerUid);
-    if (nextTab === 'dm') {
+  const selectSidebarPanel = (panel: SidebarPanelId) => {
+    setSidebarPanel(panel);
+    if (panel === 'dm') {
       lastSeenDmMsRef.current = Date.now();
       try {
         localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
@@ -1111,7 +1304,7 @@ function WorkbenchApp() {
         // ignore
       }
       setDmUnreadCount(0);
-    } else if (nextTab === 'party') {
+    } else if (panel === 'party_chat') {
       lastSeenPartyChatMsRef.current = Date.now();
       try {
         localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
@@ -1120,7 +1313,14 @@ function WorkbenchApp() {
       }
       setPartyChatUnreadCount(0);
     }
-    setDmOpen(true);
+    setSidebarOpen(true);
+  };
+
+  const openCommsModal = (nextTab: CommsTab, peerUid: string | null = null) => {
+    setDmInitialPeerUid(peerUid);
+    const panel: SidebarPanelId =
+      nextTab === 'party' ? 'party_chat' : nextTab === 'requests' ? 'requests' : 'dm';
+    selectSidebarPanel(panel);
   };
 
   const handleOpenDmWithUser = (uid: string, displayName: string) => {
@@ -1865,15 +2065,26 @@ function WorkbenchApp() {
       const der = ((weaponResult.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
       if (weaponResult.hud) {
         const h = weaponResult.hud;
-        summary.dvSummary = `CORPS DV ${h.dvc} (3G3 ${h.dv3})`;
+        const corpsIniNum = Number.isFinite(Number(der.corpsIni))
+          ? Number(der.corpsIni)
+          : Number.isFinite(Number(der.cIni))
+            ? Number(der.cIni)
+            : parseNum(h.ini.includes('/') ? h.ini.split('/').pop()!.trim() : h.ini);
+        const corpsSizeNum = Number.isFinite(Number(der.corpsSize))
+          ? Number(der.corpsSize)
+          : Number.isFinite(Number(der.cSize))
+            ? Number(der.cSize)
+            : parseNum(h.sz.includes('CORPS') ? h.sz.slice(h.sz.indexOf('CORPS')) : h.sz);
+        const corpsIniLabel = corpsIniNum > 0 ? `+${corpsIniNum}` : `${corpsIniNum}`;
+        summary.dvSummary = `CORPS DV ${h.dvc}`;
         summary.rangeM = h.effRangeM || Number(der.effRangeM) || 0;
         summary.massKg = parseMassKg(h.mass);
         summary.costCr = parseNum(h.cost);
         summary.primaryStat = `DV ${h.dvc} · ${h.rm} · ROF ${h.rof}`;
-        summary.secondaryStat = `Init ${h.ini} · Size ${h.sz}`;
-        summary.sizeMod = Number.isFinite(Number(der.corpsSize)) ? Number(der.corpsSize) : parseNum(h.sz);
+        summary.secondaryStat = `Init ${corpsIniLabel} · Size ${corpsSizeNum}`;
+        summary.sizeMod = corpsSizeNum;
         summary.rm = Number.isFinite(Number(der.corpsRm)) ? Number(der.corpsRm) : parseNum(h.rm);
-        summary.initMod = Number.isFinite(Number(der.corpsIni)) ? Number(der.corpsIni) : parseNum(h.ini);
+        summary.initMod = corpsIniNum;
         summary.rof = typeof der.rofStr === 'string' && der.rofStr ? der.rofStr : h.rof;
         if (typeof der.clipCode === 'string' && der.clipCode) summary.clip = der.clipCode;
         if (Number.isFinite(Number(der.extraClipMassKg)) && Number(der.extraClipMassKg) > 0) {
@@ -1883,6 +2094,7 @@ function WorkbenchApp() {
           summary.roundMassG = Math.round(Number(der.roundMassG) * 100) / 100;
         }
         if (Number.isFinite(Number(der.corpsAv))) summary.weaponAv = Number(der.corpsAv);
+        else if (Number.isFinite(Number(der.cAv))) summary.weaponAv = Number(der.cAv);
       } else {
         const acc = weaponResult.rows.filter((rr) => rr.type === 'data' && rr.accent);
         summary.primaryStat = acc.map((a) => (a.type === 'data' ? `${a.label}: ${a.value}` : '')).join(' · ').slice(0, 115);
@@ -3034,17 +3246,19 @@ function WorkbenchApp() {
               3G3 &amp; CORPS Workbench
             </button>
 
-            {/* 4-Way Top-Level Workspace Switcher */}
-            <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
+            {/* 5-Way Top-Level Workspace Switcher */}
+            <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
                   ['start', 'Start'],
                   ['character', 'Character Sheet'],
                   ['forge', 'Item & Vehicle Forge'],
                   ['hexmap', 'Hex Map'],
+                  ['campaign', 'Campaign / GM'],
                 ] as const
               ).map(([mode, lbl]) => {
                 const active = workspaceMode === mode;
+                const isLiveCampaignTab = mode === 'campaign' && Boolean(activePartyMeta?.campaignActive);
                 return (
                   <button
                     key={mode}
@@ -3052,13 +3266,19 @@ function WorkbenchApp() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setWorkspaceMode(mode)}
-                    className={`px-2.5 py-1 text-xs font-medium cursor-pointer border-r last:border-r-0 border-[var(--border-line)] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium cursor-pointer border-r last:border-r-0 border-[var(--border-line)] whitespace-nowrap transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    {lbl}
+                    <span>{lbl}</span>
+                    {isLiveCampaignTab && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+                        title="Campaign Session Live"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -3085,66 +3305,38 @@ function WorkbenchApp() {
             </button>
 
             {user && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGlobalInvisible((inv) => {
-                      const next = !inv;
-                      showToast(
-                        next
-                          ? 'Presence set to Invisible — others cannot see you online.'
-                          : 'Presence set to Online — teammates can see when you have the app open.'
-                      );
-                      return next;
-                    });
-                  }}
-                  title={
-                    globalInvisible
-                      ? 'Invisible Mode ON — click to appear Online to party & share viewers'
-                      : 'Online Mode ON — click to switch to Invisible'
-                  }
-                  aria-pressed={globalInvisible}
-                  className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs border cursor-pointer whitespace-nowrap ${
-                    globalInvisible
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
-                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  {globalInvisible ? (
-                    <EyeOff className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                  ) : (
-                    <Radio className="w-3.5 h-3.5 text-[var(--ok)]" />
-                  )}
-                  <span className="hidden md:inline">{globalInvisible ? 'Invisible' : 'Online'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const preferredTab: CommsTab =
-                      pendingIncomingReqCount > 0
-                        ? 'requests'
-                        : partyChatUnreadCount > 0 && dmUnreadCount === 0
-                          ? 'party'
-                          : 'dm';
-                    openCommsModal(preferredTab, null);
-                  }}
-                  title="Direct Messages (E2E), Party Chat & Action Requests"
-                  className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span className="hidden sm:inline">Messages</span>
-                  {totalUnreadCommsCount > 0 && (
-                    <span
-                      aria-label={`${totalUnreadCommsCount} unread notifications`}
-                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 flex items-center justify-center text-[10px] font-mono-num font-bold bg-[var(--danger)] text-white border border-[var(--bg-surface)]"
-                    >
-                      {totalUnreadCommsCount > 99 ? '99+' : totalUnreadCommsCount}
-                    </span>
-                  )}
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setGlobalInvisible((inv) => {
+                    const next = !inv;
+                    showToast(
+                      next
+                        ? 'Presence set to Invisible — others cannot see you online.'
+                        : 'Presence set to Online — teammates can see when you have the app open.'
+                    );
+                    return next;
+                  });
+                }}
+                title={
+                  globalInvisible
+                    ? 'Invisible Mode ON — click to appear Online to party & share viewers'
+                    : 'Online Mode ON — click to switch to Invisible'
+                }
+                aria-pressed={globalInvisible}
+                className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs border cursor-pointer whitespace-nowrap ${
+                  globalInvisible
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                {globalInvisible ? (
+                  <EyeOff className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                ) : (
+                  <Radio className="w-3.5 h-3.5 text-[var(--ok)]" />
+                )}
+                <span className="hidden md:inline">{globalInvisible ? 'Invisible' : 'Online'}</span>
+              </button>
             )}
 
             {!runningInElectron && (
@@ -3209,6 +3401,44 @@ function WorkbenchApp() {
                 </button>
               </div>
             )}
+
+            {/* Top-Right Hamburger Button (toggles collapsible Right Sidebar to remembered panel) */}
+            <button
+              type="button"
+              onClick={() => {
+                if (sidebarOpen) {
+                  setSidebarOpen(false);
+                } else {
+                  const targetPanel: SidebarPanelId =
+                    workspaceMode === 'campaign' && sidebarPanel === 'party'
+                      ? 'dm'
+                      : sidebarPanel;
+                  selectSidebarPanel(targetPanel);
+                }
+              }}
+              aria-label="Toggle Comms and Party Sidebar"
+              aria-expanded={sidebarOpen}
+              title={
+                sidebarOpen
+                  ? 'Collapse Party & Comms Sidebar'
+                  : 'Open Party & Comms Sidebar (Party Quick View, DMs, Party Chat, Requests)'
+              }
+              className={`relative inline-flex items-center justify-center p-1.5 text-xs border cursor-pointer transition-colors ${
+                sidebarOpen
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Menu className="w-4 h-4" />
+              {totalUnreadCommsCount > 0 && (
+                <span
+                  aria-label={`${totalUnreadCommsCount} unread notifications`}
+                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center text-[10px] font-mono-num font-bold bg-[var(--danger)] text-white border border-[var(--bg-surface)]"
+                >
+                  {totalUnreadCommsCount > 99 ? '99+' : totalUnreadCommsCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -3363,8 +3593,124 @@ function WorkbenchApp() {
             npcEncounters={allNpcEncounters}
             onSaveNpcEncounter={handleSaveNpcEncounter}
             onDeleteNpcEncounter={handleDeleteNpcEncounter}
+            customSkillTrees={allCustomSkillTrees}
+            onLogActivity={emitCampaignLog}
+            onOpenCampaignTab={() => setWorkspaceMode('campaign')}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
+          />
+        ) : workspaceMode === 'campaign' ? (
+          <CampaignGmView
+            user={user}
+            activeCharacter={character}
+            activeCharRecordId={activeCharRecordId}
+            savedCharacters={allChars}
+            allBuilds={allBuilds}
+            subscriptions={allSubscriptions}
+            myParties={myParties}
+            myCharShares={myCharShares}
+            activePartyCode={activePartyCode}
+            activePartyMeta={activePartyMeta}
+            activeCharShareCode={activeCharShareCode}
+            npcEncounters={allNpcEncounters}
+            localSkillTrees={localSkillTrees}
+            cloudSkillTrees={cloudSkillTrees}
+            partySkillTrees={partySkillTrees}
+            onSelectPartyCode={(code) => setActivePartyCode(code)}
+            onSelectCharShareCode={(code) => setActiveCharShareCode(code)}
+            onOpenArmoryShare={(code) => {
+              setActiveShareCode(code);
+              setWorkspaceMode('forge');
+              setWizardOpen(false);
+              setTab('library');
+            }}
+            onSaveSubscription={handleSaveSubscription}
+            onRemoveSubscription={handleRemoveSubscription}
+            onPartyCreated={(party) =>
+              setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])
+            }
+            onPartyDeleted={(code) => {
+              setMyParties((prev) => prev.filter((p) => p.id !== code));
+              if (activePartyCode === code) setActivePartyCode(null);
+            }}
+            onToggleCampaignActive={handleToggleCampaignActive}
+            onClaimItemToActiveCharacter={(item) => {
+              setCharacter((prev) => ({
+                ...prev,
+                equipment: [item, ...prev.equipment],
+              }));
+              showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
+            }}
+            onDepositItemFromActiveCharacter={(equipId) => {
+              setCharacter((prev) => ({
+                ...prev,
+                equipment: prev.equipment.filter((it) => it.id !== equipId),
+              }));
+            }}
+            onApplyJournalEntry={(entry) => {
+              setCharacter((prev) => ({
+                ...prev,
+                journal: [entry, ...(prev.journal || [])],
+              }));
+              showToast(`Logged journal entry: ${entry.title}`);
+            }}
+            onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
+            onOpenDmWithUser={handleOpenDmWithUser}
+            onOpenPartyChat={() => openCommsModal('party', null)}
+            onUndoActionRequest={handleUndoActionRequest}
+            onOpenOwnCharacter={(charId, fallbackChar) => {
+              handleOpenOwnCharacterFromParty(charId, fallbackChar);
+              setWorkspaceMode('character');
+            }}
+            onOpenShareCharacterModal={() => {
+              setShareCharModalScope(activeCharStorage === 'cloud' ? 'single' : 'folder');
+              setShareCharModalFolder(sanitizeCharFolder(character.folder));
+              setShareCharModalOpen(true);
+            }}
+            onOpenInLiveTab={(sourceType, code, snap, presence) => {
+              handleOpenSharedCharTab(sourceType, code, snap, presence);
+              setWorkspaceMode('character');
+            }}
+            onSaveNpcEncounter={handleSaveNpcEncounter}
+            onDeleteNpcEncounter={handleDeleteNpcEncounter}
+            onSendTokenToHexMap={(tok) => {
+              setPendingDropToken({
+                buildId: makeSafeId(tok.kind),
+                name: tok.label,
+                category: tok.kind,
+                color: tok.color || '#dc2626',
+                rangeM: 0,
+                blastM: 0,
+                lengthM: 0.6,
+                widthM: 0.6,
+                speedMs: tok.moveM || 6,
+                dvSummary: tok.shortTag || '',
+                avSummary: tok.size !== undefined ? `Size ${tok.size}` : '',
+                notes: tok.note || '',
+              });
+              setWorkspaceMode('hexmap');
+              showToast(`Sent "${tok.label}" to Tactical Hex Map!`);
+            }}
+            onSaveSkillTreeLocal={handleSaveSkillTreeLocal}
+            onSaveSkillTreeCloud={handleSaveSkillTreeCloud}
+            onPublishSkillTreeToParty={handlePublishSkillTreeToParty}
+            onDeleteSkillTree={handleDeleteSkillTree}
+            onShareRollToParty={
+              activePartyCode && user
+                ? async (summaryText) => {
+                    await sendPartyChatMessage(activePartyCode, {
+                      senderUid: user.uid,
+                      senderName: user.displayName || user.email?.split('@')[0] || 'GM',
+                      kind: 'roll',
+                      text: summaryText,
+                    });
+                    showToast('Posted dice roll to Party Chat.');
+                  }
+                : undefined
+            }
+            onLogActivity={emitCampaignLog}
+            onSignIn={handleSignIn}
+            onNotify={showToast}
           />
         ) : workspaceMode === 'hexmap' ? (
           <HexMapView
@@ -3966,28 +4312,54 @@ function WorkbenchApp() {
         onDeleteShare={handleDeleteCharShare}
         onPreviewShare={(code) => {
           setShareCharModalOpen(false);
-          setWorkspaceMode('character');
+          setWorkspaceMode('campaign');
           setActiveCharShareCode(code);
         }}
       />
 
-      {/* End-to-End Encrypted Direct Messages, Party Chat & Action Requests Modal */}
-      <DirectMessagesModal
-        open={dmOpen}
+      {/* Collapsible Right Workbench Sidebar (Party Quick Panel + E2E DMs + Party Chat + Requests) */}
+      <RightWorkbenchSidebar
+        open={sidebarOpen}
+        activePanel={sidebarPanel}
+        showPartyQuickTab={workspaceMode !== 'campaign'}
+        onSelectPanel={(panel) => selectSidebarPanel(panel)}
+        onClose={() => setSidebarOpen(false)}
         user={user}
         knownPeers={dmKnownPeers}
         initialPeerUid={dmInitialPeerUid}
-        initialTab={dmInitialTab}
         activePartyCode={activePartyCode}
-        activePartyName={activePartyName}
+        activePartyMeta={activePartyMeta}
+        partyMembers={activePartyMembers}
+        partyPresence={activePartyPresence}
         partyChatMessages={activePartyChatMessages}
         actionRequests={activePartyActionRequests}
+        unreadDmCount={dmUnreadCount}
+        unreadPartyChatCount={partyChatUnreadCount}
+        pendingRequestsCount={pendingIncomingReqCount}
         onApproveActionRequest={handleApproveActionRequest}
         onDeclineActionRequest={handleDeclineActionRequest}
         onUndoActionRequest={handleUndoActionRequest}
+        onToggleCampaignActive={handleToggleCampaignActive}
+        onOpenMemberSheet={(snap) => {
+          if (activePartyCode) {
+            handleOpenSharedCharTab('party', activePartyCode, snap, activePartyPresence);
+            setWorkspaceMode('character');
+          }
+        }}
+        onOpenDmWithMember={handleOpenDmWithUser}
+        onOpenFullCampaignTab={() => {
+          setWorkspaceMode('campaign');
+          setSidebarOpen(false);
+        }}
         onNotify={showToast}
-        onClose={() => setDmOpen(false)}
         onSignIn={handleSignIn}
+      />
+
+      {/* Floating Compact Square Campaign Activity & Dice Log (Only when Campaign Started) */}
+      <CampaignLogWidget
+        campaignActive={Boolean(activePartyMeta?.campaignActive)}
+        partyName={activePartyMeta?.name}
+        logs={activePartyActivityLogs}
       />
 
       {/* Save / Edit Build Modal */}

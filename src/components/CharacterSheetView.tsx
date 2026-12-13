@@ -1,7 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Dices, Hand, Lock, Undo2, Unlock, Users } from 'lucide-react';
+import {
+  Backpack,
+  Calculator,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Dices,
+  Hand,
+  Link2,
+  Lock,
+  Sliders,
+  Undo2,
+  Unlink2,
+  Unlock,
+  Users,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  AttackFormulaConfig,
   BleedingWound,
   CHAR_ATTR_KEYS,
   CHARACTER_TEMPLATES,
@@ -17,28 +34,39 @@ import {
   ChargeSource,
   CorpsCharacter,
   CorpsTraitPreset,
+  DEFAULT_TRAIT_HIGHLIGHT_COLOR,
   EQUIP_SLOT_LABELS,
+  EquipReadiness,
   EquipSlot,
   HIT_LOCATION_META,
   HitLocKey,
   PresencePrivacy,
+  TRAIT_MOD_TARGET_META,
   TraitCostMod,
+  TraitModTarget,
   calcCharacter,
+  calcContainerContentsMassKg,
   calcItemAmmoMassKg,
   calcItemTotalMassKg,
+  calcPhysicalLimits,
+  evalAttackFormula,
+  isItemEffectivelyStowed,
   makeDefaultCharacter,
   parseClipToAmmoState,
+  resolveItemReadiness,
   savedBuildToEquipment,
   scaleBodyForSizeChange,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
-  CORPS_SKILL_CATALOG,
+  CustomSkillTree,
+  FusedSecondaryEntry,
+  FusedSkillCatalogEntry,
   SKILL_TREE_GENRE_LABELS,
-  SkillCatalogEntry,
-  SkillSubCatalogEntry,
-  SkillTreeGenre,
+  buildFusedSkillCatalog,
+  filterFusedSkillCatalog,
+  getTreeShortLabel,
 } from '../data/corpsSkills';
 import {
   CharShareCollection,
@@ -46,6 +74,7 @@ import {
   LivePresenceEntry,
   NpcEncounterGroup,
   PartyActionRequest,
+  PartyActivityLogKind,
   PartyCarryRecord,
   PartyCollection,
   SavedBuild,
@@ -76,7 +105,6 @@ import {
 import { AmmoTrackerBar } from './AmmoTrackerBar';
 import { BleedingTraumaPanel } from './BleedingTraumaPanel';
 import { ReferenceCompendiumPanel } from './ReferenceCompendiumPanel';
-import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
 import { getMemberCarryAdjustment, parseCarryItemsJson } from './PartyCollaborationPanels';
 import {
@@ -91,7 +119,8 @@ import {
   DiceRollRecord,
   DiceRollerModal,
 } from './DiceRollerModal';
-import { NpcEncounterPanel } from './NpcEncounterPanel';
+import { AttackFormulaModal } from './AttackFormulaModal';
+import { TraitModifierModal } from './TraitModifierModal';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
@@ -161,6 +190,9 @@ interface CharacterSheetViewProps {
   npcEncounters?: NpcEncounterGroup[];
   onSaveNpcEncounter?: (group: NpcEncounterGroup, mode: 'local' | 'cloud') => Promise<void>;
   onDeleteNpcEncounter?: (group: NpcEncounterGroup) => Promise<void>;
+  customSkillTrees?: CustomSkillTree[];
+  onLogActivity?: (kind: PartyActivityLogKind, summary: string, detail?: string) => void;
+  onOpenCampaignTab?: () => void;
   savingBusy: boolean;
   saveStatus: string;
 }
@@ -171,10 +203,19 @@ type CharSubTab =
   | 'journal'
   | 'calculators'
   | 'bestiary'
-  | 'npcs'
   | 'reference'
-  | 'roster'
-  | 'party';
+  | 'roster';
+
+const CHAR_SUBTAB_STORAGE_KEY = 'corps_char_subtab_v1';
+const VALID_CHAR_SUBTABS: CharSubTab[] = [
+  'sheet',
+  'equipment',
+  'journal',
+  'calculators',
+  'bestiary',
+  'reference',
+  'roster',
+];
 
 /**
  * Unblocking numeric input:
@@ -380,28 +421,64 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onCopyBorrowedItemsPermanently,
   onShareRollToParty,
   onSendTokenToHexMap,
-  npcEncounters = [],
-  onSaveNpcEncounter,
-  onDeleteNpcEncounter,
+  customSkillTrees = [],
+  onLogActivity,
+  onOpenCampaignTab,
   savingBusy,
   saveStatus,
 }) => {
   const isSharedTab = activeTab.kind === 'shared';
   const isLocked = isSharedTab || activeTab.locked;
-  const [subTab, setSubTab] = useState<CharSubTab>(() =>
-    activePartyCode || activeCharShareCode ? 'party' : 'sheet'
-  );
+  const [subTab, setSubTabState] = useState<CharSubTab>(() => {
+    try {
+      const saved = localStorage.getItem(CHAR_SUBTAB_STORAGE_KEY) as CharSubTab | null;
+      if (saved && VALID_CHAR_SUBTABS.includes(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'sheet';
+  });
+  const setSubTab = (next: CharSubTab) => {
+    setSubTabState(next);
+    try {
+      localStorage.setItem(CHAR_SUBTAB_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
   const [quickEquipSearch, setQuickEquipSearch] = useState('');
   const [quickEquipKey, setQuickEquipKey] = useState('');
   const [rosterFolderFilter, setRosterFolderFilter] = useState<string>('all');
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
 
-  useEffect(() => {
-    if (activePartyCode || activeCharShareCode) {
-      setSubTab('party');
+  // Formula calculator & Trait modifier modals + Skill collapse state
+  const [formulaModalTarget, setFormulaModalTarget] = useState<
+    null | { kind: 'punch' } | { kind: 'kick' } | { kind: 'custom'; idx: number }
+  >(null);
+  const [traitModModalId, setTraitModModalId] = useState<string | null>(null);
+  const [collapsedPrimaries, setCollapsedPrimaries] = useState<Record<string, boolean>>({});
+  const [collapsedSecondaries, setCollapsedSecondaries] = useState<Record<string, boolean>>({});
+
+  // Memoize thumbnail extraction for Roster cards
+  const rosterThumbByKey = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const rec of savedCharacters) {
+      const key = `${rec.storage}:${rec.id}`;
+      try {
+        const parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+        const photos = Array.isArray(parsed.photos) ? parsed.photos : [];
+        if (photos.length > 0) {
+          const idx = Math.max(0, Math.min(Number(parsed.activePhotoIdx) || 0, photos.length - 1));
+          const img = photos[idx]?.imageData || photos[0]?.imageData || '';
+          if (img) map[key] = img;
+        }
+      } catch {
+        // ignore invalid payload
+      }
     }
-  }, [activePartyCode, activeCharShareCode]);
+    return map;
+  }, [savedCharacters]);
 
   const existingCharFolders = useMemo(() => {
     const set = new Set<string>(['General']);
@@ -454,7 +531,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   // Skill catalog drawer state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
   const [skillSearch, setSkillSearch] = useState('');
-  const [skillGenreFilter, setSkillGenreFilter] = useState<SkillTreeGenre | 'all'>('all');
+  const [skillGenreFilter, setSkillGenreFilter] = useState<string>('all');
 
   useEffect(() => {
     if (!confirmReset) return;
@@ -682,6 +759,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       ),
     [character, activeCarryInfo]
   );
+  const physLimits = useMemo(() => calcPhysicalLimits(character, derived), [character, derived]);
   const calcResults = useMemo(
     () => computeAllFieldCalcs(calcInputs, character, derived),
     [calcInputs, character, derived]
@@ -966,7 +1044,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce(`Added CORPS Free Skills: Native Language (${awr}) & Native Culture (${cultureLvl}) at 0 SP.`);
   };
 
-  const addCatalogPrimary = (entry: SkillCatalogEntry) => {
+  const addCatalogPrimary = (entry: FusedSkillCatalogEntry) => {
     const sk: CharSkill = {
       id: makeSafeId('sk'),
       name: entry.name,
@@ -981,7 +1059,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce(`Added Primary skill "${entry.name}" (${entry.attr}).`);
   };
 
-  const addCatalogStandalone = (parent: SkillCatalogEntry, sub: SkillSubCatalogEntry) => {
+  const addCatalogStandalone = (parent: FusedSkillCatalogEntry, sub: FusedSecondaryEntry) => {
     const sk: CharSkill = {
       id: makeSafeId('sk'),
       name: sub.name,
@@ -996,7 +1074,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce(`Added standalone Primary skill "${sub.name}" at −1 Diff.`);
   };
 
-  const addCatalogSecondary = (parent: SkillCatalogEntry, sub: SkillSubCatalogEntry) => {
+  const addCatalogSecondary = (parent: FusedSkillCatalogEntry, sub: FusedSecondaryEntry) => {
     const newSec: CharSubSkill = {
       id: makeSafeId('sec'),
       name: sub.name,
@@ -1034,8 +1112,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   };
 
   const addCatalogTertiary = (
-    parent: SkillCatalogEntry,
-    sub: SkillSubCatalogEntry,
+    parent: FusedSkillCatalogEntry,
+    sub: FusedSecondaryEntry,
     ter: { name: string; costShift?: number }
   ) => {
     const newTer: CharSubSkill = {
@@ -1103,12 +1181,67 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce(`Added Tertiary specialty "${ter.name}" under "${parent.name} → ${sub.name}".`);
   };
 
-  // Equipment update helper
+  // Equipment update helper + 3-state readiness (Drawn / Carried / Stowed)
   const updateEquipmentItem = (id: string, patch: Partial<CharEquipmentItem>) =>
     setCharacter((prev) => ({
       ...prev,
       equipment: prev.equipment.map((x) => (x.id === id ? { ...x, ...patch } : x)),
     }));
+
+  const setItemReadiness = (item: CharEquipmentItem, nextReadiness: EquipReadiness) => {
+    const patch: Partial<CharEquipmentItem> =
+      nextReadiness === 'drawn'
+        ? {
+            readiness: 'drawn',
+            equipped: true,
+            slot: 'weapon_hand',
+            containerId: undefined,
+          }
+        : nextReadiness === 'carried'
+          ? {
+              readiness: 'carried',
+              equipped: true,
+              slot:
+                item.slot === 'stowed' || item.slot === 'weapon_hand'
+                  ? inferEquipActiveSlot(item) === 'weapon_hand'
+                    ? 'carried'
+                    : inferEquipActiveSlot(item)
+                  : item.slot,
+            }
+          : {
+              readiness: 'stowed',
+              equipped: false,
+              slot: 'stowed',
+            };
+    updateEquipmentItem(item.id, patch);
+    const verb =
+      nextReadiness === 'drawn'
+        ? 'drew'
+        : nextReadiness === 'carried'
+          ? 'carried/equipped'
+          : 'stowed';
+    onLogActivity?.(
+      'equip',
+      `${character.name || 'Operative'} ${verb} ${item.name}`,
+      item.isContainer && nextReadiness === 'stowed'
+        ? 'Container stowed (contents inside are automatically stowed too).'
+        : undefined
+    );
+  };
+
+  // Trait Modifier visual highlight helper across the sheet
+  const getTraitModHighlight = (target: TraitModTarget) => {
+    const entry = derived.traitMods?.[target];
+    if (!entry || entry.total === 0) return null;
+    const tip = entry.sources
+      .map((s) => `${s.traitName}: ${s.delta > 0 ? `+${s.delta}` : s.delta}`)
+      .join(' | ');
+    return {
+      entry,
+      title: `Trait Modifier (${entry.total > 0 ? `+${entry.total}` : entry.total}): ${tip}`,
+      color: entry.color || DEFAULT_TRAIT_HIGHLIGHT_COLOR,
+    };
+  };
 
   // Bleeding & Hit Location damage application (also reopens any bandaged wound on that location per CORPS p. 49)
   const applyHitLocDamage = (
@@ -1429,8 +1562,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }));
   };
 
-  const equippedList = character.equipment.filter((i) => i.equipped && i.slot !== 'stowed');
-  const ownedLockerList = character.equipment.filter((i) => !i.equipped || i.slot === 'stowed');
+  const equippedList = character.equipment.filter(
+    (i) => !isItemEffectivelyStowed(i, character.equipment)
+  );
+  const ownedLockerList = character.equipment.filter((i) =>
+    isItemEffectivelyStowed(i, character.equipment)
+  );
   const filteredBuilds = allBuilds.filter(
     (b) =>
       b.name.toLowerCase().includes(buildSearch.trim().toLowerCase()) ||
@@ -1503,20 +1640,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     });
   };
 
-  const filteredSkillCatalog = useMemo(() => {
-    const q = skillSearch.trim().toLowerCase();
-    return CORPS_SKILL_CATALOG.filter((entry) => {
-      if (skillGenreFilter !== 'all' && entry.genre !== skillGenreFilter) return false;
-      if (!q) return true;
-      if (entry.name.toLowerCase().includes(q) || entry.group.toLowerCase().includes(q)) return true;
-      if (entry.notes?.toLowerCase().includes(q)) return true;
-      return (entry.secondary || []).some(
-        (s) =>
-          s.name.toLowerCase().includes(q) ||
-          (s.tertiary || []).some((t) => t.name.toLowerCase().includes(q))
-      );
-    });
-  }, [skillSearch, skillGenreFilter]);
+  const fusedSkillCatalog = useMemo(
+    () => buildFusedSkillCatalog(customSkillTrees),
+    [customSkillTrees]
+  );
+
+  const filteredSkillCatalog = useMemo(
+    () => filterFusedSkillCatalog(fusedSkillCatalog, skillGenreFilter, skillSearch),
+    [fusedSkillCatalog, skillGenreFilter, skillSearch]
+  );
 
   const discordFormatted = useMemo(
     () => (discordOpen ? formatCharacterDiscord(character, derived, discordMode) : ''),
@@ -1537,14 +1669,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Multi-Character Workspace Tab Strip (Own + Live Shared/Party Tabs) */}
+      {/* Multi-Character Workspace Tab Strip (Own + Live Shared/Party Tabs; Double-click opens Dossier Sheet) */}
       <CharacterTabStrip
         tabs={charTabs}
         activeTabId={activeTab.tabId}
         onSelectTab={(tid) => {
           onSelectCharTab(tid);
-          const target = charTabs.find((t) => t.tabId === tid);
-          if (target?.kind === 'shared') setSubTab('sheet');
+        }}
+        onDoubleClickTab={() => {
+          setSubTab('sheet');
         }}
         onCloseTab={onCloseCharTab}
         onNewTab={() => {
@@ -1563,22 +1696,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               ['journal', `Journal (${(character.journal || []).length})`],
               ['calculators', 'Field Calcs'],
               ['bestiary', 'Bestiary'],
-              [
-                'npcs',
-                `NPCs & Enemies${
-                  npcEncounters.length > 0 ? ` (${npcEncounters.length})` : ''
-                }`,
-              ],
               ['reference', 'Reference'],
               ['roster', `Roster (${savedCharacters.length})`],
-              [
-                'party',
-                `Party & Shares${
-                  subscriptions.length + myParties.length > 0
-                    ? ` (${subscriptions.length + myParties.length})`
-                    : ''
-                }`,
-              ],
             ] as [CharSubTab, string][]
           ).map(([id, label]) => (
             <button
@@ -1594,6 +1713,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               {label}
             </button>
           ))}
+          {onOpenCampaignTab && (
+            <button
+              type="button"
+              onClick={onOpenCampaignTab}
+              title="Open Campaign / GM workspace (Parties, Shares, NPCs, Custom Skill Trees)"
+              className="px-2.5 py-1.5 min-h-[34px] text-xs font-medium border-l border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec-soft)] cursor-pointer inline-flex items-center gap-1"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Campaign / GM</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1904,35 +2034,54 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 )}
               </label>
 
-              <label
-                className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
-                title={`Normal CORPS height at Size ${signed(derived.sizeLevel)} is ${derived.normalHeightCm} cm`}
-              >
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block truncate">
-                  Height ({signed(derived.heightPctVsAvg)}% vs {derived.normalHeightCm}cm)
-                </span>
-                <div className="flex items-center gap-1">
-                  <BufferedNumInput
-                    value={character.heightCm}
-                    min={10}
-                    fallback={derived.normalHeightCm}
-                    locked={isLocked}
-                    lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
-                    onChange={(v) => upd('heightCm', v)}
-                    className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
-                  />
-                  <span className="text-[11px] text-[var(--ink-muted)] shrink-0">cm</span>
-                </div>
-              </label>
+              {(() => {
+                const htMod = getTraitModHighlight('heightCm');
+                return (
+                  <label
+                    className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
+                    style={htMod ? { borderColor: htMod.color } : undefined}
+                    title={
+                      htMod
+                        ? `${htMod.title} — Normal CORPS height at Size ${signed(derived.sizeLevel)} is ${derived.normalHeightCm} cm`
+                        : `Normal CORPS height at Size ${signed(derived.sizeLevel)} is ${derived.normalHeightCm} cm`
+                    }
+                  >
+                    <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block truncate">
+                      Height ({signed(derived.heightPctVsAvg)}% vs {derived.normalHeightCm}cm)
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <BufferedNumInput
+                        value={character.heightCm}
+                        min={10}
+                        fallback={derived.normalHeightCm}
+                        locked={isLocked}
+                        lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
+                        onChange={(v) => upd('heightCm', v)}
+                        className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                      />
+                      <span className="text-[11px] text-[var(--ink-muted)] shrink-0">cm</span>
+                      {htMod && (
+                        <span
+                          className="text-[10px] font-mono-num font-bold shrink-0"
+                          style={{ color: htMod.color }}
+                        >
+                          →{derived.effectiveHeightCm}
+                        </span>
+                      )}
+                    </div>
+                  </label>
+                );
+              })()}
 
               <div className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}>
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] truncate">
-                    Age ({signed(derived.ageBonusAp)}/{signed(derived.ageBonusSp)})
+                    Age (Mech · {signed(derived.ageBonusAp)}/{signed(derived.ageBonusSp)})
                   </span>
                   <AgingRulesPopover
                     actualAge={character.age}
                     mechanicalAge={derived.mechanicalAge}
+                    apparentAge={derived.apparentAge}
                     ageBonusAp={derived.ageBonusAp}
                     ageBonusSp={derived.ageBonusSp}
                     config={derived.resolvedAgingConfig}
@@ -1952,12 +2101,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
                   />
                   <span className="text-[11px] text-[var(--ink-muted)] shrink-0">yrs</span>
-                  {derived.mechanicalAge !== character.age && (
+                  {derived.apparentAge !== character.age && (
                     <span
                       className="text-[10px] font-mono-num font-semibold text-[var(--accent)]"
-                      title={`Actual Age ${character.age} → Mechanical Age ${derived.mechanicalAge} (${signed(derived.ageBonusAp)} AP / ${signed(derived.ageBonusSp)} SP)`}
+                      title={`Mechanical Age ${character.age} (${signed(derived.ageBonusAp)} AP / ${signed(derived.ageBonusSp)} SP) → Physical / Apparent Age ${derived.apparentAge}`}
                     >
-                      · Mech {derived.mechanicalAge}
+                      · Physical {derived.apparentAge}
                     </span>
                   )}
                 </div>
@@ -1980,80 +2129,138 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 )}
               </label>
 
-              <div
-                className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
-                title={`Normal CORPS weight for STR ${character.attrs.STR} at Size ${signed(derived.sizeLevel)} is ${derived.normalWeightKg} kg`}
-              >
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block truncate">
-                  Weight ({signed(derived.weightPctVsAvg)}% vs {derived.normalWeightKg}kg)
-                </span>
-                <div className="flex items-center gap-1">
-                  <BufferedNumInput
-                    value={character.weightKg}
-                    min={1}
-                    fallback={derived.normalWeightKg}
-                    locked={isLocked}
-                    lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
-                    onChange={(v) => upd('weightKg', v)}
-                    className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
-                  />
-                  <span className="text-[11px] text-[var(--ink-muted)] shrink-0">kg</span>
-                </div>
-              </div>
+              {(() => {
+                const wtMod = getTraitModHighlight('weightKg');
+                const detached = Boolean(character.weightDetachedFromStr);
+                return (
+                  <div
+                    className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
+                    style={wtMod ? { borderColor: wtMod.color } : undefined}
+                    title={
+                      wtMod
+                        ? `${wtMod.title} — Normal CORPS weight for STR ${derived.effectiveAttrs.STR} at Size ${signed(derived.sizeLevel)} is ${derived.normalWeightKg} kg`
+                        : detached
+                          ? `Weight is detached from STR (custom mass). Normal STR ${derived.effectiveAttrs.STR} reference at Size ${signed(derived.sizeLevel)} would be ${derived.normalWeightKg} kg.`
+                          : `Normal CORPS weight for STR ${derived.effectiveAttrs.STR} at Size ${signed(derived.sizeLevel)} is ${derived.normalWeightKg} kg`
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] truncate">
+                        {detached
+                          ? 'Weight (Custom)'
+                          : `Weight (${signed(derived.weightPctVsAvg)}% vs ${derived.normalWeightKg}kg)`}
+                      </span>
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => upd('weightDetachedFromStr', !detached)}
+                          title={
+                            detached
+                              ? 'Detached from STR — click to link normal weight back to STR'
+                              : 'Linked to STR — click to detach weight from STR'
+                          }
+                          className={`inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] border cursor-pointer shrink-0 ${
+                            detached
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                              : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          {detached ? <Unlink2 className="w-2.5 h-2.5" /> : <Link2 className="w-2.5 h-2.5" />}
+                          {detached ? 'Free' : 'STR'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <BufferedNumInput
+                        value={character.weightKg}
+                        min={1}
+                        allowFloat
+                        fallback={derived.normalWeightKg}
+                        locked={isLocked}
+                        lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
+                        onChange={(v) => upd('weightKg', v)}
+                        className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                      />
+                      <span className="text-[11px] text-[var(--ink-muted)] shrink-0">kg</span>
+                      {wtMod && (
+                        <span
+                          className="text-[10px] font-mono-num font-bold shrink-0"
+                          style={{ color: wtMod.color }}
+                        >
+                          →{derived.effectiveWeightKg}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
-              <label
-                className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
-                title="CORPS p. 26 Size Level (−10 to +20). Each level is 5 AP in Ads & Disads (scales Normal Weight, To-Hit, Reach, and Run speed)."
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">
-                    Size Lvl
-                  </span>
-                  {!isLocked && (
-                    <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)]" title="Add Size trait in Ads & Disads (5 AP per level)">
-                      5 AP/lvl
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <BufferedNumInput
-                    value={derived.sizeLevel}
-                    min={-10}
-                    max={20}
-                    fallback={0}
-                    locked={isLocked}
-                    lockedDisplay={derived.sizeLevel === 0 ? '0 (Normal)' : signed(derived.sizeLevel)}
-                    lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
-                    onChange={(v) => {
-                      const nextSize = Math.max(-10, Math.min(20, Math.round(v)));
-                      setCharacter((prev) => {
-                        const prevSize = Number.isFinite(Number(prev.sizeLevel))
-                          ? Math.round(Number(prev.sizeLevel))
-                          : derived.sizeLevel;
-                        if (nextSize === prevSize) return prev;
-                        const scaled = scaleBodyForSizeChange(
-                          prev.weightKg,
-                          prev.heightCm,
-                          prevSize,
-                          nextSize
-                        );
-                        return {
-                          ...prev,
-                          sizeLevel: nextSize,
-                          weightKg: scaled.weightKg,
-                          heightCm: scaled.heightCm,
-                        };
-                      });
-                    }}
-                    className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
-                  />
-                  {derived.sizeLevel !== 0 && (
-                    <span className="text-[10px] font-mono-num text-[var(--accent)] truncate">
-                      Hit {signed(derived.sizeToHitMod)} · Rch {signed(derived.sizeReachMod)}
-                    </span>
-                  )}
-                </div>
-              </label>
+              {(() => {
+                const szMod = getTraitModHighlight('sizeLevel');
+                return (
+                  <label
+                    className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
+                    style={szMod ? { borderColor: szMod.color } : undefined}
+                    title={
+                      szMod
+                        ? `${szMod.title} — ${derived.sizeEffects.summary}`
+                        : `CORPS p. 26 Size Level (−10 to +20, 5 AP/lvl). ${derived.sizeEffects.summary}`
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">
+                        Size Lvl
+                      </span>
+                      {!isLocked && (
+                        <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)]" title="Add Size trait in Ads & Disads (5 AP per level)">
+                          ×{derived.sizeEffects.massMult} mass
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <BufferedNumInput
+                        value={derived.sizeLevel}
+                        min={-10}
+                        max={20}
+                        fallback={0}
+                        locked={isLocked}
+                        lockedDisplay={derived.sizeLevel === 0 ? '0 (Normal)' : signed(derived.sizeLevel)}
+                        lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
+                        onChange={(v) => {
+                          const nextSize = Math.max(-10, Math.min(20, Math.round(v)));
+                          setCharacter((prev) => {
+                            const prevSize = Number.isFinite(Number(prev.sizeLevel))
+                              ? Math.round(Number(prev.sizeLevel))
+                              : derived.sizeLevel;
+                            if (nextSize === prevSize) return prev;
+                            const scaled = scaleBodyForSizeChange(
+                              prev.weightKg,
+                              prev.heightCm,
+                              prevSize,
+                              nextSize
+                            );
+                            return {
+                              ...prev,
+                              sizeLevel: nextSize,
+                              weightKg: scaled.weightKg,
+                              heightCm: scaled.heightCm,
+                            };
+                          });
+                        }}
+                        className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                      />
+                      {derived.sizeLevel !== 0 && (
+                        <span
+                          className="text-[10px] font-mono-num truncate font-semibold"
+                          style={{ color: szMod ? szMod.color : 'var(--accent)' }}
+                        >
+                          Hit {signed(derived.sizeToHitMod)} · Rch {signed(derived.sizeReachMod)} · Mv {signed(derived.sizeMoveMod)}
+                        </span>
+                      )}
+                    </div>
+                  </label>
+                );
+              })()}
 
               <label className={`col-span-2 sm:col-span-3 px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}>
                 <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">Background</span>
@@ -2075,74 +2282,110 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
             {/* Points Total Breakdown Box */}
             <div className="lg:col-span-5 grid grid-cols-3 gap-1.5 text-xs">
-              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
-                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
-                  <span>AP (Base / Left)</span>
-                  <span className={`font-mono-num font-bold text-xs ${derived.remainingAp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}>
-                    {derived.remainingAp}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 mt-0.5">
-                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
-                  <BufferedNumInput
-                    value={character.baseAp}
-                    fallback={150}
-                    locked={isLocked}
-                    lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                    onChange={(v) => upd('baseAp', v)}
-                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
-                  />
-                </div>
-                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                  Age {signed(derived.ageBonusAp)} · Jnl {signed(derived.journalApDelta)} · Used {derived.attrApSpent + derived.advApSum}
-                </div>
-              </div>
+              {(() => {
+                const apMod = getTraitModHighlight('apBudget');
+                return (
+                  <div
+                    className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1"
+                    style={apMod ? { borderColor: apMod.color } : undefined}
+                    title={apMod?.title}
+                  >
+                    <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                      <span>AP (Base / Left)</span>
+                      <span
+                        className={`font-mono-num font-bold text-xs ${derived.remainingAp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}
+                        style={apMod && derived.remainingAp >= 0 ? { color: apMod.color } : undefined}
+                      >
+                        {derived.remainingAp}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                      <BufferedNumInput
+                        value={character.baseAp}
+                        fallback={150}
+                        locked={isLocked}
+                        lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
+                        onChange={(v) => upd('baseAp', v)}
+                        className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                      Age {signed(derived.ageBonusAp)} · Jnl {signed(derived.journalApDelta)} · Used {derived.attrApSpent + derived.advApSum}
+                    </div>
+                  </div>
+                );
+              })()}
 
-              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
-                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
-                  <span>SP (Base / Left)</span>
-                  <span className={`font-mono-num font-bold text-xs ${derived.remainingSp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent-sec)]'}`}>
-                    {derived.remainingSp}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 mt-0.5">
-                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
-                  <BufferedNumInput
-                    value={character.baseSp}
-                    fallback={100}
-                    locked={isLocked}
-                    lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                    onChange={(v) => upd('baseSp', v)}
-                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
-                  />
-                </div>
-                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                  Age {signed(derived.ageBonusSp)} · Jnl {signed(derived.journalSpDelta)} · Used {derived.skillCostSum + derived.skillMiscSum + derived.advSpSum}
-                </div>
-              </div>
+              {(() => {
+                const spMod = getTraitModHighlight('spBudget');
+                return (
+                  <div
+                    className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1"
+                    style={spMod ? { borderColor: spMod.color } : undefined}
+                    title={spMod?.title}
+                  >
+                    <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                      <span>SP (Base / Left)</span>
+                      <span
+                        className={`font-mono-num font-bold text-xs ${derived.remainingSp < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent-sec)]'}`}
+                        style={spMod && derived.remainingSp >= 0 ? { color: spMod.color } : undefined}
+                      >
+                        {derived.remainingSp}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                      <BufferedNumInput
+                        value={character.baseSp}
+                        fallback={100}
+                        locked={isLocked}
+                        lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
+                        onChange={(v) => upd('baseSp', v)}
+                        className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                      Age {signed(derived.ageBonusSp)} · Jnl {signed(derived.journalSpDelta)} · Used {derived.skillCostSum + derived.skillMiscSum + derived.advSpSum}
+                    </div>
+                  </div>
+                );
+              })()}
 
-              <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1">
-                <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
-                  <span>ASP&apos;s</span>
-                  <span className="font-mono-num font-bold text-xs text-[var(--ink-main)]">
-                    {derived.aspTotal}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 mt-0.5">
-                  <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
-                  <BufferedNumInput
-                    value={character.asp}
-                    fallback={0}
-                    locked={isLocked}
-                    lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                    onChange={(v) => upd('asp', v)}
-                    className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
-                  />
-                </div>
-                <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                  Journal {signed(derived.journalAspDelta)}
-                </div>
-              </div>
+              {(() => {
+                const aspMod = getTraitModHighlight('asp');
+                return (
+                  <div
+                    className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1"
+                    style={aspMod ? { borderColor: aspMod.color } : undefined}
+                    title={aspMod?.title}
+                  >
+                    <div className="flex items-center justify-between text-[11px] uppercase text-[var(--ink-muted)]">
+                      <span>ASP&apos;s</span>
+                      <span
+                        className="font-mono-num font-bold text-xs text-[var(--ink-main)]"
+                        style={aspMod ? { color: aspMod.color } : undefined}
+                      >
+                        {derived.aspTotal}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
+                      <BufferedNumInput
+                        value={character.asp}
+                        fallback={0}
+                        locked={isLocked}
+                        lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
+                        onChange={(v) => upd('asp', v)}
+                        className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                      Journal {signed(derived.journalAspDelta)}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Folder & Live Presence Privacy Strip */}
@@ -2231,13 +2474,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="col-span-2 text-center" title="ROUND(Attr / 4)">Apt</span>
                   <span className="col-span-3 text-right">Pts / Roll</span>
                 </div>
-                {CHAR_ATTR_KEYS.map((k) => (
+                {CHAR_ATTR_KEYS.map((k) => {
+                  const attrMod = getTraitModHighlight(k);
+                  const effVal = derived.effectiveAttrs[k];
+                  return (
                     <div
                       key={k}
+                      title={attrMod?.title}
                       className="grid grid-cols-12 items-center px-2 py-1 text-xs border-b last:border-b-0 border-[var(--border-line)]"
+                      style={attrMod ? { boxShadow: `inset 3px 0 0 ${attrMod.color}` } : undefined}
                     >
                       <div className="col-span-4 flex items-center gap-1 min-w-0">
-                        <span className="font-bold text-[var(--ink-main)]">{k}</span>
+                        <span
+                          className="font-bold text-[var(--ink-main)]"
+                          style={attrMod ? { color: attrMod.color } : undefined}
+                        >
+                          {k}
+                        </span>
                         <TraitCostModPopover
                           value={character.attrCostMods?.[k]}
                           onChange={(nextMod) => updAttrCostMod(k, nextMod)}
@@ -2245,7 +2498,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           locked={isLocked}
                         />
                       </div>
-                      <div className="col-span-3 flex justify-center">
+                      <div className="col-span-3 flex items-center justify-center gap-1">
                         <BufferedNumInput
                           value={character.attrs[k]}
                           min={0}
@@ -2254,10 +2507,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           locked={isLocked}
                           lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
                           onChange={(v) => updAttr(k, v)}
-                          className="w-11 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
+                          className="w-10 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
                         />
+                        {attrMod && (
+                          <span
+                            className="font-mono-num font-bold text-[11px]"
+                            style={{ color: attrMod.color }}
+                          >
+                            →{effVal}
+                          </span>
+                        )}
                       </div>
-                      <span className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold">
+                      <span
+                        className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold"
+                        style={attrMod ? { color: attrMod.color } : undefined}
+                      >
                         {derived.attrApt[k]}
                       </span>
                       <div className="col-span-3 flex items-center justify-end gap-1">
@@ -2270,11 +2534,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             openQuickRoll({
                               mode: 'corps_test',
                               label: `${k} Attribute Test`,
-                              statValue: character.attrs[k],
+                              statValue: effVal,
                               autoRoll: true,
                             })
                           }
-                          title={`Roll CORPS 1d10 test for ${k} (${character.attrs[k]})`}
+                          title={`Roll CORPS 1d10 test for ${k} (${effVal})`}
                           aria-label={`Roll ${k} test`}
                           className="p-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                         >
@@ -2282,7 +2546,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </button>
                       </div>
                     </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Carrying Capacity */}
@@ -2445,12 +2710,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {character.advDisads.map((a) => {
                       const hasNote = Boolean(a.note && a.note.trim());
                       const noteOpen = Boolean(expandedTraitNotes[a.id]);
+                      const mods = Array.isArray(a.modifiers) ? a.modifiers : [];
+                      const tColor = a.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
                       return (
                         <div key={a.id} className="px-1.5 py-1 space-y-1 text-[11px]">
                           <div className="grid grid-cols-12 gap-1 items-center">
                             {isLocked ? (
-                              <div className="col-span-8 min-w-0 font-medium text-[var(--ink-main)]">
-                                <span>{a.name || '—'}</span>
+                              <div className="col-span-8 min-w-0 font-medium text-[var(--ink-main)] flex items-center gap-1">
+                                {mods.length > 0 && (
+                                  <span
+                                    className="inline-block w-2 h-2 shrink-0"
+                                    style={{ backgroundColor: tColor }}
+                                    title={`${mods.length} stat modifier(s) active`}
+                                  />
+                                )}
+                                <span className="truncate">{a.name || '—'}</span>
                               </div>
                             ) : (
                               <input
@@ -2481,29 +2755,67 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               <div className="col-span-3 flex items-center justify-end gap-0.5">
                                 <button
                                   type="button"
+                                  onClick={() => setTraitModModalId(a.id)}
+                                  title={
+                                    mods.length > 0
+                                      ? `${mods.length} stat modifier(s) attached — click to edit`
+                                      : 'Attach stat modifiers & highlight color'
+                                  }
+                                  className="inline-flex items-center gap-0.5 px-1 py-0.5 text-[10px] font-semibold border cursor-pointer"
+                                  style={
+                                    mods.length > 0
+                                      ? { borderColor: tColor, color: tColor }
+                                      : {
+                                          borderColor: 'var(--border-line)',
+                                          color: 'var(--ink-muted)',
+                                          backgroundColor: 'var(--bg-well)',
+                                        }
+                                  }
+                                >
+                                  <Sliders className="w-2.5 h-2.5" />
+                                  {mods.length > 0 ? mods.length : ''}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() =>
                                     setExpandedTraitNotes((prev) => ({ ...prev, [a.id]: !prev[a.id] }))
                                   }
                                   title={hasNote ? `Note: ${a.note}` : 'Add / view trait explanation note'}
-                                  className={`px-1 py-0.5 text-[11px] font-semibold border cursor-pointer ${
+                                  className={`px-1 py-0.5 text-[10px] font-semibold border cursor-pointer ${
                                     noteOpen || hasNote
                                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                       : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
                                   }`}
                                 >
-                                  {hasNote ? 'Note*' : 'Note'}
+                                  {hasNote ? 'N*' : 'N'}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => delAdvDisad(a.id)}
                                   aria-label="Remove trait"
-                                  className="px-1 text-center text-[var(--danger)] cursor-pointer font-bold"
+                                  className="px-0.5 text-center text-[var(--danger)] cursor-pointer font-bold"
                                 >
                                   ×
                                 </button>
                               </div>
                             )}
                           </div>
+                          {mods.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pl-1">
+                              {mods.map((m, mi) => {
+                                const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === m.target);
+                                return (
+                                  <span
+                                    key={mi}
+                                    className="px-1 py-0 text-[9.5px] font-mono-num font-bold border"
+                                    style={{ borderColor: tColor, color: tColor }}
+                                  >
+                                    {meta?.label || m.target} {m.delta > 0 ? `+${m.delta}` : m.delta}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                           {isLocked && hasNote && (
                             <div className="text-[10.5px] text-[var(--ink-muted)] whitespace-pre-wrap pl-1">
                               {a.note}
@@ -2560,24 +2872,42 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </label>
                 </div>
                 <div className="p-2 space-y-1.5 text-[11px]">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold">In the Bank</span>
-                    <span className={`font-mono-num font-bold ${derived.inTheBankCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
-                      {derived.inTheBankCr.toLocaleString()}Cr
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold">Monthly Income</span>
-                    <span className={`font-mono-num font-bold ${derived.monthlyIncomeCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
-                      {derived.monthlyIncomeCr.toLocaleString()}Cr
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold">Material Goods (2× Bank)</span>
-                    <span className={`font-mono-num font-bold ${derived.materialGoodsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
-                      {derived.materialGoodsCr.toLocaleString()}Cr
-                    </span>
-                  </div>
+                  {(() => {
+                    const bankMod = getTraitModHighlight('bankCr');
+                    const incMod = getTraitModHighlight('incomeCr');
+                    const goodsMod = getTraitModHighlight('goodsCr');
+                    return (
+                      <>
+                        <div className="flex justify-between items-center" title={bankMod?.title}>
+                          <span className="font-semibold">In the Bank</span>
+                          <span
+                            className={`font-mono-num font-bold ${derived.inTheBankCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                            style={bankMod && derived.inTheBankCr >= 0 ? { color: bankMod.color } : undefined}
+                          >
+                            {derived.inTheBankCr.toLocaleString()}Cr
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center" title={incMod?.title}>
+                          <span className="font-semibold">Monthly Income</span>
+                          <span
+                            className={`font-mono-num font-bold ${derived.monthlyIncomeCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                            style={incMod && derived.monthlyIncomeCr >= 0 ? { color: incMod.color } : undefined}
+                          >
+                            {derived.monthlyIncomeCr.toLocaleString()}Cr
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center" title={goodsMod?.title}>
+                          <span className="font-semibold">Material Goods (2× Bank)</span>
+                          <span
+                            className={`font-mono-num font-bold ${derived.materialGoodsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                            style={goodsMod && derived.materialGoodsCr >= 0 ? { color: goodsMod.color } : undefined}
+                          >
+                            {derived.materialGoodsCr.toLocaleString()}Cr
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()}
                   <div className="flex justify-between items-center text-[11px] text-[var(--ink-muted)] font-mono-num">
                     <span>Max Loaned Goods (10×)</span>
                     <span>{derived.maxLoanedGoodsCr.toLocaleString()}Cr</span>
@@ -2971,37 +3301,61 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         bits.push(`${it.monthlyCostCr.toLocaleString()}Cr/mo`);
                       }
                       const spareMagMass = Math.round(calcItemAmmoMassKg(it.ammo) * 100) / 100;
-                      const isWeaponItem = Boolean(
-                        it.dvSummary ||
-                          it.rm !== undefined ||
-                          it.rof ||
-                          it.meleeLength !== undefined ||
-                          it.ammo?.enabled ||
-                          it.sourceCategory === 'conventional' ||
-                          it.sourceCategory === 'energy' ||
-                          it.sourceCategory === 'melee' ||
-                          it.sourceCategory === 'special'
-                      );
-                      const isDrawn = it.equipped && it.slot === 'weapon_hand';
-                      const targetSlot = inferEquipActiveSlot(it);
+                      const readiness = resolveItemReadiness(it);
+                      const effStowed = isItemEffectivelyStowed(it, character.equipment);
+                      const parentContainer = it.containerId
+                        ? character.equipment.find((c) => c.id === it.containerId)
+                        : null;
+                      const containerContentsKg = it.isContainer
+                        ? Math.round(calcContainerContentsMassKg(it.id, character.equipment) * 100) / 100
+                        : 0;
+                      const readinessLabel = effStowed
+                        ? parentContainer && readiness !== 'stowed'
+                          ? `Stowed via ${parentContainer.name}`
+                          : 'Stowed'
+                        : readiness === 'drawn'
+                          ? 'Drawn'
+                          : 'Carried';
                       return (
                         <div
                           key={it.id}
-                          className={`px-2 py-1.5 ${!it.equipped ? 'opacity-60' : ''}`}
+                          className={`px-2 py-1.5 ${effStowed ? 'opacity-60' : ''}`}
                         >
                           <div className="grid grid-cols-12 items-start gap-1">
                             <div className="col-span-7 min-w-0">
-                              <div className="flex items-center gap-1 min-w-0">
+                              <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                                {it.isContainer && (
+                                  <Backpack className="w-3 h-3 text-[var(--accent-sec)] shrink-0" />
+                                )}
                                 <span
                                   className="font-semibold text-[var(--ink-main)] truncate"
                                   title={`${it.name} (${EQUIP_SLOT_LABELS[it.slot]})`}
                                 >
                                   {it.name}
                                 </span>
-                                <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)] shrink-0">
-                                  [{it.equipped ? (isDrawn ? 'Drawn' : EQUIP_SLOT_LABELS[it.slot].split(' ')[0]) : 'Stowed'}]
+                                <span
+                                  className={`text-[9.5px] font-mono-num px-1 border shrink-0 ${
+                                    effStowed
+                                      ? 'border-[var(--border-line)] text-[var(--ink-muted)]'
+                                      : readiness === 'drawn'
+                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
+                                        : 'border-[var(--accent-sec)]/50 text-[var(--accent-sec)]'
+                                  }`}
+                                >
+                                  {readinessLabel}
                                 </span>
                               </div>
+                              {parentContainer && (
+                                <div className="text-[10px] text-[var(--ink-muted)]">
+                                  ↳ Inside {parentContainer.name}
+                                </div>
+                              )}
+                              {it.isContainer && (
+                                <div className="text-[10px] font-mono-num text-[var(--accent-sec)]">
+                                  Container · Contents {containerContentsKg}kg
+                                  {it.containerCapacityKg ? ` / ${it.containerCapacityKg}kg cap` : ''}
+                                </div>
+                              )}
                               {bits.length > 0 && (
                                 <div className="text-[11px] font-mono-num text-[var(--accent)] leading-snug break-words">
                                   {bits.join(' · ')}
@@ -3017,41 +3371,37 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 )}
                               </div>
                               {!isLocked && (
-                                <div className="flex items-center justify-end gap-0.5 font-sans">
-                                  {isWeaponItem && it.equipped && !isDrawn && (
+                                <div className="inline-flex items-center border border-[var(--border-line)] font-sans">
+                                  {(
+                                    [
+                                      ['drawn', 'Draw', 'Drawn / In Hand (Ready)'],
+                                      ['carried', 'Carry', 'Carried on person (counts toward carried weight)'],
+                                      ['stowed', 'Stow', 'Stowed away (excluded from carried weight)'],
+                                    ] as [EquipReadiness, string, string][]
+                                  ).map(([mode, lbl, tip]) => (
                                     <button
+                                      key={mode}
                                       type="button"
-                                      onClick={() => updateEquipmentItem(it.id, { equipped: true, slot: 'weapon_hand' })}
-                                      title="Draw weapon into Primary Hand"
-                                      className="px-1 py-0 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                      onClick={() => setItemReadiness(it, mode)}
+                                      title={tip}
+                                      className={`px-1 py-0 text-[9.5px] font-semibold cursor-pointer border-r last:border-r-0 border-[var(--border-line)] ${
+                                        readiness === mode
+                                          ? mode === 'drawn'
+                                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                            : mode === 'carried'
+                                              ? 'bg-[var(--accent-sec)] text-white'
+                                              : 'bg-[var(--bg-well)] text-[var(--ink-main)]'
+                                          : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                      }`}
                                     >
-                                      Draw
+                                      {lbl}
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateEquipmentItem(
-                                        it.id,
-                                        it.equipped
-                                          ? { equipped: false, slot: 'stowed' }
-                                          : { equipped: true, slot: targetSlot }
-                                      )
-                                    }
-                                    title={it.equipped ? 'Stow in Locker (removes carried weight & armor)' : `Equip to ${EQUIP_SLOT_LABELS[targetSlot]}`}
-                                    className={`px-1 py-0 text-[10px] font-semibold border cursor-pointer ${
-                                      it.equipped
-                                        ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
-                                        : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]'
-                                    }`}
-                                  >
-                                    {it.equipped ? 'Stow' : isWeaponItem ? 'Draw' : 'Equip'}
-                                  </button>
+                                  ))}
                                 </div>
                               )}
                             </div>
                           </div>
-                          {it.equipped && it.ammo?.enabled && (
+                          {!effStowed && it.ammo?.enabled && (
                             isLocked ? (
                               <div className="mt-1 text-[10px] font-mono-num text-[var(--ink-muted)]">
                                 Ammo: {it.ammo.loaded}/{it.ammo.capacity} · {(it.ammo.extraMags || []).length} spare mag
@@ -3237,107 +3587,230 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     )}
                   </div>
                   <div className="divide-y divide-[var(--border-line)]">
-                    <div className="px-2 py-1 flex justify-between">
-                      <span>Base Defense</span>
-                      <span className="font-mono-num font-bold">{derived.baseDefense}</span>
-                    </div>
-                    <label className="px-2 py-0.5 flex items-center justify-between gap-1" title="CORPS p. 56: Basic Dodge adds +AGL Aptitude even at Dodge skill 0">
-                      <span className="italic">Plus Dodge</span>
-                      <div className="flex items-center gap-1">
-                        {!isLocked ? (
-                          <BufferedNumInput
-                            value={character.dodgeLvl}
-                            min={0}
-                            fallback={0}
-                            onChange={(v) => upd('dodgeLvl', v)}
-                            className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                          />
-                        ) : character.dodgeLvl > 0 ? (
-                          <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                            (Lv {character.dodgeLvl})
-                          </span>
-                        ) : null}
-                        <span className="font-mono-num font-bold min-w-[20px] text-right">{derived.plusDodge}</span>
-                      </div>
-                    </label>
-                    <label className="px-2 py-0.5 flex items-center justify-between gap-1">
-                      <span className="italic">Plus Block</span>
-                      <div className="flex items-center gap-1">
-                        {!isLocked ? (
-                          <BufferedNumInput
-                            value={character.blockLvl}
-                            min={0}
-                            fallback={0}
-                            onChange={(v) => upd('blockLvl', v)}
-                            className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                          />
-                        ) : character.blockLvl > 0 ? (
-                          <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                            (Lv {character.blockLvl})
-                          </span>
-                        ) : null}
-                        <span className="font-mono-num font-bold min-w-[28px] text-right">{derived.plusBlock}</span>
-                      </div>
-                    </label>
-                    <div className="px-2 py-1 flex justify-between" title="CORPS p. 57: −2 consecutive action penalty on second defense when combining Dodge + Block">
-                      <span className="italic">Plus Both (−2)</span>
-                      <span className="font-mono-num font-bold">{derived.plusBoth}</span>
-                    </div>
-                    <div className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1">
-                      <span title="CORPS p.45: (STR + Martial Arts/Punch) / 4 rounded nearest. Brawling uses STR/4 only.">Punch Dmg</span>
-                      <div className="flex items-center gap-1">
-                        {!isLocked ? (
-                          <BufferedNumInput
-                            value={character.martialPunchBonus}
-                            fallback={0}
-                            title="Extra skill bonus for punch"
-                            onChange={(v) => upd('martialPunchBonus', v)}
-                            className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                          />
-                        ) : character.martialPunchBonus !== 0 ? (
-                          <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                            ({signed(character.martialPunchBonus)})
-                          </span>
-                        ) : null}
-                        <span className="font-mono-num font-bold italic">{derived.punchDamage}</span>
-                      </div>
-                    </div>
-                    <div className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1">
-                      <span title="CORPS p.45: (STR + Martial Arts/Kick) / 3 rounded nearest. Brawling uses STR/3 only.">Kick Dmg</span>
-                      <div className="flex items-center gap-1">
-                        {!isLocked ? (
-                          <BufferedNumInput
-                            value={character.martialKickBonus}
-                            fallback={0}
-                            title="Extra skill bonus for kick"
-                            onChange={(v) => upd('martialKickBonus', v)}
-                            className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                          />
-                        ) : character.martialKickBonus !== 0 ? (
-                          <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                            ({signed(character.martialKickBonus)})
-                          </span>
-                        ) : null}
-                        <span className="font-mono-num font-bold italic">{derived.kickDamage}</span>
-                      </div>
-                    </div>
+                    {(() => {
+                      const dodgeMod = getTraitModHighlight('dodge');
+                      const blockMod = getTraitModHighlight('block');
+                      const punchMod = getTraitModHighlight('punchDv');
+                      const kickMod = getTraitModHighlight('kickDv');
+                      const moveMod = getTraitModHighlight('movement');
+                      return (
+                        <>
+                          <div className="px-2 py-1 flex justify-between">
+                            <span>Base Defense</span>
+                            <span className="font-mono-num font-bold">{derived.baseDefense}</span>
+                          </div>
+                          <label
+                            className="px-2 py-0.5 flex items-center justify-between gap-1"
+                            title={
+                              dodgeMod
+                                ? `${dodgeMod.title} — CORPS p. 56: Basic Dodge adds +AGL Aptitude even at Dodge skill 0`
+                                : 'CORPS p. 56: Basic Dodge adds +AGL Aptitude even at Dodge skill 0'
+                            }
+                          >
+                            <span className="italic">Plus Dodge</span>
+                            <div className="flex items-center gap-1">
+                              {!isLocked ? (
+                                <BufferedNumInput
+                                  value={character.dodgeLvl}
+                                  min={0}
+                                  fallback={0}
+                                  onChange={(v) => upd('dodgeLvl', v)}
+                                  className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                              ) : character.dodgeLvl > 0 ? (
+                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                  (Lv {character.dodgeLvl})
+                                </span>
+                              ) : null}
+                              <span
+                                className="font-mono-num font-bold min-w-[20px] text-right"
+                                style={dodgeMod ? { color: dodgeMod.color } : undefined}
+                              >
+                                {derived.plusDodge}
+                              </span>
+                            </div>
+                          </label>
+                          <label
+                            className="px-2 py-0.5 flex items-center justify-between gap-1"
+                            title={blockMod?.title}
+                          >
+                            <span className="italic">Plus Block</span>
+                            <div className="flex items-center gap-1">
+                              {!isLocked ? (
+                                <BufferedNumInput
+                                  value={character.blockLvl}
+                                  min={0}
+                                  fallback={0}
+                                  onChange={(v) => upd('blockLvl', v)}
+                                  className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                              ) : character.blockLvl > 0 ? (
+                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                  (Lv {character.blockLvl})
+                                </span>
+                              ) : null}
+                              <span
+                                className="font-mono-num font-bold min-w-[28px] text-right"
+                                style={blockMod ? { color: blockMod.color } : undefined}
+                              >
+                                {derived.plusBlock}
+                              </span>
+                            </div>
+                          </label>
+                          <div className="px-2 py-1 flex justify-between" title="CORPS p. 57: −2 consecutive action penalty on second defense when combining Dodge + Block">
+                            <span className="italic">Plus Both (−2)</span>
+                            <span className="font-mono-num font-bold">{derived.plusBoth}</span>
+                          </div>
+                          <div
+                            className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
+                            title={
+                              punchMod
+                                ? `${punchMod.title} · Formula: ${derived.punchFormulaText}`
+                                : `Formula: ${derived.punchFormulaText}`
+                            }
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate">Punch Dmg</span>
+                              {!isLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFormulaModalTarget({ kind: 'punch' })}
+                                  title="Customize Punch damage formula"
+                                  className={`p-0.5 border cursor-pointer shrink-0 ${
+                                    character.punchFormula
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                                  }`}
+                                >
+                                  <Calculator className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {!isLocked ? (
+                                <BufferedNumInput
+                                  value={character.martialPunchBonus}
+                                  fallback={0}
+                                  title="Extra skill bonus for punch"
+                                  onChange={(v) => upd('martialPunchBonus', v)}
+                                  className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                              ) : character.martialPunchBonus !== 0 ? (
+                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                  ({signed(character.martialPunchBonus)})
+                                </span>
+                              ) : null}
+                              <span
+                                className="font-mono-num font-bold italic"
+                                style={punchMod ? { color: punchMod.color } : undefined}
+                              >
+                                {derived.punchDamage}
+                              </span>
+                            </div>
+                          </div>
+                          <div
+                            className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
+                            title={
+                              kickMod
+                                ? `${kickMod.title} · Formula: ${derived.kickFormulaText}`
+                                : `Formula: ${derived.kickFormulaText}`
+                            }
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate">Kick Dmg</span>
+                              {!isLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFormulaModalTarget({ kind: 'kick' })}
+                                  title="Customize Kick damage formula"
+                                  className={`p-0.5 border cursor-pointer shrink-0 ${
+                                    character.kickFormula
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                                  }`}
+                                >
+                                  <Calculator className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {!isLocked ? (
+                                <BufferedNumInput
+                                  value={character.martialKickBonus}
+                                  fallback={0}
+                                  title="Extra skill bonus for kick"
+                                  onChange={(v) => upd('martialKickBonus', v)}
+                                  className="w-8 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                              ) : character.martialKickBonus !== 0 ? (
+                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                  ({signed(character.martialKickBonus)})
+                                </span>
+                              ) : null}
+                              <span
+                                className="font-mono-num font-bold italic"
+                                style={kickMod ? { color: kickMod.color } : undefined}
+                              >
+                                {derived.kickDamage}
+                              </span>
+                            </div>
+                          </div>
+                          {/* Movement Row (scaled with Size + custom bonus + trait modifiers) */}
+                          <div
+                            className="px-2 py-1 space-y-0.5 text-[11px]"
+                            title={
+                              moveMod
+                                ? `${moveMod.title} · Base 9 m/s ${signed(derived.sizeMoveMod)} Size ${signed(character.moveBonus || 0)} Custom`
+                                : `Max Run = Base 9 m/s ${signed(derived.sizeMoveMod)} Size ${signed(character.moveBonus || 0)} Custom − Exertion/Enc`
+                            }
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-semibold">Movement</span>
+                              <div className="flex items-center gap-1">
+                                {!isLocked && (
+                                  <BufferedNumInput
+                                    value={character.moveBonus ?? 0}
+                                    fallback={0}
+                                    title="Custom flat movement bonus/penalty (m/s)"
+                                    onChange={(v) => upd('moveBonus', v)}
+                                    className="w-9 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[10.5px]"
+                                  />
+                                )}
+                                <span
+                                  className="font-mono-num font-bold"
+                                  style={moveMod ? { color: moveMod.color } : undefined}
+                                >
+                                  {physLimits.maxRunMs} m/s
+                                </span>
+                              </div>
+                            </div>
+                            <div className="text-[10px] font-mono-num text-[var(--ink-muted)] flex justify-between">
+                              <span>Walk {physLimits.walkMs} · Jog {physLimits.jogMs} m/s</span>
+                              <span>{physLimits.maxRunKph} km/h</span>
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
                     {derived.sizeLevel !== 0 && (
                       <>
                         <div
                           className="px-2 py-1 flex justify-between text-[11px] bg-[var(--accent-soft)]/50"
-                          title="CORPS p. 26 Size Level (5 AP per level in Ads & Disads)"
+                          title={`CORPS p. 26 Size Level: ${derived.sizeEffects.summary}`}
                         >
                           <span className="font-semibold text-[var(--accent)]">Size Lvl</span>
                           <span className="font-mono-num font-bold text-[var(--accent)]">
-                            {signed(derived.sizeLevel)}
+                            {signed(derived.sizeLevel)} (×{derived.sizeEffects.massMult})
                           </span>
                         </div>
                         <div
                           className="px-2 py-0.5 flex justify-between text-[11px]"
                           title="CORPS p. 26: Attacker modifier to hit this character (−floor(Size/2) for larger, +|Size| for smaller)"
                         >
-                          <span className="text-[var(--ink-muted)]">Hit Mod</span>
-                          <span className="font-mono-num font-semibold">{signed(derived.sizeToHitMod)}</span>
+                          <span className="text-[var(--ink-muted)]">Hit / Move Mod</span>
+                          <span className="font-mono-num font-semibold">
+                            {signed(derived.sizeToHitMod)} / {signed(derived.sizeMoveMod)}
+                          </span>
                         </div>
                         <div
                           className="px-2 py-0.5 flex justify-between text-[11px]"
@@ -3352,12 +3825,28 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </>
                     )}
                     {character.customStats.map((val, idx) => {
-                      if (isLocked && !val.trim()) return null;
+                      const customFormula = character.customStatFormulas?.[idx];
+                      const evaluated = customFormula
+                        ? evalAttackFormula(customFormula, derived.effectiveAttrs)
+                        : null;
+                      if (isLocked && !val.trim() && !customFormula) return null;
                       return (
                         <div key={idx} className="px-2 py-0.5 flex items-center gap-1">
                           <span className="text-[var(--ink-muted)] font-mono-num">#</span>
                           {isLocked ? (
-                            <span className="text-[11px] text-[var(--ink-main)] min-w-0 break-words">{val}</span>
+                            <div className="flex-1 flex items-center justify-between gap-1 min-w-0 text-[11px]">
+                              <span className="text-[var(--ink-main)] min-w-0 break-words">
+                                {val || customFormula?.label || 'Custom'}
+                              </span>
+                              {evaluated && (
+                                <span
+                                  className="font-mono-num font-bold text-[var(--accent)] shrink-0"
+                                  title={evaluated.formulaText}
+                                >
+                                  {evaluated.total}{customFormula?.unit ? ` ${customFormula.unit}` : ''}
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <>
                               <input
@@ -3371,9 +3860,46 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 }}
                                 className="w-full bg-transparent text-[11px] focus:outline-none min-w-0"
                               />
+                              {evaluated && (
+                                <span
+                                  className="font-mono-num font-bold text-[10.5px] text-[var(--accent)] shrink-0"
+                                  title={evaluated.formulaText}
+                                >
+                                  {evaluated.total}{customFormula?.unit ? customFormula.unit : ''}
+                                </span>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => upd('customStats', character.customStats.filter((_, j) => j !== idx))}
+                                onClick={() => setFormulaModalTarget({ kind: 'custom', idx })}
+                                title={
+                                  evaluated
+                                    ? `Edit formula (${evaluated.formulaText})`
+                                    : 'Attach formula calculator to this stat/attack'
+                                }
+                                className={`p-0.5 border cursor-pointer shrink-0 ${
+                                  customFormula
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                                }`}
+                              >
+                                <Calculator className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCharacter((prev) => {
+                                    const nextStats = prev.customStats.filter((_, j) => j !== idx);
+                                    const prevArr = Array.isArray(prev.customStatFormulas)
+                                      ? prev.customStatFormulas
+                                      : prev.customStats.map(() => null);
+                                    const nextFormulas = prevArr.filter((_, j) => j !== idx);
+                                    return {
+                                      ...prev,
+                                      customStats: nextStats,
+                                      customStatFormulas: nextFormulas,
+                                    };
+                                  });
+                                }}
                                 title="Remove row"
                                 className="text-[var(--danger)] font-bold cursor-pointer px-0.5 text-[11px]"
                               >
@@ -3394,97 +3920,144 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <span className="col-span-1 text-center">NL</span>
                     <span className="col-span-1 text-center">LT</span>
                     <span className="col-span-1 text-center">Imp</span>
-                    <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (powers, innate)">±Sk/BT</span>
+                    <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (Whole Body row applies to ALL 7 locations)">±Sk/BT</span>
                     <span className="col-span-4 text-right">Soak / B.T.</span>
                   </div>
                   <div className="divide-y divide-[var(--border-line)]">
-                    {derived.hitLocRows.map((loc) => (
-                      <div key={loc.key} className="grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5">
-                        <span className="col-span-3 truncate" title={loc.label}>{loc.label}</span>
-                        <BufferedNumInput
-                          value={loc.nl}
-                          min={0}
-                          fallback={0}
-                          locked={isLocked}
-                          lockedClassName="col-span-1 text-center font-mono-num"
-                          onChange={(v) => updHitLoc(loc.key, 'nl', v)}
-                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                        />
-                        <BufferedNumInput
-                          value={loc.lt}
-                          min={0}
-                          fallback={0}
-                          locked={isLocked}
-                          lockedClassName="col-span-1 text-center font-mono-num"
-                          onChange={(v) => updHitLoc(loc.key, 'lt', v)}
-                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                        />
-                        <BufferedNumInput
-                          value={loc.imp}
-                          min={0}
-                          fallback={0}
-                          locked={isLocked}
-                          lockedClassName="col-span-1 text-center font-mono-num"
-                          onChange={(v) => updHitLoc(loc.key, 'imp', v)}
-                          className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                        />
-                        <div className="col-span-2 flex gap-0.5 justify-center">
-                          {isLocked ? (
-                            <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                              {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
+                    {derived.hitLocRows.map((loc) => {
+                      const isWhole = loc.key === 'wholeBody';
+                      const soakMod =
+                        getTraitModHighlight(`soak_${loc.key}` as TraitModTarget) ||
+                        getTraitModHighlight('soak_all');
+                      const btMod =
+                        getTraitModHighlight(`bt_${loc.key}` as TraitModTarget) ||
+                        getTraitModHighlight('bt_all');
+                      return (
+                        <div
+                          key={loc.key}
+                          className={`grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5 ${
+                            isWhole ? 'bg-[var(--accent-soft)]/35 font-semibold' : ''
+                          }`}
+                          title={
+                            isWhole
+                              ? 'Entire Body: ±Sk / ±BT entered here automatically applies to every individual hit location!'
+                              : [soakMod?.title, btMod?.title].filter(Boolean).join(' · ') || undefined
+                          }
+                        >
+                          <span className="col-span-3 truncate" title={isWhole ? 'Entire Body (±Sk/BT applies to ALL locations)' : loc.label}>
+                            {isWhole ? 'Entire Body (All)' : loc.label}
+                          </span>
+                          <BufferedNumInput
+                            value={loc.nl}
+                            min={0}
+                            fallback={0}
+                            locked={isLocked}
+                            lockedClassName="col-span-1 text-center font-mono-num"
+                            onChange={(v) => updHitLoc(loc.key, 'nl', v)}
+                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                          />
+                          <BufferedNumInput
+                            value={loc.lt}
+                            min={0}
+                            fallback={0}
+                            locked={isLocked}
+                            lockedClassName="col-span-1 text-center font-mono-num"
+                            onChange={(v) => updHitLoc(loc.key, 'lt', v)}
+                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                          />
+                          <BufferedNumInput
+                            value={loc.imp}
+                            min={0}
+                            fallback={0}
+                            locked={isLocked}
+                            lockedClassName="col-span-1 text-center font-mono-num"
+                            onChange={(v) => updHitLoc(loc.key, 'imp', v)}
+                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                          />
+                          <div className="col-span-2 flex gap-0.5 justify-center">
+                            {isLocked ? (
+                              <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
+                              </span>
+                            ) : (
+                              <>
+                                <BufferedNumInput
+                                  value={loc.modSoak}
+                                  fallback={0}
+                                  title={
+                                    isWhole
+                                      ? 'Entire Body Soak +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
+                                      : 'Custom Soak +/- modifier (innate armor / powers)'
+                                  }
+                                  onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
+                                  className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                                <BufferedNumInput
+                                  value={loc.modBt}
+                                  fallback={0}
+                                  title={
+                                    isWhole
+                                      ? 'Entire Body Blunt Trauma +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
+                                      : 'Custom Blunt Trauma +/- modifier'
+                                  }
+                                  onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
+                                  className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                />
+                              </>
+                            )}
+                          </div>
+                          <span className="col-span-4 text-right font-mono-num font-bold">
+                            <span
+                              className="text-[var(--accent)]"
+                              style={soakMod ? { color: soakMod.color } : undefined}
+                            >
+                              {loc.soak}
                             </span>
-                          ) : (
-                            <>
-                              <BufferedNumInput
-                                value={loc.modSoak}
-                                fallback={0}
-                                title="Custom Soak +/- modifier (innate armor / powers)"
-                                onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
-                                className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                              />
-                              <BufferedNumInput
-                                value={loc.modBt}
-                                fallback={0}
-                                title="Custom Blunt Trauma +/- modifier"
-                                onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
-                                className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                              />
-                            </>
-                          )}
+                            <span className="text-[var(--ink-muted)] mx-0.5">/</span>
+                            <span style={btMod ? { color: btMod.color } : undefined}>
+                              {loc.bt}
+                            </span>
+                          </span>
                         </div>
-                        <span className="col-span-4 text-right font-mono-num font-bold">
-                          <span className="text-[var(--accent)]">{loc.soak}</span>
-                          <span className="text-[var(--ink-muted)] mx-0.5">/</span>
-                          <span>{loc.bt}</span>
-                        </span>
-                      </div>
-                    ))}
-                    <div className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold">
-                      <span className="col-span-3">Exertion</span>
-                      <BufferedNumInput
-                        value={character.exertionUsed}
-                        min={0}
-                        max={derived.exertionMax}
-                        fallback={0}
-                        locked={isLocked}
-                        lockedClassName="col-span-2 text-center font-mono-num"
-                        title="Exertion Points Spent"
-                        onChange={(v) => upd('exertionUsed', v)}
-                        className="col-span-2 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
-                      />
-                      <span className="col-span-3 text-center font-mono-num text-[11px]">
-                        Rem {derived.exertionRemaining}/{derived.exertionMax}
-                      </span>
-                      <span
-                        className="col-span-4 text-right font-mono-num font-bold"
-                        title="Current effective HLT remaining (CORPS p. 82)"
-                      >
-                        HLT {derived.currentHlt}/{character.attrs.HLT}
-                        {derived.exertionPenalty > 0 && (
-                          <span className="text-[var(--danger)] ml-1">−{derived.exertionPenalty}</span>
-                        )}
-                      </span>
-                    </div>
+                      );
+                    })}
+                    {(() => {
+                      const exMod = getTraitModHighlight('exertionMax');
+                      return (
+                        <div
+                          className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold"
+                          title={exMod?.title}
+                        >
+                          <span className="col-span-3">Exertion</span>
+                          <BufferedNumInput
+                            value={character.exertionUsed}
+                            min={0}
+                            max={derived.exertionMax}
+                            fallback={0}
+                            locked={isLocked}
+                            lockedClassName="col-span-2 text-center font-mono-num"
+                            title="Exertion Points Spent"
+                            onChange={(v) => upd('exertionUsed', v)}
+                            className="col-span-2 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
+                          />
+                          <span
+                            className="col-span-3 text-center font-mono-num text-[11px]"
+                            style={exMod ? { color: exMod.color } : undefined}
+                          >
+                            Rem {derived.exertionRemaining}/{derived.exertionMax}
+                          </span>
+                          <span
+                            className="col-span-4 text-right font-mono-num font-bold"
+                            title="Current effective HLT remaining (CORPS p. 82)"
+                          >
+                            HLT {derived.currentHlt}/{derived.effectiveAttrs.HLT}
+                            {derived.exertionPenalty > 0 && (
+                              <span className="text-[var(--danger)] ml-1">−{derived.exertionPenalty}</span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -3525,7 +4098,33 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               {/* Skills (Primary + Nested Secondary + Tertiary + Official CORPS Skill Catalog) */}
               <div className="border border-[var(--border-strong)] text-xs">
                 <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-bold italic">Skills (1° / 2° / 3°)</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold italic">Skills (1° / 2° / 3°)</span>
+                    {derived.skillsComputed.some((sk) => sk.secondaryComputed.length > 0) && (() => {
+                      const anyExpanded = derived.skillsComputed.some(
+                        (sk) => sk.secondaryComputed.length > 0 && !collapsedPrimaries[sk.id]
+                      );
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            if (anyExpanded) {
+                              for (const sk of derived.skillsComputed) {
+                                if (sk.secondaryComputed.length > 0) next[sk.id] = true;
+                              }
+                            }
+                            setCollapsedPrimaries(next);
+                          }}
+                          title={anyExpanded ? 'Collapse all 2°/3° sub-skills' : 'Expand all 2°/3° sub-skills'}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          {anyExpanded ? <ChevronsDownUp className="w-3 h-3" /> : <ChevronsUpDown className="w-3 h-3" />}
+                          <span>{anyExpanded ? 'Collapse Sub-Skills' : 'Expand All'}</span>
+                        </button>
+                      );
+                    })()}
+                  </div>
                   {!isLocked && (
                     <div className="flex flex-wrap items-center gap-1">
                       <button
@@ -3558,7 +4157,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   )}
                 </div>
 
-                {/* Collapsible Official CORPS Skill Tree Catalog Drawer */}
+                {/* Collapsible Unified CORPS + Custom Skill Tree Catalog Drawer */}
                 {!isLocked && skillCatalogOpen && (
                   <div className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5 space-y-2 text-[11px]">
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
@@ -3571,39 +4170,66 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       />
                       <select
                         value={skillGenreFilter}
-                        onChange={(e) => setSkillGenreFilter(e.target.value as SkillTreeGenre | 'all')}
+                        onChange={(e) => setSkillGenreFilter(e.target.value)}
                         className="sm:col-span-5 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs"
                       >
-                        {Object.entries(SKILL_TREE_GENRE_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
+                        <option value="all">All Trees (Unified / Fused)</option>
+                        <optgroup label="Official CORPS Skill Trees">
+                          {Object.entries(SKILL_TREE_GENRE_LABELS)
+                            .filter(([k]) => k !== 'all')
+                            .map(([k, lbl]) => (
+                              <option key={k} value={k}>
+                                {lbl}
+                              </option>
+                            ))}
+                        </optgroup>
+                        {customSkillTrees.length > 0 && (
+                          <optgroup label={`Custom Skill Trees (${customSkillTrees.length})`}>
+                            {customSkillTrees.map((tree) => (
+                              <option key={tree.id} value={`custom:${tree.id}`}>
+                                ★ {tree.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
 
                     <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
                       {filteredSkillCatalog.length === 0 ? (
                         <div className="p-3 text-center text-[var(--ink-muted)] italic">
-                          No matching CORPS skills.
+                          No matching skills in this tree.
                         </div>
                       ) : (
                         filteredSkillCatalog.map((entry) => (
                           <div key={entry.id} className="p-2 space-y-1">
                             <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="min-w-0">
-                                <span className="font-bold text-[var(--ink-main)]">{entry.name}</span>{' '}
+                              <div className="min-w-0 flex flex-wrap items-center gap-1">
+                                <span className="font-bold text-[var(--ink-main)]">{entry.name}</span>
                                 <span className="font-mono-num text-[var(--accent)]">
                                   ({entry.attr}
                                   {entry.altAttr ? `/${entry.altAttr}` : ''}
                                   {entry.costShift !== 0 ? `, Diff ${signed(entry.costShift)}` : ''})
-                                </span>{' '}
+                                </span>
                                 <span className="text-[var(--ink-muted)]">· {entry.group}</span>
                                 {entry.averaging && (
-                                  <span className="ml-1 px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                  <span className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
                                     Avg
                                   </span>
                                 )}
+                                {skillGenreFilter === 'all' &&
+                                  entry.trees.map((tid) => (
+                                    <span
+                                      key={tid}
+                                      className={`px-1 py-0 text-[9.5px] font-mono-num border ${
+                                        tid.startsWith('custom:')
+                                          ? 'border-[var(--accent-sec)] text-[var(--accent-sec)] bg-[var(--accent-sec-soft)]'
+                                          : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-well)]'
+                                      }`}
+                                    >
+                                      {getTreeShortLabel(tid, customSkillTrees)}
+                                    </span>
+                                  ))}
                               </div>
                               <button
                                 type="button"
@@ -3621,10 +4247,22 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 {entry.secondary.map((sub, sIdx) => (
                                   <div key={sIdx} className="space-y-0.5">
                                     <div className="flex flex-wrap items-center justify-between gap-1">
-                                      <span className="text-[var(--ink-main)]">
-                                        ↳ {sub.name}
-                                        {sub.costShift ? ` (${signed(sub.costShift)})` : ''}
-                                        {sub.standaloneAllowed ? ' (parenthesized)' : ''}
+                                      <span className="text-[var(--ink-main)] inline-flex flex-wrap items-center gap-1">
+                                        <span>
+                                          ↳ {sub.name}
+                                          {sub.costShift ? ` (${signed(sub.costShift)})` : ''}
+                                          {sub.standaloneAllowed ? ' (parenthesized)' : ''}
+                                        </span>
+                                        {skillGenreFilter === 'all' &&
+                                          sub.trees.length < entry.trees.length &&
+                                          sub.trees.map((tid) => (
+                                            <span
+                                              key={tid}
+                                              className="px-1 text-[9px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]"
+                                            >
+                                              {getTreeShortLabel(tid, customSkillTrees)}
+                                            </span>
+                                          ))}
                                       </span>
                                       <div className="flex items-center gap-1 shrink-0">
                                         <button
@@ -3712,12 +4350,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-line)]">
-                        {derived.skillsComputed.map((sk) => (
+                        {derived.skillsComputed.map((sk) => {
+                          const primaryCollapsed = Boolean(collapsedPrimaries[sk.id]);
+                          const hasSecondary = sk.secondaryComputed.length > 0;
+                          return (
                           <React.Fragment key={sk.id}>
-                            {/* Primary Skill Row */}
+                            {/* Primary Skill Row (Brightest surface tier) */}
                             <tr className="bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/40">
                               <td className="px-1.5 py-1 align-middle">
                                 <div className="flex items-center gap-1 min-w-0">
+                                  {hasSecondary && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCollapsedPrimaries((prev) => ({ ...prev, [sk.id]: !prev[sk.id] }))
+                                      }
+                                      title={
+                                        primaryCollapsed
+                                          ? `Expand ${sk.secondaryComputed.length} secondary skill(s)`
+                                          : 'Collapse secondary skills'
+                                      }
+                                      aria-label={primaryCollapsed ? 'Expand secondary skills' : 'Collapse secondary skills'}
+                                      className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer shrink-0"
+                                    >
+                                      {primaryCollapsed ? (
+                                        <ChevronRight className="w-3 h-3" />
+                                      ) : (
+                                        <ChevronDown className="w-3 h-3" />
+                                      )}
+                                    </button>
+                                  )}
                                   {isLocked ? (
                                     <span className="font-semibold text-[var(--ink-main)] truncate">
                                       {sk.name || '—'}
@@ -3730,6 +4392,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       onChange={(e) => updSkill(sk.id, { name: e.target.value })}
                                       className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
                                     />
+                                  )}
+                                  {hasSecondary && primaryCollapsed && (
+                                    <span className="shrink-0 px-1 py-0 text-[9.5px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                      +{sk.secondaryComputed.length} 2°
+                                    </span>
                                   )}
                                   {isLocked ? (
                                     <>
@@ -3904,13 +4571,37 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </td>
                             </tr>
 
-                            {/* Nested Secondary & Tertiary Skills (Exact Same Fixed Columns) */}
-                            {sk.secondaryComputed.map((sec) => (
+                            {/* Nested Secondary & Tertiary Skills (Tonal Hierarchy: 1° surface > 2° canvas > 3° well) */}
+                            {!primaryCollapsed && sk.secondaryComputed.map((sec) => {
+                              const secKey = `${sk.id}:${sec.id}`;
+                              const secCollapsed = Boolean(collapsedSecondaries[secKey]);
+                              const hasTertiary = sec.tertiaryComputed.length > 0;
+                              return (
                               <React.Fragment key={sec.id}>
-                                <tr className="bg-[var(--bg-well)]">
+                                <tr className="bg-[var(--bg-canvas)]">
                                   <td className="pl-3.5 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--accent-sec)]">
                                     <div className="flex items-center gap-1 min-w-0">
-                                      <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                                      {hasTertiary ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setCollapsedSecondaries((prev) => ({
+                                              ...prev,
+                                              [secKey]: !prev[secKey],
+                                            }))
+                                          }
+                                          title={secCollapsed ? 'Expand tertiary specialties' : 'Collapse tertiary specialties'}
+                                          className="p-0 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer shrink-0"
+                                        >
+                                          {secCollapsed ? (
+                                            <ChevronRight className="w-3 h-3" />
+                                          ) : (
+                                            <ChevronDown className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      ) : (
+                                        <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                                      )}
                                       {isLocked ? (
                                         <span className="text-[var(--ink-main)] truncate">{sec.name || '—'}</span>
                                       ) : (
@@ -3921,6 +4612,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
                                           className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
                                         />
+                                      )}
+                                      {hasTertiary && secCollapsed && (
+                                        <span className="shrink-0 px-1 text-[9px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                          +{sec.tertiaryComputed.length} 3°
+                                        </span>
                                       )}
                                     </div>
                                   </td>
@@ -4024,8 +4720,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   </td>
                                 </tr>
 
-                                {sec.tertiaryComputed.map((ter) => (
-                                  <tr key={ter.id} className="bg-[var(--bg-canvas)]">
+                                {!secCollapsed && sec.tertiaryComputed.map((ter) => (
+                                  <tr key={ter.id} className="bg-[var(--bg-well)]">
                                     <td className="pl-6 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--border-strong)]">
                                       <div className="flex items-center gap-1 min-w-0">
                                         <span className="text-[var(--ink-muted)] shrink-0">↳↳</span>
@@ -4132,9 +4828,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   </tr>
                                 ))}
                               </React.Fragment>
-                            ))}
+                            );
+                            })}
                           </React.Fragment>
-                        ))}
+                        );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -4878,9 +5576,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <EquipmentItemCard
                         key={it.id}
                         item={it}
+                        allItems={character.equipment}
                         allBuilds={allBuilds}
                         onDragStart={() => setDragEquipId(it.id)}
                         onDragEnd={() => setDragEquipId(null)}
+                        onSetReadiness={(r) => setItemReadiness(it, r)}
                         onUpdate={(patch) =>
                           upd(
                             'equipment',
@@ -4890,7 +5590,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         onRemove={() =>
                           upd(
                             'equipment',
-                            character.equipment.filter((x) => x.id !== it.id)
+                            character.equipment
+                              .filter((x) => x.id !== it.id)
+                              .map((x) => (x.containerId === it.id ? { ...x, containerId: undefined } : x))
                           )
                         }
                       />
@@ -4931,9 +5633,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <EquipmentItemCard
                         key={it.id}
                         item={it}
+                        allItems={character.equipment}
                         allBuilds={allBuilds}
                         onDragStart={() => setDragEquipId(it.id)}
                         onDragEnd={() => setDragEquipId(null)}
+                        onSetReadiness={(r) => setItemReadiness(it, r)}
                         onUpdate={(patch) =>
                           upd(
                             'equipment',
@@ -4943,7 +5647,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         onRemove={() =>
                           upd(
                             'equipment',
-                            character.equipment.filter((x) => x.id !== it.id)
+                            character.equipment
+                              .filter((x) => x.id !== it.id)
+                              .map((x) => (x.containerId === it.id ? { ...x, containerId: undefined } : x))
                           )
                         }
                       />
@@ -5325,16 +6031,34 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   const confirming = confirmDelKey === recKey;
                   const folderName = sanitizeCharFolder(rec.folder);
                   const privacy = sanitizePresencePrivacy(rec.presencePrivacy);
+                  const thumb = rosterThumbByKey[recKey] || '';
+                  const initials = (rec.name || 'OP')
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || '')
+                    .join('');
                   return (
                     <div
                       key={recKey}
-                      className={`border p-2.5 flex items-center justify-between gap-2 ${
+                      className={`border p-2.5 flex items-center gap-2.5 ${
                         isActive
                           ? 'border-2 border-[var(--accent)] bg-[var(--accent-soft)]'
                           : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
                       }`}
                     >
-                      <div className="min-w-0">
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={rec.name || 'Character portrait'}
+                          className="w-14 h-14 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 bg-[var(--bg-well)] border border-[var(--border-line)] flex items-center justify-center font-mono-num text-sm font-bold text-[var(--ink-muted)] shrink-0">
+                          {initials || 'OP'}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-bold text-[var(--ink-main)] truncate">
                             {rec.name || 'Unnamed Operative'}
@@ -5353,7 +6077,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <span className="uppercase font-mono-num">{rec.storage}</span>
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-1 shrink-0">
+                      <div className="ml-auto flex flex-wrap items-center justify-end gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
@@ -5403,98 +6127,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
-      {/* ── SUB-TAB: SIMPLIFIED NPCS & ENEMIES ── */}
-      {subTab === 'npcs' && (
-        <NpcEncounterPanel
-          user={user}
-          encounters={npcEncounters}
-          onSaveEncounter={async (group, mode) => {
-            if (onSaveNpcEncounter) {
-              await onSaveNpcEncounter(group, mode);
-            }
-          }}
-          onDeleteEncounter={async (group) => {
-            if (onDeleteNpcEncounter) {
-              await onDeleteNpcEncounter(group);
-            }
-          }}
-          onQuickRoll={({ label, level }) =>
-            openQuickRoll({
-              mode: 'corps_test',
-              label,
-              level,
-            })
-          }
-          onSendTokenToHexMap={onSendTokenToHexMap}
-          onNotify={onNotify}
-        />
-      )}
-
-      {/* ── SUB-TAB 8: LIVE PARTY, SHARED STASH, BEST-SKILL FINDER & SAVED SHARES ── */}
-      {subTab === 'party' && (
-        <PartyAndSharesPanel
-          user={user}
-          activeCharacter={character}
-          activeCharRecordId={activeRecordId}
-          savedCharacters={savedCharacters}
-          allBuilds={allBuilds}
-          subscriptions={subscriptions}
-          myParties={myParties}
-          myCharShares={myCharShares}
-          activePartyCode={activePartyCode}
-          activeCharShareCode={activeCharShareCode}
-          onSelectPartyCode={onSelectPartyCode}
-          onSelectCharShareCode={onSelectCharShareCode}
-          onOpenArmoryShare={onOpenArmoryShare}
-          onSaveSubscription={onSaveSubscription}
-          onRemoveSubscription={onRemoveSubscription}
-          onPartyCreated={onPartyCreated}
-          onPartyDeleted={onPartyDeleted}
-          onOpenShareCharacterModal={() =>
-            onOpenShareCharacterModal({
-              scope: isActiveInCloud ? 'single' : 'folder',
-              folder: sanitizeCharFolder(character.folder),
-            })
-          }
-          onClaimItemToActiveCharacter={(item) => {
-            setCharacter((prev) => ({
-              ...prev,
-              equipment: [item, ...prev.equipment],
-            }));
-            announce(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
-          }}
-          onDepositItemFromActiveCharacter={(equipId) => {
-            setCharacter((prev) => ({
-              ...prev,
-              equipment: prev.equipment.filter((it) => it.id !== equipId),
-            }));
-          }}
-          onApplyJournalEntry={(entry) => {
-            setCharacter((prev) => ({
-              ...prev,
-              journal: [entry, ...(prev.journal || [])],
-            }));
-            announce(`Logged split purchase journal entry: ${entry.title}`);
-          }}
-          onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}
-          onOpenDmWithUser={onOpenDmWithUser}
-          onOpenPartyChat={onOpenPartyChat}
-          onUndoActionRequest={onUndoActionRequest}
-          onOpenOwnCharacter={(charId, fallbackChar) => {
-            if (onOpenOwnCharacter) {
-              onOpenOwnCharacter(charId, fallbackChar);
-              setSubTab('sheet');
-            }
-          }}
-          onOpenInLiveTab={(sourceType, code, snap, presence) => {
-            onOpenSharedCharTab(sourceType, code, snap, presence);
-            setSubTab('sheet');
-          }}
-          onSignIn={onSignIn}
-          onNotify={onNotify}
-        />
-      )}
-
       {/* ── CORPS DICE & TEST ROLLER MODAL ── */}
       <DiceRollerModal
         open={diceModalOpen}
@@ -5503,23 +6135,204 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         initialRequest={dicePreset}
         canShareToParty={Boolean(activePartyCode && onShareRollToParty)}
         onShareRollToParty={onShareRollToParty}
+        onRollCompleted={(rec) => {
+          onLogActivity?.(
+            'dice',
+            `${rec.characterName} rolled ${rec.label}`,
+            rec.detail
+          );
+        }}
       />
+
+      {/* ── CUSTOM ATTACK / STAT FORMULA CALCULATOR MODAL ── */}
+      {(() => {
+        if (!formulaModalTarget) return null;
+        const defaultPunch: AttackFormulaConfig = {
+          label: 'Punch Dmg',
+          baseMode: 'attr',
+          attr: 'STR',
+          flatBase: 0,
+          preAdd: 0,
+          op: 'divide',
+          factor: 4,
+          roundMode: 'nearest',
+          postAdd: 0,
+          unit: 'DV',
+        };
+        const defaultKick: AttackFormulaConfig = {
+          label: 'Kick Dmg',
+          baseMode: 'attr',
+          attr: 'STR',
+          flatBase: 0,
+          preAdd: 0,
+          op: 'divide',
+          factor: 3,
+          roundMode: 'nearest',
+          postAdd: 0,
+          unit: 'DV',
+        };
+        const isPunch = formulaModalTarget.kind === 'punch';
+        const isKick = formulaModalTarget.kind === 'kick';
+        const customIdx = formulaModalTarget.kind === 'custom' ? formulaModalTarget.idx : -1;
+        const initialCfg: AttackFormulaConfig = isPunch
+          ? character.punchFormula || defaultPunch
+          : isKick
+            ? character.kickFormula || defaultKick
+            : character.customStatFormulas?.[customIdx] || {
+                label: character.customStats[customIdx] || 'Custom Attack',
+                baseMode: 'attr',
+                attr: 'STR',
+                flatBase: 0,
+                preAdd: 0,
+                op: 'divide',
+                factor: 4,
+                roundMode: 'nearest',
+                postAdd: 0,
+                unit: 'DV',
+              };
+        return (
+          <AttackFormulaModal
+            open
+            title={
+              isPunch
+                ? 'Customize Punch Damage Formula'
+                : isKick
+                  ? 'Customize Kick Damage Formula'
+                  : `Formula Calculator — ${character.customStats[customIdx] || `Custom Stat #${customIdx + 1}`}`
+            }
+            subtitle={
+              isPunch || isKick
+                ? 'Replaces the default CORPS unarmed formula while keeping Martial Arts skill bonus.'
+                : 'Live-calculated stat/attack value displayed beside this Custom Stat row.'
+            }
+            initialConfig={initialCfg}
+            defaultConfig={isPunch ? defaultPunch : isKick ? defaultKick : undefined}
+            attrs={derived.effectiveAttrs}
+            autoPreBonus={
+              isPunch ? derived.punchSkillEffective : isKick ? derived.kickSkillEffective : 0
+            }
+            autoPreBonusLabel={
+              isPunch ? 'Martial Arts / Punch' : isKick ? 'Martial Arts / Kick' : undefined
+            }
+            allowLabelEdit={formulaModalTarget.kind === 'custom'}
+            onSave={(cfg) => {
+              if (isPunch) {
+                upd('punchFormula', cfg);
+              } else if (isKick) {
+                upd('kickFormula', cfg);
+              } else if (customIdx >= 0) {
+                setCharacter((prev) => {
+                  const nextStats = [...prev.customStats];
+                  if (cfg.label && !nextStats[customIdx]?.trim()) {
+                    nextStats[customIdx] = cfg.label;
+                  }
+                  const nextFormulas: (AttackFormulaConfig | null)[] = Array.isArray(prev.customStatFormulas)
+                    ? [...prev.customStatFormulas]
+                    : nextStats.map(() => null);
+                  while (nextFormulas.length <= customIdx) nextFormulas.push(null);
+                  nextFormulas[customIdx] = cfg;
+                  return {
+                    ...prev,
+                    customStats: nextStats,
+                    customStatFormulas: nextFormulas,
+                  };
+                });
+              }
+              setFormulaModalTarget(null);
+            }}
+            onResetToDefault={
+              isPunch
+                ? () => {
+                    upd('punchFormula', undefined);
+                    setFormulaModalTarget(null);
+                  }
+                : isKick
+                  ? () => {
+                      upd('kickFormula', undefined);
+                      setFormulaModalTarget(null);
+                    }
+                  : customIdx >= 0
+                    ? () => {
+                        setCharacter((prev) => {
+                          const nextFormulas: (AttackFormulaConfig | null)[] = Array.isArray(prev.customStatFormulas)
+                            ? [...prev.customStatFormulas]
+                            : prev.customStats.map(() => null);
+                          if (customIdx < nextFormulas.length) nextFormulas[customIdx] = null;
+                          return { ...prev, customStatFormulas: nextFormulas };
+                        });
+                        setFormulaModalTarget(null);
+                      }
+                    : undefined
+            }
+            onClose={() => setFormulaModalTarget(null)}
+          />
+        );
+      })()}
+
+      {/* ── ADVANTAGE / DISADVANTAGE STAT MODIFIER MODAL ── */}
+      {(() => {
+        if (!traitModModalId) return null;
+        const targetTrait = character.advDisads.find((a) => a.id === traitModModalId) || null;
+        if (!targetTrait) return null;
+        const isDisad = targetTrait.ap < 0 || (targetTrait.ap === 0 && targetTrait.sp < 0);
+        return (
+          <TraitModifierModal
+            open
+            trait={targetTrait}
+            kindLabel={isDisad ? 'Disadvantage' : 'Advantage'}
+            onSave={(modifiers, highlightColor) => {
+              updAdvDisad(targetTrait.id, { modifiers, highlightColor });
+              setTraitModModalId(null);
+            }}
+            onClose={() => setTraitModModalId(null)}
+          />
+        );
+      })()}
     </div>
   );
 };
 
 const EquipmentItemCard: React.FC<{
   item: CharEquipmentItem;
+  allItems: CharEquipmentItem[];
   allBuilds: SavedBuild[];
   onDragStart: () => void;
   onDragEnd: () => void;
+  onSetReadiness: (next: EquipReadiness) => void;
   onUpdate: (patch: Partial<CharEquipmentItem>) => void;
   onRemove: () => void;
-}> = ({ item, allBuilds, onDragStart, onDragEnd, onUpdate, onRemove }) => {
+}> = ({ item, allItems, allBuilds, onDragStart, onDragEnd, onSetReadiness, onUpdate, onRemove }) => {
   const soakVal = item.soak !== undefined ? item.soak : item.av;
   const btVal = item.bt ?? 0;
   const resolvedImage =
     item.imageData || (item.sourceBuildId ? allBuilds.find((b) => b.id === item.sourceBuildId)?.imageData || '' : '');
+
+  const readiness = resolveItemReadiness(item);
+  const effStowed = isItemEffectivelyStowed(item, allItems);
+
+  // Prevent selecting self or any descendant container as parent (cycle-safe)
+  const isDescendant = (candidateId: string): boolean => {
+    let cur = allItems.find((x) => x.id === candidateId);
+    const seen = new Set<string>();
+    while (cur && cur.containerId && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.containerId === item.id) return true;
+      cur = allItems.find((x) => x.id === cur?.containerId);
+    }
+    return false;
+  };
+  const availableContainers = allItems.filter(
+    (c) => c.isContainer && c.id !== item.id && !isDescendant(c.id)
+  );
+  const containedItems = item.isContainer
+    ? allItems.filter((x) => x.containerId === item.id)
+    : [];
+  const contentsMassKg = item.isContainer
+    ? Math.round(calcContainerContentsMassKg(item.id, allItems) * 100) / 100
+    : 0;
+  const parentContainer = item.containerId
+    ? allItems.find((c) => c.id === item.containerId)
+    : null;
 
   const statBadges: string[] = [];
   if (item.dvSummary) statBadges.push(item.dvSummary);
@@ -5558,13 +6371,30 @@ const EquipmentItemCard: React.FC<{
           />
         ) : (
           <div className="w-11 h-11 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0">
-            {soakVal > 0 || btVal > 0 ? `${soakVal}/${btVal}` : `Sz ${item.size}`}
+            {item.isContainer ? (
+              <Backpack className="w-4 h-4 text-[var(--accent-sec)]" />
+            ) : soakVal > 0 || btVal > 0 ? (
+              `${soakVal}/${btVal}`
+            ) : (
+              `Sz ${item.size}`
+            )}
           </div>
         )}
 
         <div className="flex-1 min-w-[140px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-bold text-[var(--ink-main)] truncate">{item.name}</span>
+            {item.isContainer && (
+              <span className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] font-semibold">
+                Container ({containedItems.length} · +{contentsMassKg}kg)
+              </span>
+            )}
+            {parentContainer && (
+              <span className="text-[10px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                In {parentContainer.name}
+                {effStowed && readiness !== 'stowed' ? ' (Stowed)' : ''}
+              </span>
+            )}
             {(soakVal > 0 || btVal > 0) && (
               <span
                 className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] text-[var(--accent-sec)] font-semibold"
@@ -5575,7 +6405,11 @@ const EquipmentItemCard: React.FC<{
             )}
           </div>
           <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
-            {item.massKg}kg · Sz {item.size} · {item.costCr.toLocaleString()}Cr
+            {item.massKg}kg
+            {item.isContainer && contentsMassKg > 0
+              ? ` (+${contentsMassKg}kg contents = ${Math.round((item.massKg + contentsMassKg) * 100) / 100}kg)`
+              : ''}{' '}
+            · Sz {item.size} · {item.costCr.toLocaleString()}Cr
             {item.monthlyCostCr && item.monthlyCostCr > 0
               ? ` + ${item.monthlyCostCr.toLocaleString()}Cr/mo`
               : ''}
@@ -5591,11 +6425,48 @@ const EquipmentItemCard: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {/* 3-State Readiness Control: Drawn / Carried / Stowed */}
+          <div className="inline-flex border border-[var(--border-line)] text-[10.5px]">
+            {(
+              [
+                ['drawn', 'Drawn', Hand],
+                ['carried', 'Carried', null],
+                ['stowed', 'Stowed', null],
+              ] as const
+            ).map(([mode, lbl, Icon]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onSetReadiness(mode)}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer font-semibold ${
+                  readiness === mode
+                    ? mode === 'drawn'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : mode === 'carried'
+                        ? 'bg-[var(--accent-sec)] text-white'
+                        : 'bg-[var(--bg-well)] text-[var(--ink-main)]'
+                    : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                }`}
+              >
+                {Icon && <Icon className="w-2.5 h-2.5" />}
+                <span>{lbl}</span>
+              </button>
+            ))}
+          </div>
           <select
             value={item.slot}
             onChange={(e) => {
               const slot = e.target.value as EquipSlot;
-              onUpdate({ slot, equipped: slot !== 'stowed' });
+              onUpdate({
+                slot,
+                equipped: slot !== 'stowed',
+                readiness:
+                  slot === 'stowed'
+                    ? 'stowed'
+                    : slot === 'weapon_hand'
+                      ? 'drawn'
+                      : 'carried',
+              });
             }}
             className="px-1.5 py-1 text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-line)]"
           >
@@ -5607,18 +6478,6 @@ const EquipmentItemCard: React.FC<{
           </select>
           <button
             type="button"
-            onClick={() =>
-              onUpdate({
-                equipped: !item.equipped,
-                slot: !item.equipped ? (item.slot === 'stowed' ? 'carried' : item.slot) : 'stowed',
-              })
-            }
-            className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer hover:border-[var(--accent)]"
-          >
-            {item.equipped ? 'Stow' : 'Equip'}
-          </button>
-          <button
-            type="button"
             onClick={onRemove}
             aria-label={`Remove ${item.name}`}
             title="Remove item"
@@ -5628,6 +6487,79 @@ const EquipmentItemCard: React.FC<{
           </button>
         </div>
       </div>
+
+      {/* Container / Backpack & Placement Row */}
+      <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2.5 text-[11px]">
+        <label className="inline-flex items-center gap-1 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(item.isContainer)}
+            onChange={(e) => onUpdate({ isContainer: e.target.checked })}
+            className="accent-[var(--accent-sec)]"
+          />
+          <Backpack className="w-3 h-3 text-[var(--accent-sec)]" />
+          <span className="text-[var(--ink-muted)] font-medium">Container / Backpack</span>
+        </label>
+        {item.isContainer && (
+          <label className="inline-flex items-center gap-1" title="Optional max capacity in kg (0 = unlimited)">
+            <span className="text-[var(--ink-muted)]">Cap:</span>
+            <BufferedNumInput
+              value={item.containerCapacityKg ?? 0}
+              min={0}
+              allowFloat
+              fallback={0}
+              onChange={(v) => onUpdate({ containerCapacityKg: v > 0 ? v : undefined })}
+              className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+            />
+            <span className="text-[var(--ink-muted)]">kg</span>
+          </label>
+        )}
+        {availableContainers.length > 0 && (
+          <label className="inline-flex items-center gap-1">
+            <span className="text-[var(--ink-muted)]">Inside:</span>
+            <select
+              value={item.containerId || ''}
+              onChange={(e) => {
+                const cid = e.target.value || undefined;
+                onUpdate({
+                  containerId: cid,
+                  ...(cid && readiness === 'drawn' ? { readiness: 'carried', slot: 'carried' } : {}),
+                });
+              }}
+              className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+            >
+              <option value="">— Loose (Not in container) —</option>
+              {availableContainers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({resolveItemReadiness(c) === 'stowed' ? 'Stowed' : 'Carried'})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+
+      {item.isContainer && containedItems.length > 0 && (
+        <div className="pl-2.5 border-l-2 border-[var(--accent-sec)] text-[10.5px] text-[var(--ink-muted)] space-y-0.5">
+          <div className="font-semibold text-[var(--ink-main)]">
+            Stored inside {item.name} ({containedItems.length} item{containedItems.length === 1 ? '' : 's'}, {contentsMassKg}kg
+            {item.containerCapacityKg
+              ? ` / ${item.containerCapacityKg}kg cap${contentsMassKg > item.containerCapacityKg ? ' — OVER CAPACITY' : ''}`
+              : ''}
+            ):
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {containedItems.map((ci) => (
+              <span
+                key={ci.id}
+                className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num"
+              >
+                {ci.name} ({Math.round(calcItemTotalMassKg(ci) * 100) / 100}kg)
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. row */}
       <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2 text-[11px]">

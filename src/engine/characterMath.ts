@@ -30,12 +30,151 @@ export interface CharPhoto {
   caption: string;
 }
 
+export type TraitModTarget =
+  | 'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW'
+  | 'movement'
+  | 'sizeLevel'
+  | 'heightCm'
+  | 'weightKg'
+  | 'dodge'
+  | 'block'
+  | 'punchDv'
+  | 'kickDv'
+  | 'exertionMax'
+  | 'apBudget'
+  | 'spBudget'
+  | 'asp'
+  | 'soak_all' | 'bt_all'
+  | 'soak_head' | 'bt_head'
+  | 'soak_torso' | 'bt_torso'
+  | 'soak_lArm' | 'bt_lArm'
+  | 'soak_rArm' | 'bt_rArm'
+  | 'soak_abdomen' | 'bt_abdomen'
+  | 'soak_lLeg' | 'bt_lLeg'
+  | 'soak_rLeg' | 'bt_rLeg'
+  | 'bankCr' | 'incomeCr' | 'goodsCr';
+
+export const TRAIT_MOD_TARGET_META: { target: TraitModTarget; label: string; group: string; unit?: string }[] = [
+  { target: 'STR', label: 'Strength (STR)', group: 'Attributes' },
+  { target: 'AGL', label: 'Agility (AGL)', group: 'Attributes' },
+  { target: 'AWR', label: 'Awareness (AWR)', group: 'Attributes' },
+  { target: 'WIL', label: 'Willpower (WIL)', group: 'Attributes' },
+  { target: 'HLT', label: 'Health (HLT)', group: 'Attributes' },
+  { target: 'POW', label: 'Power (POW)', group: 'Attributes' },
+  { target: 'movement', label: 'Max Movement', group: 'Body & Mobility', unit: 'm/s' },
+  { target: 'sizeLevel', label: 'Size Level', group: 'Body & Mobility' },
+  { target: 'heightCm', label: 'Height', group: 'Body & Mobility', unit: 'cm' },
+  { target: 'weightKg', label: 'Weight', group: 'Body & Mobility', unit: 'kg' },
+  { target: 'dodge', label: 'Dodge Bonus', group: 'Combat & Defense' },
+  { target: 'block', label: 'Block Bonus', group: 'Combat & Defense' },
+  { target: 'punchDv', label: 'Punch Damage', group: 'Combat & Defense', unit: 'DV' },
+  { target: 'kickDv', label: 'Kick Damage', group: 'Combat & Defense', unit: 'DV' },
+  { target: 'exertionMax', label: 'Exertion Pool', group: 'Combat & Defense', unit: 'pts' },
+  { target: 'soak_all', label: 'Soak — Entire Body', group: 'Armor & Soak' },
+  { target: 'bt_all', label: 'B.T. — Entire Body', group: 'Armor & Soak' },
+  { target: 'soak_head', label: 'Soak — Head', group: 'Armor & Soak' },
+  { target: 'bt_head', label: 'B.T. — Head', group: 'Armor & Soak' },
+  { target: 'soak_torso', label: 'Soak — Torso', group: 'Armor & Soak' },
+  { target: 'bt_torso', label: 'B.T. — Torso', group: 'Armor & Soak' },
+  { target: 'soak_abdomen', label: 'Soak — Abdomen', group: 'Armor & Soak' },
+  { target: 'bt_abdomen', label: 'B.T. — Abdomen', group: 'Armor & Soak' },
+  { target: 'soak_lArm', label: 'Soak — Left Arm', group: 'Armor & Soak' },
+  { target: 'bt_lArm', label: 'B.T. — Left Arm', group: 'Armor & Soak' },
+  { target: 'soak_rArm', label: 'Soak — Right Arm', group: 'Armor & Soak' },
+  { target: 'bt_rArm', label: 'B.T. — Right Arm', group: 'Armor & Soak' },
+  { target: 'soak_lLeg', label: 'Soak — Left Leg', group: 'Armor & Soak' },
+  { target: 'bt_lLeg', label: 'B.T. — Left Leg', group: 'Armor & Soak' },
+  { target: 'soak_rLeg', label: 'Soak — Right Leg', group: 'Armor & Soak' },
+  { target: 'bt_rLeg', label: 'B.T. — Right Leg', group: 'Armor & Soak' },
+  { target: 'apBudget', label: 'AP Budget Bonus', group: 'Points & Wealth', unit: 'AP' },
+  { target: 'spBudget', label: 'SP Budget Bonus', group: 'Points & Wealth', unit: 'SP' },
+  { target: 'asp', label: 'ASP Pool', group: 'Points & Wealth', unit: 'ASP' },
+  { target: 'bankCr', label: 'Bank Credits', group: 'Points & Wealth', unit: 'Cr' },
+  { target: 'incomeCr', label: 'Monthly Income', group: 'Points & Wealth', unit: 'Cr' },
+  { target: 'goodsCr', label: 'Material Goods', group: 'Points & Wealth', unit: 'Cr' },
+];
+
+export interface TraitStatModifier {
+  id: string;
+  target: TraitModTarget;
+  delta: number;
+}
+
+export interface TraitModEntry {
+  total: number;
+  color: string;
+  sources: { traitId: string; traitName: string; delta: number; color: string }[];
+}
+
+export interface AttackFormulaConfig {
+  label?: string;
+  baseMode: 'attr' | 'flat';
+  attr?: CharAttrKey;
+  flatBase?: number;
+  preAdd: number;
+  op: 'none' | 'multiply' | 'divide';
+  factor: number;
+  roundMode: 'nearest' | 'floor' | 'ceil';
+  postAdd: number;
+  unit: string;
+}
+
+export function evalAttackFormula(
+  cfg: AttackFormulaConfig,
+  attrs: Record<CharAttrKey, number>,
+  extraPreAdd = 0
+): {
+  baseVal: number;
+  sumBeforeOp: number;
+  rawAfterOp: number;
+  rounded: number;
+  total: number;
+  formulaText: string;
+} {
+  const baseVal =
+    cfg.baseMode === 'flat'
+      ? Number(cfg.flatBase) || 0
+      : Math.max(0, Math.round(Number(attrs[cfg.attr || 'STR']) || 0));
+  const preAdd = Number(cfg.preAdd) || 0;
+  const sumBeforeOp = baseVal + preAdd + extraPreAdd;
+  const factor = Math.max(0.01, Number(cfg.factor) || 1);
+  const rawAfterOp =
+    cfg.op === 'multiply'
+      ? sumBeforeOp * factor
+      : cfg.op === 'divide'
+        ? sumBeforeOp / factor
+        : sumBeforeOp;
+  const rounded =
+    cfg.roundMode === 'floor'
+      ? Math.floor(rawAfterOp)
+      : cfg.roundMode === 'ceil'
+        ? Math.ceil(rawAfterOp)
+        : Math.round(rawAfterOp);
+  const postAdd = Number(cfg.postAdd) || 0;
+  const total = rounded + postAdd;
+
+  const baseName = cfg.baseMode === 'flat' ? `${baseVal}` : `${cfg.attr || 'STR'}(${baseVal})`;
+  const totalPre = preAdd + extraPreAdd;
+  const preStr = totalPre !== 0 ? `${totalPre > 0 ? ' + ' : ' − '}${Math.abs(totalPre)}` : '';
+  const coreStr = totalPre !== 0 && cfg.op !== 'none' ? `(${baseName}${preStr})` : `${baseName}${preStr}`;
+  const opStr = cfg.op === 'multiply' ? ` × ${factor}` : cfg.op === 'divide' ? ` ÷ ${factor}` : '';
+  const postStr = postAdd !== 0 ? `${postAdd > 0 ? ' + ' : ' − '}${Math.abs(postAdd)}` : '';
+  const unitStr = cfg.unit?.trim() ? ` ${cfg.unit.trim()}` : '';
+  const formulaText = `${coreStr}${opStr}${postStr} = ${total}${unitStr}`;
+
+  return { baseVal, sumBeforeOp, rawAfterOp, rounded, total, formulaText };
+}
+
+export const DEFAULT_TRAIT_HIGHLIGHT_COLOR = '#16a34a';
+
 export interface CharAdvDisad {
   id: string;
   name: string;
   ap: number;
   sp: number;
   note?: string;
+  modifiers?: TraitStatModifier[];
+  highlightColor?: string;
 }
 
 export interface CorpsTraitPreset {
@@ -88,8 +227,8 @@ export const CORPS_TRAITS_CATALOG: CorpsTraitPreset[] = [
   { id: 'tr_psych_1', name: 'Psych Lim-1 (Personality)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Minor quirk (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
   { id: 'tr_psych_2', name: 'Psych Lim-2 (Bias)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -4, summary: 'Strong bias/compulsion (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
   { id: 'tr_psych_3', name: 'Psych Lim-3 (Phobia/Fixation)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -6, summary: 'Borderline psychosis (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
-  { id: 'tr_size_inc', name: 'Size +1 (Large)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×1.5 mass, +1 reach, −1 Diff vs Alcohol/Drugs, −1 Diff to be hit per lvl.' },
-  { id: 'tr_size_dec', name: 'Size -1 (Small)', kind: 'variable', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×0.5 mass, −1 reach, −1 max move, +1 Difficulty to be hit with any weapon.' },
+  { id: 'tr_size_inc', name: 'Size +1 (Large)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×1.5 mass & +1 melee reach/lvl; per 2 lvls: −1 Diff to be hit, +1 max move, +1m height, fills hex; per 4 lvls: +1 hex reach.' },
+  { id: 'tr_size_dec', name: 'Size -1 (Small)', kind: 'variable', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+5 AP/lvl. ×0.5 mass, −1 reach, −1 max move, +1 Diff to be hit/lvl; per 2 lvls: half height/length.' },
   { id: 'tr_tough_1', name: 'Toughness-1 (×0.9)', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '−0.1 damage taken multiple & −1 Drug/Alcohol Diff per lvl (+5 AP/SP first lvl, doubles).' },
   { id: 'tr_trick', name: 'Trick', kind: 'advantage', category: 'core', group: 'Attributes & Skills', defaultAp: 0, defaultSp: 5, summary: 'Reliable minor talent (+1 situational mod, +5 AP or SP).' },
   { id: 'tr_vuln_1', name: 'Vulnerability-1 (NL)', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: -2, defaultSp: 0, summary: 'Allergy/susceptibility causing NL damage (−2 AP/SP per lvl, −5 for Lethal).' },
@@ -294,8 +433,8 @@ export const AGING_PRESETS: { id: string; label: string; desc: string; config: C
   },
   {
     id: 'human_2_3_past_16',
-    label: 'Human 2/3 Past 16',
-    desc: 'Long-lived / slow-aging human: years past 16 count at 2/3 rate toward mechanical age.',
+    label: 'Human 2/3 Physical Past 16',
+    desc: 'Long-lived / slow-aging human: full mechanical AP/SP for inputted age, while physical/apparent age advances at 2/3 rate past 16.',
     config: {
       ...DEFAULT_AGING_CONFIG,
       ageScaleStart: 16,
@@ -485,6 +624,14 @@ export type EquipSlot =
 
 export type ChargeSource = 'free' | 'bank' | 'income' | 'goods';
 
+export type EquipReadiness = 'drawn' | 'carried' | 'stowed';
+
+export const EQUIP_READINESS_LABELS: Record<EquipReadiness, string> = {
+  drawn: 'Drawn / Readied',
+  carried: 'Carried (On Person)',
+  stowed: 'Stowed / Locker',
+};
+
 export interface CharEquipmentItem {
   id: string;
   sourceBuildId?: string;
@@ -498,6 +645,12 @@ export interface CharEquipmentItem {
   monthlyCostCr?: number;
   chargeMonthlyTo?: 'none' | 'income';
   equipped: boolean;
+  /** 3-state carrying readiness: drawn (in hand/ready), carried (on person, not drawn), stowed (stored away, excluded from carried weight) */
+  readiness?: EquipReadiness;
+  /** Container / Backpack support */
+  isContainer?: boolean;
+  containerCapacityKg?: number;
+  containerId?: string | null;
   slot: EquipSlot;
   av: number;
   soak?: number;
@@ -534,6 +687,53 @@ export interface CharEquipmentItem {
   };
 }
 
+export function resolveItemReadiness(it: CharEquipmentItem): EquipReadiness {
+  if (it.readiness === 'drawn' || it.readiness === 'carried' || it.readiness === 'stowed') {
+    return it.readiness;
+  }
+  if (!it.equipped || it.slot === 'stowed') return 'stowed';
+  if (it.slot === 'weapon_hand') return 'drawn';
+  return 'carried';
+}
+
+export function isItemEffectivelyStowed(
+  it: CharEquipmentItem,
+  allItems: CharEquipmentItem[],
+  excludedSet?: Set<string> | null
+): boolean {
+  if (excludedSet && excludedSet.has(it.id)) return true;
+  if (resolveItemReadiness(it) === 'stowed') return true;
+  let curParentId = it.containerId || null;
+  const visited = new Set<string>([it.id]);
+  while (curParentId) {
+    if (visited.has(curParentId)) break;
+    visited.add(curParentId);
+    if (excludedSet && excludedSet.has(curParentId)) return true;
+    const parent = allItems.find((x) => x.id === curParentId);
+    if (!parent) break;
+    if (resolveItemReadiness(parent) === 'stowed') return true;
+    curParentId = parent.containerId || null;
+  }
+  return false;
+}
+
+export function calcContainerContentsMassKg(containerId: string, allItems: CharEquipmentItem[]): number {
+  const visited = new Set<string>([containerId]);
+  const sumChildren = (parentId: string): number => {
+    let total = 0;
+    for (const item of allItems) {
+      if (item.containerId !== parentId || visited.has(item.id)) continue;
+      visited.add(item.id);
+      total += calcItemTotalMassKg(item);
+      if (item.isContainer) {
+        total += sumChildren(item.id);
+      }
+    }
+    return total;
+  };
+  return r(sumChildren(containerId), 2);
+}
+
 export interface PartyCarryAdjustment {
   /** Extra kg carried from teammates' bodies and/or carried teammate items */
   extraMassKg?: number;
@@ -566,7 +766,9 @@ export interface CorpsCharacter {
   background: string;
   heightCm: number;
   weightKg: number;
+  weightDetachedFromStr?: boolean;
   sizeLevel?: number; // CORPS p. 26: integer -10 to +20 (5 AP per level in Ads & Disads)
+  moveBonus?: number; // Custom flat m/s movement modifier
   age: number;
   agingConfig?: Partial<CharAgingConfig>;
   locked?: boolean;
@@ -579,7 +781,10 @@ export interface CorpsCharacter {
   blockLvl: number;
   martialPunchBonus: number;
   martialKickBonus: number;
+  punchFormula?: AttackFormulaConfig;
+  kickFormula?: AttackFormulaConfig;
   customStats: string[];
+  customStatFormulas?: (AttackFormulaConfig | null)[];
   hitLocs: Record<HitLocKey, HitLocationDamage>;
   exertionUsed: number;
   injuries: string[];
@@ -632,9 +837,69 @@ export const CHARGE_SOURCE_LABELS: Record<ChargeSource, string> = {
   goods: 'Charge: Material Goods',
 };
 
+export interface SizeEffectsSummary {
+  sizeLevel: number;
+  massMult: number;
+  meleeReachMod: number;
+  toHitDiffMod: number;
+  moveMod: number;
+  fillsHex: boolean;
+  hexCount: number;
+  heightDeltaCm: number;
+  heightMult: number;
+  hexReachBonus: number;
+  summary: string;
+}
+
 export function sizeMassMultiplier(sizeLevel: number): number {
   const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
   return s >= 0 ? Math.pow(1.5, s) : Math.pow(0.5, Math.abs(s));
+}
+
+/** Exact CORPS Size rules (Core p. 26) */
+export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
+  const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
+  const massMult = sizeMassMultiplier(s);
+  if (s >= 0) {
+    const pairs = Math.floor(s / 2);
+    const hexReachBonus = Math.floor(s / 4);
+    const roundedMass = r(massMult, 3);
+    const summary =
+      s === 0
+        ? 'Normal human size (×1 mass)'
+        : `Size +${s}: ×${roundedMass} mass, +${s} melee reach${pairs > 0 ? `, −${pairs} to be hit, +${pairs} move, +${pairs}m height` : ''}${hexReachBonus > 0 ? `, +${hexReachBonus} hex reach` : ''}`;
+    return {
+      sizeLevel: s,
+      massMult: roundedMass,
+      meleeReachMod: s,
+      toHitDiffMod: -pairs,
+      moveMod: pairs,
+      fillsHex: s >= 2,
+      hexCount: s >= 2 ? Math.max(1, pairs) : 0,
+      heightDeltaCm: pairs * 100,
+      heightMult: 1,
+      hexReachBonus,
+      summary,
+    };
+  }
+  const d = Math.abs(s);
+  const negPairs = Math.floor(d / 2);
+  const roundedMass = r(massMult, 4);
+  const heightMult = Math.pow(0.5, negPairs);
+  const summary = `Size −${d}: ×${roundedMass} mass, −${d} melee reach, +${d} to be hit, −${d} move${negPairs > 0 ? `, ×${heightMult} height` : ''}`;
+  return {
+    sizeLevel: s,
+    massMult: roundedMass,
+    meleeReachMod: -d,
+    toHitDiffMod: d,
+    moveMod: -d,
+    fillsHex: false,
+    hexCount: 0,
+    heightDeltaCm: 0,
+    heightMult,
+    hexReachBonus: 0,
+    summary,
+  };
 }
 
 export function scaleBodyForSizeChange(
@@ -648,10 +913,27 @@ export function scaleBodyForSizeChange(
   if (prevS === nextS) {
     return { weightKg, heightCm, sizeLevel: nextS };
   }
-  const ratio = sizeMassMultiplier(nextS) / Math.max(1e-6, sizeMassMultiplier(prevS));
-  const rawWeight = Math.max(0.1, (Number(weightKg) || 60) * ratio);
+  const prevFx = calcSizeEffects(prevS);
+  const nextFx = calcSizeEffects(nextS);
+
+  // Exact CORPS mass scaling: 1.5^n for positive size, 0.5^|n| for negative size
+  const massRatio = nextFx.massMult / Math.max(1e-6, prevFx.massMult);
+  const rawWeight = Math.max(0.1, (Number(weightKg) || 60) * massRatio);
   const scaledWeight = rawWeight < 10 ? r(rawWeight, 2) : Math.round(rawWeight * 10) / 10;
-  const scaledHeight = Math.max(10, Math.round((Number(heightCm) || 175) * Math.pow(ratio, 1 / 3)));
+
+  // Exact CORPS height scaling:
+  // Positive size: +1m (+100cm) per 2 levels (round down)
+  // Negative size: half height (×0.5) per 2 levels (round down)
+  const curH = Math.max(5, Number(heightCm) || 175);
+  const baseH =
+    prevS >= 0
+      ? Math.max(20, curH - prevFx.heightDeltaCm)
+      : Math.max(20, curH / Math.max(1e-6, prevFx.heightMult));
+  const scaledHeight =
+    nextS >= 0
+      ? Math.max(5, Math.round(baseH + nextFx.heightDeltaCm))
+      : Math.max(5, Math.round(baseH * nextFx.heightMult));
+
   return {
     weightKg: scaledWeight,
     heightCm: scaledHeight,
@@ -669,7 +951,9 @@ export function makeDefaultCharacter(): CorpsCharacter {
     background: '',
     heightCm: 175,
     weightKg: 60,
+    weightDetachedFromStr: false,
     sizeLevel: 0,
+    moveBonus: 0,
     age: 20,
     agingConfig: { ...DEFAULT_AGING_CONFIG },
     locked: false,
@@ -697,6 +981,7 @@ export function makeDefaultCharacter(): CorpsCharacter {
     martialPunchBonus: 0,
     martialKickBonus: 0,
     customStats: ['', '', ''],
+    customStatFormulas: [null, null, null],
     hitLocs: {
       head: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
       torso: { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
@@ -890,10 +1175,13 @@ export interface CharHitLocComputed {
 }
 
 export interface CharDerived {
+  effectiveAttrs: Record<CharAttrKey, number>;
+  traitMods: Partial<Record<TraitModTarget, TraitModEntry>>;
   attrApt: Record<CharAttrKey, number>;
   attrCost: Record<CharAttrKey, number>;
   attrApSpent: number;
   mechanicalAge: number;
+  apparentAge: number;
   resolvedAgingConfig: CharAgingConfig;
   ageBonusAp: number;
   ageBonusSp: number;
@@ -915,13 +1203,18 @@ export interface CharDerived {
   remainingSp: number;
   aspTotal: number;
   sizeLevel: number;
+  sizeEffects: SizeEffectsSummary;
   sizeToHitMod: number;
   sizeReachMod: number;
   sizeReachHexBonus: number;
+  sizeMoveMod: number;
+  effectiveHeightCm: number;
+  effectiveWeightKg: number;
   normalHeightCm: number;
   heightPctVsAvg: number;
   normalWeightKg: number;
   weightPctVsAvg: number;
+  weightDetachedFromStr: boolean;
   carryRows: CharCarryRow[];
   carriedMassKg: number;
   ownedMassKg: number;
@@ -936,6 +1229,8 @@ export interface CharDerived {
   kickSkillEffective: number;
   punchDamage: number;
   kickDamage: number;
+  punchFormulaText: string;
+  kickFormulaText: string;
   exertionMax: number;
   exertionRemaining: number;
   currentHlt: number;
@@ -974,36 +1269,64 @@ export function calcItemTotalMassKg(it: CharEquipmentItem): number {
 }
 
 export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjustment): CharDerived {
+  // 0. Collect structured stat modifiers from Advantages & Disadvantages
+  const traitMods: Partial<Record<TraitModTarget, TraitModEntry>> = {};
+  for (const ad of ch.advDisads || []) {
+    const color = ad.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
+    for (const m of ad.modifiers || []) {
+      const delta = Number(m.delta) || 0;
+      if (!m.target || delta === 0) continue;
+      const cur = traitMods[m.target];
+      if (!cur) {
+        traitMods[m.target] = {
+          total: delta,
+          color,
+          sources: [{ traitId: ad.id, traitName: ad.name || 'Trait', delta, color }],
+        };
+      } else {
+        cur.total = r(cur.total + delta, 3);
+        cur.sources.push({ traitId: ad.id, traitName: ad.name || 'Trait', delta, color });
+      }
+    }
+  }
+  const getMod = (t: TraitModTarget): number => traitMods[t]?.total ?? 0;
+
+  const effectiveAttrs = {} as Record<CharAttrKey, number>;
   const attrApt = {} as Record<CharAttrKey, number>;
   const attrCost = {} as Record<CharAttrKey, number>;
   let attrApSpent = 0;
 
   for (const k of CHAR_ATTR_KEYS) {
-    const lvl = Math.max(0, Math.round(Number(ch.attrs[k]) || 0));
-    // CORPS p. 6: Aptitude = 1/4 of Attribute, rounded nearest
-    attrApt[k] = Math.round(lvl / 4);
-    const basePts = lvl * lvl;
-    // CORPS p. 23: Natural Aptitude = ÷N cost rounded up; Natural Debility = ×N cost
+    const baseLvl = Math.max(0, Math.round(Number(ch.attrs[k]) || 0));
+    const effLvl = Math.max(0, Math.round(baseLvl + getMod(k)));
+    effectiveAttrs[k] = effLvl;
+    // CORPS p. 6: Aptitude = 1/4 of effective Attribute, rounded nearest
+    attrApt[k] = Math.round(effLvl / 4);
+    const basePts = baseLvl * baseLvl;
+    // CORPS p. 23: Natural Aptitude = ÷N cost rounded up; Natural Debility = ×N cost (paid on base attribute)
     const pts = applyTraitCostMod(basePts, ch.attrCostMods?.[k]);
     attrCost[k] = pts;
     attrApSpent += pts;
   }
 
-  // CORPS p. 16 + Customizable Species & Mechanical Aging Rules
+  // CORPS p. 16 + Flipped Mechanical vs Physical (Apparent) Age Rules:
+  // Inputted Age ALWAYS drives mechanical points/aging brackets,
+  // while Apparent/Physical Age reflects the scaled aging rate (e.g., 2/3 past 16).
   const resolvedAgingConfig = resolveAgingConfig(ch.agingConfig);
   const actualAge = Math.max(0, Number.isFinite(Number(ch.age)) ? Number(ch.age) : 16);
-  let mechanicalAge: number;
+  const mechanicalAge = actualAge;
+  let apparentAge: number;
   if (actualAge <= resolvedAgingConfig.ageScaleStart) {
-    mechanicalAge = actualAge;
+    apparentAge = actualAge;
   } else {
-    const rawMech =
+    const rawApp =
       resolvedAgingConfig.ageScaleStart +
       (actualAge - resolvedAgingConfig.ageScaleStart) *
         (resolvedAgingConfig.ageScaleNum / Math.max(1, resolvedAgingConfig.ageScaleDen));
-    if (resolvedAgingConfig.ageScaleRounding === 'floor') mechanicalAge = Math.floor(rawMech);
-    else if (resolvedAgingConfig.ageScaleRounding === 'ceil') mechanicalAge = Math.ceil(rawMech);
-    else if (resolvedAgingConfig.ageScaleRounding === 'exact') mechanicalAge = r(rawMech, 2);
-    else mechanicalAge = Math.round(rawMech);
+    if (resolvedAgingConfig.ageScaleRounding === 'floor') apparentAge = Math.floor(rawApp);
+    else if (resolvedAgingConfig.ageScaleRounding === 'ceil') apparentAge = Math.ceil(rawApp);
+    else if (resolvedAgingConfig.ageScaleRounding === 'exact') apparentAge = r(rawApp, 2);
+    else apparentAge = Math.round(rawApp);
   }
   const ageDiff = mechanicalAge - resolvedAgingConfig.maturityAge;
   const ageBonusAp =
@@ -1030,14 +1353,14 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const baseSp = Number.isFinite(Number(ch.baseSp)) ? Number(ch.baseSp) : 100;
 
   // Positive AP trait costs AP, negative AP trait grants AP
-  const totalApBudget = baseAp + ageBonusAp + journalApDelta;
+  const totalApBudget = baseAp + ageBonusAp + journalApDelta + Math.round(getMod('apBudget'));
   const remainingAp = totalApBudget - attrApSpent - advApSum;
 
   const skillWarnings: string[] = [];
 
   const skillsComputed: CharSkillComputed[] = (ch.skills || []).map((sk) => {
     const apt = attrApt[sk.attr] ?? 0;
-    const attrMax = Math.max(0, Math.round(Number(ch.attrs[sk.attr]) || 0));
+    const attrMax = effectiveAttrs[sk.attr] ?? 0;
     const lvl = Math.max(0, Math.round(Number(sk.level) || 0));
     const shift = Number(sk.costShift) || 0;
     const effectiveLvl = Math.max(0, lvl + shift);
@@ -1150,36 +1473,45 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   );
 
   // Misc SP (e.g., Familiarity 2 SP or specialty adjustments) counts toward SP spent!
-  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta;
+  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + Math.round(getMod('spBudget'));
   const remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum;
-  const aspTotal = (Number(ch.asp) || 0) + journalAspDelta;
+  const aspTotal = (Number(ch.asp) || 0) + journalAspDelta + Math.round(getMod('asp'));
 
-  // Height, Size Level (CORPS p. 26) & Weight % relative to Size-scaled 175 cm / STR×15×SizeFactor baseline
-  const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 1));
-  const sizeLevel = Math.max(-10, Math.min(20, Math.round(Number(ch.sizeLevel) || 0)));
-  const sizeMassFactor = sizeMassMultiplier(sizeLevel);
-  const normalWeightKg = r(str * 15 * sizeMassFactor, 1);
-  const normalHeightCm = Math.max(10, Math.round(175 * Math.pow(sizeMassFactor, 1 / 3)));
-  const sizeToHitMod = sizeLevel > 0 ? -Math.floor(sizeLevel / 2) : Math.abs(sizeLevel);
-  const sizeReachMod = sizeLevel;
-  const sizeReachHexBonus = sizeLevel >= 4 ? Math.floor(sizeLevel / 4) : 0;
+  // Height, Size Level (exact CORPS p. 26) & Weight (optional detach from STR)
+  const str = Math.max(1, effectiveAttrs.STR || 1);
+  const sizeLevel = Math.max(-10, Math.min(20, Math.round((Number(ch.sizeLevel) || 0) + getMod('sizeLevel'))));
+  const sizeEffects = calcSizeEffects(sizeLevel);
+  const weightDetachedFromStr = Boolean(ch.weightDetachedFromStr);
+  const effectiveHeightCm = Math.max(5, Math.round((Number(ch.heightCm) || 175) + getMod('heightCm')));
+  const effectiveWeightKg = Math.max(0.1, r((Number(ch.weightKg) || 60) + getMod('weightKg'), 1));
+
+  const normalWeightKg = weightDetachedFromStr
+    ? effectiveWeightKg
+    : r(str * 15 * sizeEffects.massMult, 1);
+  const normalHeightCm =
+    sizeLevel >= 0
+      ? Math.max(10, Math.round(175 + sizeEffects.heightDeltaCm))
+      : Math.max(5, Math.round(175 * sizeEffects.heightMult));
+  const sizeToHitMod = sizeEffects.toHitDiffMod;
+  const sizeReachMod = sizeEffects.meleeReachMod;
+  const sizeReachHexBonus = sizeEffects.hexReachBonus;
+  const sizeMoveMod = sizeEffects.moveMod;
+
   const heightPctVsAvg = Math.round(
-    (((Number(ch.heightCm) || normalHeightCm) - normalHeightCm) / Math.max(1, normalHeightCm)) * 100
+    ((effectiveHeightCm - normalHeightCm) / Math.max(1, normalHeightCm)) * 100
   );
-  const weightPctVsAvg = Math.round(
-    (((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / Math.max(0.1, normalWeightKg)) * 100
-  );
+  const weightPctVsAvg = weightDetachedFromStr
+    ? 0
+    : Math.round(((effectiveWeightKg - normalWeightKg) / Math.max(0.1, normalWeightKg)) * 100);
 
-  // Equipment Weight, Carried Mass (including spare mags & loose bullets + live party carry adjustments) & Funding Pools
+  // Equipment Weight, 3-State Readiness, Containers/Backpacks & Funding Pools
   const equip = ch.equipment || [];
   const excludedSet =
     carryAdjust?.excludedItemIds && carryAdjust.excludedItemIds.length > 0
       ? new Set(carryAdjust.excludedItemIds)
       : null;
   const extraCarryKg = Math.max(0, Number(carryAdjust?.extraMassKg) || 0);
-  const carriedItems = equip.filter(
-    (it) => it.equipped && it.slot !== 'stowed' && (!excludedSet || !excludedSet.has(it.id))
-  );
+  const carriedItems = equip.filter((it) => !isItemEffectivelyStowed(it, equip, excludedSet));
   const carriedMassKg = r(
     carriedItems.reduce((s, it) => s + calcItemTotalMassKg(it), 0) + extraCarryKg,
     2
@@ -1234,22 +1566,20 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   }));
 
   // Stats Block (CORPS pp. 45, 53–57)
-  // CORPS p. 56: Every character can perform a basic Dodge adding +AGL Aptitude even with Dodge skill 0
-  const hlt = Math.max(1, Math.round(Number(ch.attrs.HLT) || 1));
+  const hlt = Math.max(1, effectiveAttrs.HLT || 1);
   const baseDefense = attrApt.AGL;
-  const dodgeVal = Math.max(0, Math.round(Number(ch.dodgeLvl) || 0));
-  const blockVal = Math.max(0, Math.round(Number(ch.blockLvl) || 0));
+  const dodgeVal = Math.max(0, Math.round((Number(ch.dodgeLvl) || 0) + getMod('dodge')));
+  const blockVal = Math.max(0, Math.round((Number(ch.blockLvl) || 0) + getMod('block')));
   const effectiveDodgeBonus = dodgeVal > 0 ? dodgeVal : attrApt.AGL;
   const plusDodge = baseDefense + effectiveDodgeBonus;
   const plusBlockVal = blockVal > 0 ? baseDefense + blockVal : baseDefense;
   const plusBlock = blockVal > 0 ? `${baseDefense}/${baseDefense + blockVal}` : `${baseDefense}`;
-  // CORPS p. 57: combining Dodge + Block in the same turn incurs -2 consecutive action penalty on the second defense
   const plusBoth =
     blockVal > 0
       ? `${plusDodge}/${Math.max(plusDodge, plusDodge + blockVal - 2)}`
       : `${plusDodge}/${plusDodge}`;
 
-  // CORPS pp. 45 & 55: ONLY Martial Arts adds skill to STR for Punch/Kick damage (NOT Brawling / Unarmed Combat!)
+  // CORPS pp. 45 & 55: ONLY Martial Arts adds skill to STR for Punch/Kick damage (unless custom formula configured)
   const maSkills = skillsComputed.filter((sk) =>
     /martial|karate|kung\s*fu|judo|taekwondo|aikido|boxing|muay/i.test(sk.name)
   );
@@ -1269,11 +1599,28 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const punchSkillEffective = Math.max(0, bestPunchSkill + (Number(ch.martialPunchBonus) || 0));
   const kickSkillEffective = Math.max(0, bestKickSkill + (Number(ch.martialKickBonus) || 0));
 
-  const punchDamage = Math.round((str + punchSkillEffective) / 4);
-  const kickDamage = Math.round((str + kickSkillEffective) / 3);
+  const punchEval = ch.punchFormula
+    ? evalAttackFormula(ch.punchFormula, effectiveAttrs, punchSkillEffective)
+    : evalAttackFormula(
+        { baseMode: 'attr', attr: 'STR', preAdd: 0, op: 'divide', factor: 4, roundMode: 'nearest', postAdd: 0, unit: 'DV' },
+        effectiveAttrs,
+        punchSkillEffective
+      );
+  const kickEval = ch.kickFormula
+    ? evalAttackFormula(ch.kickFormula, effectiveAttrs, kickSkillEffective)
+    : evalAttackFormula(
+        { baseMode: 'attr', attr: 'STR', preAdd: 0, op: 'divide', factor: 3, roundMode: 'nearest', postAdd: 0, unit: 'DV' },
+        effectiveAttrs,
+        kickSkillEffective
+      );
 
-  // Exertion Max = HLT * (HLT + 1) / 2; Current HLT = triangular threshold remaining minus bleeding HLT lost (CORPS pp. 49, 82)
-  const exertionMax = Math.round((hlt * (hlt + 1)) / 2);
+  const punchDamage = Math.max(0, punchEval.total + Math.round(getMod('punchDv')));
+  const kickDamage = Math.max(0, kickEval.total + Math.round(getMod('kickDv')));
+  const punchFormulaText = punchEval.formulaText;
+  const kickFormulaText = kickEval.formulaText;
+
+  // Exertion Max = HLT * (HLT + 1) / 2 + trait bonus
+  const exertionMax = Math.max(1, Math.round((hlt * (hlt + 1)) / 2) + Math.round(getMod('exertionMax')));
   const exertionUsed = Math.max(0, Math.round(Number(ch.exertionUsed) || 0));
   const exertionRemaining = Math.max(0, exertionMax - exertionUsed);
   const exertionCurrentHlt =
@@ -1288,10 +1635,6 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const exertionBt = currentHlt;
   const btBase = currentHlt;
 
-  // Simulate future doubling bleed ticks (CORPS p. 49: ticks at R, 2R, 4R, 8R...).
-  // Budgets are anchored to pre-bleed HLT so bleeding HLT loss never shrinks the threshold twice:
-  // - KO threshold: pre-bleed HLT reduced only by NL damage / exertion (not LT damage).
-  // - Death threshold: base HLT minus LT damage to Whole Body HLT (LT damage makes you die sooner).
   const wholeBodyNl = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0));
   const wholeBodyLt = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0));
   const bleedKoHltBudget = Math.max(0, exertionCurrentHlt - wholeBodyNl);
@@ -1334,17 +1677,23 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     }
   }
 
-  // Hit Locations + Multi-Zone Armor Soak / B.T. + Per-Location Custom Modifiers (CORPS p. 46)
+  // Hit Locations + Multi-Zone Armor Soak / B.T. + "Entire Body" (wholeBody) propagation + Trait Soak/BT modifiers
+  const wbRaw = (ch.hitLocs && ch.hitLocs.wholeBody) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+  const wholeBodyModSoak = Number.isFinite(Number(wbRaw.modSoak)) ? Number(wbRaw.modSoak) : (Number(wbRaw.manualArmor) || 0);
+  const wholeBodyModBt = Number.isFinite(Number(wbRaw.modBt)) ? Number(wbRaw.modBt) : 0;
+  const traitAllSoak = Math.round(getMod('soak_all'));
+  const traitAllBt = Math.round(getMod('bt_all'));
+
   const hitLocRows: CharHitLocComputed[] = HIT_LOCATION_META.map((meta) => {
     const raw = (ch.hitLocs && ch.hitLocs[meta.key]) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
 
     let equipSoak = 0;
     let equipBt = 0;
     for (const it of equip) {
-      if (!it.equipped || it.slot === 'stowed') continue;
-      // Multi-zone armor uses explicit per-location values ONLY so Torso AV never bleeds onto Head/Limbs
+      // Stowed items or items stored inside a backpack/container do not act as worn body armor
+      if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId) continue;
       if (it.locArmor && Object.keys(it.locArmor).length > 0) {
-        const z = it.locArmor[meta.key];
+        const z = it.locArmor[meta.key] || (meta.key !== 'wholeBody' ? it.locArmor.wholeBody : undefined);
         if (z) {
           equipSoak = Math.max(equipSoak, Number(z.soak) || 0);
           equipBt = Math.max(equipBt, Number(z.bt) || 0);
@@ -1352,7 +1701,6 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         continue;
       }
       if (!meta.slots.includes(it.slot)) continue;
-      // Never treat weaponAv as body armor!
       const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
       const bVal = Number(it.bt) || 0;
       if (sVal > 0 || bVal > 0) {
@@ -1361,8 +1709,14 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       }
     }
 
-    const modSoak = Number.isFinite(Number(raw.modSoak)) ? Number(raw.modSoak) : (Number(raw.manualArmor) || 0);
-    const modBt = Number.isFinite(Number(raw.modBt)) ? Number(raw.modBt) : 0;
+    const ownModSoak = Number.isFinite(Number(raw.modSoak)) ? Number(raw.modSoak) : (Number(raw.manualArmor) || 0);
+    const ownModBt = Number.isFinite(Number(raw.modBt)) ? Number(raw.modBt) : 0;
+    const locTraitSoak = meta.key !== 'wholeBody' ? Math.round(getMod(`soak_${meta.key}` as TraitModTarget)) : 0;
+    const locTraitBt = meta.key !== 'wholeBody' ? Math.round(getMod(`bt_${meta.key}` as TraitModTarget)) : 0;
+
+    // Entire Body (wholeBody) custom Soak/BT applies cleanly to every individual hit location
+    const modSoak = ownModSoak + (meta.key !== 'wholeBody' ? wholeBodyModSoak : 0) + traitAllSoak + locTraitSoak;
+    const modBt = ownModBt + (meta.key !== 'wholeBody' ? wholeBodyModBt : 0) + traitAllBt + locTraitBt;
 
     const soak = Math.max(0, equipSoak + modSoak);
     const bt = Math.max(0, equipBt + modBt);
@@ -1381,11 +1735,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     };
   });
 
-  // Wealth (CORPS p. 28 + Seniority Optional Rule + Expansion pp. 7–8 Social Class vs Wealth):
-  // Monthly Income = Skill^2 * (50 + min(10, Years) * 5) * SocialClassMult
-  // Base Bank = Skill^2 * 20 * Years * SocialClassMult * WealthBankMult
-  // Starting Bank = Base Bank + Extra Savings
-  // Starting Material Goods = Starting Bank * 2
+  // Wealth (CORPS p. 28 + Seniority Optional Rule + Expansion pp. 7–8 Social Class vs Wealth)
   const wLvl = Math.max(0, Number(ch.skillLevelWealth) || 0);
   const wMult = Number.isFinite(Number(ch.moneyMultiplier)) ? Math.max(0, Number(ch.moneyMultiplier)) : 1;
   const bankMult = Number.isFinite(Number(ch.bankMultiplier)) ? Math.max(0, Number(ch.bankMultiplier)) : 1;
@@ -1397,17 +1747,21 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const baseMaterialGoodsCr = Math.round(startingBankCr * 2);
 
   const inTheBankCr =
-    startingBankCr + journalBankDelta - (Number(ch.spentCr) || 0) - chargedToBankCr;
-  const monthlyIncomeCr = baseMonthlyIncomeCr + journalIncomeDelta - chargedToIncomeCr - totalMonthlyUpkeepCr;
-  const materialGoodsCr = baseMaterialGoodsCr + journalGoodsDelta - chargedToGoodsCr;
-  // CORPS p. 28: Max loaned goods is 10x total owned material goods (before subtracting purchases charged to goods)
+    startingBankCr + journalBankDelta + Math.round(getMod('bankCr')) - (Number(ch.spentCr) || 0) - chargedToBankCr;
+  const monthlyIncomeCr =
+    baseMonthlyIncomeCr + journalIncomeDelta + Math.round(getMod('incomeCr')) - chargedToIncomeCr - totalMonthlyUpkeepCr;
+  const materialGoodsCr =
+    baseMaterialGoodsCr + journalGoodsDelta + Math.round(getMod('goodsCr')) - chargedToGoodsCr;
   const maxLoanedGoodsCr = Math.max(0, baseMaterialGoodsCr * 10);
 
   return {
+    effectiveAttrs,
+    traitMods,
     attrApt,
     attrCost,
     attrApSpent,
     mechanicalAge,
+    apparentAge,
     resolvedAgingConfig,
     ageBonusAp,
     ageBonusSp,
@@ -1429,13 +1783,18 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     remainingSp,
     aspTotal,
     sizeLevel,
+    sizeEffects,
     sizeToHitMod,
     sizeReachMod,
     sizeReachHexBonus,
+    sizeMoveMod,
+    effectiveHeightCm,
+    effectiveWeightKg,
     normalHeightCm,
     heightPctVsAvg,
     normalWeightKg,
     weightPctVsAvg,
+    weightDetachedFromStr,
     carryRows,
     carriedMassKg,
     ownedMassKg,
@@ -1450,6 +1809,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     kickSkillEffective,
     punchDamage,
     kickDamage,
+    punchFormulaText,
+    kickFormulaText,
     exertionMax,
     exertionRemaining,
     currentHlt,
@@ -1837,6 +2198,7 @@ export function savedBuildToEquipment(
     monthlyCostCr: 0,
     chargeMonthlyTo: 'none',
     equipped: slot !== 'stowed' && defaultEquipped,
+    readiness: slot === 'stowed' || !defaultEquipped ? 'stowed' : slot === 'weapon_hand' ? 'drawn' : 'carried',
     slot,
     av,
     soak,
@@ -2028,16 +2390,22 @@ export function getCharacterSkillOptions(ch: CorpsCharacter, derived: CharDerive
 
 /** CORPS p. 5 & p. 93–94 Auto-Computed Character Physical Limits */
 export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
-  const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 4));
-  const hlt = Math.max(1, Math.round(Number(ch.attrs.HLT) || 4));
+  const str = Math.max(1, Math.round(Number(derived.effectiveAttrs?.STR ?? ch.attrs.STR) || 4));
+  const hlt = Math.max(1, Math.round(Number(derived.effectiveAttrs?.HLT ?? ch.attrs.HLT) || 4));
   const strApt = derived.attrApt.STR;
   const lamePenalty = (ch.advDisads || [])
     .filter((a) => /lame/i.test(a.name))
     .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
   const encSpeedDrop = Math.min(8, Math.floor(Math.abs(derived.encumbrancePenalty) / 2));
-  const sizeLevel = derived.sizeLevel ?? Math.max(-10, Math.min(20, Math.round(Number(ch.sizeLevel) || 0)));
-  const sizeRunMod = sizeLevel >= 0 ? Math.floor(sizeLevel / 2) : sizeLevel;
-  const maxRunMs = Math.max(1, 9 + sizeRunMod - derived.exertionPenalty - encSpeedDrop - lamePenalty);
+  const sizeMoveMod = derived.sizeMoveMod ?? calcSizeEffects(derived.sizeLevel ?? ch.sizeLevel ?? 0).moveMod;
+  const customMoveBonus = Math.round(Number(ch.moveBonus) || 0);
+  const traitMoveBonus = Math.round(derived.traitMods?.movement?.total ?? 0);
+  const maxRunMs = Math.max(
+    1,
+    9 + sizeMoveMod + customMoveBonus + traitMoveBonus - derived.exertionPenalty - encSpeedDrop - lamePenalty
+  );
+  const jogMs = Math.max(1, Math.round(maxRunMs * 0.5));
+  const walkMs = Math.max(1, Math.round(maxRunMs * 0.25));
   const standingJumpM = Math.max(1, strApt);
   const runningJumpM = Math.max(2, strApt * 2);
   const maxThrow1KgM = r((str * str) / 2, 1);
@@ -2048,6 +2416,11 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   return {
     maxRunMs,
     maxRunKph: r(maxRunMs * 3.6, 1),
+    jogMs,
+    walkMs,
+    sizeMoveMod,
+    customMoveBonus,
+    traitMoveBonus,
     standingJumpM,
     runningJumpM,
     maxThrow1KgM,

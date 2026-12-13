@@ -434,6 +434,13 @@ export const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({
     const costRow = findRow(rows, 'total cost', 'unit cost', 'weapon cost', 'price');
     const ammoRow = findRow(rows, 'magazine', 'ammunition', 'capacity', 'shot capacity');
 
+    const corpsIni = hud ? (hud.ini.includes('/') ? hud.ini.split('/').pop()!.trim() : hud.ini) : '';
+    const corpsSz = hud
+      ? hud.sz.includes('CORPS')
+        ? hud.sz.slice(hud.sz.indexOf('CORPS')).trim()
+        : hud.sz
+      : '';
+
     return (
       <div className="space-y-3">
         {errorBanner}
@@ -442,41 +449,37 @@ export const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({
           <CardHeader
             icon={<Crosshair className="w-3.5 h-3.5" />}
             title={title || 'Weapon Combat Summary'}
-            subtitle="What this weapon does in CORPS / 3G3 play"
+            subtitle="CORPS combat statistics"
           />
           <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             <MetricBox
-              label="Damage (CORPS DV / 3G3)"
-              value={
-                hud
-                  ? `CORPS ${hud.dvc} DV · 3G3 ${hud.dv3}`
-                  : damageRow || 'See Detailed Info'
-              }
-              explain="Subtract target Armor AV directly from CORPS DV on each hit."
+              label="CORPS Damage (DV)"
+              value={hud ? `CORPS ${hud.dvc} DV` : damageRow || 'See Detailed Info'}
+              explain="Subtract target Armor Soak/AV directly from CORPS DV on each hit."
               accent
             />
             <MetricBox
-              label="Effective Range & Accuracy"
+              label="Effective Range & CORPS RM"
               value={
                 hud
-                  ? `${hud.effRangeM ? `${hud.effRangeM} m eff.` : 'Reach'} · RM ${hud.rm}`
+                  ? `${hud.effRangeM ? `${hud.effRangeM} m eff.` : hud.rc} · ${hud.rm}`
                   : rangeRow || 'See Detailed Info'
               }
               explain="Range Mod (RM) sets difficulty penalties at long range—higher RM shoots farther cleanly."
             />
             <MetricBox
-              label="Rate of Fire, Recoil & Speed"
+              label="Rate of Fire & CORPS Init"
               value={
                 hud
-                  ? `ROF ${hud.rof}/s · RC ${hud.rc} · Init ${hud.ini}`
+                  ? `ROF ${hud.rof} · Init ${corpsIni}`
                   : rofRow || 'See Detailed Info'
               }
-              explain="RC reduces burst follow-up aim if higher than user Recoil tolerance."
+              explain="CORPS Action/Init modifier applies when drawing or reacting in combat."
             />
             <MetricBox
-              label="Weight & Size Class"
+              label="Weight & CORPS Size"
               value={
-                hud ? `${hud.mass} · Size ${hud.sz}` : massRow || 'See Detailed Info'
+                hud ? `${hud.mass} · ${corpsSz}` : massRow || 'See Detailed Info'
               }
               explain={ammoRow ? `Ammo / Feed: ${ammoRow}` : 'Includes loaded feed/battery.'}
             />
@@ -487,13 +490,13 @@ export const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({
               accent
             />
             <MetricBox
-              label="Reliability Row"
+              label="Reliability Class"
               value={
                 hud?.relRow !== undefined
-                  ? `Reliability Row ${hud.relRow}`
+                  ? `Reliability Class ${hud.relRow + 1}`
                   : 'Standard TL Reliability'
               }
-              explain="Higher Reliability Row withstands harsh field conditions and sustained fire better."
+              explain="Lower Reliability Class withstands harsh field conditions and sustained fire better."
             />
           </div>
         </div>

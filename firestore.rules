@@ -296,7 +296,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'ownerId', 'ownerName', 'name', 'description',
-        'partyCreditsCr', 'active', 'createdAt', 'updatedAt'
+        'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidShareCode(data.id) &&
       data.id == partyCode &&
@@ -306,8 +307,70 @@ service cloud.firestore {
       data.description is string && data.description.size() <= 300 &&
       data.partyCreditsCr is number && data.partyCreditsCr >= -1000000000 && data.partyCreditsCr <= 1000000000000 &&
       data.active is bool &&
+      (!('campaignActive' in data) || data.campaignActive is bool) &&
+      (!('campaignStartedAtMs' in data) || (data.campaignStartedAtMs is number && data.campaignStartedAtMs >= 0)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidCustomSkillTree(data, userId, treeId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == treeId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.skillsJson is string && data.skillsJson.size() >= 2 && data.skillsJson.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartySkillTree(data, partyCode, treeId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == treeId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.skillsJson is string && data.skillsJson.size() >= 2 && data.skillsJson.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyActivityLog(data, partyCode, logId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == logId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.actorUid) &&
+      data.actorUid == request.auth.uid &&
+      data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 64 &&
+      data.charName is string && data.charName.size() <= 100 &&
+      data.kind is string && data.kind in ['dice', 'equip', 'stash', 'purchase', 'carry', 'medical', 'system'] &&
+      data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+      data.detail is string && data.detail.size() <= 1000 &&
+      data.createdAt is timestamp;
     }
 
     function isValidPartyMember(data, partyCode, charId) {
@@ -908,6 +971,37 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
     }
 
+    // User-owned custom CORPS skill trees
+    match /users/{userId}/skill_trees/{treeId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(treeId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(treeId)
+        && isValidCustomSkillTree(incoming(), userId, treeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(treeId)
+        && existing().ownerId == request.auth.uid
+        && isValidCustomSkillTree(incoming(), userId, treeId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update custom skill tree name, description, or skills payload
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'skillsJson', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(treeId)
+        && existing().ownerId == request.auth.uid;
+    }
+
     // Live-updating shared campaign folders & shared libraries (zero PII)
     match /shares/{shareCode} {
       allow get: if isValidShareCode(shareCode)
@@ -1114,13 +1208,13 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1 (Party Owner): Update party metadata, active toggle, or credits pool
+          // Tier 1 (Party Owner): Update party metadata, active toggle, campaign session toggle, or credits pool
           (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'ownerName', 'name', 'description', 'partyCreditsCr', 'active', 'updatedAt'
+            'ownerName', 'name', 'description', 'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
           ])) ||
-          // Tier 2 (Signed-In Member on active party): Update shared party credits pool
+          // Tier 2 (Signed-In Member on active party): Update shared party credits pool or start/end campaign session
           (existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly([
-            'partyCreditsCr', 'updatedAt'
+            'partyCreditsCr', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
           ]))
         );
       allow delete: if isVerified()
@@ -1619,6 +1713,83 @@ service cloud.firestore {
             && isValidId(uid)
             && (existing().uid == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid));
         }
+      }
+
+      // Party-shared custom CORPS skill trees
+      match /skill_trees/{treeId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(treeId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(treeId)
+          && isValidPartySkillTree(incoming(), partyCode, treeId)
+          && incoming().ownerId == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(treeId)
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && isValidPartySkillTree(incoming(), partyCode, treeId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update party-shared custom skill tree
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'name', 'description', 'skillsJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(treeId)
+          && (
+            existing().ownerId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Live Campaign Activity & Dice Log (strictly gated by campaignActive == true on create)
+      match /activity_logs/{logId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(logId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(logId)
+          && isValidPartyActivityLog(incoming(), partyCode, logId)
+          && partyExists(partyCode)
+          && getParty(partyCode).active == true
+          && 'campaignActive' in getParty(partyCode)
+          && getParty(partyCode).campaignActive == true
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(logId)
+          && (
+            existing().actorUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
       }
     }
 

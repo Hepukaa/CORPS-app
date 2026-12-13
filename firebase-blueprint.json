@@ -726,6 +726,14 @@
           "type": "boolean",
           "description": "Master Gate flag controlling live party access."
         },
+        "campaignActive": {
+          "type": "boolean",
+          "description": "Whether a live Campaign Session is currently active and recording dice/activity logs."
+        },
+        "campaignStartedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when the current or last campaign session started."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1534,6 +1542,55 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "name", "notes", "entriesJson", "createdAt", "updatedAt"]
+    },
+    "CustomSkillTree": {
+      "title": "CustomSkillTree",
+      "description": "A user-authored custom CORPS skill tree stored privately in the user's cloud account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "skillsJson": { "type": "string", "minLength": 2, "maxLength": 160000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "description", "skillsJson", "createdAt", "updatedAt"]
+    },
+    "PartySkillTree": {
+      "title": "PartySkillTree",
+      "description": "A custom CORPS skill tree shared inside a live Party so all members see it in their Character Sheet Skill Catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "skillsJson": { "type": "string", "minLength": 2, "maxLength": 160000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "ownerId", "ownerName", "name", "description", "skillsJson", "createdAt", "updatedAt"]
+    },
+    "PartyActivityLog": {
+      "title": "PartyActivityLog",
+      "description": "A live campaign session event (dice roll, equip/stow, stash, purchase, carry, medical) recorded only while the Party campaign session is active.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "charName": { "type": "string", "maxLength": 100 },
+        "kind": { "type": "string", "enum": ["dice", "equip", "stash", "purchase", "carry", "medical", "system"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "actorUid", "actorName", "charName", "kind", "summary", "detail", "createdAt"]
     }
   },
   "firestore": {
@@ -1556,6 +1613,10 @@
     "/users/{userId}/encounters/{encId}": {
       "schema": { "$ref": "#/entities/NpcEncounterGroup" },
       "description": "Private user library of simplified NPC and Enemy encounter rosters."
+    },
+    "/users/{userId}/skill_trees/{treeId}": {
+      "schema": { "$ref": "#/entities/CustomSkillTree" },
+      "description": "Private user library of custom CORPS skill trees."
     },
     "/shares/{shareCode}": {
       "schema": { "$ref": "#/entities/SharedCollection" },
@@ -1620,6 +1681,14 @@
     "/parties/{partyCode}/live_maps/{mapId}/cursors/{uid}": {
       "schema": { "$ref": "#/entities/PartyMapCursor" },
       "description": "Live teammate mouse cursors inside a shared Party Hex Map SVG area."
+    },
+    "/parties/{partyCode}/skill_trees/{treeId}": {
+      "schema": { "$ref": "#/entities/PartySkillTree" },
+      "description": "Custom CORPS skill trees shared inside a collaborative Party."
+    },
+    "/parties/{partyCode}/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/PartyActivityLog" },
+      "description": "Live campaign session dice rolls and player activity log entries (gated by Campaign Start)."
     },
     "/e2e_keys/{uid}": {
       "schema": { "$ref": "#/entities/UserPublicKey" },

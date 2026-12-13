@@ -6,7 +6,7 @@ import { useAppUpdater } from '../hooks/useAppUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface StartWindowProps {
-  onSelectWorkspace: (mode: 'character' | 'forge') => void;
+  onSelectWorkspace: (mode: 'character' | 'forge' | 'campaign') => void;
   onOpenLibrary: () => void;
   onLoadCharacter: (rec: SavedCharacterRecord) => void;
   onLoadBuild: (build: SavedBuild) => void;
@@ -258,8 +258,8 @@ export const StartWindow: React.FC<StartWindowProps> = ({
           build directly onto a character&apos;s sheet.
         </p>
 
-        {/* Two Primary Launch Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
+        {/* Three Primary Launch Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-5">
           {/* Card 1: CORPS Character Sheet & Field Kit */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 flex flex-col justify-between">
             <div>
@@ -271,13 +271,12 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                   CORPS Automated
                 </span>
               </div>
-              <h2 className="text-xl font-bold text-[var(--ink-main)] mt-1.5">
+              <h2 className="text-lg font-bold text-[var(--ink-main)] mt-1.5">
                 CORPS Character Sheet &amp; Field Kit
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-2 leading-relaxed">
                 Automated Attributes, Aptitude, AP/SP pools, Carrying Capacity, Hit Locations &amp; Armor Soak,
-                Multi-Photo Gallery, Equipment &amp; Owned Items Locker, plus live Field Rules Calculators
-                (Ranged Shot, Fall Impact, Exertion, Felt Temperature, Recovery).
+                Containers &amp; Backpacks, Trait Modifiers, Custom Formulas, and live Field Rules Calculators.
               </p>
             </div>
 
@@ -290,7 +289,7 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                 Open Character Sheet
               </button>
               <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
-                {characters.length > 0 ? `${characters.length} saved in roster` : 'Blank 150 AP ready'}
+                {characters.length > 0 ? `${characters.length} saved` : 'Blank 150 AP ready'}
               </span>
             </div>
           </div>
@@ -306,12 +305,12 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                   3G3 / CORPS VDS
                 </span>
               </div>
-              <h2 className="text-xl font-bold text-[var(--ink-main)] mt-1.5">
+              <h2 className="text-lg font-bold text-[var(--ink-main)] mt-1.5">
                 Item, Gun &amp; Vehicle Maker (Forge)
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-2 leading-relaxed">
                 Firearms, Energy, Melee, Explosives, Vehicles (CORPS VDS with 360° 2.5D Iso &amp;
-                drag-and-drop Interior Decks), Armor, Reverse Engineering, Crafting &amp; Bugs, Tactical Hex Map, and Campaign Library.
+                drag-and-drop Interior Decks), Armor, Reverse Engineering, Crafting &amp; Saved Armory.
               </p>
             </div>
 
@@ -321,14 +320,45 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                 onClick={() => onSelectWorkspace('forge')}
                 className="px-4 py-2 text-xs font-semibold bg-[var(--accent-sec)] text-white cursor-pointer hover:opacity-90 transition-opacity"
               >
-                Open Item &amp; Vehicle Forge
+                Open Forge
               </button>
               <button
                 type="button"
                 onClick={onOpenLibrary}
                 className="px-3 py-2 text-xs font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
               >
-                Saved Armory ({builds.length})
+                Armory ({builds.length})
+              </button>
+            </div>
+          </div>
+
+          {/* Card 3: Campaign / GM Hub */}
+          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono-num uppercase tracking-wider font-semibold text-emerald-700 dark:text-emerald-400">
+                  Multiplayer &amp; GM Tools
+                </span>
+                <span className="text-[11px] font-mono-num text-[var(--ink-muted)] border border-[var(--border-line)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+                  Live Sync
+                </span>
+              </div>
+              <h2 className="text-lg font-bold text-[var(--ink-main)] mt-1.5">
+                Campaign / GM Hub
+              </h2>
+              <p className="text-xs text-[var(--ink-muted)] mt-2 leading-relaxed">
+                Manage Live Parties, Shared Stash, Split Purchases, Live Character Shares, NPCs &amp; Enemies,
+                Custom Skill Tree Builder, and the Live Campaign Activity &amp; Dice Log.
+              </p>
+            </div>
+
+            <div className="mt-5 pt-3 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectWorkspace('campaign')}
+                className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white cursor-pointer hover:bg-emerald-700 transition-colors"
+              >
+                Open Campaign / GM
               </button>
             </div>
           </div>
@@ -420,24 +450,56 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               </p>
             ) : (
               <div className="space-y-1.5">
-                {recentBuilds.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => onLoadBuild(b)}
-                    className="w-full text-left px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent-sec)] flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[var(--ink-main)] truncate">{b.name}</div>
-                      <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
-                        TL{b.tl} · {b.summary.primaryStat || b.category}
+                {recentBuilds.map((b) => {
+                  const buildImgKey = `build:${b.id}:${b.imageData || ''}`;
+                  const buildImg = b.imageData && !brokenPhotoKeys[buildImgKey] ? b.imageData : null;
+                  const catAbbr =
+                    b.category === 'vehicle'
+                      ? 'VEH'
+                      : b.category === 'melee'
+                        ? 'MEL'
+                        : b.category === 'energy'
+                          ? 'ENG'
+                          : b.category === 'systems'
+                            ? (b.subTab || 'SYS').slice(0, 3).toUpperCase()
+                            : 'GUN';
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onLoadBuild(b)}
+                      className="w-full text-left p-1.5 pr-2.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent-sec)] flex items-center justify-between gap-2.5 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-14 h-14 sm:w-16 sm:h-16 shrink-0 border border-[var(--border-line)] bg-[var(--bg-well)] overflow-hidden flex items-center justify-center">
+                          {buildImg ? (
+                            <img
+                              src={buildImg}
+                              alt={b.name}
+                              className="w-full h-full object-contain bg-[var(--bg-well)]"
+                              onError={() =>
+                                setBrokenPhotoKeys((prev) => ({ ...prev, [buildImgKey]: true }))
+                              }
+                            />
+                          ) : (
+                            <span className="text-xs font-mono-num font-bold text-[var(--ink-muted)] select-none">
+                              {catAbbr}
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[var(--ink-main)] truncate">{b.name}</div>
+                          <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate mt-0.5">
+                            TL{b.tl} · {b.summary.primaryStat || b.category}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <span className="text-[10px] font-mono-num uppercase text-[var(--accent-sec)] shrink-0">
-                      {b.storage}
-                    </span>
-                  </button>
-                ))}
+                      <span className="text-[10px] font-mono-num uppercase text-[var(--accent-sec)] shrink-0">
+                        {b.storage}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

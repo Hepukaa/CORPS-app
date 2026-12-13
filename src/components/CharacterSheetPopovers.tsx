@@ -242,12 +242,13 @@ export const TraitCostModPopover: React.FC<{
 export const AgingRulesPopover: React.FC<{
   actualAge: number;
   mechanicalAge: number;
+  apparentAge?: number;
   ageBonusAp: number;
   ageBonusSp: number;
   config: CharAgingConfig;
   onChange: (next: CharAgingConfig) => void;
   locked?: boolean;
-}> = ({ actualAge, mechanicalAge, ageBonusAp, ageBonusSp, config, onChange, locked = false }) => {
+}> = ({ actualAge, mechanicalAge, apparentAge, ageBonusAp, ageBonusSp, config, onChange, locked = false }) => {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
 
@@ -452,9 +453,9 @@ export const AgingRulesPopover: React.FC<{
             </label>
           </div>
 
-          <div className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 font-mono-num text-[10.5px] flex items-center justify-between">
+          <div className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 font-mono-num text-[10.5px] flex items-center justify-between gap-2">
             <span>
-              Actual <strong>{actualAge}</strong> → Mech <strong>{mechanicalAge}</strong>
+              Age (Mech) <strong>{mechanicalAge}</strong> → Physical <strong>{apparentAge ?? actualAge}</strong>
             </span>
             <span className="text-[var(--accent)] font-bold">
               {signed(ageBonusAp)} AP / {signed(ageBonusSp)} SP
@@ -500,11 +501,13 @@ export const CharacterTabStrip: React.FC<{
   tabs: CharacterTabSession[];
   activeTabId: string;
   onSelectTab: (tabId: string) => void;
+  onDoubleClickTab?: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: () => void;
-}> = ({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTab }) => {
+}> = ({ tabs, activeTabId, onSelectTab, onDoubleClickTab, onCloseTab, onNewTab }) => {
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const lastTabClickRef = useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
 
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
@@ -516,6 +519,17 @@ export const CharacterTabStrip: React.FC<{
     const t = window.setTimeout(() => setConfirmCloseId(null), 3000);
     return () => window.clearTimeout(t);
   }, [confirmCloseId]);
+
+  const handleTabClick = (tabId: string) => {
+    const now = Date.now();
+    const isDouble =
+      lastTabClickRef.current.id === tabId && now - lastTabClickRef.current.ts <= 280;
+    lastTabClickRef.current = { id: tabId, ts: isDouble ? 0 : now };
+    onSelectTab(tabId);
+    if (isDouble) {
+      onDoubleClickTab?.(tabId);
+    }
+  };
 
   return (
     <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 flex items-center gap-1 overflow-x-auto">
@@ -539,14 +553,14 @@ export const CharacterTabStrip: React.FC<{
           >
             <button
               type="button"
-              onClick={() => onSelectTab(tab.tabId)}
+              onClick={() => handleTabClick(tab.tabId)}
               className="flex items-center gap-1.5 min-w-0 cursor-pointer text-left"
               title={
                 sharedInfo
                   ? `${sharedInfo.sourceType === 'party' ? 'Live Party Member' : 'Live Shared Operative'} (${sharedInfo.code})${
                       sharedInfo.presencePrivacy !== 'hidden' ? ` · Player: ${sharedInfo.ownerName}` : ''
-                    }`
-                  : `${displayName}${tab.dirty ? ' (Unsaved changes)' : ''}`
+                    } — Double-click to open Dossier`
+                  : `${displayName}${tab.dirty ? ' (Unsaved changes)' : ''} — Double-click to open Dossier`
               }
             >
               {sharedInfo ? (

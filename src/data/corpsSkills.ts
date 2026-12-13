@@ -1247,3 +1247,216 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     ],
   },
 ];
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CUSTOM SKILL TREES & UNIFIED FUSED SKILL CATALOG
+// ═════════════════════════════════════════════════════════════════════════════
+
+export interface CustomSkillTree {
+  id: string;
+  name: string;
+  description: string;
+  skills: SkillCatalogEntry[];
+  storage?: 'local' | 'cloud' | 'party';
+  ownerId?: string;
+  ownerName?: string;
+  partyId?: string;
+  updatedAtMs: number;
+}
+
+export interface FusedTertiaryEntry {
+  name: string;
+  costShift?: number;
+  notes?: string;
+  /** Tree/genre IDs where this tertiary skill appears (built-in SkillTreeGenre or 'custom:<id>') */
+  trees: string[];
+}
+
+export interface FusedSecondaryEntry {
+  name: string;
+  costShift?: number;
+  standaloneAllowed?: boolean;
+  notes?: string;
+  trees: string[];
+  tertiary: FusedTertiaryEntry[];
+}
+
+export interface FusedSkillCatalogEntry {
+  /** Stable fused key derived from normalized primary skill name */
+  id: string;
+  name: string;
+  group: string;
+  attr: CharAttrKey;
+  altAttr?: CharAttrKey;
+  costShift: number;
+  averaging?: boolean;
+  notes?: string;
+  /** All tree/genre IDs containing this primary skill */
+  trees: string[];
+  secondary: FusedSecondaryEntry[];
+}
+
+const normalizeSkillKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+
+export function getTreeShortLabel(treeId: string, customTrees: CustomSkillTree[] = []): string {
+  if (treeId === 'modern_2001') return 'Modern';
+  if (treeId === 'space_opera') return 'Space';
+  if (treeId === 'high_fantasy') return 'Fantasy';
+  if (treeId === 'expansion') return 'Exp';
+  if (treeId.startsWith('custom:')) {
+    const rawId = treeId.slice('custom:'.length);
+    const found = customTrees.find((t) => t.id === rawId);
+    return found ? found.name : 'Custom';
+  }
+  return treeId;
+}
+
+/**
+ * Fuses duplicate Primary skills across genres & custom skill trees into single
+ * Primary entries with unified Secondary/Tertiary lists tagged by source tree.
+ */
+export function buildFusedSkillCatalog(customTrees: CustomSkillTree[] = []): FusedSkillCatalogEntry[] {
+  const byPrimary = new Map<string, FusedSkillCatalogEntry>();
+  const ordered: FusedSkillCatalogEntry[] = [];
+
+  const mergeEntry = (entry: SkillCatalogEntry, treeId: string) => {
+    const pKey = normalizeSkillKey(entry.name);
+    if (!pKey) return;
+
+    let fused = byPrimary.get(pKey);
+    if (!fused) {
+      fused = {
+        id: `fused_${pKey.replace(/[^a-z0-9]+/g, '_')}`,
+        name: entry.name.trim(),
+        group: entry.group || 'General',
+        attr: entry.attr,
+        altAttr: entry.altAttr,
+        costShift: entry.costShift ?? 0,
+        averaging: entry.averaging,
+        notes: entry.notes,
+        trees: [treeId],
+        secondary: [],
+      };
+      byPrimary.set(pKey, fused);
+      ordered.push(fused);
+    } else {
+      if (!fused.trees.includes(treeId)) fused.trees.push(treeId);
+      if (!fused.altAttr && entry.altAttr) fused.altAttr = entry.altAttr;
+      if (!fused.averaging && entry.averaging) fused.averaging = true;
+      if (entry.notes && (!fused.notes || !fused.notes.includes(entry.notes))) {
+        fused.notes = fused.notes ? `${fused.notes} • ${entry.notes}` : entry.notes;
+      }
+    }
+
+    for (const sec of entry.secondary ?? []) {
+      const sKey = normalizeSkillKey(sec.name);
+      if (!sKey) continue;
+      let fSec = fused.secondary.find((s) => normalizeSkillKey(s.name) === sKey);
+      if (!fSec) {
+        fSec = {
+          name: sec.name.trim(),
+          costShift: sec.costShift,
+          standaloneAllowed: sec.standaloneAllowed,
+          notes: sec.notes,
+          trees: [treeId],
+          tertiary: [],
+        };
+        fused.secondary.push(fSec);
+      } else {
+        if (!fSec.trees.includes(treeId)) fSec.trees.push(treeId);
+        if (sec.standaloneAllowed) fSec.standaloneAllowed = true;
+        if (sec.costShift !== undefined && fSec.costShift === undefined) fSec.costShift = sec.costShift;
+        if (sec.notes && (!fSec.notes || !fSec.notes.includes(sec.notes))) {
+          fSec.notes = fSec.notes ? `${fSec.notes} • ${sec.notes}` : sec.notes;
+        }
+      }
+
+      for (const ter of sec.tertiary ?? []) {
+        const tKey = normalizeSkillKey(ter.name);
+        if (!tKey) continue;
+        let fTer = fSec.tertiary.find((t) => normalizeSkillKey(t.name) === tKey);
+        if (!fTer) {
+          fTer = {
+            name: ter.name.trim(),
+            costShift: ter.costShift,
+            notes: ter.notes,
+            trees: [treeId],
+          };
+          fSec.tertiary.push(fTer);
+        } else {
+          if (!fTer.trees.includes(treeId)) fTer.trees.push(treeId);
+          if (ter.costShift !== undefined && fTer.costShift === undefined) fTer.costShift = ter.costShift;
+          if (ter.notes && (!fTer.notes || !fTer.notes.includes(ter.notes))) {
+            fTer.notes = fTer.notes ? `${fTer.notes} • ${ter.notes}` : ter.notes;
+          }
+        }
+      }
+    }
+  };
+
+  for (const entry of CORPS_SKILL_CATALOG) {
+    mergeEntry(entry, entry.genre);
+  }
+  for (const tree of customTrees) {
+    const treeId = `custom:${tree.id}`;
+    for (const entry of tree.skills ?? []) {
+      mergeEntry(entry, treeId);
+    }
+  }
+
+  return ordered;
+}
+
+/**
+ * Strictly filters the fused catalog by selected tree ('all' or a genre/custom tree ID)
+ * and optional search query. When a specific tree is selected, only Secondary & Tertiary
+ * entries belonging to that tree are included.
+ */
+export function filterFusedSkillCatalog(
+  fusedCatalog: FusedSkillCatalogEntry[],
+  treeFilter: string,
+  searchQuery: string
+): FusedSkillCatalogEntry[] {
+  const q = searchQuery.trim().toLowerCase();
+  const res: FusedSkillCatalogEntry[] = [];
+
+  for (const entry of fusedCatalog) {
+    if (treeFilter !== 'all' && !entry.trees.includes(treeFilter)) continue;
+
+    // Filter sub-skills strictly to the selected tree (if not 'all')
+    const treeFilteredSec = entry.secondary
+      .filter((s) => treeFilter === 'all' || s.trees.includes(treeFilter))
+      .map((s) => ({
+        ...s,
+        tertiary: s.tertiary.filter((t) => treeFilter === 'all' || t.trees.includes(treeFilter)),
+      }));
+
+    if (!q) {
+      res.push({ ...entry, secondary: treeFilteredSec });
+      continue;
+    }
+
+    const primaryMatch =
+      entry.name.toLowerCase().includes(q) ||
+      entry.group.toLowerCase().includes(q) ||
+      entry.attr.toLowerCase().includes(q) ||
+      (entry.notes || '').toLowerCase().includes(q);
+
+    const matchingSec = treeFilteredSec.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.notes || '').toLowerCase().includes(q) ||
+        s.tertiary.some((t) => t.name.toLowerCase().includes(q))
+    );
+
+    if (primaryMatch || matchingSec.length > 0) {
+      res.push({
+        ...entry,
+        secondary: primaryMatch ? treeFilteredSec : matchingSec,
+      });
+    }
+  }
+
+  return res;
+}
+

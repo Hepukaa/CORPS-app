@@ -14,47 +14,58 @@ export const WeaponVisual: React.FC<WeaponVisualProps> = ({ hud }) => {
   const [pitchDeg, setPitchDeg] = useState<number>(16);
   const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
+  const corpsIni = hud.ini.includes('/') ? hud.ini.split('/').pop()!.trim() : hud.ini;
+  const corpsSz = hud.sz.includes('CORPS')
+    ? hud.sz.slice(hud.sz.indexOf('CORPS')).trim()
+    : hud.sz;
+
   return (
     <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-3 mb-4">
-      {/* Primary 4-column HUD */}
+      {/* Primary 4-column CORPS HUD */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div className="min-w-0 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-2">
-          <div className="text-[11px] text-[var(--ink-muted)] truncate">Damage (3G3 / CORPS)</div>
+          <div className="text-[11px] text-[var(--ink-muted)] truncate">CORPS Damage</div>
           <div className="text-base sm:text-lg font-bold font-mono-num leading-tight text-[var(--ink-main)] break-words">
-            {hud.dv3}
+            {hud.dvc}
           </div>
           <div className="text-xs font-semibold font-mono-num text-[var(--accent)] break-words">
-            CORPS {hud.dvc}
+            CORPS DV
           </div>
         </div>
 
         <div className="min-w-0 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-2">
-          <div className="text-[11px] text-[var(--ink-muted)] truncate">Range Class / Mod</div>
+          <div className="text-[11px] text-[var(--ink-muted)] truncate">
+            {vis?.kind === 'melee' ? 'CORPS Reach & Grip' : 'CORPS Range Mod'}
+          </div>
           <div className="text-base sm:text-lg font-bold font-mono-num leading-tight text-[var(--ink-main)] break-words">
-            {hud.rc}
+            {vis?.kind === 'melee' ? hud.rc : hud.rm}
           </div>
           <div className="text-xs font-semibold font-mono-num text-[var(--accent)] break-words">
-            {hud.rm}
+            {vis?.kind === 'melee'
+              ? hud.rm
+              : hud.effRangeM
+                ? `Eff. ${hud.effRangeM} m`
+                : 'CORPS Range'}
           </div>
         </div>
 
         <div className="min-w-0 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-2">
-          <div className="text-[11px] text-[var(--ink-muted)] truncate">Mass / Bulk</div>
+          <div className="text-[11px] text-[var(--ink-muted)] truncate">Mass / CORPS Size</div>
           <div className="text-base sm:text-lg font-bold font-mono-num leading-tight text-[var(--ink-main)] break-words">
             {hud.mass}
           </div>
           <div className="text-xs font-semibold font-mono-num text-[var(--accent)] break-words">
-            {hud.sz}
+            {corpsSz}
           </div>
         </div>
 
         <div className="min-w-0 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-2">
-          <div className="text-[11px] text-[var(--ink-muted)] truncate">ROF / Init / Cost</div>
+          <div className="text-[11px] text-[var(--ink-muted)] truncate">ROF / CORPS Init / Cost</div>
           <div className="text-base sm:text-lg font-bold font-mono-num leading-tight text-[var(--ink-main)] break-words">
             {hud.rof}
           </div>
           <div className="text-xs font-semibold font-mono-num text-[var(--accent)] break-words">
-            Init {hud.ini} · {hud.cost}
+            Init {corpsIni} · {hud.cost}
           </div>
         </div>
       </div>
@@ -107,7 +118,7 @@ export const WeaponVisual: React.FC<WeaponVisualProps> = ({ hud }) => {
               if (!isoView || !dragRef.current) return;
               const dx = e.clientX - dragRef.current.x;
               const dy = e.clientY - dragRef.current.y;
-              setYawDeg(Math.round(((dragRef.current.yaw + dx * 0.85) % 360 + 360) % 360));
+              setYawDeg(Math.round(((dragRef.current.yaw - dx * 0.85) % 360 + 360) % 360));
               setPitchDeg(Math.max(-55, Math.min(60, Math.round(dragRef.current.pitch + dy * 0.55))));
             }}
             onPointerUp={(e) => {

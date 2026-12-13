@@ -1,0 +1,414 @@
+import React, { useMemo } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Bell,
+  ChevronRight,
+  ExternalLink,
+  Eye,
+  HeartPulse,
+  MessageSquare,
+  Play,
+  Radio,
+  Square,
+  Users,
+} from 'lucide-react';
+import {
+  LivePresenceEntry,
+  PartyActionRequest,
+  PartyChatMessage,
+  PartyCollection,
+  SharedCharacterSnapshot,
+} from '../lib/storage';
+import {
+  PresenceStatusBadge,
+  getCharacterPortraitSrc,
+  parseSharedCharacterPayload,
+} from './LiveCharacterViewerModal';
+import { computeMemberDamageSummary } from './PartyCollaborationPanels';
+import { CommsTab, DirectMessagesModal, DmPeerContact } from './DirectMessagesModal';
+
+export type SidebarPanelId = 'party' | 'dm' | 'party_chat' | 'requests';
+
+interface RightWorkbenchSidebarProps {
+  open: boolean;
+  activePanel: SidebarPanelId;
+  showPartyQuickTab: boolean;
+  onSelectPanel: (panel: SidebarPanelId) => void;
+  onClose: () => void;
+  user: User | null;
+  knownPeers: DmPeerContact[];
+  initialPeerUid?: string | null;
+  activePartyCode: string | null;
+  activePartyMeta: PartyCollection | null;
+  partyMembers: SharedCharacterSnapshot[];
+  partyPresence: LivePresenceEntry[];
+  partyChatMessages: PartyChatMessage[];
+  actionRequests: PartyActionRequest[];
+  unreadDmCount: number;
+  unreadPartyChatCount: number;
+  pendingRequestsCount: number;
+  onApproveActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onDeclineActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onToggleCampaignActive?: (nextActive: boolean) => Promise<void>;
+  onOpenMemberSheet?: (snap: SharedCharacterSnapshot) => void;
+  onOpenDmWithMember?: (uid: string, displayName: string) => void;
+  onOpenFullCampaignTab?: () => void;
+  onNotify?: (msg: string) => void;
+  onSignIn: () => Promise<void>;
+}
+
+export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
+  open,
+  activePanel,
+  showPartyQuickTab,
+  onSelectPanel,
+  onClose,
+  user,
+  knownPeers,
+  initialPeerUid,
+  activePartyCode,
+  activePartyMeta,
+  partyMembers,
+  partyPresence,
+  partyChatMessages,
+  actionRequests,
+  unreadDmCount,
+  unreadPartyChatCount,
+  pendingRequestsCount,
+  onApproveActionRequest,
+  onDeclineActionRequest,
+  onUndoActionRequest,
+  onToggleCampaignActive,
+  onOpenMemberSheet,
+  onOpenDmWithMember,
+  onOpenFullCampaignTab,
+  onNotify,
+  onSignIn,
+}) => {
+  const effectivePanel: SidebarPanelId =
+    !showPartyQuickTab && activePanel === 'party' ? 'dm' : activePanel;
+
+  const parsedMembers = useMemo(() => {
+    return partyMembers.map((snap) => {
+      const ch = parseSharedCharacterPayload(snap);
+      const portrait = ch ? getCharacterPortraitSrc(ch) : '';
+      const dmg = ch ? computeMemberDamageSummary(ch) : null;
+      return { snap, ch, portrait, dmg };
+    });
+  }, [partyMembers]);
+
+  const pullTabs: {
+    id: SidebarPanelId;
+    label: string;
+    icon: React.ReactNode;
+    badge: number;
+    show: boolean;
+  }[] = [
+    {
+      id: 'party',
+      label: 'Party',
+      icon: <Users className="w-3.5 h-3.5" />,
+      badge: 0,
+      show: showPartyQuickTab,
+    },
+    {
+      id: 'dm',
+      label: 'DMs',
+      icon: <MessageSquare className="w-3.5 h-3.5" />,
+      badge: unreadDmCount,
+      show: true,
+    },
+    {
+      id: 'party_chat',
+      label: 'Chat',
+      icon: <Radio className="w-3.5 h-3.5" />,
+      badge: unreadPartyChatCount,
+      show: true,
+    },
+    {
+      id: 'requests',
+      label: 'Req',
+      icon: <Bell className="w-3.5 h-3.5" />,
+      badge: pendingRequestsCount,
+      show: true,
+    },
+  ];
+
+  const commsTabForPanel: CommsTab =
+    effectivePanel === 'party_chat'
+      ? 'party'
+      : effectivePanel === 'requests'
+        ? 'requests'
+        : 'dm';
+
+  return (
+    <div
+      className="fixed right-0 top-[52px] bottom-0 z-30 flex items-stretch pointer-events-none"
+      aria-label="Workbench Comms and Party Sidebar"
+    >
+      {/* Slim Non-Overlapping Vertical Edge Pull-Tabs */}
+      <div className="flex flex-col justify-start pt-3 gap-1 pointer-events-auto">
+        {pullTabs
+          .filter((t) => t.show)
+          .map((tab) => {
+            const isActive = open && effectivePanel === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  if (isActive) {
+                    onClose();
+                  } else {
+                    onSelectPanel(tab.id);
+                  }
+                }}
+                title={isActive ? `Collapse ${tab.label}` : `Open ${tab.label}`}
+                className={`relative w-8 py-2.5 px-1 border border-r-0 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors shadow-sm ${
+                  isActive
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-well)]'
+                }`}
+              >
+                {tab.icon}
+                <span
+                  className="text-[9.5px] font-semibold uppercase tracking-wider leading-none"
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  {tab.label}
+                </span>
+                {tab.badge > 0 && (
+                  <span className="absolute -top-1.5 -left-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--danger)] text-white text-[9.5px] font-mono-num font-bold flex items-center justify-center shadow">
+                    {tab.badge > 99 ? '99+' : tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+      </div>
+
+      {/* Collapsible Drawer Body */}
+      {open && (
+        <aside className="w-[340px] sm:w-[390px] max-w-[88vw] h-full border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto">
+          {effectivePanel === 'party' ? (
+            <>
+              <div className="px-3 py-2 border-b border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Users className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <h2 className="text-xs font-bold truncate">
+                    {activePartyMeta ? activePartyMeta.name : 'Party Quick Panel'}
+                  </h2>
+                  {activePartyMeta?.campaignActive && (
+                    <span className="px-1 py-0 text-[9.5px] font-mono-num font-bold border border-emerald-600/50 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 shrink-0">
+                      LIVE
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onOpenFullCampaignTab && (
+                    <button
+                      type="button"
+                      onClick={onOpenFullCampaignTab}
+                      title="Open Full Campaign / GM Workspace"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Full Tab
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Collapse sidebar"
+                    className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+                {!activePartyCode || !activePartyMeta ? (
+                  <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-4 text-center space-y-2">
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      No active Party selected. Open the Campaign / GM workspace to create or join a Party.
+                    </p>
+                    {onOpenFullCampaignTab && (
+                      <button
+                        type="button"
+                        onClick={onOpenFullCampaignTab}
+                        className="px-3 py-1.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        Open Campaign / GM Tab
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* Quick Session Toggle */}
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                          Code: <strong className="text-[var(--ink-main)]">{activePartyMeta.id}</strong> ·{' '}
+                          {parsedMembers.length} member{parsedMembers.length === 1 ? '' : 's'}
+                        </div>
+                        <div className="text-[10px] text-[var(--ink-muted)]">
+                          {activePartyMeta.campaignActive
+                            ? 'Activity & Dice Log recording live'
+                            : 'Session idle — start to record log'}
+                        </div>
+                      </div>
+                      {user && onToggleCampaignActive && (
+                        <button
+                          type="button"
+                          onClick={() => void onToggleCampaignActive(!activePartyMeta.campaignActive)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold cursor-pointer shrink-0 ${
+                            activePartyMeta.campaignActive
+                              ? 'bg-[var(--danger)] text-white'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          {activePartyMeta.campaignActive ? (
+                            <>
+                              <Square className="w-3 h-3" />
+                              End
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-3 h-3" />
+                              Start
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Teammate Quick Cards */}
+                    {parsedMembers.length === 0 ? (
+                      <div className="text-[11px] text-[var(--ink-muted)] text-center py-4">
+                        No characters linked to this party yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {parsedMembers.map(({ snap, portrait, dmg }) => {
+                          const isMe = user?.uid === snap.ownerId;
+                          return (
+                            <div
+                              key={snap.id}
+                              className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5"
+                            >
+                              <div className="flex items-start gap-2">
+                                {portrait ? (
+                                  <img
+                                    src={portrait}
+                                    alt={snap.name}
+                                    className="w-11 h-11 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 bg-[var(--bg-well)] border border-[var(--border-line)] flex items-center justify-center font-mono-num text-xs font-bold text-[var(--ink-muted)] shrink-0">
+                                    {(snap.name || 'OP').slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-[var(--ink-main)] truncate">
+                                      {snap.name || 'Unnamed Operative'}
+                                    </span>
+                                    <PresenceStatusBadge
+                                      charId={snap.id}
+                                      ownerId={snap.ownerId}
+                                      privacy={snap.presencePrivacy}
+                                      presence={partyPresence}
+                                    />
+                                  </div>
+                                  <div className="text-[10.5px] text-[var(--ink-muted)] truncate">
+                                    {snap.ownerName}
+                                    {snap.occupation ? ` · ${snap.occupation}` : ''}
+                                  </div>
+                                  {dmg && (
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono-num">
+                                      <span
+                                        className={`inline-flex items-center gap-0.5 px-1 border ${
+                                          dmg.totalLt > 0 || dmg.maxImp > 0
+                                            ? 'border-[var(--danger)]/60 bg-[var(--danger-soft)] text-[var(--danger)] font-bold'
+                                            : dmg.totalNl > 0
+                                              ? 'border-[var(--warn)]/60 bg-[var(--warn-soft)] text-[var(--warn)] font-semibold'
+                                              : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                        }`}
+                                      >
+                                        <HeartPulse className="w-2.5 h-2.5" />
+                                        NL {dmg.totalNl} · LT {dmg.totalLt} · Imp {dmg.maxImp}
+                                      </span>
+                                      {dmg.activeBleeders > 0 && (
+                                        <span className="px-1 border border-[var(--danger)] bg-[var(--danger)] text-white font-bold">
+                                          BLEED ×{dmg.activeBleeders}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-1 pt-1 border-t border-[var(--border-line)]">
+                                {onOpenMemberSheet && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenMemberSheet(snap)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    Sheet
+                                  </button>
+                                )}
+                                {!isMe && onOpenDmWithMember && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenDmWithMember(snap.ownerId, snap.ownerName)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                                  >
+                                    <MessageSquare className="w-3 h-3" />
+                                    DM
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <DirectMessagesModal
+                open
+                embedded
+                user={user}
+                knownPeers={knownPeers}
+                initialPeerUid={initialPeerUid}
+                initialTab={commsTabForPanel}
+                onTabChange={(nextTab) => {
+                  if (nextTab === 'dm') onSelectPanel('dm');
+                  else if (nextTab === 'party') onSelectPanel('party_chat');
+                  else onSelectPanel('requests');
+                }}
+                activePartyCode={activePartyCode}
+                activePartyName={activePartyMeta?.name}
+                partyChatMessages={partyChatMessages}
+                actionRequests={actionRequests}
+                onApproveActionRequest={onApproveActionRequest}
+                onDeclineActionRequest={onDeclineActionRequest}
+                onUndoActionRequest={onUndoActionRequest}
+                onNotify={onNotify}
+                onClose={onClose}
+                onSignIn={onSignIn}
+              />
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+};
