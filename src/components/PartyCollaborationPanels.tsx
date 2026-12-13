@@ -5,13 +5,19 @@ import {
   Check,
   Coins,
   Copy,
+  Eye,
+  EyeOff,
   Hand,
   HeartPulse,
+  Lock,
+  MessageSquarePlus,
   Package,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   Split,
+  StickyNote,
   Trash2,
   Undo2,
   UserCheck,
@@ -31,22 +37,32 @@ import {
 } from '../engine/characterMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
+  InteractionPolicy,
+  PartyActionRequest,
   PartyCarryRecord,
+  PartyCharacterNote,
   PartyCollection,
+  PartyNoteVisibility,
   PartySplitPurchase,
   SavedBuild,
   SharedCharacterSnapshot,
   SplitContribution,
   SplitFundingSource,
   addPartyStashItem,
+  createPartyActionRequest,
   createPartySplitPurchase,
   deletePartyCarry,
+  deletePartyCharacterNote,
   deletePartySplitPurchase,
   makeSafeId,
+  resolveMemberBlockedUids,
+  resolveMemberCarryPolicy,
+  resolveMemberMedicalPolicy,
   updatePartyCredits,
   updatePartyMemberCarryPolicy,
   updatePartySplitPurchase,
   upsertPartyCarry,
+  upsertPartyCharacterNote,
 } from '../lib/storage';
 
 export interface ParsedPartyMember {
@@ -392,7 +408,9 @@ export const PartyEquipmentDirectoryTab: React.FC<{
       return;
     }
     if (ownerSnap.id === myCarrierChar.snap.id) return;
-    if (ownerSnap.allowCarry === false || (ownerSnap.blockedCarrierUids || []).includes(user.uid)) {
+    const carryPolicy = resolveMemberCarryPolicy(ownerSnap);
+    const isBlocked = resolveMemberBlockedUids(ownerSnap).includes(user.uid);
+    if (carryPolicy === 'deny' || isBlocked) {
       onNotify(`${ownerSnap.name} has disabled carrying for your account.`);
       return;
     }
@@ -409,26 +427,52 @@ export const PartyEquipmentDirectoryTab: React.FC<{
       const compactItems = nextItems.map((e) => ({ ...e, imageData: '' }));
       const itemsMass = compactItems.reduce((s, e) => s + calcItemTotalMassKg(e), 0);
       const bodyMass = existing?.carryBody ? Math.max(0, Number(ownerCh.weightKg) || 0) : 0;
+      const totalCarriedMassKg = Math.round((bodyMass + itemsMass) * 100) / 100;
 
-      await upsertPartyCarry(partyCode, {
-        carrierUid: user.uid,
-        carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
-        carrierCharId: myCarrierChar.snap.id,
-        carrierCharName: myCarrierChar.snap.name,
-        targetUid: ownerSnap.ownerId,
-        targetCharId: ownerSnap.id,
-        targetCharName: ownerSnap.name,
-        carryBody: Boolean(existing?.carryBody),
-        bodyMassKg: bodyMass,
-        itemIds: Array.from(nextIds),
-        itemsJson: JSON.stringify(compactItems),
-        totalCarriedMassKg: Math.round((bodyMass + itemsMass) * 100) / 100,
-      });
-      onNotify(
-        currentlyCarriedByMe
-          ? `Stopped carrying "${item.name}" for ${ownerSnap.name}.`
-          : `Now carrying "${item.name}" for ${ownerSnap.name} (+${calcItemTotalMassKg(item).toFixed(1)} kg).`
-      );
+      if (!currentlyCarriedByMe && carryPolicy === 'ask') {
+        await createPartyActionRequest(partyCode, {
+          actionType: 'carry',
+          requesterUid: user.uid,
+          requesterName: user.displayName || user.email?.split('@')[0] || 'Player',
+          requesterCharId: myCarrierChar.snap.id,
+          requesterCharName: myCarrierChar.snap.name,
+          targetUid: ownerSnap.ownerId,
+          targetCharId: ownerSnap.id,
+          targetCharName: ownerSnap.name,
+          skillName: 'STR',
+          skillLevel: Math.round(Number(myCarrierChar.ch.attrs.STR) || 0),
+          customMessage: `Requesting to carry "${item.name}" (${calcItemTotalMassKg(item).toFixed(1)} kg).`,
+          payloadJson: JSON.stringify({
+            carryBody: Boolean(existing?.carryBody),
+            bodyMassKg: bodyMass,
+            itemIds: Array.from(nextIds),
+            itemsJson: JSON.stringify(compactItems),
+            totalCarriedMassKg,
+          }),
+          status: 'pending',
+        });
+        onNotify(`Sent carry permission request for "${item.name}" to ${ownerSnap.ownerName}.`);
+      } else {
+        await upsertPartyCarry(partyCode, {
+          carrierUid: user.uid,
+          carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
+          carrierCharId: myCarrierChar.snap.id,
+          carrierCharName: myCarrierChar.snap.name,
+          targetUid: ownerSnap.ownerId,
+          targetCharId: ownerSnap.id,
+          targetCharName: ownerSnap.name,
+          carryBody: Boolean(existing?.carryBody),
+          bodyMassKg: bodyMass,
+          itemIds: Array.from(nextIds),
+          itemsJson: JSON.stringify(compactItems),
+          totalCarriedMassKg,
+        });
+        onNotify(
+          currentlyCarriedByMe
+            ? `Stopped carrying "${item.name}" for ${ownerSnap.name}.`
+            : `Now carrying "${item.name}" for ${ownerSnap.name} (+${calcItemTotalMassKg(item).toFixed(1)} kg).`
+        );
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update carry state.');
     } finally {
@@ -484,9 +528,10 @@ export const PartyEquipmentDirectoryTab: React.FC<{
             const carriedByMe = Boolean(
               myCarrierChar && carriedBy && carriedBy.carrierCharId === myCarrierChar.snap.id
             );
+            const carryPolicy = resolveMemberCarryPolicy(ownerSnap);
             const permitted =
-              ownerSnap.allowCarry !== false &&
-              !(user && (ownerSnap.blockedCarrierUids || []).includes(user.uid));
+              carryPolicy !== 'deny' &&
+              !(user && resolveMemberBlockedUids(ownerSnap).includes(user.uid));
             const rowKey = `${ownerSnap.id}:${item.id}`;
             return (
               <div
@@ -527,7 +572,13 @@ export const PartyEquipmentDirectoryTab: React.FC<{
                       }`}
                     >
                       <Hand className="w-3 h-3" />
-                      <span>{carriedByMe ? 'Return Item' : 'Carry For Them'}</span>
+                      <span>
+                        {carriedByMe
+                          ? 'Return Item'
+                          : carryPolicy === 'ask'
+                            ? 'Request Carry'
+                            : 'Carry For Them'}
+                      </span>
                     </button>
                   )}
                   {!isOwn && !permitted && (
@@ -1311,18 +1362,35 @@ export const PartySplitPurchasePanel: React.FC<{
   );
 };
 
-// ── 5. OWNER CARRY POLICY & ACTIVE CARRY RECLAIM CONTROLS ────────────────────
+// ── 5. UNIFIED OWNER INTERACTION PERMISSIONS (CARRY + MEDICAL + BLOCKLIST) ───
+
+const POLICY_OPTIONS: { id: InteractionPolicy; label: string }[] = [
+  { id: 'allow', label: 'Allow' },
+  { id: 'ask', label: 'Require Permission' },
+  { id: 'deny', label: 'Disallow' },
+];
 
 export const OwnerCarryPolicyPanel: React.FC<{
   partyCode: string;
   myMember: ParsedPartyMember;
   otherMembers: ParsedPartyMember[];
   carriesTargetingMe: PartyCarryRecord[];
+  recentMedicalActions?: PartyActionRequest[];
+  onUndoMedicalAction?: (req: PartyActionRequest) => Promise<void>;
   onNotify: (msg: string) => void;
-}> = ({ partyCode, myMember, otherMembers, carriesTargetingMe, onNotify }) => {
+}> = ({
+  partyCode,
+  myMember,
+  otherMembers,
+  carriesTargetingMe,
+  recentMedicalActions = [],
+  onUndoMedicalAction,
+  onNotify,
+}) => {
   const [busy, setBusy] = useState(false);
-  const allowCarry = myMember.snap.allowCarry !== false;
-  const blockedUids = myMember.snap.blockedCarrierUids || [];
+  const carryPolicy = resolveMemberCarryPolicy(myMember.snap);
+  const medicalPolicy = resolveMemberMedicalPolicy(myMember.snap);
+  const blockedUids = resolveMemberBlockedUids(myMember.snap);
 
   const uniqueOtherPlayers = useMemo(() => {
     const map = new Map<string, string>();
@@ -1334,27 +1402,24 @@ export const OwnerCarryPolicyPanel: React.FC<{
     return Array.from(map.entries());
   }, [otherMembers, myMember.snap.ownerId]);
 
-  const handleToggleAllow = async () => {
+  const handleSetPolicies = async (nextCarry: InteractionPolicy, nextMed: InteractionPolicy) => {
     setBusy(true);
     try {
-      const nextAllow = !allowCarry;
       await updatePartyMemberCarryPolicy(partyCode, myMember.snap.id, {
-        allowCarry: nextAllow,
-        blockedCarrierUids: blockedUids,
+        carryPolicy: nextCarry,
+        medicalPolicy: nextMed,
+        blockedActionUids: blockedUids,
       });
-      if (!nextAllow) {
-        // Immediately revoke any active carries targeting this character
+      if (nextCarry === 'deny') {
         for (const c of carriesTargetingMe) {
           await deletePartyCarry(partyCode, c.id).catch(() => {});
         }
       }
       onNotify(
-        nextAllow
-          ? `Enabled teammate carrying for ${myMember.snap.name}.`
-          : `Disabled carrying for ${myMember.snap.name} and reclaimed all carried items.`
+        `Updated permissions for ${myMember.snap.name}: Carry=${nextCarry}, Medical=${nextMed}.`
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to update carry settings.');
+      onNotify(err instanceof Error ? err.message : 'Failed to update permissions.');
     } finally {
       setBusy(false);
     }
@@ -1368,16 +1433,20 @@ export const OwnerCarryPolicyPanel: React.FC<{
         ? blockedUids.filter((u) => u !== targetUid)
         : [...blockedUids, targetUid];
       await updatePartyMemberCarryPolicy(partyCode, myMember.snap.id, {
-        allowCarry,
-        blockedCarrierUids: nextBlocked,
+        carryPolicy,
+        medicalPolicy,
+        blockedActionUids: nextBlocked,
       });
       if (!isBlocked) {
-        // Immediately undo any carries by that blocked user
         for (const c of carriesTargetingMe.filter((x) => x.carrierUid === targetUid)) {
           await deletePartyCarry(partyCode, c.id).catch(() => {});
         }
       }
-      onNotify(isBlocked ? `Unblocked ${label} from carrying.` : `Blocked ${label} from carrying your character/items.`);
+      onNotify(
+        isBlocked
+          ? `Unblocked ${label} for Carry & Medical actions.`
+          : `Blocked ${label} from Carry & Medical actions on ${myMember.snap.name}.`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update blocklist.');
     } finally {
@@ -1385,26 +1454,77 @@ export const OwnerCarryPolicyPanel: React.FC<{
     }
   };
 
+  const activeMedicalToUndo = recentMedicalActions.filter(
+    (r) =>
+      r.targetCharId === myMember.snap.id &&
+      r.actionType !== 'carry' &&
+      (r.status === 'applied' || r.status === 'approved')
+  );
+
   return (
     <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-2 text-[11px]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1">
-          <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span>Carry Permissions for {myMember.snap.name}</span>
+      <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1">
+        <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+        <span>Interaction Permissions for {myMember.snap.name}</span>
+      </div>
+
+      {/* Carry Policy + Medical Policy 3-state selectors */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1">
+          <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)] flex items-center gap-1">
+            <Hand className="w-3 h-3 text-[var(--accent)]" />
+            <span>Carry / Lift Gear &amp; Body</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {POLICY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSetPolicies(opt.id, medicalPolicy)}
+                className={`px-1.5 py-1 text-[10px] border cursor-pointer transition-colors ${
+                  carryPolicy === opt.id
+                    ? opt.id === 'allow'
+                      ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)] font-bold'
+                      : opt.id === 'ask'
+                        ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)] font-bold'
+                        : 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)] font-bold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleToggleAllow()}
-          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold border cursor-pointer ${
-            allowCarry
-              ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]'
-              : 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
-          }`}
-        >
-          {allowCarry ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
-          <span>{allowCarry ? 'Carrying Allowed' : 'Carrying Disallowed'}</span>
-        </button>
+
+        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1">
+          <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)] flex items-center gap-1">
+            <HeartPulse className="w-3 h-3 text-[var(--danger)]" />
+            <span>Medical / Bandage / First Aid</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {POLICY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSetPolicies(carryPolicy, opt.id)}
+                className={`px-1.5 py-1 text-[10px] border cursor-pointer transition-colors ${
+                  medicalPolicy === opt.id
+                    ? opt.id === 'allow'
+                      ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)] font-bold'
+                      : opt.id === 'ask'
+                        ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)] font-bold'
+                        : 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)] font-bold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Active carries targeting this character — 1-click Undo / Reclaim */}
@@ -1437,7 +1557,32 @@ export const OwnerCarryPolicyPanel: React.FC<{
         </div>
       )}
 
-      {/* Per-Player Blocklist */}
+      {/* Active medical actions targeting this character — 1-click Undo */}
+      {activeMedicalToUndo.length > 0 && onUndoMedicalAction && (
+        <div className="space-y-1">
+          {activeMedicalToUndo.slice(0, 5).map((m) => (
+            <div
+              key={m.id}
+              className="flex flex-wrap items-center justify-between gap-2 border border-[var(--ok)]/60 bg-[var(--ok)]/10 px-2 py-1"
+            >
+              <span className="text-[10px]">
+                <strong>{m.requesterCharName || m.requesterName}</strong> applied{' '}
+                <strong>{m.actionType.replace('_', ' ')}</strong>
+                {m.skillName ? ` (${m.skillName} Lvl ${m.skillLevel})` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onUndoMedicalAction(m)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer"
+              >
+                <Undo2 className="w-3 h-3" /> Undo
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Per-Player Unified Blocklist */}
       {uniqueOtherPlayers.length > 0 && (
         <div className="flex flex-wrap items-center gap-1">
           <span className="text-[10px] text-[var(--ink-muted)] mr-1">Block specific player:</span>
@@ -1449,13 +1594,14 @@ export const OwnerCarryPolicyPanel: React.FC<{
                 type="button"
                 disabled={busy}
                 onClick={() => void handleToggleBlockUid(uid, lbl)}
-                className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border cursor-pointer ${
                   blocked
                     ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)] font-semibold'
                     : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
                 }`}
               >
-                {blocked ? `Blocked: ${lbl}` : `Block ${lbl}`}
+                {blocked ? <UserX className="w-2.5 h-2.5" /> : <UserCheck className="w-2.5 h-2.5" />}
+                <span>{blocked ? `Blocked: ${lbl}` : `Block ${lbl}`}</span>
               </button>
             );
           })}
@@ -1465,7 +1611,7 @@ export const OwnerCarryPolicyPanel: React.FC<{
   );
 };
 
-// ── 6. CARRY TEAMMATE / GEAR MODAL ───────────────────────────────────────────
+// ── 6. CARRY TEAMMATE / GEAR MODAL (ALLOW + REQUIRE PERMISSION) ──────────────
 
 export const PartyCarryManagerModal: React.FC<{
   open: boolean;
@@ -1490,17 +1636,23 @@ export const PartyCarryManagerModal: React.FC<{
 }) => {
   const [carryBody, setCarryBody] = useState(Boolean(existingCarry?.carryBody));
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>(existingCarry?.itemIds || []);
+  const [requestMsg, setRequestMsg] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Sync local selection whenever modal opens on a target
   React.useEffect(() => {
     if (open) {
       setCarryBody(Boolean(existingCarry?.carryBody));
       setSelectedItemIds(existingCarry?.itemIds || []);
+      setRequestMsg('');
     }
   }, [open, existingCarry, target?.snap.id]);
 
   if (!open || !user || !carrier || !target) return null;
+
+  const carryPolicy = resolveMemberCarryPolicy(target.snap);
+  const isBlocked = resolveMemberBlockedUids(target.snap).includes(user.uid);
+  const isDenied = carryPolicy === 'deny' || isBlocked;
+  const requiresPermission = carryPolicy === 'ask';
 
   const targetBodyKg = Math.max(0, Number(target.ch.weightKg) || 70);
   const targetItems = target.ch.equipment || [];
@@ -1533,11 +1685,55 @@ export const PartyCarryManagerModal: React.FC<{
   };
 
   const handleSave = async () => {
+    if (isDenied && thisCarryTotalKg > 0) {
+      onNotify(`${target.snap.name} has disallowed carrying for your account.`);
+      return;
+    }
     setSaving(true);
     try {
       const pickedItems = targetItems
         .filter((it) => selectedSet.has(it.id))
         .map((it) => ({ ...it, imageData: '' }));
+
+      // If releasing everything, carrier can always delete their own existing carry
+      if (thisCarryTotalKg <= 0) {
+        if (existingCarry) {
+          await deletePartyCarry(partyCode, existingCarry.id);
+        }
+        onNotify(`${carrier.snap.name} put down everything from ${target.snap.name}.`);
+        onClose();
+        return;
+      }
+
+      if (requiresPermission) {
+        await createPartyActionRequest(partyCode, {
+          actionType: 'carry',
+          requesterUid: user.uid,
+          requesterName: user.displayName || user.email?.split('@')[0] || 'Player',
+          requesterCharId: carrier.snap.id,
+          requesterCharName: carrier.snap.name,
+          targetUid: target.snap.ownerId,
+          targetCharId: target.snap.id,
+          targetCharName: target.snap.name,
+          skillName: 'STR',
+          skillLevel: Math.round(Number(carrier.ch.attrs.STR) || 0),
+          customMessage:
+            requestMsg.trim() ||
+            `Requesting to carry ${carryBody ? 'your body' : ''}${carryBody && selectedItemIds.length > 0 ? ' + ' : ''}${selectedItemIds.length > 0 ? `${selectedItemIds.length} item(s)` : ''} (${thisCarryTotalKg} kg).`,
+          payloadJson: JSON.stringify({
+            carryBody,
+            bodyMassKg: carryBody ? targetBodyKg : 0,
+            itemIds: selectedItemIds,
+            itemsJson: JSON.stringify(pickedItems),
+            totalCarriedMassKg: thisCarryTotalKg,
+          }),
+          status: 'pending',
+        });
+        onNotify(`Sent Carry permission request to ${target.snap.ownerName}!`);
+        onClose();
+        return;
+      }
+
       await upsertPartyCarry(partyCode, {
         carrierUid: user.uid,
         carrierName: user.displayName || user.email?.split('@')[0] || 'Player',
@@ -1552,11 +1748,7 @@ export const PartyCarryManagerModal: React.FC<{
         itemsJson: JSON.stringify(pickedItems),
         totalCarriedMassKg: thisCarryTotalKg,
       });
-      onNotify(
-        thisCarryTotalKg > 0
-          ? `${carrier.snap.name} is now carrying ${thisCarryTotalKg} kg from ${target.snap.name}.`
-          : `${carrier.snap.name} put down everything from ${target.snap.name}.`
-      );
+      onNotify(`${carrier.snap.name} is now carrying ${thisCarryTotalKg} kg from ${target.snap.name}.`);
       onClose();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update carry state.');
@@ -1584,7 +1776,12 @@ export const PartyCarryManagerModal: React.FC<{
               <span>Carry {target.snap.name} / Their Gear</span>
             </h3>
             <div className="text-[11px] text-[var(--ink-muted)]">
-              Carrier: <strong>{carrier.snap.name}</strong> · Owner can undo/reclaim anytime
+              Carrier: <strong>{carrier.snap.name}</strong> (STR {carrier.ch.attrs.STR}) ·{' '}
+              {requiresPermission
+                ? 'Requires owner approval'
+                : isDenied
+                  ? 'Disallowed by owner'
+                  : 'Owner can undo/reclaim anytime'}
             </div>
           </div>
           <button
@@ -1597,108 +1794,138 @@ export const PartyCarryManagerModal: React.FC<{
         </div>
 
         <div className="p-4 overflow-y-auto space-y-3 text-xs">
-          {/* Quick Presets */}
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={handleCarryWholePerson}
-              className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
-            >
-              Lift/Drag Person + All Worn Gear
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCarryBody(false);
-                setSelectedItemIds([]);
-              }}
-              className="px-2.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
-            >
-              Release All
-            </button>
-          </div>
-
-          {/* Carry Body Checkbox */}
-          <label className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 cursor-pointer">
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={carryBody}
-                onChange={(e) => setCarryBody(e.target.checked)}
-              />
-              <div>
-                <div className="font-bold">Carry / Drag {target.snap.name}&apos;s Body</div>
-                <div className="text-[10px] text-[var(--ink-muted)]">
-                  Adds their body weight to your character&apos;s carried load
+          {isDenied ? (
+            <div className="border border-[var(--danger)] bg-[var(--danger)]/10 p-3 text-[var(--danger)]">
+              {target.snap.ownerName} has disallowed carrying for {target.snap.name}.
+            </div>
+          ) : (
+            <>
+              {requiresPermission && (
+                <div className="border border-[var(--warn)] bg-[var(--warn)]/10 p-2.5 text-[11px] text-[var(--ink-main)]">
+                  <strong>Permission Required:</strong> {target.snap.ownerName} will receive a live request in <strong>Messages → Requests</strong> before weights transfer.
                 </div>
-              </div>
-            </div>
-            <span className="font-mono-num font-bold text-[var(--accent)]">{targetBodyKg} kg</span>
-          </label>
+              )}
 
-          {/* Individual Items List */}
-          <div className="space-y-1">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Select Items to Carry For {target.snap.name} ({selectedItemIds.length}/{targetItems.length})
-            </div>
-            {targetItems.length === 0 ? (
-              <p className="text-[11px] text-[var(--ink-muted)] py-3 text-center border border-dashed border-[var(--border-line)]">
-                {target.snap.name} has no equipment items listed.
-              </p>
-            ) : (
-              <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
-                {targetItems.map((it) => {
-                  const checked = selectedSet.has(it.id);
-                  const mass = Math.round(calcItemTotalMassKg(it) * 100) / 100;
-                  return (
-                    <label
-                      key={it.id}
-                      className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 cursor-pointer ${
-                        checked
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleItem(it.id)}
-                        />
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">{it.name}</div>
-                          <div className="text-[10px] text-[var(--ink-muted)]">
-                            {it.equipped && it.slot !== 'stowed' ? `Equipped (${it.slot})` : 'Stowed'}
-                            {it.sourceBuildSnapshot ? ' · Forge Build' : ''}
+              {/* Quick Presets */}
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleCarryWholePerson}
+                  className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                >
+                  Lift/Drag Person + All Worn Gear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCarryBody(false);
+                    setSelectedItemIds([]);
+                  }}
+                  className="px-2.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
+                >
+                  Release All
+                </button>
+              </div>
+
+              {/* Carry Body Checkbox */}
+              <label className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 cursor-pointer">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={carryBody}
+                    onChange={(e) => setCarryBody(e.target.checked)}
+                  />
+                  <div>
+                    <div className="font-bold">Carry / Drag {target.snap.name}&apos;s Body</div>
+                    <div className="text-[10px] text-[var(--ink-muted)]">
+                      Adds their body weight to your character&apos;s carried load
+                    </div>
+                  </div>
+                </div>
+                <span className="font-mono-num font-bold text-[var(--accent)]">{targetBodyKg} kg</span>
+              </label>
+
+              {/* Individual Items List */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Select Items to Carry For {target.snap.name} ({selectedItemIds.length}/{targetItems.length})
+                </div>
+                {targetItems.length === 0 ? (
+                  <p className="text-[11px] text-[var(--ink-muted)] py-3 text-center border border-dashed border-[var(--border-line)]">
+                    {target.snap.name} has no equipment items listed.
+                  </p>
+                ) : (
+                  <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
+                    {targetItems.map((it) => {
+                      const checked = selectedSet.has(it.id);
+                      const mass = Math.round(calcItemTotalMassKg(it) * 100) / 100;
+                      return (
+                        <label
+                          key={it.id}
+                          className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 cursor-pointer ${
+                            checked
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleItem(it.id)}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{it.name}</div>
+                              <div className="text-[10px] text-[var(--ink-muted)]">
+                                {it.equipped && it.slot !== 'stowed' ? `Equipped (${it.slot})` : 'Stowed'}
+                                {it.sourceBuildSnapshot ? ' · Forge Build' : ''}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                      <span className="font-mono-num text-[11px] shrink-0">{mass} kg</span>
-                    </label>
-                  );
-                })}
+                          <span className="font-mono-num text-[11px] shrink-0">{mass} kg</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Live Encumbrance Preview */}
-          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
-            <span>
-              Adding: <strong>+{thisCarryTotalKg} kg</strong> → New Load:{' '}
-              <strong>{previewDerived.carriedMassKg} kg</strong>
-            </span>
-            <span
-              className={
-                previewDerived.encumbrancePenalty < -4
-                  ? 'text-[var(--danger)] font-bold'
-                  : previewDerived.encumbrancePenalty < 0
-                    ? 'text-[var(--warn)] font-semibold'
-                    : 'text-[var(--ok)] font-semibold'
-              }
-            >
-              {previewDerived.encumbranceLabel} ({previewDerived.encumbrancePenalty})
-            </span>
-          </div>
+              {requiresPermission && thisCarryTotalKg > 0 && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                    Message to {target.snap.ownerName} (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={requestMsg}
+                    onChange={(e) => setRequestMsg(e.target.value)}
+                    maxLength={400}
+                    placeholder="e.g. Grabbing your rifle and pack while you climb!"
+                    className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                  />
+                </div>
+              )}
+
+              {/* Live Encumbrance Preview */}
+              <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
+                <span>
+                  Adding: <strong>+{thisCarryTotalKg} kg</strong> → New Load:{' '}
+                  <strong>{previewDerived.carriedMassKg} kg</strong>
+                </span>
+                <span
+                  className={
+                    previewDerived.encumbrancePenalty < -4
+                      ? 'text-[var(--danger)] font-bold'
+                      : previewDerived.encumbrancePenalty < 0
+                        ? 'text-[var(--warn)] font-semibold'
+                        : 'text-[var(--ok)] font-semibold'
+                  }
+                >
+                  {previewDerived.encumbranceLabel} ({previewDerived.encumbrancePenalty})
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="px-4 py-3 border-t border-[var(--border-line)] bg-[var(--bg-canvas)] flex justify-end gap-2">
@@ -1709,16 +1936,483 @@ export const PartyCarryManagerModal: React.FC<{
           >
             Cancel
           </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            className="px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-          >
-            {saving ? 'Updating…' : thisCarryTotalKg > 0 ? 'Save Carry State' : 'Put Down / Clear'}
-          </button>
+          {(!isDenied || existingCarry) && (
+            <button
+              type="button"
+              disabled={saving || (isDenied && thisCarryTotalKg > 0)}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1 px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+            >
+              {requiresPermission && thisCarryTotalKg > 0 && <Send className="w-3.5 h-3.5" />}
+              <span>
+                {saving
+                  ? 'Sending…'
+                  : thisCarryTotalKg <= 0
+                    ? 'Put Down / Clear'
+                    : requiresPermission
+                      ? 'Send Carry Request'
+                      : 'Save Carry State'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
+    </div>
+  );
+};
+
+// ── 6B. CROSS-PLAYER MEDICAL / FIRST AID MODAL ───────────────────────────────
+
+function detectBestMedicalSkill(ch: CorpsCharacter): { name: string; level: number } {
+  const derived = calcCharacter(ch);
+  let best = { name: 'AWR Aptitude (Untrained First Aid)', level: derived.attrApt.AWR };
+  const medRegex = /first\s*aid|med|surg|trauma|paramed|doctor|heal|treat|triage/i;
+  for (const sk of derived.skillsComputed) {
+    if (medRegex.test(sk.name) && sk.level >= best.level) {
+      best = { name: sk.name, level: sk.level };
+    }
+    for (const sec of sk.secondaryComputed) {
+      const secLvl = sk.level + sec.level;
+      if ((medRegex.test(sec.name) || medRegex.test(sk.name)) && secLvl >= best.level) {
+        best = { name: `${sk.name} → ${sec.name}`, level: secLvl };
+      }
+      for (const ter of sec.tertiaryComputed) {
+        const terLvl = secLvl + ter.level;
+        if ((medRegex.test(ter.name) || medRegex.test(sec.name)) && terLvl >= best.level) {
+          best = { name: `${sk.name} → ${sec.name} → ${ter.name}`, level: terLvl };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+export const PartyMedicalAidModal: React.FC<{
+  open: boolean;
+  partyCode: string;
+  user: User | null;
+  medic: ParsedPartyMember | null;
+  target: ParsedPartyMember | null;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}> = ({ open, partyCode, user, medic, target, onClose, onNotify }) => {
+  const detected = useMemo(
+    () => (medic ? detectBestMedicalSkill(medic.ch) : { name: 'First Aid', level: 4 }),
+    [medic]
+  );
+
+  const [actionType, setActionType] = useState<'bandage' | 'stitch' | 'first_aid'>('bandage');
+  const [selectedWoundId, setSelectedWoundId] = useState<string>('');
+  const [skillName, setSkillName] = useState(detected.name);
+  const [skillLevel, setSkillLevel] = useState(detected.level);
+  const [customMessage, setCustomMessage] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const wounds = useMemo(() => target?.ch.bleedingWounds || [], [target]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setSkillName(detected.name);
+    setSkillLevel(detected.level);
+    setCustomMessage('');
+    const firstActive = wounds.find((w) => w.status === 'bleeding') || wounds[0];
+    setSelectedWoundId(firstActive ? firstActive.id : '');
+    setActionType(firstActive ? 'bandage' : 'first_aid');
+  }, [open, detected.name, detected.level, wounds]);
+
+  if (!open || !user || !medic || !target) return null;
+
+  const medicalPolicy = resolveMemberMedicalPolicy(target.snap);
+  const isBlocked = resolveMemberBlockedUids(target.snap).includes(user.uid);
+  const isDenied = medicalPolicy === 'deny' || isBlocked;
+  const requiresPermission = medicalPolicy === 'ask';
+
+  const pickedWound = wounds.find((w) => w.id === selectedWoundId) || null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isDenied) return;
+    setSending(true);
+    try {
+      const payload = {
+        woundId: pickedWound?.id || '',
+        woundLocation: pickedWound?.location || '',
+        previousStatus: pickedWound?.status || '',
+        nextStatus:
+          actionType === 'stitch'
+            ? 'stitched'
+            : actionType === 'bandage'
+              ? 'bandaged'
+              : pickedWound
+                ? 'bandaged'
+                : 'treated',
+        note: customMessage.trim(),
+      };
+      await createPartyActionRequest(partyCode, {
+        actionType,
+        requesterUid: user.uid,
+        requesterName: user.displayName || user.email?.split('@')[0] || 'Player',
+        requesterCharId: medic.snap.id,
+        requesterCharName: medic.snap.name,
+        targetUid: target.snap.ownerId,
+        targetCharId: target.snap.id,
+        targetCharName: target.snap.name,
+        skillName: skillName.trim() || 'First Aid',
+        skillLevel: Math.max(0, Math.min(50, Math.round(Number(skillLevel) || 0))),
+        customMessage:
+          customMessage.trim() ||
+          `Applying ${actionType.replace('_', ' ')}${pickedWound ? ` to ${pickedWound.location}` : ''} (${skillName} Lvl ${skillLevel}).`,
+        payloadJson: JSON.stringify(payload),
+        status: requiresPermission ? 'pending' : 'applied',
+      });
+      onNotify(
+        requiresPermission
+          ? `Sent ${actionType.replace('_', ' ')} permission request to ${target.snap.ownerName}!`
+          : `Applied ${actionType.replace('_', ' ')} to ${target.snap.name}! (${target.snap.ownerName}'s sheet will update automatically and can Undo anytime.)`
+      );
+      onClose();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not send medical aid action.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Medical / First Aid for ${target.snap.name}`}
+      onClick={onClose}
+    >
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="w-full max-w-lg max-h-[86vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold flex items-center gap-1.5">
+              <HeartPulse className="w-4 h-4 text-[var(--danger)]" />
+              <span>Medical / First Aid → {target.snap.name}</span>
+            </h3>
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              Treating as <strong>{medic.snap.name}</strong> · Policy:{' '}
+              <strong>
+                {medicalPolicy === 'allow'
+                  ? 'Direct Apply (Undoable)'
+                  : medicalPolicy === 'ask'
+                    ? 'Requires Owner Approval'
+                    : 'Disallowed'}
+              </strong>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 border border-[var(--border-line)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-3 text-xs">
+          {isDenied ? (
+            <div className="border border-[var(--danger)] bg-[var(--danger)]/10 p-3 text-[var(--danger)]">
+              {target.snap.ownerName} has disallowed cross-player medical actions on {target.snap.name}.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['bandage', 'Bandage Wound'],
+                    ['stitch', 'Stitch / Surgery'],
+                    ['first_aid', 'General First Aid'],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setActionType(id)}
+                    className={`py-1.5 px-2 text-[11px] font-semibold border cursor-pointer ${
+                      actionType === id
+                        ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
+                        : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {/* Target Bleeding Wounds */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Target Bleeding Wound ({wounds.filter((w) => w.status === 'bleeding').length} active)
+                </div>
+                {wounds.length === 0 ? (
+                  <div className="border border-dashed border-[var(--border-line)] p-2.5 text-[11px] text-[var(--ink-muted)]">
+                    No active bleeding wounds logged on {target.snap.name}. You can still send a General First Aid note/treatment.
+                  </div>
+                ) : (
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {wounds.map((w) => (
+                      <label
+                        key={w.id}
+                        className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 cursor-pointer ${
+                          selectedWoundId === w.id
+                            ? 'border-[var(--danger)] bg-[var(--danger)]/10'
+                            : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="radio"
+                            name="medical-wound"
+                            checked={selectedWoundId === w.id}
+                            onChange={() => setSelectedWoundId(w.id)}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">
+                              {w.location} ({w.status})
+                            </div>
+                            <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                              LT {w.damage} · −{w.hltLost} HLT · 1st Aid Diff {w.evFatalTarget} · Next {w.nextTickMin}m
+                            </div>
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Medic Skill & Level */}
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-8">
+                  <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
+                    Medical / First Aid Skill
+                  </label>
+                  <input
+                    type="text"
+                    value={skillName}
+                    onChange={(e) => setSkillName(e.target.value)}
+                    maxLength={64}
+                    className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                  />
+                </div>
+                <div className="col-span-4">
+                  <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
+                    Skill Level
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={skillLevel}
+                    onChange={(e) => setSkillLevel(Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))))}
+                    className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                  />
+                </div>
+              </div>
+
+              {/* Custom Message */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
+                  Message / Roll Result (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={customMessage}
+                  onChange={(e) => setCustomMessage(e.target.value)}
+                  maxLength={400}
+                  placeholder="e.g. Rolled 3 on 1d10 — bleeding stopped with pressure bandage!"
+                  className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-[var(--border-line)] bg-[var(--bg-canvas)] flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+          >
+            Cancel
+          </button>
+          {!isDenied && (
+            <button
+              type="submit"
+              disabled={sending}
+              className="inline-flex items-center gap-1 px-4 py-1.5 text-xs font-semibold bg-[var(--danger)] text-white cursor-pointer disabled:opacity-40"
+            >
+              <HeartPulse className="w-3.5 h-3.5" />
+              <span>
+                {sending
+                  ? 'Sending…'
+                  : requiresPermission
+                    ? 'Request Permission to Treat'
+                    : 'Apply Treatment'}
+              </span>
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+};
+
+// ── 6C. PARTY CHARACTER NOTES PANEL (PRIVATE OR PARTY-SHARED) ────────────────
+
+export const PartyCharacterNotesPanel: React.FC<{
+  partyCode: string;
+  targetCharId: string;
+  targetCharName: string;
+  user: User | null;
+  partyOwnerId: string;
+  notes: PartyCharacterNote[];
+  onNotify: (msg: string) => void;
+}> = ({ partyCode, targetCharId, targetCharName, user, partyOwnerId, notes, onNotify }) => {
+  const [draft, setDraft] = useState('');
+  const [visibility, setVisibility] = useState<PartyNoteVisibility>('party');
+  const [saving, setSaving] = useState(false);
+
+  const charNotes = useMemo(
+    () => notes.filter((n) => n.targetCharId === targetCharId),
+    [notes, targetCharId]
+  );
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !draft.trim()) return;
+    setSaving(true);
+    try {
+      await upsertPartyCharacterNote(partyCode, {
+        targetCharId,
+        authorUid: user.uid,
+        authorName: user.displayName || user.email?.split('@')[0] || 'Player',
+        visibility,
+        text: draft.trim(),
+      });
+      setDraft('');
+      onNotify(
+        visibility === 'private'
+          ? `Saved private note on ${targetCharName}.`
+          : `Saved party note on ${targetCharName}.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not save note.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-[var(--ink-main)] flex items-center gap-1">
+          <StickyNote className="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span>Notes on {targetCharName} ({charNotes.length})</span>
+        </span>
+      </div>
+
+      {charNotes.length === 0 ? (
+        <div className="text-[10.5px] text-[var(--ink-muted)] italic">
+          No notes yet. Add private reminders or shared party intel below.
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {charNotes.map((n) => {
+            const canDelete = Boolean(
+              user && (user.uid === n.authorUid || (n.visibility === 'party' && user.uid === partyOwnerId))
+            );
+            return (
+              <div
+                key={n.id}
+                className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2.5 py-1.5 flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono-num text-[var(--ink-muted)]">
+                    <strong className="text-[var(--ink-main)]">{n.authorName}</strong>
+                    <span
+                      className={`inline-flex items-center gap-0.5 px-1 py-0 border ${
+                        n.visibility === 'private'
+                          ? 'border-[var(--warn)]/60 bg-[var(--warn)]/10 text-[var(--warn)]'
+                          : 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
+                      }`}
+                    >
+                      {n.visibility === 'private' ? (
+                        <>
+                          <Lock className="w-2.5 h-2.5" /> Private
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-2.5 h-2.5" /> Party
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words text-[11px] text-[var(--ink-main)]">
+                    {n.text}
+                  </div>
+                </div>
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => void deletePartyCharacterNote(partyCode, n.id)}
+                    title="Delete note"
+                    className="p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {user && (
+        <form onSubmit={(e) => void handleAdd(e)} className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            maxLength={1000}
+            placeholder={`Add note about ${targetCharName}…`}
+            className="flex-1 min-w-[160px] px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+          />
+          <button
+            type="button"
+            onClick={() => setVisibility((v) => (v === 'party' ? 'private' : 'party'))}
+            title={
+              visibility === 'private'
+                ? 'Private note (only visible to you)'
+                : 'Shared note (visible to everyone in the Party)'
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
+              visibility === 'private'
+                ? 'border-[var(--warn)] bg-[var(--warn)]/12 text-[var(--warn)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+            }`}
+          >
+            {visibility === 'private' ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+            <span>{visibility === 'private' ? 'Private' : 'Party'}</span>
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !draft.trim()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+          >
+            <MessageSquarePlus className="w-3 h-3" />
+            <span>{saving ? '…' : 'Add'}</span>
+          </button>
+        </form>
+      )}
     </div>
   );
 };

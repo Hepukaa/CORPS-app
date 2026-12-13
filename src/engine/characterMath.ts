@@ -632,6 +632,33 @@ export const CHARGE_SOURCE_LABELS: Record<ChargeSource, string> = {
   goods: 'Charge: Material Goods',
 };
 
+export function sizeMassMultiplier(sizeLevel: number): number {
+  const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
+  return s >= 0 ? Math.pow(1.5, s) : Math.pow(0.5, Math.abs(s));
+}
+
+export function scaleBodyForSizeChange(
+  weightKg: number,
+  heightCm: number,
+  oldSizeLevel: number,
+  newSizeLevel: number
+): { weightKg: number; heightCm: number; sizeLevel: number } {
+  const prevS = Math.max(-10, Math.min(20, Math.round(Number(oldSizeLevel) || 0)));
+  const nextS = Math.max(-10, Math.min(20, Math.round(Number(newSizeLevel) || 0)));
+  if (prevS === nextS) {
+    return { weightKg, heightCm, sizeLevel: nextS };
+  }
+  const ratio = sizeMassMultiplier(nextS) / Math.max(1e-6, sizeMassMultiplier(prevS));
+  const rawWeight = Math.max(0.1, (Number(weightKg) || 60) * ratio);
+  const scaledWeight = rawWeight < 10 ? r(rawWeight, 2) : Math.round(rawWeight * 10) / 10;
+  const scaledHeight = Math.max(10, Math.round((Number(heightCm) || 175) * Math.pow(ratio, 1 / 3)));
+  return {
+    weightKg: scaledWeight,
+    heightCm: scaledHeight,
+    sizeLevel: nextS,
+  };
+}
+
 export function makeDefaultCharacter(): CorpsCharacter {
   return {
     id: '',
@@ -703,10 +730,43 @@ export function makeDefaultCharacter(): CorpsCharacter {
 
 export const CHARACTER_TEMPLATES: { id: string; label: string; desc: string; build: () => CorpsCharacter }[] = [
   {
+    id: 'blank_100_50',
+    label: 'Blank Sheet (100 AP / 50 SP)',
+    desc: 'Low-powered / everyday civilian starting budget (100 AP / 50 SP).',
+    build: () => {
+      const ch = makeDefaultCharacter();
+      ch.baseAp = 100;
+      ch.baseSp = 50;
+      return ch;
+    },
+  },
+  {
     id: 'blank_150',
     label: 'Blank Sheet (150 AP / 100 SP)',
-    desc: 'Fresh blank operative sheet starting at age 20 with clean slots.',
+    desc: 'Standard CORPS starting operative budget (150 AP / 100 SP).',
     build: makeDefaultCharacter,
+  },
+  {
+    id: 'blank_200_150',
+    label: 'Blank Sheet (200 AP / 150 SP)',
+    desc: 'Experienced / veteran operative starting budget (200 AP / 150 SP).',
+    build: () => {
+      const ch = makeDefaultCharacter();
+      ch.baseAp = 200;
+      ch.baseSp = 150;
+      return ch;
+    },
+  },
+  {
+    id: 'blank_200_200',
+    label: 'Blank Sheet (200 AP / 200 SP)',
+    desc: 'Elite / heroic specialist starting budget (200 AP / 200 SP).',
+    build: () => {
+      const ch = makeDefaultCharacter();
+      ch.baseAp = 200;
+      ch.baseSp = 200;
+      return ch;
+    },
   },
   {
     id: 'investigator',
@@ -858,6 +918,7 @@ export interface CharDerived {
   sizeToHitMod: number;
   sizeReachMod: number;
   sizeReachHexBonus: number;
+  normalHeightCm: number;
   heightPctVsAvg: number;
   normalWeightKg: number;
   weightPctVsAvg: number;
@@ -881,6 +942,8 @@ export interface CharDerived {
   exertionPenalty: number;
   bleedHltLost: number;
   activeBleedersCount: number;
+  bleedKoHltBudget: number;
+  bleedDeathHltBudget: number;
   bleedUnconsciousMin: number | null;
   bleedDeathMin: number | null;
   /** @deprecated alias kept for backwards compatibility — use currentHlt */
@@ -1091,15 +1154,18 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum;
   const aspTotal = (Number(ch.asp) || 0) + journalAspDelta;
 
-  // Height, Size Level (CORPS p. 26) & Weight % relative to 175 cm / STR×15×SizeFactor baseline
+  // Height, Size Level (CORPS p. 26) & Weight % relative to Size-scaled 175 cm / STR×15×SizeFactor baseline
   const str = Math.max(1, Math.round(Number(ch.attrs.STR) || 1));
   const sizeLevel = Math.max(-10, Math.min(20, Math.round(Number(ch.sizeLevel) || 0)));
-  const sizeMassFactor = sizeLevel >= 0 ? Math.pow(1.5, sizeLevel) : Math.pow(0.5, Math.abs(sizeLevel));
+  const sizeMassFactor = sizeMassMultiplier(sizeLevel);
   const normalWeightKg = r(str * 15 * sizeMassFactor, 1);
+  const normalHeightCm = Math.max(10, Math.round(175 * Math.pow(sizeMassFactor, 1 / 3)));
   const sizeToHitMod = sizeLevel > 0 ? -Math.floor(sizeLevel / 2) : Math.abs(sizeLevel);
   const sizeReachMod = sizeLevel;
   const sizeReachHexBonus = sizeLevel >= 4 ? Math.floor(sizeLevel / 4) : 0;
-  const heightPctVsAvg = Math.round(((Number(ch.heightCm) || 175) - 175) / 1.75);
+  const heightPctVsAvg = Math.round(
+    (((Number(ch.heightCm) || normalHeightCm) - normalHeightCm) / Math.max(1, normalHeightCm)) * 100
+  );
   const weightPctVsAvg = Math.round(
     (((Number(ch.weightKg) || normalWeightKg) - normalWeightKg) / Math.max(0.1, normalWeightKg)) * 100
   );
@@ -1222,38 +1288,48 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const exertionBt = currentHlt;
   const btBase = currentHlt;
 
-  // Simulate future doubling bleed ticks (CORPS p. 49: R -> 2R -> 4R -> 8R...) to find minutes until Unconscious (Current HLT -> 0) and Death (total bleed HLT >= Base HLT)
+  // Simulate future doubling bleed ticks (CORPS p. 49: ticks at R, 2R, 4R, 8R...).
+  // Budgets are anchored to pre-bleed HLT so bleeding HLT loss never shrinks the threshold twice:
+  // - KO threshold: pre-bleed HLT reduced only by NL damage / exertion (not LT damage).
+  // - Death threshold: base HLT minus LT damage to Whole Body HLT (LT damage makes you die sooner).
+  const wholeBodyNl = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0));
+  const wholeBodyLt = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0));
+  const bleedKoHltBudget = Math.max(0, exertionCurrentHlt - wholeBodyNl);
+  const bleedDeathHltBudget = Math.max(0, hlt - wholeBodyLt);
+
   let bleedUnconsciousMin: number | null = null;
   let bleedDeathMin: number | null = null;
   if (activeBleedersCount > 0) {
-    if (currentHlt <= 0) bleedUnconsciousMin = 0;
-    if (bleedHltLost >= hlt) bleedDeathMin = 0;
+    if (bleedHltLost >= bleedKoHltBudget) bleedUnconsciousMin = 0;
+    if (bleedHltLost >= bleedDeathHltBudget) bleedDeathMin = 0;
     if (bleedUnconsciousMin === null || bleedDeathMin === null) {
       const sim = activeBleeders.map((w) => ({
-        remainingToNext: Math.max(1, (Number(w.nextTickMin) || 1) - (Number(w.elapsedMin) || 0)),
-        nextInterval: Math.max(1, Number(w.nextTickMin) || 1),
+        elapsed: Math.max(0, Number(w.elapsedMin) || 0),
+        nextTick: Math.max(1, Number(w.nextTickMin) || 1),
       }));
-      let simElapsed = 0;
-      let simCurHlt = currentHlt;
+      let simRemainingElapsed = 0;
       let simTotalBleed = bleedHltLost;
       for (let step = 0; step < 64 && (bleedUnconsciousMin === null || bleedDeathMin === null); step++) {
         let minDt = Infinity;
         for (const s of sim) {
-          if (s.remainingToNext < minDt) minDt = s.remainingToNext;
+          const wait = Math.max(0.001, s.nextTick - s.elapsed);
+          if (wait < minDt) minDt = wait;
         }
         if (!Number.isFinite(minDt) || minDt > 100000) break;
-        simElapsed += minDt;
+        simRemainingElapsed += minDt;
         for (const s of sim) {
-          s.remainingToNext -= minDt;
-          if (s.remainingToNext <= 0.0001) {
-            simCurHlt = Math.max(0, simCurHlt - 1);
+          s.elapsed += minDt;
+          if (s.elapsed + 0.0001 >= s.nextTick) {
             simTotalBleed += 1;
-            s.nextInterval *= 2;
-            s.remainingToNext = s.nextInterval;
+            s.nextTick *= 2;
           }
         }
-        if (bleedUnconsciousMin === null && simCurHlt <= 0) bleedUnconsciousMin = Math.round(simElapsed);
-        if (bleedDeathMin === null && simTotalBleed >= hlt) bleedDeathMin = Math.round(simElapsed);
+        if (bleedUnconsciousMin === null && simTotalBleed >= bleedKoHltBudget) {
+          bleedUnconsciousMin = Math.round(simRemainingElapsed);
+        }
+        if (bleedDeathMin === null && simTotalBleed >= bleedDeathHltBudget) {
+          bleedDeathMin = Math.round(simRemainingElapsed);
+        }
       }
     }
   }
@@ -1356,6 +1432,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     sizeToHitMod,
     sizeReachMod,
     sizeReachHexBonus,
+    normalHeightCm,
     heightPctVsAvg,
     normalWeightKg,
     weightPctVsAvg,
@@ -1379,6 +1456,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionPenalty,
     bleedHltLost,
     activeBleedersCount,
+    bleedKoHltBudget,
+    bleedDeathHltBudget,
     bleedUnconsciousMin,
     bleedDeathMin,
     exertionBt,

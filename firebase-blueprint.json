@@ -120,19 +120,19 @@
         },
         "gridCols": {
           "type": "number",
-          "description": "Number of hex columns (6 to 36)."
+          "description": "Number of hex columns (6 to 80)."
         },
         "gridRows": {
           "type": "number",
-          "description": "Number of hex rows (6 to 28)."
+          "description": "Number of hex rows (6 to 60)."
         },
         "tokens": {
           "type": "array",
-          "description": "Bounded list (<= 40) of placed build tokens on the hex grid."
+          "description": "Bounded list (<= 120) of placed character, NPC, item, or build tokens on the hex grid."
         },
         "terrain": {
           "type": "array",
-          "description": "Bounded list (<= 250) of non-clear terrain hexes."
+          "description": "Bounded list (<= 1200) of non-clear terrain hexes."
         },
         "createdAt": {
           "type": "string",
@@ -671,8 +671,8 @@
         },
         "state": {
           "type": "string",
-          "enum": ["online", "viewing", "editing"],
-          "description": "Current activity state (online in app, viewing sheet, or editing sheet)."
+          "enum": ["online", "idle", "viewing", "editing"],
+          "description": "Current activity state (online in app, idle/unfocused tab, viewing sheet, or editing sheet)."
         },
         "updatedAt": {
           "type": "string",
@@ -813,11 +813,25 @@
         },
         "allowCarry": {
           "type": "boolean",
-          "description": "Whether teammates are permitted to carry this character or their items (defaults true)."
+          "description": "Legacy carry toggle kept for backwards compatibility (defaults true)."
+        },
+        "carryPolicy": {
+          "type": "string",
+          "enum": ["allow", "ask", "deny"],
+          "description": "Permission policy for teammates carrying this character or their items."
+        },
+        "medicalPolicy": {
+          "type": "string",
+          "enum": ["allow", "ask", "deny"],
+          "description": "Permission policy for teammates applying First Aid, bandaging, or stitching to this character."
         },
         "blockedCarrierUids": {
           "type": "array",
           "description": "List of up to 30 user UIDs blocked from carrying this character or their items."
+        },
+        "blockedActionUids": {
+          "type": "array",
+          "description": "List of up to 30 user UIDs blocked from carrying or applying medical actions to this character."
         },
         "createdAt": {
           "type": "string",
@@ -976,8 +990,8 @@
         },
         "state": {
           "type": "string",
-          "enum": ["online", "viewing", "editing"],
-          "description": "Current activity state (online in app, viewing sheet, or editing sheet)."
+          "enum": ["online", "idle", "viewing", "editing"],
+          "description": "Current activity state (online in app, idle/unfocused tab, viewing sheet, or editing sheet)."
         },
         "updatedAt": {
           "type": "string",
@@ -1126,8 +1140,8 @@
         "ciphertext": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 16000,
-          "description": "Base64-encoded AES-GCM 256 ciphertext (never plaintext)."
+          "maxLength": 160000,
+          "description": "Base64-encoded AES-GCM 256 ciphertext (supports encrypted text + compressed images; never plaintext)."
         },
         "iv": {
           "type": "string",
@@ -1399,6 +1413,127 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PartyChatMessage": {
+      "title": "PartyChatMessage",
+      "description": "A real-time party chat message supporting text, compressed images, and shared dice rolls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "imageData": { "type": "string", "maxLength": 120000 },
+        "kind": { "type": "string", "enum": ["text", "roll", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "senderId", "senderName", "text", "imageData", "kind", "createdAt"]
+    },
+    "PartyCharacterNote": {
+      "title": "PartyCharacterNote",
+      "description": "A player-authored private or party-shared note attached to a character in a Party.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetCharId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "visibility": { "type": "string", "enum": ["party", "private"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "targetCharId", "authorUid", "authorName", "visibility", "text", "createdAt", "updatedAt"]
+    },
+    "PartyActionRequest": {
+      "title": "PartyActionRequest",
+      "description": "A live cross-player permission request or applied action (Carry, Bandage, Stitch, First Aid) with approval/decline/undo support.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actionType": { "type": "string", "enum": ["carry", "bandage", "stitch", "first_aid"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "requesterCharId": { "type": "string", "maxLength": 64 },
+        "requesterCharName": { "type": "string", "maxLength": 100 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetCharId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetCharName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "skillName": { "type": "string", "maxLength": 64 },
+        "skillLevel": { "type": "number" },
+        "customMessage": { "type": "string", "maxLength": 500 },
+        "payloadJson": { "type": "string", "maxLength": 300000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined", "applied", "undone"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "partyId", "actionType", "requesterUid", "requesterName",
+        "requesterCharId", "requesterCharName", "targetUid", "targetCharId",
+        "targetCharName", "skillName", "skillLevel", "customMessage",
+        "payloadJson", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PartyLiveMap": {
+      "title": "PartyLiveMap",
+      "description": "A live-synchronized collaborative tactical hex map shared inside a Party.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "hexScaleM": { "type": "number" },
+        "gridCols": { "type": "number" },
+        "gridRows": { "type": "number" },
+        "tokens": { "type": "array" },
+        "terrain": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "partyId", "name", "hexScaleM", "gridCols", "gridRows",
+        "tokens", "terrain", "updatedByUid", "updatedByName", "createdAt", "updatedAt"
+      ]
+    },
+    "PartyMapCursor": {
+      "title": "PartyMapCursor",
+      "description": "Live mouse cursor coordinates for a teammate inside a shared Party Hex Map SVG bounds.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mapId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "color": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "q": { "type": "number" },
+        "r": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "mapId", "uid", "displayName", "color", "x", "y", "q", "r", "active", "updatedAt"]
+    },
+    "NpcEncounterGroup": {
+      "title": "NpcEncounterGroup",
+      "description": "A user-owned simplified NPC & Enemy encounter roster tracking basic stats, gear, impairment, and notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "entriesJson": { "type": "string", "maxLength": 300000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "notes", "entriesJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1417,6 +1552,10 @@
     "/users/{userId}/subscriptions/{subId}": {
       "schema": { "$ref": "#/entities/SavedSubscription" },
       "description": "Private account-synced bookmarks for joined armory shares, character shares, and parties."
+    },
+    "/users/{userId}/encounters/{encId}": {
+      "schema": { "$ref": "#/entities/NpcEncounterGroup" },
+      "description": "Private user library of simplified NPC and Enemy encounter rosters."
     },
     "/shares/{shareCode}": {
       "schema": { "$ref": "#/entities/SharedCollection" },
@@ -1452,7 +1591,7 @@
     },
     "/parties/{partyCode}/presence/{uid}": {
       "schema": { "$ref": "#/entities/PartyPresence" },
-      "description": "Live presence heartbeats for party members online, viewing, or editing sheets."
+      "description": "Live presence heartbeats for party members online, idle, viewing, or editing sheets."
     },
     "/parties/{partyCode}/carries/{carryId}": {
       "schema": { "$ref": "#/entities/PartyCarry" },
@@ -1461,6 +1600,26 @@
     "/parties/{partyCode}/split_purchases/{purchaseId}": {
       "schema": { "$ref": "#/entities/PartySplitPurchase" },
       "description": "Collaborative split-cost item purchases within a Party."
+    },
+    "/parties/{partyCode}/chat/{msgId}": {
+      "schema": { "$ref": "#/entities/PartyChatMessage" },
+      "description": "Real-time party group chat messages supporting text, compressed images, and dice rolls."
+    },
+    "/parties/{partyCode}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/PartyCharacterNote" },
+      "description": "Player-authored private or party-shared notes attached to party characters."
+    },
+    "/parties/{partyCode}/action_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/PartyActionRequest" },
+      "description": "Cross-player permission requests and applied medical/carry actions with approval and undo."
+    },
+    "/parties/{partyCode}/live_maps/{mapId}": {
+      "schema": { "$ref": "#/entities/PartyLiveMap" },
+      "description": "Live-synced collaborative tactical hex maps shared with a Party."
+    },
+    "/parties/{partyCode}/live_maps/{mapId}/cursors/{uid}": {
+      "schema": { "$ref": "#/entities/PartyMapCursor" },
+      "description": "Live teammate mouse cursors inside a shared Party Hex Map SVG area."
     },
     "/e2e_keys/{uid}": {
       "schema": { "$ref": "#/entities/UserPublicKey" },

@@ -75,6 +75,10 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidActionPolicy(v) {
+      return v is string && v in ['allow', 'ask', 'deny'];
+    }
+
     function isValidHexMap(data, userId, mapId) {
       return data.keys().hasAll([
         'id', 'ownerId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
@@ -91,12 +95,31 @@ service cloud.firestore {
       data.ownerId == request.auth.uid &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.hexScaleM is number && data.hexScaleM >= 0.5 && data.hexScaleM <= 10000 &&
-      data.gridCols is number && data.gridCols >= 6 && data.gridCols <= 36 &&
-      data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 28 &&
-      data.tokens is list && data.tokens.size() <= 40 &&
+      data.gridCols is number && data.gridCols >= 6 && data.gridCols <= 80 &&
+      data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 60 &&
+      data.tokens is list && data.tokens.size() <= 120 &&
       (data.tokens.size() == 0 || data.tokens[0] is map) &&
-      data.terrain is list && data.terrain.size() <= 250 &&
+      data.terrain is list && data.terrain.size() <= 1200 &&
       (data.terrain.size() == 0 || data.terrain[0] is map) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNpcEncounter(data, userId, encId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'notes', 'entriesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'notes', 'entriesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == encId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.entriesJson is string && data.entriesJson.size() >= 2 && data.entriesJson.size() <= 300000 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -262,7 +285,7 @@ service cloud.firestore {
       data.uid == request.auth.uid &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
       data.charId is string && data.charId.size() <= 64 &&
-      data.state is string && data.state in ['online', 'viewing', 'editing'] &&
+      data.state is string && data.state in ['online', 'idle', 'viewing', 'editing'] &&
       data.updatedAt is timestamp;
     }
 
@@ -294,7 +317,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
-        'folder', 'presencePrivacy', 'payloadJson', 'allowCarry', 'blockedCarrierUids',
+        'folder', 'presencePrivacy', 'payloadJson', 'allowCarry', 'carryPolicy',
+        'medicalPolicy', 'blockedCarrierUids', 'blockedActionUids',
         'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -311,10 +335,17 @@ service cloud.firestore {
       isValidPresencePrivacy(data.presencePrivacy) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
       (!('allowCarry' in data) || data.allowCarry is bool) &&
+      (!('carryPolicy' in data) || isValidActionPolicy(data.carryPolicy)) &&
+      (!('medicalPolicy' in data) || isValidActionPolicy(data.medicalPolicy)) &&
       (!('blockedCarrierUids' in data) || (
         data.blockedCarrierUids is list &&
         data.blockedCarrierUids.size() <= 30 &&
         (data.blockedCarrierUids.size() == 0 || data.blockedCarrierUids[0] is string)
+      )) &&
+      (!('blockedActionUids' in data) || (
+        data.blockedActionUids is list &&
+        data.blockedActionUids.size() <= 30 &&
+        (data.blockedActionUids.size() == 0 || data.blockedActionUids[0] is string)
       )) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -362,7 +393,7 @@ service cloud.firestore {
       data.uid == request.auth.uid &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
       data.charId is string && data.charId.size() <= 64 &&
-      data.state is string && data.state in ['online', 'viewing', 'editing'] &&
+      data.state is string && data.state in ['online', 'idle', 'viewing', 'editing'] &&
       data.updatedAt is timestamp;
     }
 
@@ -382,7 +413,7 @@ service cloud.firestore {
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
       isValidId(data.carrierUid) &&
-      data.carrierUid == request.auth.uid &&
+      (data.carrierUid == request.auth.uid || data.targetUid == request.auth.uid) &&
       data.carrierName is string && data.carrierName.size() >= 1 && data.carrierName.size() <= 64 &&
       isValidDocId(data.carrierCharId) &&
       data.carrierCharName is string && data.carrierCharName.size() >= 1 && data.carrierCharName.size() <= 100 &&
@@ -397,6 +428,136 @@ service cloud.firestore {
       data.itemsJson is string && data.itemsJson.size() >= 2 && data.itemsJson.size() <= 300000 &&
       data.totalCarriedMassKg is number && data.totalCarriedMassKg >= 0 && data.totalCarriedMassKg <= 1000000 &&
       data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyChatMessage(data, partyCode, msgId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'senderId', 'senderName', 'text', 'imageData', 'kind', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'senderId', 'senderName', 'text', 'imageData', 'kind', 'createdAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == msgId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.senderId) &&
+      data.senderId == request.auth.uid &&
+      data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+      data.text is string && data.text.size() <= 2000 &&
+      data.imageData is string && data.imageData.size() <= 120000 &&
+      (data.text.size() >= 1 || data.imageData.size() >= 1) &&
+      data.kind is string && data.kind in ['text', 'roll', 'system'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidPartyNote(data, partyCode, noteId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'targetCharId', 'authorUid', 'authorName', 'visibility', 'text', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'targetCharId', 'authorUid', 'authorName', 'visibility', 'text', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == noteId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidDocId(data.targetCharId) &&
+      isValidId(data.authorUid) &&
+      data.authorUid == request.auth.uid &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 64 &&
+      data.visibility is string && data.visibility in ['party', 'private'] &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyActionRequest(data, partyCode, reqId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'actionType', 'requesterUid', 'requesterName',
+        'requesterCharId', 'requesterCharName', 'targetUid', 'targetCharId',
+        'targetCharName', 'skillName', 'skillLevel', 'customMessage',
+        'payloadJson', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'actionType', 'requesterUid', 'requesterName',
+        'requesterCharId', 'requesterCharName', 'targetUid', 'targetCharId',
+        'targetCharName', 'skillName', 'skillLevel', 'customMessage',
+        'payloadJson', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == reqId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      data.actionType is string && data.actionType in ['carry', 'bandage', 'stitch', 'first_aid'] &&
+      isValidId(data.requesterUid) &&
+      data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 64 &&
+      data.requesterCharId is string && data.requesterCharId.size() <= 64 &&
+      data.requesterCharName is string && data.requesterCharName.size() <= 100 &&
+      isValidId(data.targetUid) &&
+      isValidDocId(data.targetCharId) &&
+      data.targetCharName is string && data.targetCharName.size() >= 1 && data.targetCharName.size() <= 100 &&
+      data.skillName is string && data.skillName.size() <= 64 &&
+      data.skillLevel is number && data.skillLevel >= 0 && data.skillLevel <= 50 &&
+      data.customMessage is string && data.customMessage.size() <= 500 &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 300000 &&
+      data.status is string && data.status in ['pending', 'approved', 'declined', 'applied', 'undone'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyLiveMap(data, partyCode, mapId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
+        'tokens', 'terrain', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
+        'tokens', 'terrain', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == mapId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.hexScaleM is number && data.hexScaleM >= 0.5 && data.hexScaleM <= 10000 &&
+      data.gridCols is number && data.gridCols >= 6 && data.gridCols <= 80 &&
+      data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 60 &&
+      data.tokens is list && data.tokens.size() <= 120 &&
+      (data.tokens.size() == 0 || data.tokens[0] is map) &&
+      data.terrain is list && data.terrain.size() <= 1200 &&
+      (data.terrain.size() == 0 || data.terrain[0] is map) &&
+      isValidId(data.updatedByUid) &&
+      data.updatedByUid == request.auth.uid &&
+      data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 64 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMapCursor(data, partyCode, mapId, uid) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'mapId', 'uid', 'displayName', 'color', 'x', 'y', 'q', 'r', 'active', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'mapId', 'uid', 'displayName', 'color', 'x', 'y', 'q', 'r', 'active', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == uid &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidDocId(data.mapId) &&
+      data.mapId == mapId &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.uid == request.auth.uid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+      data.color is string && data.color.size() >= 3 && data.color.size() <= 24 &&
+      data.x is number && data.x >= -10000 && data.x <= 50000 &&
+      data.y is number && data.y >= -10000 && data.y <= 50000 &&
+      data.q is number && data.q >= -10 && data.q <= 120 &&
+      data.r is number && data.r >= -10 && data.r <= 120 &&
+      data.active is bool &&
       data.updatedAt is timestamp;
     }
 
@@ -498,7 +659,7 @@ service cloud.firestore {
       data.senderId in data.participants &&
       data.recipientId in data.participants &&
       data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
-      data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 16000 &&
+      data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 160000 &&
       data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
       data.senderPubKeyJwk is string && data.senderPubKeyJwk.size() >= 10 && data.senderPubKeyJwk.size() <= 1024 &&
       data.recipientPubKeyJwk is string && data.recipientPubKeyJwk.size() >= 10 && data.recipientPubKeyJwk.size() <= 1024 &&
@@ -537,10 +698,48 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/parties/$(partyCode)/members/$(charId)).data;
     }
 
+    function isBlockedByTargetMember(partyCode, targetCharId) {
+      return (
+        ('blockedCarrierUids' in getPartyMember(partyCode, targetCharId) && request.auth.uid in getPartyMember(partyCode, targetCharId).blockedCarrierUids) ||
+        ('blockedActionUids' in getPartyMember(partyCode, targetCharId) && request.auth.uid in getPartyMember(partyCode, targetCharId).blockedActionUids)
+      );
+    }
+
     function targetPermitsCarry(partyCode, targetCharId) {
       return partyMemberExists(partyCode, targetCharId) &&
-        (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true) &&
-        (!('blockedCarrierUids' in getPartyMember(partyCode, targetCharId)) || !(request.auth.uid in getPartyMember(partyCode, targetCharId).blockedCarrierUids));
+        !isBlockedByTargetMember(partyCode, targetCharId) &&
+        (
+          ('carryPolicy' in getPartyMember(partyCode, targetCharId) && getPartyMember(partyCode, targetCharId).carryPolicy == 'allow') ||
+          (!('carryPolicy' in getPartyMember(partyCode, targetCharId)) && (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true))
+        );
+    }
+
+    function targetAllowsActionRequest(partyCode, targetCharId, actionType) {
+      return partyMemberExists(partyCode, targetCharId) &&
+        !isBlockedByTargetMember(partyCode, targetCharId) &&
+        (
+          (actionType == 'carry' && (
+            ('carryPolicy' in getPartyMember(partyCode, targetCharId) && getPartyMember(partyCode, targetCharId).carryPolicy != 'deny') ||
+            (!('carryPolicy' in getPartyMember(partyCode, targetCharId)) && (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true))
+          )) ||
+          (actionType != 'carry' && (
+            !('medicalPolicy' in getPartyMember(partyCode, targetCharId)) ||
+            getPartyMember(partyCode, targetCharId).medicalPolicy != 'deny'
+          ))
+        );
+    }
+
+    function targetAllowsDirectMedical(partyCode, targetCharId) {
+      return partyMemberExists(partyCode, targetCharId) &&
+        !isBlockedByTargetMember(partyCode, targetCharId) &&
+        (
+          !('medicalPolicy' in getPartyMember(partyCode, targetCharId)) ||
+          getPartyMember(partyCode, targetCharId).medicalPolicy == 'allow'
+        );
+    }
+
+    function partyLiveMapExists(partyCode, mapId) {
+      return exists(/databases/$(database)/documents/parties/$(partyCode)/live_maps/$(mapId));
     }
 
     function dmThreadExists(threadId) {
@@ -675,6 +874,37 @@ service cloud.firestore {
       allow delete: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidDocId(subId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // User-owned simplified NPC & Enemy encounter rosters
+    match /users/{userId}/encounters/{encId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(encId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(encId)
+        && isValidNpcEncounter(incoming(), userId, encId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(encId)
+        && existing().ownerId == request.auth.uid
+        && isValidNpcEncounter(incoming(), userId, encId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update NPC/enemy roster name, notes, or entries
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'notes', 'entriesJson', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(encId)
         && existing().ownerId == request.auth.uid;
     }
 
@@ -928,10 +1158,11 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Mirror updated character dossier snapshot or carry policy into party
+            // Action: Mirror updated character dossier snapshot or interaction policy into party
             incoming().diff(existing()).affectedKeys().hasOnly([
               'ownerName', 'name', 'occupation', 'age', 'folder', 'presencePrivacy',
-              'payloadJson', 'allowCarry', 'blockedCarrierUids', 'updatedAt'
+              'payloadJson', 'allowCarry', 'carryPolicy', 'medicalPolicy',
+              'blockedCarrierUids', 'blockedActionUids', 'updatedAt'
             ])
           );
         allow delete: if isVerified()
@@ -1044,18 +1275,25 @@ service cloud.firestore {
           && isValidPartyCarry(incoming(), partyCode, carryId)
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
-          && targetPermitsCarry(partyCode, incoming().targetCharId)
+          && partyMemberExists(partyCode, incoming().targetCharId)
           && getPartyMember(partyCode, incoming().targetCharId).ownerId == incoming().targetUid
+          && (
+            (incoming().carrierUid == request.auth.uid && targetPermitsCarry(partyCode, incoming().targetCharId)) ||
+            incoming().targetUid == request.auth.uid
+          )
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidId(carryId)
-          && existing().carrierUid == request.auth.uid
+          && (existing().carrierUid == request.auth.uid || existing().targetUid == request.auth.uid)
           && isValidPartyCarry(incoming(), partyCode, carryId)
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
-          && targetPermitsCarry(partyCode, incoming().targetCharId)
+          && (
+            existing().targetUid == request.auth.uid ||
+            targetPermitsCarry(partyCode, incoming().targetCharId)
+          )
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().carrierUid == existing().carrierUid
@@ -1133,6 +1371,254 @@ service cloud.firestore {
             existing().createdByUid == request.auth.uid ||
             (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
           );
+      }
+
+      // Real-time Party Group Chat (text, compressed images, shared dice rolls)
+      match /chat/{msgId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(msgId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(msgId)
+          && isValidPartyChatMessage(incoming(), partyCode, msgId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(msgId)
+          && (
+            existing().senderId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Player-authored notes on party characters (party-visible or strictly author-private)
+      match /notes/{noteId} {
+        allow get: if isSignedIn()
+          && isValidShareCode(partyCode)
+          && isValidDocId(noteId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || (
+            existing().partyId == partyCode &&
+            (existing().visibility == 'party' || existing().authorUid == request.auth.uid)
+          ));
+        allow list: if isSignedIn()
+          && isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && (resource.data.visibility == 'party' || resource.data.authorUid == request.auth.uid)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(noteId)
+          && isValidPartyNote(incoming(), partyCode, noteId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(noteId)
+          && existing().authorUid == request.auth.uid
+          && isValidPartyNote(incoming(), partyCode, noteId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().targetCharId == existing().targetCharId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Edit note text, visibility, or author alias
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'visibility', 'text', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(noteId)
+          && (
+            existing().authorUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Cross-player permission requests & applied actions (Carry, Bandage, Stitch, First Aid)
+      match /action_requests/{reqId} {
+        allow get: if isSignedIn()
+          && isValidShareCode(partyCode)
+          && isValidDocId(reqId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || (
+            existing().partyId == partyCode &&
+            (existing().targetUid == request.auth.uid || existing().requesterUid == request.auth.uid || isOwner(getParty(partyCode).ownerId))
+          ));
+        allow list: if isSignedIn()
+          && isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && (
+            resource.data.targetUid == request.auth.uid ||
+            resource.data.requesterUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          )
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(reqId)
+          && isValidPartyActionRequest(incoming(), partyCode, reqId)
+          && incoming().requesterUid == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && partyMemberExists(partyCode, incoming().targetCharId)
+          && getPartyMember(partyCode, incoming().targetCharId).ownerId == incoming().targetUid
+          && targetAllowsActionRequest(partyCode, incoming().targetCharId, incoming().actionType)
+          && (
+            incoming().status == 'pending' ||
+            (incoming().status == 'applied' && incoming().actionType != 'carry' && targetAllowsDirectMedical(partyCode, incoming().targetCharId))
+          )
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(reqId)
+          && isValidPartyActionRequest(incoming(), partyCode, reqId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().actionType == existing().actionType
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().requesterCharId == existing().requesterCharId
+          && incoming().targetUid == existing().targetUid
+          && incoming().targetCharId == existing().targetCharId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1 (Target Owner): Approve, decline, mark applied, or undo an action
+            (existing().targetUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'payloadJson', 'updatedAt'
+            ])) ||
+            // Action 2 (Requester): Cancel a pending request or undo an applied action
+            (existing().requesterUid == request.auth.uid && incoming().status == 'undone' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'updatedAt'
+            ]))
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(reqId)
+          && (
+            existing().targetUid == request.auth.uid ||
+            existing().requesterUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Live-synchronized collaborative Party Hex Maps + bounded live teammate cursors
+      match /live_maps/{mapId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(mapId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(mapId)
+          && isValidPartyLiveMap(incoming(), partyCode, mapId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(mapId)
+          && isValidPartyLiveMap(incoming(), partyCode, mapId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Live collaborative edit of party hex map layout, tokens, or terrain
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain',
+              'updatedByUid', 'updatedByName', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(mapId)
+          && (
+            existing().updatedByUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+
+        match /cursors/{uid} {
+          allow get: if isValidShareCode(partyCode)
+            && isValidDocId(mapId)
+            && isValidId(uid)
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+            && (resource == null || (existing().partyId == partyCode && existing().mapId == mapId));
+          allow list: if isValidShareCode(partyCode)
+            && isValidDocId(mapId)
+            && resource.data.partyId == partyCode
+            && resource.data.mapId == mapId
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          allow create: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(mapId)
+            && isValidId(uid)
+            && uid == request.auth.uid
+            && isValidPartyMapCursor(incoming(), partyCode, mapId, uid)
+            && partyExists(partyCode)
+            && partyLiveMapExists(partyCode, mapId)
+            && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+            && incoming().updatedAt == request.time;
+          allow update: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(mapId)
+            && isValidId(uid)
+            && uid == request.auth.uid
+            && existing().uid == request.auth.uid
+            && isValidPartyMapCursor(incoming(), partyCode, mapId, uid)
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+            && incoming().id == existing().id
+            && incoming().partyId == existing().partyId
+            && incoming().mapId == existing().mapId
+            && incoming().uid == existing().uid
+            && incoming().updatedAt == request.time
+            && (
+              // Action: Update live bounded cursor position inside hex map SVG
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'color', 'x', 'y', 'q', 'r', 'active', 'updatedAt'
+              ])
+            );
+          allow delete: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(mapId)
+            && isValidId(uid)
+            && (existing().uid == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid));
+        }
       }
     }
 

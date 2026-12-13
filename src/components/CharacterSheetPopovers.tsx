@@ -469,13 +469,16 @@ export const AgingRulesPopover: React.FC<{
 export function resolveSharedTabPresenceStatus(
   shareSource: SharedTabSource,
   nowMs: number
-): { label: 'Editing' | 'Viewing' | 'Online' | 'Offline' | 'Private'; dotClass: string } {
+): { label: 'Editing' | 'Viewing' | 'Online' | 'Idle' | 'Offline' | 'Private'; dotClass: string } {
   if (shareSource.presencePrivacy === 'hidden') {
     return { label: 'Private', dotClass: 'bg-[var(--ink-muted)]/50' };
   }
   const fresh = filterFreshPresence(shareSource.livePresence || [], nowMs);
   const ownerSheetEntry = fresh.find(
-    (p) => p.uid === shareSource.ownerId && p.state !== 'online' && (!p.charId || p.charId === shareSource.charId)
+    (p) =>
+      p.uid === shareSource.ownerId &&
+      (p.state === 'editing' || p.state === 'viewing') &&
+      (!p.charId || p.charId === shareSource.charId)
   );
   if (ownerSheetEntry) {
     if (ownerSheetEntry.state === 'editing' && shareSource.presencePrivacy === 'public') {
@@ -483,8 +486,11 @@ export function resolveSharedTabPresenceStatus(
     }
     return { label: 'Viewing', dotClass: 'bg-sky-500' };
   }
-  const ownerOnlineEntry = fresh.find((p) => p.uid === shareSource.ownerId);
-  if (ownerOnlineEntry) {
+  const ownerEntry = fresh.find((p) => p.uid === shareSource.ownerId);
+  if (ownerEntry) {
+    if (ownerEntry.state === 'idle') {
+      return { label: 'Idle', dotClass: 'bg-amber-400' };
+    }
     return { label: 'Online', dotClass: 'bg-emerald-500' };
   }
   return { label: 'Offline', dotClass: 'bg-[var(--ink-muted)]/40' };

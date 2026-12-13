@@ -9,9 +9,11 @@ import {
   ChevronUp,
   Coins,
   Copy,
+  Download,
   Eye,
   FolderOpen,
   Hand,
+  HeartPulse,
   Link2,
   LogOut,
   MessageSquare,
@@ -21,6 +23,7 @@ import {
   Share2,
   Shield,
   Split,
+  StickyNote,
   Trash2,
   UserPlus,
   Users,
@@ -41,7 +44,9 @@ import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CharShareCollection,
   LivePresenceEntry,
+  PartyActionRequest,
   PartyCarryRecord,
+  PartyCharacterNote,
   PartyCollection,
   PartySplitPurchase,
   PartyStashItem,
@@ -61,13 +66,24 @@ import {
   makeSafeId,
   normalizeCharShareCode,
   normalizePartyCode,
+  resolveMemberBlockedUids,
+  resolveMemberCarryPolicy,
+  resolveMemberMedicalPolicy,
   subscribeToCharShare,
   subscribeToParty,
+  subscribeToPartyActionRequests,
   subscribeToPartyCarries,
+  subscribeToPartyNotes,
   subscribeToPartySplitPurchases,
   unlinkCharacterFromParty,
   updatePartyCredits,
 } from '../lib/storage';
+import {
+  PARTY_EXPORT_OPTS,
+  PartyExportMode,
+  formatPartyExport,
+  splitDiscordMessages,
+} from '../utils/formatters';
 import {
   LiveCharacterViewerModal,
   PresenceStatusBadge,
@@ -79,8 +95,10 @@ import {
   OwnerCarryPolicyPanel,
   ParsedPartyMember,
   PartyCarryManagerModal,
+  PartyCharacterNotesPanel,
   PartyCombinedWealthBanner,
   PartyEquipmentDirectoryTab,
+  PartyMedicalAidModal,
   PartyMemberSimplifiedSheet,
   PartySplitPurchasePanel,
   computeMemberDamageSummary,
@@ -116,6 +134,9 @@ interface PartyAndSharesPanelProps {
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
+  onOpenPartyChat?: () => void;
+  onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onOpenOwnCharacter?: (charId: string, fallbackChar?: CorpsCharacter) => void;
   onOpenShareCharacterModal: () => void;
   onOpenInLiveTab?: (
     sourceType: 'char_share' | 'party',
@@ -393,6 +414,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onApplyJournalEntry,
   onCopyBorrowedItemsPermanently,
   onOpenDmWithUser,
+  onOpenPartyChat,
+  onUndoActionRequest,
+  onOpenOwnCharacter,
   onOpenShareCharacterModal,
   onOpenInLiveTab,
   onSignIn,
@@ -419,13 +443,19 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyPresence, setPartyPresence] = useState<LivePresenceEntry[]>([]);
   const [partyCarries, setPartyCarries] = useState<PartyCarryRecord[]>([]);
   const [partySplitPurchases, setPartySplitPurchases] = useState<PartySplitPurchase[]>([]);
+  const [partyNotes, setPartyNotes] = useState<PartyCharacterNote[]>([]);
+  const [partyActionRequests, setPartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
   const [partyTab, setPartyTab] = useState<'roster' | 'equipment' | 'finder' | 'stash' | 'split'>('roster');
 
-  // Expanded simplified sheet previews & carry policy toggles on roster cards
+  // Expanded simplified sheet previews, notes, & permissions toggles on roster cards
   const [expandedSheetIds, setExpandedSheetIds] = useState<Record<string, boolean>>({});
   const [expandedPolicyIds, setExpandedPolicyIds] = useState<Record<string, boolean>>({});
+  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
   const [carryTargetCharId, setCarryTargetCharId] = useState<string | null>(null);
+  const [medicalTargetCharId, setMedicalTargetCharId] = useState<string | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportMode, setExportMode] = useState<PartyExportMode>('overview');
   const [leavePrompt, setLeavePrompt] = useState<{
     mode: 'leave_party' | 'unlink_char';
     charId?: string;
@@ -478,7 +508,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Subscribe to Active Party (meta, members, stash, presence, carries, split purchases)
+  // Subscribe to Active Party (meta, members, stash, presence, carries, split purchases, notes, requests)
   useEffect(() => {
     if (!activePartyCode) {
       setPartyMeta(null);
@@ -487,6 +517,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       setPartyPresence([]);
       setPartyCarries([]);
       setPartySplitPurchases([]);
+      setPartyNotes([]);
+      setPartyActionRequests([]);
       setPartyError(null);
       return;
     }
@@ -503,12 +535,20 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (s) =>
       setPartySplitPurchases(s)
     );
+    const unsubNotes = subscribeToPartyNotes(activePartyCode, user?.uid || null, (n) =>
+      setPartyNotes(n)
+    );
+    const unsubReqs = subscribeToPartyActionRequests(activePartyCode, user?.uid || null, (r) =>
+      setPartyActionRequests(r)
+    );
     return () => {
       unsubMain();
       unsubCarries();
       unsubSplits();
+      unsubNotes();
+      unsubReqs();
     };
-  }, [activePartyCode]);
+  }, [activePartyCode, user?.uid]);
 
   // Subscribe to Active Character Share
   useEffect(() => {
@@ -553,6 +593,41 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     () => parsedPartyMembers.find((m) => m.snap.id === carryTargetCharId) || null,
     [parsedPartyMembers, carryTargetCharId]
   );
+
+  const medicalTargetMember = useMemo(
+    () => parsedPartyMembers.find((m) => m.snap.id === medicalTargetCharId) || null,
+    [parsedPartyMembers, medicalTargetCharId]
+  );
+
+  const partyExportText = useMemo(() => {
+    if (!exportModalOpen || !partyMeta) return '';
+    return formatPartyExport({
+      partyName: partyMeta.name,
+      partyCode: partyMeta.id,
+      partyCreditsCr: partyMeta.partyCreditsCr,
+      members: parsedPartyMembers.map((m) => ({
+        id: m.snap.id,
+        ownerName: m.snap.ownerName,
+        ch: m.ch,
+      })),
+      stash: partyStash.map((st) => ({
+        name: st.name,
+        qty: st.qty,
+        unitCostCr: st.unitCostCr,
+        unitMassKg: st.unitMassKg,
+        category: st.category,
+        addedByName: st.addedByName,
+        notes: st.notes,
+      })),
+      mode: exportMode,
+    });
+  }, [exportModalOpen, partyMeta, parsedPartyMembers, partyStash, exportMode]);
+
+  const partyExportChunks = useMemo(() => {
+    if (!partyExportText) return [];
+    if (exportMode === 'debug_json') return [partyExportText];
+    return splitDiscordMessages(partyExportText, 1950);
+  }, [partyExportText, exportMode]);
 
   // Dynamic Skill Finder catalog built ONLY from skills party characters actively have (+ attributes)
   const dynamicPartySkillCandidates = useMemo(
@@ -1188,6 +1263,25 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {onOpenPartyChat && user && (
+                      <button
+                        type="button"
+                        onClick={onOpenPartyChat}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        <MessageSquare className="w-3 h-3" />
+                        <span>Party Chat</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setExportModalOpen(true)}
+                      title="Copy full party overview, wealth/equipment ledger, all character sheets, or debug JSON"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      <Download className="w-3 h-3 text-[var(--accent)]" />
+                      <span>Copy Party</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => copyLink(buildPartyUrl(partyMeta.id), 'party-url')}
@@ -1354,9 +1448,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           );
                           const isExpanded = Boolean(expandedSheetIds[snap.id]);
                           const isPolicyOpen = Boolean(expandedPolicyIds[snap.id]);
-                          const carryAllowed =
-                            snap.allowCarry !== false &&
-                            !(user && (snap.blockedCarrierUids || []).includes(user.uid));
+                          const isNotesOpen = Boolean(expandedNotesIds[snap.id]);
+                          const charNotesCount = partyNotes.filter((n) => n.targetCharId === snap.id).length;
+                          const carryPolicy = resolveMemberCarryPolicy(snap);
+                          const medicalPolicy = resolveMemberMedicalPolicy(snap);
+                          const blockedByTarget = Boolean(
+                            user && resolveMemberBlockedUids(snap).includes(user.uid)
+                          );
+                          const carryAllowed = carryPolicy !== 'deny' && !blockedByTarget;
+                          const medicalAllowed = medicalPolicy !== 'deny' && !blockedByTarget;
                           const myCarryOfTarget = myCarrierMember
                             ? partyCarries.find(
                                 (c) =>
@@ -1377,7 +1477,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                       <img
                                         src={portrait}
                                         alt={snap.name}
-                                        className="w-full h-full object-cover"
+                                        className="w-full h-full object-contain bg-[var(--bg-well)]"
                                       />
                                     ) : (
                                       <Users className="w-4 h-4 text-[var(--ink-muted)]" />
@@ -1485,16 +1585,24 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                       )}
                                       <span>{isExpanded ? 'Hide Sheet' : 'Simple Sheet'}</span>
                                     </button>
-                                    {onOpenInLiveTab && (
+                                    {(onOpenInLiveTab || (isOwn && onOpenOwnCharacter)) && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          onOpenInLiveTab('party', partyMeta.id, snap, partyPresence)
+                                        onClick={() => {
+                                          if (isOwn && onOpenOwnCharacter) {
+                                            onOpenOwnCharacter(snap.id, ch);
+                                          } else if (onOpenInLiveTab) {
+                                            onOpenInLiveTab('party', partyMeta.id, snap, partyPresence);
+                                          }
+                                        }}
+                                        title={
+                                          isOwn
+                                            ? 'Open your own character in an editable Character Sheet Tab'
+                                            : 'Open this operative as a live-updating read-only Character Tab'
                                         }
-                                        title="Open this operative as a live-updating read-only Character Tab"
                                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
                                       >
-                                        <FolderOpen className="w-3 h-3" /> Tab
+                                        <FolderOpen className="w-3 h-3" /> {isOwn ? 'Edit Tab' : 'Tab'}
                                       </button>
                                     )}
                                     <button
@@ -1510,6 +1618,23 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                   </div>
 
                                   <div className="flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedNotesIds((prev) => ({
+                                          ...prev,
+                                          [snap.id]: !prev[snap.id],
+                                        }))
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] border cursor-pointer ${
+                                        isNotesOpen || charNotesCount > 0
+                                          ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                      }`}
+                                    >
+                                      <StickyNote className="w-3 h-3" />
+                                      <span>Notes{charNotesCount > 0 ? ` (${charNotesCount})` : ''}</span>
+                                    </button>
                                     {!isOwn && user && onOpenDmWithUser && (
                                       <button
                                         type="button"
@@ -1531,7 +1656,27 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                         }`}
                                       >
                                         <Hand className="w-3 h-3" />
-                                        <span>{myCarryOfTarget ? 'Carrying…' : 'Carry / Gear'}</span>
+                                        <span>
+                                          {myCarryOfTarget
+                                            ? 'Carrying…'
+                                            : carryPolicy === 'ask'
+                                              ? 'Ask Carry'
+                                              : 'Carry / Gear'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {!isOwn && myCarrierMember && medicalAllowed && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setMedicalTargetCharId(snap.id)}
+                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
+                                          dmg.activeBleeders > 0
+                                            ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
+                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--danger)]'
+                                        }`}
+                                      >
+                                        <HeartPulse className="w-3 h-3" />
+                                        <span>{medicalPolicy === 'ask' ? 'Ask First Aid' : 'First Aid'}</span>
                                       </button>
                                     )}
                                     {isOwn && (
@@ -1551,7 +1696,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                       >
                                         <Shield className="w-3 h-3" />
                                         <span>
-                                          Carry Rules
+                                          Permissions
                                           {carryAdj.carriedByRecords.length > 0
                                             ? ` (${carryAdj.carriedByRecords.length})`
                                             : ''}
@@ -1588,13 +1733,28 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                 <PartyMemberSimplifiedSheet ch={ch} carryAdj={carryAdj} />
                               )}
 
-                              {/* Owner Carry Policy, Blocklist & Undo/Reclaim */}
+                              {/* Party / Private Notes on this Character */}
+                              {isNotesOpen && (
+                                <PartyCharacterNotesPanel
+                                  partyCode={partyMeta.id}
+                                  targetCharId={snap.id}
+                                  targetCharName={snap.name}
+                                  user={user}
+                                  partyOwnerId={partyMeta.ownerId}
+                                  notes={partyNotes}
+                                  onNotify={onNotify}
+                                />
+                              )}
+
+                              {/* Unified Owner Permissions (Carry + Medical + Blocklist + Undo) */}
                               {isOwn && (isPolicyOpen || carryAdj.carriedByRecords.length > 0) && (
                                 <OwnerCarryPolicyPanel
                                   partyCode={partyMeta.id}
                                   myMember={{ snap, ch }}
                                   otherMembers={parsedPartyMembers.filter((m) => m.snap.id !== snap.id)}
                                   carriesTargetingMe={carryAdj.carriedByRecords}
+                                  recentMedicalActions={partyActionRequests}
+                                  onUndoMedicalAction={onUndoActionRequest}
                                   onNotify={onNotify}
                                 />
                               )}
@@ -2173,7 +2333,11 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           <div className="flex items-start gap-2.5 min-w-0">
                             <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
                               {portrait ? (
-                                <img src={portrait} alt={snap.name} className="w-full h-full object-cover" />
+                                <img
+                                  src={portrait}
+                                  alt={snap.name}
+                                  className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                />
                               ) : (
                                 <Users className="w-4 h-4 text-[var(--ink-muted)]" />
                               )}
@@ -2197,16 +2361,25 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             </div>
                           </div>
                           <div className="flex flex-col gap-1 shrink-0">
-                            {onOpenInLiveTab && (
+                            {(onOpenInLiveTab || (user?.uid === snap.ownerId && onOpenOwnCharacter)) && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onOpenInLiveTab('char_share', charShareMeta.id, snap, charSharePresence)
+                                onClick={() => {
+                                  if (user?.uid === snap.ownerId && onOpenOwnCharacter) {
+                                    onOpenOwnCharacter(snap.id, ch);
+                                  } else if (onOpenInLiveTab) {
+                                    onOpenInLiveTab('char_share', charShareMeta.id, snap, charSharePresence);
+                                  }
+                                }}
+                                title={
+                                  user?.uid === snap.ownerId
+                                    ? 'Open your own character in an editable Character Sheet Tab'
+                                    : 'Open this shared operative as a live-updating read-only Character Tab'
                                 }
-                                title="Open this shared operative as a live-updating read-only Character Tab"
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
                               >
-                                <FolderOpen className="w-3 h-3" /> Open Tab
+                                <FolderOpen className="w-3 h-3" />{' '}
+                                {user?.uid === snap.ownerId ? 'Edit Tab' : 'Open Tab'}
                               </button>
                             )}
                             <button
@@ -2291,6 +2464,121 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
           onClose={() => setCarryTargetCharId(null)}
           onNotify={onNotify}
         />
+      )}
+
+      {/* Medical / First Aid Teammate Modal */}
+      {partyMeta && (
+        <PartyMedicalAidModal
+          open={Boolean(medicalTargetMember)}
+          partyCode={partyMeta.id}
+          user={user}
+          medic={myCarrierMember}
+          target={medicalTargetMember}
+          onClose={() => setMedicalTargetCharId(null)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Copy Full Party Export Modal (Discord / Ledger / All Sheets / Debug JSON) */}
+      {partyMeta && exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Copy Party Export"
+          onClick={() => setExportModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[88vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-1.5">
+                  <Download className="w-4 h-4 text-[var(--accent)]" />
+                  <span>Copy Party Export — {partyMeta.name}</span>
+                </h3>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  Export combined party stats, wealth/equipment ledger, all character sheets, or Debug JSON
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(false)}
+                className="p-1 border border-[var(--border-line)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {PARTY_EXPORT_OPTS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setExportMode(opt.id)}
+                    className={`text-left px-2.5 py-2 border cursor-pointer ${
+                      exportMode === opt.id
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[var(--ink-main)]">{opt.label}</div>
+                    <div className="text-[10px] text-[var(--ink-muted)]">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                  {partyExportText.length.toLocaleString()} chars
+                  {partyExportChunks.length > 1
+                    ? ` · Splits cleanly into ${partyExportChunks.length} Discord messages (≤1,950 chars)`
+                    : ''}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      copyLink(partyExportText, 'party-export-all');
+                      onNotify('Copied full Party export to clipboard!');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                  >
+                    {copiedCode === 'party-export-all' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedCode === 'party-export-all' ? 'Copied All!' : 'Copy All'}</span>
+                  </button>
+                  {partyExportChunks.length > 1 &&
+                    partyExportChunks.map((chunk, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          copyLink(chunk, `party-export-p${idx}`);
+                          onNotify(`Copied Discord Part ${idx + 1}/${partyExportChunks.length}!`);
+                        }}
+                        className="px-2 py-1.5 text-[11px] font-mono-num border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                      >
+                        {copiedCode === `party-export-p${idx}` ? `✓ Part ${idx + 1}` : `Part ${idx + 1}`}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <textarea
+                readOnly
+                value={partyExportText}
+                rows={14}
+                className="w-full flex-1 min-h-[240px] p-2.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] resize-y"
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Leave Party / Unlink Character Safeguard Modal */}

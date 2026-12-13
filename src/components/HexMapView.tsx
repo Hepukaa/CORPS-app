@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
   Copy,
@@ -8,25 +8,45 @@ import {
   Layers,
   MapPin,
   MousePointer2,
+  Package,
   Paintbrush,
+  Radio,
   RotateCcw,
   RotateCw,
   Ruler,
   Save,
+  Skull,
   Trash2,
+  Users,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   HexTerrainCell,
   HexToken,
+  NpcEncounterEntry,
+  NpcEncounterGroup,
+  PartyLiveMap,
+  PartyMapCursor,
   SavedBuild,
+  SavedCharacterRecord,
   SavedHexMap,
+  SharedCharacterSnapshot,
   TerrainType,
+  clearPartyMapCursor,
+  deletePartyLiveMap,
   makeSafeId,
+  subscribeToPartyLiveMaps,
+  subscribeToPartyMapCursors,
+  upsertPartyLiveMap,
+  upsertPartyMapCursor,
 } from '../lib/storage';
+import { CorpsCharacter } from '../engine/characterMath';
 import { corpsRangeCheck } from '../engine/weaponMath';
 import { User } from '../lib/firebase';
+
+const MAX_MAP_TOKENS = 120;
+const MAX_MAP_TERRAIN = 1200;
 
 interface HexMapViewProps {
   savedBuilds: SavedBuild[];
@@ -37,6 +57,13 @@ interface HexMapViewProps {
   user: User | null;
   onSaveMap: (map: SavedHexMap, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   onDeleteMap: (map: SavedHexMap) => Promise<void>;
+  activeCharacter?: CorpsCharacter;
+  savedCharacters?: SavedCharacterRecord[];
+  activePartyMembers?: SharedCharacterSnapshot[];
+  npcEncounters?: NpcEncounterGroup[];
+  activePartyCode?: string | null;
+  activePartyName?: string;
+  onNotify?: (msg: string) => void;
 }
 
 // Odd-r offset <-> cube helpers (pointy-top hexes)
@@ -97,6 +124,12 @@ function hexCenter(q: number, r: number, size: number): { cx: number; cy: number
   return { cx, cy };
 }
 
+function approxHexFromSvgXY(x: number, y: number, size: number): { q: number; r: number } {
+  const r = Math.max(0, Math.round((y - size * 1.4) / (size * 1.5)));
+  const q = Math.max(0, Math.round((x - size * 1.4) / (size * SQRT3) - 0.5 * (r & 1)));
+  return { q, r };
+}
+
 function hexPoints(cx: number, cy: number, size: number): string {
   const pts: string[] = [];
   for (let i = 0; i < 6; i++) {
@@ -106,14 +139,26 @@ function hexPoints(cx: number, cy: number, size: number): string {
   return pts.join(' ');
 }
 
-const TERRAIN_META: Record<TerrainType, { label: string; fill: string; darkFill: string; blocksLos?: boolean; av?: string }> = {
-  clear:       { label: 'Clear',            fill: '#ffffff', darkFill: '#121f36' },
+function hashColorForUid(uid: string): string {
+  const palette = ['#0284c7', '#059669', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#ea580c'];
+  let h = 0;
+  for (let i = 0; i < uid.length; i++) {
+    h = (h * 31 + uid.charCodeAt(i)) >>> 0;
+  }
+  return palette[h % palette.length];
+}
+
+const TERRAIN_META: Record<
+  TerrainType,
+  { label: string; fill: string; darkFill: string; blocksLos?: boolean; av?: string }
+> = {
+  clear: { label: 'Clear', fill: '#ffffff', darkFill: '#121f36' },
   light_cover: { label: 'Light Cover (AV2)', fill: '#dcfce7', darkFill: '#143322', av: 'AV 2' },
   heavy_cover: { label: 'Heavy Cover (AV10)', fill: '#fde68a', darkFill: '#3b2e0a', av: 'AV 10' },
-  wall:        { label: 'Wall (Blocks LOS)', fill: '#64748b', darkFill: '#334155', blocksLos: true, av: 'AV 20+' },
-  water:       { label: 'Water',            fill: '#bae6fd', darkFill: '#0c2d48' },
-  difficult:   { label: 'Difficult / Rubble', fill: '#fed7aa', darkFill: '#3f230d' },
-  smoke:       { label: 'Smoke (Blocks LOS)', fill: '#e2e8f0', darkFill: '#2b303a', blocksLos: true },
+  wall: { label: 'Wall (Blocks LOS)', fill: '#64748b', darkFill: '#334155', blocksLos: true, av: 'AV 20+' },
+  water: { label: 'Water', fill: '#bae6fd', darkFill: '#0c2d48' },
+  difficult: { label: 'Difficult / Rubble', fill: '#fed7aa', darkFill: '#3f230d' },
+  smoke: { label: 'Smoke (Blocks LOS)', fill: '#e2e8f0', darkFill: '#2b303a', blocksLos: true },
 };
 
 const TOKEN_COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed', '#0891b2', '#be185d'];
@@ -216,6 +261,90 @@ export function buildToHexToken(build: SavedBuild): Omit<HexToken, 'id' | 'q' | 
   };
 }
 
+function pickCharPhoto(ch?: Partial<CorpsCharacter> | null): string | undefined {
+  if (!ch || !Array.isArray(ch.photos) || ch.photos.length === 0) return undefined;
+  const idx = Math.max(0, Math.min(ch.photos.length - 1, Math.round(Number(ch.activePhotoIdx) || 0)));
+  const sel = ch.photos[idx]?.imageData;
+  if (typeof sel === 'string' && sel.trim()) return sel;
+  const fallback = ch.photos.find((p) => typeof p?.imageData === 'string' && p.imageData.trim());
+  return fallback?.imageData;
+}
+
+function characterToHexToken(
+  id: string,
+  ch: CorpsCharacter,
+  color = '#2563eb'
+): Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> {
+  const sprintMs = Math.max(4, Math.min(18, Math.round((ch.attrs.AGL || 5) * 1.1 + 1)));
+  return {
+    buildId: `char:${id}`,
+    name: ch.name || 'Operative',
+    category: 'character',
+    color,
+    imageData: pickCharPhoto(ch),
+    rangeM: 0,
+    blastM: 0,
+    lengthM: 0.6,
+    widthM: 0.6,
+    speedMs: sprintMs,
+    dvSummary: `STR ${ch.attrs.STR} · AGL ${ch.attrs.AGL} · AWR ${ch.attrs.AWR}`,
+    avSummary: `Size ${ch.sizeLevel || 0} · Imp -${ch.hitLocs?.wholeBody?.imp || 0}`,
+    notes: ch.occupation || 'Player Character',
+  };
+}
+
+function npcToHexToken(entry: NpcEncounterEntry): Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> {
+  return {
+    buildId: `npc:${entry.id}`,
+    name: entry.name || 'NPC',
+    category: 'npc',
+    color: entry.color || (entry.role === 'enemy' ? '#dc2626' : entry.role === 'ally' ? '#059669' : '#d97706'),
+    rangeM: 0,
+    blastM: 0,
+    lengthM: 0.6,
+    widthM: 0.6,
+    speedMs: entry.moveM || 6,
+    dvSummary: entry.weaponSummary || `STR ${entry.attrs.STR} · AGL ${entry.attrs.AGL}`,
+    avSummary: entry.armorSummary || `NL ${entry.nlDamage} / LT ${entry.ltDamage}`,
+    notes: entry.notes || entry.archetype || entry.role.toUpperCase(),
+  };
+}
+
+function mapSignature(
+  name: string,
+  hexScaleM: number,
+  gridCols: number,
+  gridRows: number,
+  tokens: HexToken[],
+  terrain: HexTerrainCell[]
+): string {
+  return JSON.stringify({
+    name,
+    hexScaleM,
+    gridCols,
+    gridRows,
+    tokens: tokens.map((t) => ({
+      id: t.id,
+      buildId: t.buildId,
+      name: t.name,
+      category: t.category,
+      q: t.q,
+      r: t.r,
+      facing: t.facing,
+      color: t.color,
+      rangeM: t.rangeM,
+      blastM: t.blastM,
+      lengthM: t.lengthM,
+      widthM: t.widthM,
+      speedMs: t.speedMs,
+      dvSummary: t.dvSummary,
+      avSummary: t.avSummary,
+      notes: t.notes,
+    })),
+    terrain,
+  });
+}
+
 export const HexMapView: React.FC<HexMapViewProps> = ({
   savedBuilds,
   savedMaps,
@@ -225,13 +354,20 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   user,
   onSaveMap,
   onDeleteMap,
+  activeCharacter,
+  savedCharacters = [],
+  activePartyMembers = [],
+  npcEncounters = [],
+  activePartyCode,
+  activePartyName,
+  onNotify,
 }) => {
   const [mapId, setMapId] = useState<string>(() => makeSafeId('map'));
   const [mapName, setMapName] = useState('CORPS Tactical Grid');
   const [mapStorage, setMapStorage] = useState<'local' | 'cloud' | null>(null);
   const [hexScaleM, setHexScaleM] = useState(2); // CORPS standard = 2m/hex
-  const [gridCols, setGridCols] = useState(18);
-  const [gridRows, setGridRows] = useState(12);
+  const [gridCols, setGridCols] = useState(24);
+  const [gridRows, setGridRows] = useState(16);
   const [zoom, setZoom] = useState(1);
 
   const [tool, setTool] = useState<'select' | 'measure' | 'terrain'>('select');
@@ -240,6 +376,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const [terrain, setTerrain] = useState<HexTerrainCell[]>([]);
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [placingToken, setPlacingToken] = useState<Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> | null>(null);
+  const [paletteTab, setPaletteTab] = useState<'builds' | 'chars' | 'npcs' | 'items'>('builds');
+  const [selectedEncId, setSelectedEncId] = useState<string>('');
 
   const [measureA, setMeasureA] = useState<{ q: number; r: number } | null>(null);
   const [measureB, setMeasureB] = useState<{ q: number; r: number } | null>(null);
@@ -253,8 +391,135 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const [savingMap, setSavingMap] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
-  // If user clicked "Place on Map" from Library or Calculator, auto-drop or ready placement
-  React.useEffect(() => {
+  // Live Party Hex Map sync & bounded cursors
+  const [partyLiveMaps, setPartyLiveMaps] = useState<PartyLiveMap[]>([]);
+  const [activeLiveMapId, setActiveLiveMapId] = useState<string | null>(null);
+  const [liveCursors, setLiveCursors] = useState<PartyMapCursor[]>([]);
+  const [cursorTick, setCursorTick] = useState(0);
+  const [syncingLive, setSyncingLive] = useState(false);
+  const [confirmDelLiveMap, setConfirmDelLiveMap] = useState(false);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const isPaintingRef = useRef(false);
+  const isApplyingRemoteRef = useRef(false);
+  const lastSyncedSigRef = useRef<string>('');
+  const lastCursorSentRef = useRef<number>(0);
+
+  // Global pointer-up cleanup for smooth terrain drag painting
+  useEffect(() => {
+    const stopPainting = () => {
+      isPaintingRef.current = false;
+    };
+    window.addEventListener('pointerup', stopPainting);
+    window.addEventListener('pointercancel', stopPainting);
+    return () => {
+      window.removeEventListener('pointerup', stopPainting);
+      window.removeEventListener('pointercancel', stopPainting);
+    };
+  }, []);
+
+  // Periodic tick to auto-hide stale teammate cursors (>15s old)
+  useEffect(() => {
+    if (!activeLiveMapId) return;
+    const t = window.setInterval(() => setCursorTick((n) => n + 1), 5000);
+    return () => window.clearInterval(t);
+  }, [activeLiveMapId]);
+
+  // Subscribe to Party Live Maps whenever a party is active
+  useEffect(() => {
+    if (!activePartyCode) {
+      setPartyLiveMaps([]);
+      setActiveLiveMapId(null);
+      return;
+    }
+    const unsub = subscribeToPartyLiveMaps(activePartyCode, (maps) => {
+      setPartyLiveMaps(maps);
+    });
+    return () => unsub();
+  }, [activePartyCode]);
+
+  // Apply remote Live Party Map updates (without echo loops)
+  const activeLiveMap = useMemo(
+    () => partyLiveMaps.find((m) => m.id === activeLiveMapId) || null,
+    [partyLiveMaps, activeLiveMapId]
+  );
+
+  useEffect(() => {
+    if (!activeLiveMap) return;
+    const remoteSig = mapSignature(
+      activeLiveMap.name,
+      activeLiveMap.hexScaleM,
+      activeLiveMap.gridCols,
+      activeLiveMap.gridRows,
+      activeLiveMap.tokens,
+      activeLiveMap.terrain
+    );
+    if (remoteSig === lastSyncedSigRef.current) return;
+    isApplyingRemoteRef.current = true;
+    lastSyncedSigRef.current = remoteSig;
+    setMapName(activeLiveMap.name);
+    setHexScaleM(activeLiveMap.hexScaleM || 2);
+    setGridCols(Math.max(6, Math.min(80, activeLiveMap.gridCols || 24)));
+    setGridRows(Math.max(6, Math.min(60, activeLiveMap.gridRows || 16)));
+    setTokens(activeLiveMap.tokens || []);
+    setTerrain(activeLiveMap.terrain || []);
+    window.setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 50);
+  }, [activeLiveMap]);
+
+  // Debounced outbound Live Party Map sync (750ms) when editing an active Party Live Map
+  useEffect(() => {
+    if (!activeLiveMapId || !activePartyCode || !user) return;
+    if (isApplyingRemoteRef.current) return;
+    const sig = mapSignature(mapName, hexScaleM, gridCols, gridRows, tokens, terrain);
+    if (sig === lastSyncedSigRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      if (isApplyingRemoteRef.current) return;
+      lastSyncedSigRef.current = sig;
+      setSyncingLive(true);
+      try {
+        await upsertPartyLiveMap(
+          activePartyCode,
+          user.uid,
+          user.displayName || user.email || 'Player',
+          {
+            id: activeLiveMapId,
+            name: mapName,
+            hexScaleM,
+            gridCols,
+            gridRows,
+            tokens,
+            terrain,
+          }
+        );
+      } catch (err) {
+        console.warn('Live party map sync failed:', err);
+      } finally {
+        setSyncingLive(false);
+      }
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [activeLiveMapId, activePartyCode, user, mapName, hexScaleM, gridCols, gridRows, tokens, terrain]);
+
+  // Subscribe to bounded teammate cursors for the active Party Live Map
+  useEffect(() => {
+    if (!activePartyCode || !activeLiveMapId) {
+      setLiveCursors([]);
+      return;
+    }
+    const unsub = subscribeToPartyMapCursors(activePartyCode, activeLiveMapId, setLiveCursors);
+    return () => {
+      unsub();
+      if (user) {
+        void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+      }
+    };
+  }, [activePartyCode, activeLiveMapId, user]);
+
+  // If user clicked "Place on Map" from Library, Calculator, Character Sheet, or NPC Tracker
+  useEffect(() => {
     if (!pendingDropToken) return;
     const centerQ = Math.floor(gridCols / 2);
     const centerR = Math.floor(gridRows / 2);
@@ -265,7 +530,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       r: centerR,
       facing: 0,
     };
-    setTokens((prev) => [...prev.slice(0, 39), newTok]);
+    setTokens((prev) => [...prev.slice(0, MAX_MAP_TOKENS - 1), newTok]);
     setSelectedTokenId(newTok.id);
     setTool('select');
     setStatusMsg(`Placed "${newTok.name}" at (${centerQ}, ${centerR}). Click any hex to move it.`);
@@ -285,14 +550,36 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     [tokens, selectedTokenId]
   );
 
-  // Resolve image thumbnail from savedBuilds if token came from a saved build
+  // Resolve image thumbnails from savedBuilds, savedCharacters, and activePartyMembers
   const tokenImages = useMemo(() => {
     const m = new Map<string, string>();
     for (const b of savedBuilds) {
       if (b.imageData) m.set(b.id, b.imageData);
     }
+    for (const rec of savedCharacters) {
+      try {
+        const parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+        const photo = pickCharPhoto(parsed);
+        if (photo) m.set(`char:${rec.id}`, photo);
+      } catch {
+        // ignore
+      }
+    }
+    const activePhoto = pickCharPhoto(activeCharacter);
+    if (activePhoto) {
+      m.set('char:active', activePhoto);
+    }
+    for (const pm of activePartyMembers) {
+      try {
+        const parsed = JSON.parse(pm.payloadJson || '{}') as Partial<CorpsCharacter>;
+        const photo = pickCharPhoto(parsed);
+        if (photo) m.set(`party:${pm.id}`, photo);
+      } catch {
+        // ignore
+      }
+    }
     return m;
-  }, [savedBuilds]);
+  }, [savedBuilds, savedCharacters, activeCharacter, activePartyMembers]);
 
   const baseHexSize = 26;
   const hexSize = baseHexSize * zoom;
@@ -300,18 +587,31 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const svgW = Math.ceil(hexSize * SQRT3 * (gridCols + 0.5) + hexSize * 2.4);
   const svgH = Math.ceil(hexSize * 1.5 * gridRows + hexSize * 2.4);
 
+  const visibleTeammateCursors = useMemo(() => {
+    void cursorTick;
+    if (!activeLiveMapId || !user) return [];
+    const now = Date.now();
+    return liveCursors.filter(
+      (c) =>
+        c.uid !== user.uid &&
+        c.active &&
+        now - c.updatedAtMs < 15000 &&
+        c.x >= 0 &&
+        c.x <= svgW &&
+        c.y >= 0 &&
+        c.y <= svgH
+    );
+  }, [activeLiveMapId, user, liveCursors, svgW, svgH, cursorTick]);
+
   const losInfo = useMemo(() => {
     if (!measureA || !measureB) return null;
     const distHex = hexDistance(measureA, measureB);
     const distM = distHex * hexScaleM;
     const line = hexLine(measureA, measureB);
-    const blockers = line
-      .slice(1, -1)
-      .filter((cell) => {
-        const t = terrainMap.get(`${cell.q},${cell.r}`);
-        return t ? Boolean(TERRAIN_META[t].blocksLos) : false;
-      });
-    // Derive RMod from selected token's effRangeM = (RMod + 8)^2 => RMod = round(sqrt(rangeM) - 8)
+    const blockers = line.slice(1, -1).filter((cell) => {
+      const t = terrainMap.get(`${cell.q},${cell.r}`);
+      return t ? Boolean(TERRAIN_META[t].blocksLos) : false;
+    });
     let rmod = 5;
     let baseDv = 0;
     if (selectedToken) {
@@ -322,8 +622,29 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       if (dvMatch) baseDv = Number(dvMatch[1]) || 0;
     }
     const corps = corpsRangeCheck(distM, rmod, baseDv);
-    return { distHex, distM, line, blockers, corps, rmod, hasWeapon: Boolean(selectedToken && selectedToken.rangeM > 0) };
+    return {
+      distHex,
+      distM,
+      line,
+      blockers,
+      corps,
+      rmod,
+      hasWeapon: Boolean(selectedToken && selectedToken.rangeM > 0),
+    };
   }, [measureA, measureB, hexScaleM, terrainMap, selectedToken]);
+
+  function paintTerrainCell(q: number, r: number) {
+    setTerrain((prev) => {
+      const existing = prev.find((c) => c.q === q && c.r === r);
+      if (terrainBrush === 'clear') {
+        if (!existing) return prev;
+        return prev.filter((c) => !(c.q === q && c.r === r));
+      }
+      if (existing && existing.type === terrainBrush) return prev;
+      const filtered = prev.filter((c) => !(c.q === q && c.r === r));
+      return [...filtered.slice(0, MAX_MAP_TERRAIN - 1), { q, r, type: terrainBrush }];
+    });
+  }
 
   function handleHexClick(q: number, r: number) {
     if (placingToken) {
@@ -334,7 +655,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
         r,
         facing: 0,
       };
-      setTokens((prev) => [...prev.slice(0, 39), newTok]);
+      setTokens((prev) => [...prev.slice(0, MAX_MAP_TOKENS - 1), newTok]);
       setSelectedTokenId(newTok.id);
       setPlacingToken(null);
       setStatusMsg(`Placed "${newTok.name}" at (${q}, ${r}).`);
@@ -342,11 +663,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     }
 
     if (tool === 'terrain') {
-      setTerrain((prev) => {
-        const filtered = prev.filter((c) => !(c.q === q && c.r === r));
-        if (terrainBrush === 'clear') return filtered;
-        return [...filtered.slice(0, 249), { q, r, type: terrainBrush }];
-      });
+      paintTerrainCell(q, r);
       return;
     }
 
@@ -360,22 +677,56 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       return;
     }
 
-    // Select / Move mode: check if clicking an existing token
     const clickedTok = tokens.find((t) => t.q === q && t.r === r);
     if (clickedTok) {
       setSelectedTokenId(clickedTok.id === selectedTokenId ? null : clickedTok.id);
       return;
     }
-    // Otherwise move selected token to clicked hex
     if (selectedTokenId) {
       setTokens((prev) => prev.map((t) => (t.id === selectedTokenId ? { ...t, q, r } : t)));
     }
   }
 
+  function handleSvgPointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (!activePartyCode || !activeLiveMapId || !user || !svgRef.current) return;
+    const now = Date.now();
+    if (now - lastCursorSentRef.current < 160) return;
+
+    const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = ((e.clientX - rect.left) / rect.width) * svgW;
+    const y = ((e.clientY - rect.top) / rect.height) * svgH;
+
+    // Strictly enforce cursor stays inside SVG hex map bounds
+    if (x < 0 || y < 0 || x > svgW || y > svgH) return;
+
+    lastCursorSentRef.current = now;
+    const { q, r } = approxHexFromSvgXY(x, y, hexSize);
+    void upsertPartyMapCursor(activePartyCode, activeLiveMapId, {
+      uid: user.uid,
+      displayName: user.displayName || user.email?.split('@')[0] || 'Player',
+      color: hashColorForUid(user.uid),
+      x,
+      y,
+      q,
+      r,
+      active: true,
+    });
+  }
+
+  function handleSvgPointerLeave() {
+    isPaintingRef.current = false;
+    if (!activePartyCode || !activeLiveMapId || !user) return;
+    lastCursorSentRef.current = 0;
+    void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+  }
+
   function rotateSelected(delta: number) {
     if (!selectedTokenId) return;
     setTokens((prev) =>
-      prev.map((t) => (t.id === selectedTokenId ? { ...t, facing: (((t.facing + delta) % 6) + 6) % 6 } : t))
+      prev.map((t) =>
+        t.id === selectedTokenId ? { ...t, facing: (((t.facing + delta) % 6) + 6) % 6 } : t
+      )
     );
   }
 
@@ -392,18 +743,74 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       id: makeSafeId('tok'),
       q: Math.min(gridCols - 1, selectedToken.q + 1),
     };
-    setTokens((prev) => [...prev.slice(0, 39), copy]);
+    setTokens((prev) => [...prev.slice(0, MAX_MAP_TOKENS - 1), copy]);
     setSelectedTokenId(copy.id);
+  }
+
+  async function handleShareCurrentToParty() {
+    if (!activePartyCode || !user) {
+      setStatusMsg('Join or select a Party first (and sign in) to share a Live Party Hex Map.');
+      return;
+    }
+    setSyncingLive(true);
+    try {
+      const newLiveId = await upsertPartyLiveMap(
+        activePartyCode,
+        user.uid,
+        user.displayName || user.email || 'Player',
+        {
+          name: mapName.trim() || 'Party Tactical Map',
+          hexScaleM,
+          gridCols,
+          gridRows,
+          tokens,
+          terrain,
+        }
+      );
+      lastSyncedSigRef.current = mapSignature(
+        mapName.trim() || 'Party Tactical Map',
+        hexScaleM,
+        gridCols,
+        gridRows,
+        tokens,
+        terrain
+      );
+      setActiveLiveMapId(newLiveId);
+      const msg = `Shared "${mapName}" as a Live Party Map! Teammates can now move tokens and see live cursors.`;
+      setStatusMsg(msg);
+      onNotify?.(msg);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to share live party map.');
+    } finally {
+      setSyncingLive(false);
+    }
+  }
+
+  async function handleDeleteLivePartyMap() {
+    if (!activePartyCode || !activeLiveMapId) return;
+    if (!confirmDelLiveMap) {
+      setConfirmDelLiveMap(true);
+      window.setTimeout(() => setConfirmDelLiveMap(false), 3200);
+      return;
+    }
+    setConfirmDelLiveMap(false);
+    try {
+      await deletePartyLiveMap(activePartyCode, activeLiveMapId);
+      setActiveLiveMapId(null);
+      setStatusMsg('Deleted live party map and switched back to Personal Map.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Could not delete live party map.');
+    }
   }
 
   async function handleSaveCurrentMap(target: 'local' | 'cloud') {
     if (target === 'cloud' && !user) {
-      setStatusMsg('Sign in with Google (in the Library tab or header) to save maps to your cloud account.');
+      setStatusMsg('Sign in with Google to save maps to your cloud account.');
       return;
     }
     setSavingMap(true);
     try {
-      const isUpdate = mapStorage === target;
+      const isUpdate = !activeLiveMapId && mapStorage === target;
       const now = Date.now();
       const mapDoc: SavedHexMap = {
         id: isUpdate ? mapId : makeSafeId('map'),
@@ -421,7 +828,9 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       await onSaveMap(mapDoc, target, isUpdate);
       setMapId(mapDoc.id);
       setMapStorage(target);
-      setStatusMsg(`Saved map "${mapDoc.name}" to ${target === 'cloud' ? 'Cloud Account' : 'Local Browser'}.`);
+      setStatusMsg(
+        `Saved map "${mapDoc.name}" to ${target === 'cloud' ? 'Cloud Account' : 'Local Browser'}.`
+      );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not save map.');
     } finally {
@@ -430,35 +839,148 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   }
 
   function loadMap(m: SavedHexMap) {
+    setActiveLiveMapId(null);
     setMapId(m.id);
     setMapName(m.name);
     setMapStorage(m.storage);
     setHexScaleM(m.hexScaleM || 2);
-    setGridCols(m.gridCols || 18);
-    setGridRows(m.gridRows || 12);
+    setGridCols(Math.max(6, Math.min(80, m.gridCols || 24)));
+    setGridRows(Math.max(6, Math.min(60, m.gridRows || 16)));
     setTokens(m.tokens || []);
     setTerrain(m.terrain || []);
     setSelectedTokenId(null);
     setMeasureA(null);
     setMeasureB(null);
-    setStatusMsg(`Loaded map "${m.name}" (${m.hexScaleM}m/hex).`);
+    setStatusMsg(`Loaded personal map "${m.name}" (${m.hexScaleM}m/hex).`);
   }
 
-  // Range ring radii for selected token
+  function dropAllNpcsFromEncounter(enc: NpcEncounterGroup) {
+    const activeEntries = enc.entries.filter((e) => e.status !== 'dead' && e.status !== 'fled');
+    if (activeEntries.length === 0) {
+      setStatusMsg('No active NPCs in this encounter to drop.');
+      return;
+    }
+    const startQ = Math.max(1, Math.floor(gridCols / 2) - 2);
+    const startR = Math.max(1, Math.floor(gridRows / 2) - 1);
+    const added: HexToken[] = activeEntries.map((entry, idx) => ({
+      ...npcToHexToken(entry),
+      id: makeSafeId('tok'),
+      q: Math.min(gridCols - 1, startQ + (idx % 5)),
+      r: Math.min(gridRows - 1, startR + Math.floor(idx / 5)),
+      facing: 0,
+    }));
+    setTokens((prev) => [...prev, ...added].slice(0, MAX_MAP_TOKENS));
+    setStatusMsg(`Dropped ${added.length} NPCs from "${enc.name}" onto the map.`);
+  }
+
+  const selectedEncounter = useMemo(
+    () => npcEncounters.find((e) => e.id === selectedEncId) || npcEncounters[0] || null,
+    [npcEncounters, selectedEncId]
+  );
+
   const selectedRangeRings = useMemo(() => {
     if (!selectedToken || !showRanges || selectedToken.rangeM <= 0) return [];
     const rmod = Math.max(0, Math.round(Math.sqrt(selectedToken.rangeM) - 8));
     const zeroPenM = rmod * rmod;
     const effMaxM = selectedToken.rangeM;
     const rings: { rM: number; label: string; color: string; dash: string }[] = [];
-    if (zeroPenM > 0) rings.push({ rM: zeroPenM, label: `0-Pen ${zeroPenM}m`, color: '#16a34a', dash: '4 3' });
-    if (36 < effMaxM) rings.push({ rM: 36, label: '−1 DV 36m', color: '#d97706', dash: '5 4' });
+    if (zeroPenM > 0)
+      rings.push({ rM: zeroPenM, label: `0-Pen ${zeroPenM}m`, color: '#16a34a', dash: '4 3' });
+    if (36 < effMaxM)
+      rings.push({ rM: 36, label: '−1 DV 36m', color: '#d97706', dash: '5 4' });
     rings.push({ rM: effMaxM, label: `Eff Max ${effMaxM}m`, color: '#dc2626', dash: '7 4' });
     return rings;
   }, [selectedToken, showRanges]);
 
   return (
     <div className="space-y-3">
+      {/* Live Party Hex Map Sync Bar */}
+      {activePartyCode && (
+        <div
+          className={`border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            activeLiveMapId
+              ? 'border-[var(--ok)] bg-[var(--ok)]/10'
+              : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-main)]">
+              <Radio
+                className={`w-3.5 h-3.5 ${
+                  activeLiveMapId ? 'text-[var(--ok)] animate-pulse' : 'text-[var(--ink-muted)]'
+                }`}
+              />
+              {activeLiveMapId ? 'Live Party Map Active' : `Party Ready (${activePartyName || activePartyCode})`}
+            </span>
+            <select
+              aria-label="Select Live Party Map"
+              value={activeLiveMapId || ''}
+              onChange={(e) => {
+                const nextId = e.target.value || null;
+                if (activeLiveMapId && user) {
+                  void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+                }
+                lastSyncedSigRef.current = '';
+                setActiveLiveMapId(nextId);
+              }}
+              className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+            >
+              <option value="">Personal Map (Local / Private)</option>
+              {partyLiveMaps.map((pm) => (
+                <option key={pm.id} value={pm.id}>
+                  LIVE: {pm.name} ({pm.gridCols}×{pm.gridRows} · {pm.tokens.length} tok)
+                </option>
+              ))}
+            </select>
+            {activeLiveMap && (
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                {syncingLive
+                  ? 'Syncing…'
+                  : `Updated by ${activeLiveMap.updatedByName} · ${visibleTeammateCursors.length} teammate cursor${
+                      visibleTeammateCursors.length === 1 ? '' : 's'
+                    }`}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!activeLiveMapId ? (
+              <button
+                type="button"
+                disabled={!user || syncingLive}
+                onClick={() => void handleShareCurrentToParty()}
+                className="px-2.5 py-1 text-xs font-semibold border border-[var(--ok)] bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
+              >
+                Share Current Map to Party
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (user) void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+                    setActiveLiveMapId(null);
+                  }}
+                  className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  Leave Live Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteLivePartyMap()}
+                  className={`px-2 py-1 text-xs border cursor-pointer ${
+                    confirmDelLiveMap
+                      ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
+                      : 'border-[var(--border-line)] text-[var(--danger)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {confirmDelLiveMap ? 'Confirm Delete?' : 'Delete Party Map'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Map Toolbar */}
       <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -469,7 +991,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               onChange={(e) => setMapName(e.target.value)}
               maxLength={100}
               aria-label="Tactical map name"
-              className="px-2.5 py-1 text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] w-48"
+              className="px-2.5 py-1 text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] w-44 sm:w-52"
             />
             <select
               aria-label="Meters per hex scale"
@@ -486,9 +1008,16 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               <option value={1000}>1 km / hex (Air / Naval)</option>
             </select>
             <select
-              aria-label="Grid dimensions"
-              value={`${gridCols}x${gridRows}`}
+              aria-label="Grid dimensions preset"
+              value={
+                ['14x10', '18x12', '24x16', '32x24', '48x32', '64x48', '80x60'].includes(
+                  `${gridCols}x${gridRows}`
+                )
+                  ? `${gridCols}x${gridRows}`
+                  : 'custom'
+              }
               onChange={(e) => {
+                if (e.target.value === 'custom') return;
                 const [c, rr] = e.target.value.split('x').map(Number);
                 setGridCols(c);
                 setGridRows(rr);
@@ -498,21 +1027,58 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               <option value="14x10">14 × 10 Hexes</option>
               <option value="18x12">18 × 12 Hexes</option>
               <option value="24x16">24 × 16 Hexes</option>
+              <option value="32x24">32 × 24 Hexes</option>
+              <option value="48x32">48 × 32 Hexes</option>
+              <option value="64x48">64 × 48 Hexes</option>
+              <option value="80x60">80 × 60 Hexes (Max)</option>
+              <option value="custom">Custom ({gridCols}×{gridRows})</option>
             </select>
+            <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+              <input
+                type="number"
+                min={6}
+                max={80}
+                value={gridCols}
+                onChange={(e) =>
+                  setGridCols(Math.max(6, Math.min(80, Number(e.target.value) || 6)))
+                }
+                aria-label="Grid columns"
+                className="w-12 px-1 py-1 text-center font-mono-num text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              />
+              <span>×</span>
+              <input
+                type="number"
+                min={6}
+                max={60}
+                value={gridRows}
+                onChange={(e) =>
+                  setGridRows(Math.max(6, Math.min(60, Number(e.target.value) || 6)))
+                }
+                aria-label="Grid rows"
+                className="w-12 px-1 py-1 text-center font-mono-num text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              />
+            </div>
             <div className="inline-flex items-center border border-[var(--border-line)] bg-[var(--bg-canvas)]">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+                onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
                 className="p-1 hover:bg-[var(--bg-hover)] cursor-pointer"
                 title="Zoom out"
                 aria-label="Zoom out"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="px-1.5 text-[11px] font-mono-num">{Math.round(zoom * 100)}%</span>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.15).toFixed(2))))}
+                onClick={() => setZoom(1)}
+                title="Reset zoom to 100%"
+                className="px-1.5 text-[11px] font-mono-num hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
                 className="p-1 hover:bg-[var(--bg-hover)] cursor-pointer"
                 title="Zoom in"
                 aria-label="Zoom in"
@@ -615,7 +1181,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
               }`}
             >
-              <Ruler className="w-3.5 h-3.5" /> Measure LOS & Range
+              <Ruler className="w-3.5 h-3.5" /> Measure LOS &amp; Range
             </button>
             <button
               type="button"
@@ -629,7 +1195,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
               }`}
             >
-              <Paintbrush className="w-3.5 h-3.5" /> Paint Terrain
+              <Paintbrush className="w-3.5 h-3.5" /> Paint Terrain (Drag)
             </button>
 
             {tool === 'terrain' && (
@@ -650,19 +1216,39 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-main)]">
             <label className="inline-flex items-center gap-1 cursor-pointer">
-              <input type="checkbox" checked={showRanges} onChange={(e) => setShowRanges(e.target.checked)} className="accent-[var(--accent)]" />
+              <input
+                type="checkbox"
+                checked={showRanges}
+                onChange={(e) => setShowRanges(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
               Range Rings
             </label>
             <label className="inline-flex items-center gap-1 cursor-pointer">
-              <input type="checkbox" checked={showBlasts} onChange={(e) => setShowBlasts(e.target.checked)} className="accent-[var(--accent)]" />
+              <input
+                type="checkbox"
+                checked={showBlasts}
+                onChange={(e) => setShowBlasts(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
               Blast Radii
             </label>
             <label className="inline-flex items-center gap-1 cursor-pointer">
-              <input type="checkbox" checked={showMoveReach} onChange={(e) => setShowMoveReach(e.target.checked)} className="accent-[var(--accent)]" />
+              <input
+                type="checkbox"
+                checked={showMoveReach}
+                onChange={(e) => setShowMoveReach(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
               1s Move
             </label>
             <label className="inline-flex items-center gap-1 cursor-pointer">
-              <input type="checkbox" checked={showCoords} onChange={(e) => setShowCoords(e.target.checked)} className="accent-[var(--accent)]" />
+              <input
+                type="checkbox"
+                checked={showCoords}
+                onChange={(e) => setShowCoords(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
               Coords
             </label>
           </div>
@@ -670,79 +1256,332 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       </div>
 
       {/* Main Split: Left Palette/Inspector + Right Interactive SVG Hex Map */}
-      <div className="grid grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)] gap-3 items-start">
-        {/* Left Sidebar: Add Items & Selected Token Inspector */}
+      <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-3 items-start">
+        {/* Left Sidebar: Add Tokens & Selected Token Inspector */}
         <aside className="space-y-3">
-          {/* Drop Builds onto Map */}
+          {/* Placement Palette */}
           <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-2.5 text-xs">
             <div className="font-semibold flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">
-              <MapPin className="w-3.5 h-3.5 text-[var(--accent)]" /> Add Builds to Map
+              <MapPin className="w-3.5 h-3.5 text-[var(--accent)]" /> Place Tokens on Map
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setPlacingToken(activeBuildToken);
-                setStatusMsg(`Click any hex to place "${activeBuildToken.name}".`);
-              }}
-              className="w-full px-2.5 py-2 text-left border border-[var(--ok)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <div className="font-semibold text-[var(--ok)] truncate">
-                + Place Active Calculator Build
-              </div>
-              <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                {activeBuildToken.name}
-              </div>
-            </button>
-
-            <div>
-              <label className="block text-[11px] text-[var(--ink-muted)] mb-1">From Saved Library ({savedBuilds.length})</label>
-              {savedBuilds.length === 0 ? (
-                <div className="text-[11px] text-[var(--ink-muted)] italic">
-                  Save any weapon, vehicle, or grenade to place it directly from here.
-                </div>
-              ) : (
-                <select
-                  aria-label="Place a saved build on map"
-                  value=""
-                  onChange={(e) => {
-                    const found = savedBuilds.find((b) => `${b.storage}:${b.id}` === e.target.value);
-                    if (found) {
-                      const tok = buildToHexToken(found);
-                      setPlacingToken(tok);
-                      setStatusMsg(`Click any hex to place "${tok.name}".`);
-                    }
-                  }}
-                  className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+            <div className="grid grid-cols-4 border border-[var(--border-line)] text-[11px]">
+              {(
+                [
+                  ['builds', 'Builds'],
+                  ['chars', 'Party'],
+                  ['npcs', 'NPCs'],
+                  ['items', 'Gear'],
+                ] as const
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPaletteTab(id)}
+                  className={`py-1 font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                    paletteTab === id
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
                 >
-                  <option value="">Choose a saved build to place…</option>
-                  {savedBuilds.map((b) => (
-                    <option key={`${b.storage}:${b.id}`} value={`${b.storage}:${b.id}`}>
-                      {b.name} (TL{b.tl} · {b.folder || 'General'})
-                    </option>
-                  ))}
-                </select>
-              )}
+                  {lbl}
+                </button>
+              ))}
             </div>
 
-            <div>
-              <div className="text-[11px] text-[var(--ink-muted)] mb-1">Quick Tactical Markers</div>
-              <div className="grid grid-cols-2 gap-1">
-                {QUICK_MARKERS.map((qm) => (
+            {paletteTab === 'builds' && (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlacingToken(activeBuildToken);
+                    setStatusMsg(`Click any hex to place "${activeBuildToken.name}".`);
+                  }}
+                  className="w-full px-2.5 py-2 text-left border border-[var(--ok)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <div className="font-semibold text-[var(--ok)] truncate">
+                    + Place Active Forge Build
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                    {activeBuildToken.name}
+                  </div>
+                </button>
+
+                <div>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-1">
+                    From Saved Library ({savedBuilds.length})
+                  </label>
+                  {savedBuilds.length === 0 ? (
+                    <div className="text-[11px] text-[var(--ink-muted)] italic">
+                      Save any weapon, vehicle, or grenade to place it directly from here.
+                    </div>
+                  ) : (
+                    <select
+                      aria-label="Place a saved build on map"
+                      value=""
+                      onChange={(e) => {
+                        const found = savedBuilds.find(
+                          (b) => `${b.storage}:${b.id}` === e.target.value
+                        );
+                        if (found) {
+                          const tok = buildToHexToken(found);
+                          setPlacingToken(tok);
+                          setStatusMsg(`Click any hex to place "${tok.name}".`);
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+                    >
+                      <option value="">Choose a saved build to place…</option>
+                      {savedBuilds.map((b) => (
+                        <option key={`${b.storage}:${b.id}`} value={`${b.storage}:${b.id}`}>
+                          {b.name} (TL{b.tl} · {b.folder || 'General'})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div>
+                  <div className="text-[11px] text-[var(--ink-muted)] mb-1">
+                    Quick Tactical Markers
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {QUICK_MARKERS.map((qm) => (
+                      <button
+                        key={qm.label}
+                        type="button"
+                        onClick={() => {
+                          setPlacingToken(qm.token);
+                          setStatusMsg(`Click any hex to place "${qm.label}".`);
+                        }}
+                        className="px-2 py-1 text-[11px] text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] truncate cursor-pointer"
+                      >
+                        + {qm.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {paletteTab === 'chars' && (
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {activeCharacter && (
                   <button
-                    key={qm.label}
                     type="button"
                     onClick={() => {
-                      setPlacingToken(qm.token);
-                      setStatusMsg(`Click any hex to place "${qm.label}".`);
+                      const tok = characterToHexToken('active', activeCharacter, '#2563eb');
+                      setPlacingToken(tok);
+                      setStatusMsg(`Click any hex to place "${tok.name}".`);
                     }}
-                    className="px-2 py-1 text-[11px] text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] truncate cursor-pointer"
+                    className="w-full px-2.5 py-1.5 text-left border border-[var(--accent)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer flex items-center justify-between gap-2"
                   >
-                    + {qm.label}
+                    <span className="font-semibold text-[var(--ink-main)] truncate">
+                      + Active: {activeCharacter.name || 'Operative'}
+                    </span>
+                    <span className="text-[10px] text-[var(--ink-muted)] shrink-0">Sheet</span>
                   </button>
-                ))}
+                )}
+
+                {activePartyMembers.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] flex items-center gap-1">
+                      <Users className="w-3 h-3" /> Party Members ({activePartyMembers.length})
+                    </div>
+                    {activePartyMembers.map((pm, idx) => {
+                      let parsed: Partial<CorpsCharacter> = {};
+                      try {
+                        parsed = JSON.parse(pm.payloadJson || '{}') as Partial<CorpsCharacter>;
+                      } catch {
+                        // ignore
+                      }
+                      const attrs = parsed.attrs || { STR: 5, AGL: 5, AWR: 5 };
+                      const color = TOKEN_COLORS[idx % TOKEN_COLORS.length];
+                      return (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => {
+                            const tok: Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> = {
+                              buildId: `party:${pm.id}`,
+                              name: pm.name || 'Party Member',
+                              category: 'character',
+                              color,
+                              imageData: pickCharPhoto(parsed),
+                              rangeM: 0,
+                              blastM: 0,
+                              lengthM: 0.6,
+                              widthM: 0.6,
+                              speedMs: Math.max(4, Math.round((Number(attrs.AGL) || 5) * 1.1 + 1)),
+                              dvSummary: `STR ${attrs.STR ?? 0} · AGL ${attrs.AGL ?? 0} · AWR ${attrs.AWR ?? 0}`,
+                              avSummary: `Owner: ${pm.ownerName || 'Player'}`,
+                              notes: pm.occupation || 'Party Operative',
+                            };
+                            setPlacingToken(tok);
+                            setStatusMsg(`Click any hex to place "${tok.name}".`);
+                          }}
+                          className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="truncate font-medium">{pm.name}</span>
+                          <span className="text-[10px] text-[var(--ink-muted)] truncate max-w-[90px]">
+                            {pm.ownerName}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {savedCharacters.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
+                      Saved Roster ({savedCharacters.length})
+                    </div>
+                    {savedCharacters.map((rec) => (
+                      <button
+                        key={`${rec.storage}:${rec.id}`}
+                        type="button"
+                        onClick={() => {
+                          let parsed: Partial<CorpsCharacter> = {};
+                          try {
+                            parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+                          } catch {
+                            // ignore
+                          }
+                          const attrs = parsed.attrs || { STR: 5, AGL: 5, AWR: 5, WIL: 5, HLT: 5, PWR: 0 };
+                          const tok: Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> = {
+                            buildId: `char:${rec.id}`,
+                            name: rec.name || 'Operative',
+                            category: 'character',
+                            color: '#0891b2',
+                            imageData: pickCharPhoto(parsed),
+                            rangeM: 0,
+                            blastM: 0,
+                            lengthM: 0.6,
+                            widthM: 0.6,
+                            speedMs: Math.max(4, Math.round((Number(attrs.AGL) || 5) * 1.1 + 1)),
+                            dvSummary: `STR ${attrs.STR ?? 0} · AGL ${attrs.AGL ?? 0} · AWR ${attrs.AWR ?? 0}`,
+                            avSummary: `Size ${parsed.sizeLevel || 0}`,
+                            notes: rec.occupation || 'Saved Character',
+                          };
+                          setPlacingToken(tok);
+                          setStatusMsg(`Click any hex to place "${tok.name}".`);
+                        }}
+                        className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="truncate">{rec.name}</span>
+                        <span className="text-[10px] text-[var(--ink-muted)]">{rec.folder}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            {paletteTab === 'npcs' && (
+              <div className="space-y-2">
+                {npcEncounters.length === 0 ? (
+                  <div className="text-[11px] text-[var(--ink-muted)] italic">
+                    Create NPCs &amp; Enemies in the Character Sheet → NPCs &amp; Enemies tab to drop them here.
+                  </div>
+                ) : (
+                  <>
+                    <select
+                      aria-label="Choose NPC encounter"
+                      value={selectedEncounter?.id || ''}
+                      onChange={(e) => setSelectedEncId(e.target.value)}
+                      className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+                    >
+                      {npcEncounters.map((enc) => (
+                        <option key={enc.id} value={enc.id}>
+                          {enc.name} ({enc.entries.length})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedEncounter && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => dropAllNpcsFromEncounter(selectedEncounter)}
+                          className="w-full px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer flex items-center justify-center gap-1"
+                        >
+                          <Skull className="w-3 h-3" /> Drop All Active NPCs ({selectedEncounter.entries.filter((e) => e.status !== 'dead' && e.status !== 'fled').length})
+                        </button>
+                        <div className="space-y-1 max-h-48 overflow-y-auto">
+                          {selectedEncounter.entries.map((entry) => (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => {
+                                const tok = npcToHexToken(entry);
+                                setPlacingToken(tok);
+                                setStatusMsg(`Click any hex to place "${tok.name}".`);
+                              }}
+                              className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5 truncate">
+                                <span
+                                  className="w-2.5 h-2.5 shrink-0"
+                                  style={{ backgroundColor: entry.color || '#dc2626' }}
+                                />
+                                <span className="truncate">{entry.name}</span>
+                              </span>
+                              <span className="text-[10px] text-[var(--ink-muted)] uppercase">
+                                {entry.role}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {paletteTab === 'items' && (
+              <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                {!activeCharacter || activeCharacter.equipment.length === 0 ? (
+                  <div className="text-[11px] text-[var(--ink-muted)] italic">
+                    Add gear to your active character to drop individual items, weapons, or packs onto the hex map.
+                  </div>
+                ) : (
+                  activeCharacter.equipment.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const tok: Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> = {
+                          buildId: `item:${item.id}`,
+                          name: item.name,
+                          category: 'item',
+                          color: '#d97706',
+                          rangeM: 0,
+                          blastM: 0,
+                          lengthM: 0.3,
+                          widthM: 0.3,
+                          speedMs: 0,
+                          dvSummary: item.dvSummary || '',
+                          avSummary: item.av ? `AV ${item.av}` : `${item.massKg} kg`,
+                          notes: item.summaryText || `Dropped from ${activeCharacter.name || 'Character'}`,
+                        };
+                        setPlacingToken(tok);
+                        setStatusMsg(`Click any hex to place item "${tok.name}".`);
+                      }}
+                      className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Package className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span className="truncate">{item.name}</span>
+                      </span>
+                      <span className="text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0">
+                        {item.massKg}kg
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
 
           {/* Selected Token Inspector */}
@@ -750,7 +1589,9 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
             <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3 space-y-2 text-xs">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="font-bold text-sm leading-tight text-[var(--ink-main)]">{selectedToken.name}</div>
+                  <div className="font-bold text-sm leading-tight text-[var(--ink-main)]">
+                    {selectedToken.name}
+                  </div>
                   <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
                     Hex ({selectedToken.q}, {selectedToken.r}) · Facing {selectedToken.facing * 60}°
                   </div>
@@ -765,31 +1606,51 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 <img
                   src={selectedToken.imageData || tokenImages.get(selectedToken.buildId)}
                   alt={selectedToken.name}
-                  className="w-full h-28 object-cover border border-[var(--border-line)]"
+                  className="w-full h-28 object-contain bg-[var(--bg-well)] border border-[var(--border-line)]"
                 />
               )}
 
               <div className="space-y-1 font-mono-num text-[11px] bg-[var(--bg-well)] p-2 border border-[var(--border-line)]">
-                {selectedToken.dvSummary && <div><span className="text-[var(--ink-muted)]">DV:</span> {selectedToken.dvSummary}</div>}
-                {selectedToken.avSummary && <div><span className="text-[var(--ink-muted)]">AV:</span> {selectedToken.avSummary}</div>}
+                {selectedToken.dvSummary && (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Stats/DV:</span>{' '}
+                    {selectedToken.dvSummary}
+                  </div>
+                )}
+                {selectedToken.avSummary && (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Armor/Info:</span>{' '}
+                    {selectedToken.avSummary}
+                  </div>
+                )}
                 {selectedToken.rangeM > 0 && (
                   <div>
-                    <span className="text-[var(--ink-muted)]">Eff Range:</span> {selectedToken.rangeM}m ({(selectedToken.rangeM / hexScaleM).toFixed(1)} hex)
+                    <span className="text-[var(--ink-muted)]">Eff Range:</span>{' '}
+                    {selectedToken.rangeM}m ({(selectedToken.rangeM / hexScaleM).toFixed(1)} hex)
                   </div>
                 )}
                 {selectedToken.blastM > 0 && (
                   <div className="text-[var(--danger)]">
-                    <span className="text-[var(--ink-muted)]">Blast Radius:</span> {selectedToken.blastM}m ({(selectedToken.blastM / hexScaleM).toFixed(1)} hex)
+                    <span className="text-[var(--ink-muted)]">Blast Radius:</span>{' '}
+                    {selectedToken.blastM}m ({(selectedToken.blastM / hexScaleM).toFixed(1)} hex)
                   </div>
                 )}
                 {selectedToken.lengthM > 1 && (
                   <div>
-                    <span className="text-[var(--ink-muted)]">Footprint:</span> {selectedToken.lengthM.toFixed(1)}m × {selectedToken.widthM.toFixed(1)}m
+                    <span className="text-[var(--ink-muted)]">Footprint:</span>{' '}
+                    {selectedToken.lengthM.toFixed(1)}m × {selectedToken.widthM.toFixed(1)}m
                   </div>
                 )}
                 {selectedToken.speedMs > 0 && (
                   <div>
-                    <span className="text-[var(--ink-muted)]">Top Speed:</span> {selectedToken.speedMs.toFixed(1)} m/s ({(selectedToken.speedMs / hexScaleM).toFixed(1)} hex/s)
+                    <span className="text-[var(--ink-muted)]">Top Speed:</span>{' '}
+                    {selectedToken.speedMs.toFixed(1)} m/s (
+                    {(selectedToken.speedMs / hexScaleM).toFixed(1)} hex/s)
+                  </div>
+                )}
+                {selectedToken.notes && (
+                  <div className="text-[10px] text-[var(--ink-muted)] font-sans pt-0.5">
+                    {selectedToken.notes}
                   </div>
                 )}
               </div>
@@ -837,14 +1698,22 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     type="button"
                     aria-label={`Set token color ${c}`}
                     onClick={() =>
-                      setTokens((prev) => prev.map((t) => (t.id === selectedToken.id ? { ...t, color: c } : t)))
+                      setTokens((prev) =>
+                        prev.map((t) => (t.id === selectedToken.id ? { ...t, color: c } : t))
+                      )
                     }
-                    className={`w-4 h-4 border cursor-pointer ${selectedToken.color === c ? 'border-[var(--ink-main)] scale-110' : 'border-transparent'}`}
+                    className={`w-4 h-4 border cursor-pointer ${
+                      selectedToken.color === c
+                        ? 'border-[var(--ink-main)] scale-110'
+                        : 'border-transparent'
+                    }`}
                     style={{ backgroundColor: c }}
                   />
                 ))}
               </div>
-              <p className="text-[10px] text-[var(--ink-muted)]">Click any empty hex on the map to move this token there.</p>
+              <p className="text-[10px] text-[var(--ink-muted)]">
+                Click any empty hex on the map to move this token there.
+              </p>
             </div>
           )}
 
@@ -852,19 +1721,26 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
           {losInfo && (
             <div className="border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] p-3 space-y-1 text-xs">
               <div className="font-semibold flex items-center gap-1.5 text-[var(--accent-sec)]">
-                <Crosshair className="w-3.5 h-3.5" /> CORPS LOS & Range Check
+                <Crosshair className="w-3.5 h-3.5" /> CORPS LOS &amp; Range Check
               </div>
               <div className="font-mono-num text-[11px]">
                 Distance: <strong>{losInfo.distHex} hexes</strong> ({losInfo.distM.toFixed(1)} m)
               </div>
               <div className="font-mono-num text-[11px]">
                 LOS:{' '}
-                <strong className={losInfo.blockers.length > 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>
-                  {losInfo.blockers.length > 0 ? `BLOCKED (${losInfo.blockers.length} obstacle hexes)` : 'CLEAR'}
+                <strong
+                  className={
+                    losInfo.blockers.length > 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'
+                  }
+                >
+                  {losInfo.blockers.length > 0
+                    ? `BLOCKED (${losInfo.blockers.length} obstacle hexes)`
+                    : 'CLEAR'}
                 </strong>
               </div>
               <div className="font-mono-num text-[11px]">
-                Base Range Diff: <strong>{losInfo.corps.baseDiff}</strong> (Band {losInfo.corps.rangeBand})
+                Base Range Diff: <strong>{losInfo.corps.baseDiff}</strong> (Band{' '}
+                {losInfo.corps.rangeBand})
               </div>
               {losInfo.hasWeapon && (
                 <>
@@ -874,7 +1750,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   </div>
                   <div className="font-mono-num text-[11px]">
                     DV Drop: <strong>−{losInfo.corps.dvDrop}</strong>
-                    {losInfo.corps.dvAtRange > 0 ? ` (Hit DV ${losInfo.corps.dvAtRange})` : ''} · Max Called Shot +{losInfo.corps.maxCalledShot}
+                    {losInfo.corps.dvAtRange > 0 ? ` (Hit DV ${losInfo.corps.dvAtRange})` : ''} ·
+                    Max Called Shot +{losInfo.corps.maxCalledShot}
                   </div>
                 </>
               )}
@@ -885,7 +1762,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
           {tokens.length > 0 && (
             <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-1.5 text-xs">
               <div className="font-semibold text-[11px] uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
-                <Layers className="w-3.5 h-3.5" /> On Map ({tokens.length})
+                <Layers className="w-3.5 h-3.5" /> On Map ({tokens.length}/{MAX_MAP_TOKENS})
               </div>
               <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-line)]">
                 {tokens.map((t) => (
@@ -935,15 +1812,24 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
             </div>
           )}
 
-          <div className="overflow-auto max-h-[72vh] p-2">
+          <div className="overflow-auto max-h-[74vh] p-2">
             <svg
+              ref={svgRef}
               width={svgW}
               height={svgH}
               viewBox={`0 0 ${svgW} ${svgH}`}
+              onPointerMove={handleSvgPointerMove}
+              onPointerLeave={handleSvgPointerLeave}
               className="select-none block mx-auto"
               role="img"
               aria-label={`CORPS tactical hex map (${gridCols} by ${gridRows} hexes, ${hexScaleM} meters per hex)`}
             >
+              <defs>
+                <clipPath id="hex-map-viewport-clip">
+                  <rect x={0} y={0} width={svgW} height={svgH} />
+                </clipPath>
+              </defs>
+
               {/* 1. Hex Cells */}
               {Array.from({ length: gridRows }).map((_, r) =>
                 Array.from({ length: gridCols }).map((__, q) => {
@@ -967,7 +1853,23 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   return (
                     <g
                       key={`${q}-${r}`}
-                      onClick={() => handleHexClick(q, r)}
+                      onPointerDown={(e) => {
+                        if (tool === 'terrain' && !placingToken) {
+                          e.preventDefault();
+                          isPaintingRef.current = true;
+                          paintTerrainCell(q, r);
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        if (isPaintingRef.current && tool === 'terrain' && !placingToken) {
+                          paintTerrainCell(q, r);
+                        }
+                      }}
+                      onClick={() => {
+                        if (tool !== 'terrain' || placingToken) {
+                          handleHexClick(q, r);
+                        }
+                      }}
                       className="cursor-pointer group"
                     >
                       <polygon
@@ -1032,64 +1934,68 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   })}
 
               {/* 3. Selected Token Range Rings & 1-Turn Move Reach */}
-              {selectedToken && (() => {
-                const { cx, cy } = hexCenter(selectedToken.q, selectedToken.r, hexSize);
-                const movePx = showMoveReach && selectedToken.speedMs > 0 ? selectedToken.speedMs * pxPerMeter : 0;
-                return (
-                  <g className="pointer-events-none">
-                    {movePx > 0 && (
-                      <>
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={movePx}
-                          fill="rgba(14, 165, 233, 0.08)"
-                          stroke="#0284c7"
-                          strokeWidth={1.4}
-                          strokeDasharray="3 3"
-                        />
-                        <text
-                          x={cx + movePx * 0.7}
-                          y={cy - movePx * 0.7}
-                          fontSize={10}
-                          className="fill-sky-600 dark:fill-sky-400 font-mono font-semibold"
-                        >
-                          1s Move ({selectedToken.speedMs.toFixed(0)}m)
-                        </text>
-                      </>
-                    )}
-                    {selectedRangeRings.map((ring) => {
-                      const rPx = ring.rM * pxPerMeter;
-                      return (
-                        <g key={ring.label}>
+              {selectedToken &&
+                (() => {
+                  const { cx, cy } = hexCenter(selectedToken.q, selectedToken.r, hexSize);
+                  const movePx =
+                    showMoveReach && selectedToken.speedMs > 0
+                      ? selectedToken.speedMs * pxPerMeter
+                      : 0;
+                  return (
+                    <g className="pointer-events-none">
+                      {movePx > 0 && (
+                        <>
                           <circle
                             cx={cx}
                             cy={cy}
-                            r={rPx}
-                            fill="none"
-                            stroke={ring.color}
-                            strokeWidth={1.5}
-                            strokeDasharray={ring.dash}
-                            opacity={0.85}
+                            r={movePx}
+                            fill="rgba(14, 165, 233, 0.08)"
+                            stroke="#0284c7"
+                            strokeWidth={1.4}
+                            strokeDasharray="3 3"
                           />
                           <text
-                            x={cx}
-                            y={cy - rPx - 3}
-                            textAnchor="middle"
+                            x={cx + movePx * 0.7}
+                            y={cy - movePx * 0.7}
                             fontSize={10}
-                            fill={ring.color}
-                            className="font-mono font-semibold"
+                            className="fill-sky-600 dark:fill-sky-400 font-mono font-semibold"
                           >
-                            {ring.label}
+                            1s Move ({selectedToken.speedMs.toFixed(0)}m)
                           </text>
-                        </g>
-                      );
-                    })}
-                  </g>
-                );
-              })()}
+                        </>
+                      )}
+                      {selectedRangeRings.map((ring) => {
+                        const rPx = ring.rM * pxPerMeter;
+                        return (
+                          <g key={ring.label}>
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={rPx}
+                              fill="none"
+                              stroke={ring.color}
+                              strokeWidth={1.5}
+                              strokeDasharray={ring.dash}
+                              opacity={0.85}
+                            />
+                            <text
+                              x={cx}
+                              y={cy - rPx - 3}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fill={ring.color}
+                              className="font-mono font-semibold"
+                            >
+                              {ring.label}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
 
-              {/* 4. Tokens (Vehicle Footprints + Markers) */}
+              {/* 4. Tokens (Vehicle Footprints + Character/NPC/Item Markers) */}
               {tokens.map((t) => {
                 const { cx, cy } = hexCenter(t.q, t.r, hexSize);
                 const isSel = t.id === selectedTokenId;
@@ -1098,6 +2004,9 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 const hullL = Math.max(hexSize * 0.9, t.lengthM * pxPerMeter);
                 const hullW = Math.max(hexSize * 0.55, t.widthM * pxPerMeter);
                 const shortLabel = t.name.length > 14 ? `${t.name.slice(0, 12)}…` : t.name;
+                const imgHref = t.imageData || tokenImages.get(t.buildId);
+                const tokR = hexSize * 0.58;
+                const clipId = `tok-clip-${t.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
                 return (
                   <g
@@ -1126,31 +2035,67 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                           stroke={isSel ? '#facc15' : '#ffffff'}
                           strokeWidth={isSel ? 2.5 : 1.4}
                         />
-                        {/* Front bow arrow */}
                         <polygon
                           points={`${hullL / 2 - 2},0 ${hullL / 2 - 9},-4 ${hullL / 2 - 9},4`}
                           fill="#ffffff"
                         />
                       </g>
-                    ) : (
+                    ) : t.category === 'item' ? (
                       <g>
-                        <circle
-                          r={hexSize * 0.56}
+                        <rect
+                          x={-hexSize * 0.42}
+                          y={-hexSize * 0.42}
+                          width={hexSize * 0.84}
+                          height={hexSize * 0.84}
+                          rx={3}
                           fill={t.color}
                           stroke={isSel ? '#facc15' : '#ffffff'}
-                          strokeWidth={isSel ? 2.5 : 1.5}
+                          strokeWidth={isSel ? 2.5 : 1.4}
                         />
-                        {/* Facing pip */}
+                      </g>
+                    ) : (
+                      <g>
+                        {imgHref ? (
+                          <>
+                            <defs>
+                              <clipPath id={clipId}>
+                                <circle r={tokR - 1.5} />
+                              </clipPath>
+                            </defs>
+                            <circle
+                              r={tokR}
+                              fill="#0f172a"
+                              stroke={isSel ? '#facc15' : t.color}
+                              strokeWidth={isSel ? 2.8 : 2}
+                            />
+                            <image
+                              href={imgHref}
+                              x={-(tokR - 1.5)}
+                              y={-(tokR - 1.5)}
+                              width={(tokR - 1.5) * 2}
+                              height={(tokR - 1.5) * 2}
+                              preserveAspectRatio="xMidYMid meet"
+                              clipPath={`url(#${clipId})`}
+                            />
+                          </>
+                        ) : (
+                          <circle
+                            r={tokR}
+                            fill={t.color}
+                            stroke={isSel ? '#facc15' : '#ffffff'}
+                            strokeWidth={isSel ? 2.5 : 1.5}
+                          />
+                        )}
                         <g transform={`rotate(${angleDeg})`}>
                           <polygon
-                            points={`${hexSize * 0.54},0 ${hexSize * 0.25},-4 ${hexSize * 0.25},4`}
+                            points={`${tokR},0 ${tokR - 6},-3.5 ${tokR - 6},3.5`}
                             fill="#ffffff"
                           />
                         </g>
                       </g>
                     )}
                     <text
-                      y={showHull ? hullW / 2 + 11 : hexSize * 0.56 + 11}
+                      y={showHull ? hullW / 2 + 11 : tokR + 11}
                       textAnchor="middle"
                       fontSize={10}
                       className="fill-neutral-900 dark:fill-neutral-100 font-semibold pointer-events-none"
@@ -1163,49 +2108,135 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               })}
 
               {/* 5. LOS Measurement Beam */}
-              {measureA && (() => {
-                const pa = hexCenter(measureA.q, measureA.r, hexSize);
-                const pb = measureB ? hexCenter(measureB.q, measureB.r, hexSize) : null;
-                return (
-                  <g className="pointer-events-none">
-                    <circle cx={pa.cx} cy={pa.cy} r={5} fill="#2563eb" stroke="#ffffff" strokeWidth={1.5} />
-                    {pb && (
-                      <>
-                        <line
-                          x1={pa.cx}
-                          y1={pa.cy}
-                          x2={pb.cx}
-                          y2={pb.cy}
-                          stroke={losInfo && losInfo.blockers.length > 0 ? '#dc2626' : '#2563eb'}
-                          strokeWidth={2.2}
-                          strokeDasharray="6 4"
+              {measureA &&
+                (() => {
+                  const pa = hexCenter(measureA.q, measureA.r, hexSize);
+                  const pb = measureB ? hexCenter(measureB.q, measureB.r, hexSize) : null;
+                  return (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={pa.cx}
+                        cy={pa.cy}
+                        r={5}
+                        fill="#2563eb"
+                        stroke="#ffffff"
+                        strokeWidth={1.5}
+                      />
+                      {pb && (
+                        <>
+                          <line
+                            x1={pa.cx}
+                            y1={pa.cy}
+                            x2={pb.cx}
+                            y2={pb.cy}
+                            stroke={
+                              losInfo && losInfo.blockers.length > 0 ? '#dc2626' : '#2563eb'
+                            }
+                            strokeWidth={2.2}
+                            strokeDasharray="6 4"
+                          />
+                          <circle
+                            cx={pb.cx}
+                            cy={pb.cy}
+                            r={5}
+                            fill="#2563eb"
+                            stroke="#ffffff"
+                            strokeWidth={1.5}
+                          />
+                          {losInfo && (
+                            <g
+                              transform={`translate(${(pa.cx + pb.cx) / 2}, ${
+                                (pa.cy + pb.cy) / 2 - 10
+                              })`}
+                            >
+                              <rect
+                                x={-46}
+                                y={-11}
+                                width={92}
+                                height={18}
+                                rx={3}
+                                fill="#111827"
+                                fillOpacity={0.88}
+                              />
+                              <text
+                                textAnchor="middle"
+                                y={2}
+                                fontSize={10}
+                                fill="#ffffff"
+                                className="font-mono font-semibold"
+                              >
+                                {losInfo.distHex} hex · {losInfo.distM}m
+                              </text>
+                            </g>
+                          )}
+                        </>
+                      )}
+                    </g>
+                  );
+                })()}
+
+              {/* 6. Bounded Live Party Teammate Mouse Cursors (strictly clipped inside SVG map) */}
+              {visibleTeammateCursors.length > 0 && (
+                <g clipPath="url(#hex-map-viewport-clip)" className="pointer-events-none">
+                  {visibleTeammateCursors.map((cur) => {
+                    const label =
+                      cur.displayName.length > 14
+                        ? `${cur.displayName.slice(0, 13)}…`
+                        : cur.displayName;
+                    const labelW = Math.max(44, label.length * 6.4 + 12);
+                    const flipLeft = cur.x + labelW + 16 > svgW;
+                    const labelX = flipLeft ? -labelW - 6 : 12;
+                    return (
+                      <g key={cur.uid} transform={`translate(${cur.x}, ${cur.y})`}>
+                        <polygon
+                          points="0,0 0,14 4,10 8,17 10,16 6,9 12,9"
+                          fill={cur.color || '#0284c7'}
+                          stroke="#ffffff"
+                          strokeWidth={1.2}
                         />
-                        <circle cx={pb.cx} cy={pb.cy} r={5} fill="#2563eb" stroke="#ffffff" strokeWidth={1.5} />
-                        {losInfo && (
-                          <g transform={`translate(${(pa.cx + pb.cx) / 2}, ${(pa.cy + pb.cy) / 2 - 10})`}>
-                            <rect x={-46} y={-11} width={92} height={18} rx={3} fill="#111827" fillOpacity={0.88} />
-                            <text textAnchor="middle" y={2} fontSize={10} fill="#ffffff" className="font-mono font-semibold">
-                              {losInfo.distHex} hex · {losInfo.distM}m
-                            </text>
-                          </g>
-                        )}
-                      </>
-                    )}
-                  </g>
-                );
-              })()}
+                        <rect
+                          x={labelX}
+                          y={8}
+                          width={labelW}
+                          height={16}
+                          rx={3}
+                          fill={cur.color || '#0284c7'}
+                        />
+                        <text
+                          x={labelX + 6}
+                          y={19}
+                          fontSize={10}
+                          fill="#ffffff"
+                          className="font-semibold"
+                        >
+                          {label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
             </svg>
           </div>
 
           {/* Map Legend Footer */}
           <div className="px-3 py-2 border-t border-[var(--border-line)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-1"><Flame className="w-3 h-3 text-[var(--danger)]" /> Red Dashed: Blast / Eff. Max</span>
-              <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 border border-[var(--border-strong)] bg-green-600 inline-block" /> Green: 0-Penalty Range</span>
-              <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 border border-[var(--border-strong)] bg-sky-500 inline-block" /> Blue: 1s Move Reach</span>
+              <span className="inline-flex items-center gap-1">
+                <Flame className="w-3 h-3 text-[var(--danger)]" /> Red Dashed: Blast / Eff. Max
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 border border-[var(--border-strong)] bg-green-600 inline-block" />{' '}
+                Green: 0-Penalty Range
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 border border-[var(--border-strong)] bg-sky-500 inline-block" />{' '}
+                Blue: 1s Move Reach
+              </span>
             </div>
             <div className="font-mono-num">
-              Scale: 1 hex = {hexScaleM}m · Grid: {gridCols}×{gridRows} ({gridCols * hexScaleM}m × {gridRows * hexScaleM}m)
+              Scale: 1 hex = {hexScaleM}m · Grid: {gridCols}×{gridRows} ({gridCols * hexScaleM}m ×{' '}
+              {gridRows * hexScaleM}m)
             </div>
           </div>
         </div>
@@ -1223,7 +2254,11 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 key={`${m.storage}:${m.id}`}
                 className="inline-flex items-center gap-2 px-2.5 py-1.5 border border-[var(--border-line)] text-xs bg-[var(--bg-well)]"
               >
-                <button type="button" onClick={() => loadMap(m)} className="font-medium hover:underline cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => loadMap(m)}
+                  className="font-medium hover:underline cursor-pointer"
+                >
                   {m.name}
                 </button>
                 <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">

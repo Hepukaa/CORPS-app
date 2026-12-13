@@ -373,7 +373,7 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                             <img
                               src={photoSrc}
                               alt={ch.name || 'Operative portrait'}
-                              className="w-full h-full object-cover object-top"
+                              className="w-full h-full object-contain bg-[var(--bg-well)]"
                               onError={() =>
                                 setBrokenPhotoKeys((prev) => ({ ...prev, [brokenKey]: true }))
                               }

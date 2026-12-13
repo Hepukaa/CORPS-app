@@ -96,9 +96,13 @@ export const PresenceStatusBadge: React.FC<{
 }> = ({ charId, ownerId, privacy, presence, nowMs }) => {
   const fresh = filterFreshPresence(presence, nowMs);
   const matching = fresh.filter((p) => p.charId === charId);
-  const ownerSheetEntry = matching.find((p) => p.uid === ownerId && p.state !== 'online');
+  const ownerSheetEntry = matching.find(
+    (p) => p.uid === ownerId && (p.state === 'editing' || p.state === 'viewing')
+  );
   const ownerAnyEntry = fresh.find((p) => p.uid === ownerId);
-  const otherViewers = matching.filter((p) => p.uid !== ownerId && p.state !== 'online');
+  const otherViewers = matching.filter(
+    (p) => p.uid !== ownerId && (p.state === 'editing' || p.state === 'viewing')
+  );
 
   if (privacy === 'hidden') {
     return (
@@ -125,6 +129,16 @@ export const PresenceStatusBadge: React.FC<{
         <Eye className="w-2.5 h-2.5" />
         Viewing Sheet
         {otherViewers.length > 0 ? ` · +${otherViewers.length}` : ''}
+      </span>
+    );
+  }
+
+  if (ownerAnyEntry && ownerAnyEntry.state === 'idle') {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-amber-500/60 bg-amber-500/12 text-amber-500">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+        Idle
+        {otherViewers.length > 0 ? ` · ${otherViewers.length} Viewing` : ''}
       </span>
     );
   }
@@ -197,7 +211,7 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
               {portrait ? (
-                <img src={portrait} alt={ch.name} className="w-full h-full object-cover" />
+                <img src={portrait} alt={ch.name} className="w-full h-full object-contain bg-[var(--bg-well)]" />
               ) : (
                 <UserIcon className="w-5 h-5 text-[var(--ink-muted)]" />
               )}

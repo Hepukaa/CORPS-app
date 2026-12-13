@@ -195,7 +195,10 @@ import {
   CharShareScope,
   HexToken,
   LivePresenceEntry,
+  NpcEncounterGroup,
+  PartyActionRequest,
   PartyCarryRecord,
+  PartyChatMessage,
   PartyCollection,
   PresenceActivityState,
   SavedBuild,
@@ -213,20 +216,26 @@ import {
   deleteCloudBuild,
   deleteCloudCharacter,
   deleteCloudMap,
+  deleteCloudNpcEncounter,
   deleteLocalBuild,
   deleteLocalCharacter,
   deleteLocalMap,
+  deleteLocalNpcEncounter,
+  deletePartyCarry,
   deleteSharedCollection,
   listCloudBuilds,
   listCloudCharacters,
   listCloudMaps,
+  listCloudNpcEncounters,
   listMyCharShares,
   listMyParties,
   listMyShares,
   loadLocalBuilds,
   loadLocalCharacters,
   loadLocalMaps,
+  loadLocalNpcEncounters,
   loadLocalSubscriptions,
+  makePartyCarryId,
   makeSafeId,
   normalizeCharShareCode,
   normalizePartyCode,
@@ -242,21 +251,30 @@ import {
   saveCloudBuild,
   saveCloudCharacter,
   saveCloudMap,
+  saveCloudNpcEncounter,
   saveUserSubscription,
+  sendPartyChatMessage,
+  subscribeMyDmThreads,
   subscribeToParty,
+  subscribeToPartyActionRequests,
   subscribeToPartyCarries,
+  subscribeToPartyChat,
   subscribeToSingleSharedCharacter,
   subscribeUserSubscriptions,
   syncBuildToMyShares,
   syncCharacterToMySharesAndParties,
   updateCharShare,
+  updatePartyActionRequest,
   updateSharedCollection,
   upsertCharSharePresence,
   upsertLocalBuild,
   upsertLocalCharacter,
   upsertLocalMap,
+  upsertLocalNpcEncounter,
+  upsertPartyCarry,
   upsertPartyPresence,
 } from './lib/storage';
+import { playNotificationPing } from './lib/audioNotify';
 import { getOrCreateLocalIdentity, isWebCryptoAvailable } from './lib/e2eCrypto';
 import { SaveBuildModal } from './components/SaveBuildModal';
 import { LibraryView } from './components/LibraryView';
@@ -265,7 +283,7 @@ import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
-import { DirectMessagesModal, DmPeerContact } from './components/DirectMessagesModal';
+import { CommsTab, DirectMessagesModal, DmPeerContact } from './components/DirectMessagesModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -277,8 +295,7 @@ type TabKey =
   | 'vehicle'
   | 'systems'
   | 'reverse'
-  | 'library'
-  | 'hexmap';
+  | 'library';
 
 const TABS: { key: TabKey; label: string; shortLabel?: string }[] = [
   { key: 'conventional', label: 'Conventional', shortLabel: 'Conv.' },
@@ -289,7 +306,6 @@ const TABS: { key: TabKey; label: string; shortLabel?: string }[] = [
   { key: 'systems', label: 'Systems & Tools', shortLabel: 'Systems' },
   { key: 'reverse', label: 'Reverse' },
   { key: 'library', label: 'Library' },
-  { key: 'hexmap', label: 'Hex Map' },
 ];
 
 const CONV_PRESETS: { name: string; input: ConventionalInput }[] = [
@@ -393,7 +409,7 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge'>(() =>
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'hexmap'>(() =>
     initialPartyCode || initialCharShareCode ? 'character' : initialShareCode ? 'forge' : 'start'
   );
   const [tab, setTab] = useState<TabKey>(() => (initialShareCode ? 'library' : 'conventional'));
@@ -538,14 +554,60 @@ function WorkbenchApp() {
     }
   }, [globalInvisible]);
 
-  // Encrypted Direct Messaging modal & known peers
+  // Encrypted Direct Messaging, Party Chat & Action Requests modal
   const [dmOpen, setDmOpen] = useState(false);
   const [dmInitialPeerUid, setDmInitialPeerUid] = useState<string | null>(null);
+  const [dmInitialTab, setDmInitialTab] = useState<CommsTab>('dm');
   const [dmExtraPeers, setDmExtraPeers] = useState<DmPeerContact[]>([]);
 
-  // Active Party live members & carries (shared across Sheet Equipment Pool, Carried Weight, & DM contacts)
+  // Active Party live meta, members, carries, chat & action requests
+  const [activePartyName, setActivePartyName] = useState<string>('');
   const [activePartyMembers, setActivePartyMembers] = useState<SharedCharacterSnapshot[]>([]);
   const [activePartyCarries, setActivePartyCarries] = useState<PartyCarryRecord[]>([]);
+  const [activePartyChatMessages, setActivePartyChatMessages] = useState<PartyChatMessage[]>([]);
+  const [activePartyActionRequests, setActivePartyActionRequests] = useState<PartyActionRequest[]>([]);
+
+  // Unread tracking for DMs, Party Chat, and Incoming Requests (with audible pings)
+  const [dmUnreadCount, setDmUnreadCount] = useState(0);
+  const [partyChatUnreadCount, setPartyChatUnreadCount] = useState(0);
+  const lastSeenDmMsRef = useRef<number>((() => {
+    try {
+      return Number(localStorage.getItem('corps_last_seen_dm_ms_v1') || '0') || Date.now();
+    } catch {
+      return Date.now();
+    }
+  })());
+  const lastSeenPartyChatMsRef = useRef<number>((() => {
+    try {
+      return Number(localStorage.getItem('corps_last_seen_pchat_ms_v1') || '0') || Date.now();
+    } catch {
+      return Date.now();
+    }
+  })());
+  const dmThreadsHydratedRef = useRef(false);
+  const lastDmPingMsRef = useRef(0);
+  const partyChatHydratedRef = useRef(false);
+  const lastPartyChatPingMsRef = useRef(0);
+  const actionReqsHydratedRef = useRef(false);
+  const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
+  const reconciledReqIdsRef = useRef<Set<string>>((() => {
+    try {
+      const raw = localStorage.getItem('corps_reconciled_med_reqs_v1');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.filter((x) => typeof x === 'string'));
+      }
+    } catch {
+      // ignore
+    }
+    return new Set<string>();
+  })());
+
+  // Simplified NPC & Enemy Encounters (Local + Cloud)
+  const [localNpcEncounters, setLocalNpcEncounters] = useState<NpcEncounterGroup[]>(() =>
+    loadLocalNpcEncounters()
+  );
+  const [cloudNpcEncounters, setCloudNpcEncounters] = useState<NpcEncounterGroup[]>([]);
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [editingBuild, setEditingBuild] = useState<SavedBuild | null>(null);
@@ -638,7 +700,7 @@ function WorkbenchApp() {
     setCloudLoading(true);
     try {
       let charErrMsg: string | null = null;
-      const [bList, mList, cList, sList, csList, pList] = await Promise.all([
+      const [bList, mList, cList, sList, csList, pList, nList] = await Promise.all([
         listCloudBuilds(uid),
         listCloudMaps(uid),
         listCloudCharacters(uid).catch((err) => {
@@ -649,6 +711,7 @@ function WorkbenchApp() {
         listMyShares(uid).catch(() => [] as SharedCollection[]),
         listMyCharShares(uid).catch(() => [] as CharShareCollection[]),
         listMyParties(uid).catch(() => [] as PartyCollection[]),
+        listCloudNpcEncounters(uid).catch(() => [] as NpcEncounterGroup[]),
       ]);
       setCloudBuilds(bList);
       setCloudMaps(mList);
@@ -656,10 +719,11 @@ function WorkbenchApp() {
       setMyShares(sList);
       setMyCharShares(csList);
       setMyParties(pList);
+      setCloudNpcEncounters(nList);
       if (charErrMsg) {
         showToast(charErrMsg);
       }
-      return { bList, mList, cList, sList, csList, pList };
+      return { bList, mList, cList, sList, csList, pList, nList };
     } catch (err) {
       console.error('Failed loading cloud library:', err);
       showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
@@ -681,6 +745,7 @@ function WorkbenchApp() {
       setMyCharShares([]);
       setMyParties([]);
       setCloudSubscriptions([]);
+      setCloudNpcEncounters([]);
     }
   }, [authReady, user?.uid]);
 
@@ -695,7 +760,7 @@ function WorkbenchApp() {
 
   // Track last calculator tab so Save/Map always know active build
   useEffect(() => {
-    if (tab !== 'library' && tab !== 'hexmap') {
+    if (tab !== 'library') {
       setLastCalcTab(tab);
       mobileScrollRef.current = { params: 0, results: 0 };
     }
@@ -721,7 +786,7 @@ function WorkbenchApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        if (workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && tab !== 'hexmap') {
+        if (workspaceMode === 'forge' && !wizardOpen && tab !== 'library') {
           e.preventDefault();
           setEditingBuild(null);
           setSaveModalOpen(true);
@@ -735,6 +800,10 @@ function WorkbenchApp() {
   const allBuilds = useMemo(() => [...cloudBuilds, ...localBuilds], [cloudBuilds, localBuilds]);
   const allMaps = useMemo(() => [...cloudMaps, ...localMaps], [cloudMaps, localMaps]);
   const allChars = useMemo(() => [...cloudChars, ...localChars], [cloudChars, localChars]);
+  const allNpcEncounters = useMemo(
+    () => [...cloudNpcEncounters, ...localNpcEncounters],
+    [cloudNpcEncounters, localNpcEncounters]
+  );
   const allSubscriptions = useMemo(() => {
     const map = new Map<string, SavedSubscription>();
     for (const s of localSubscriptions) map.set(s.id, s);
@@ -850,15 +919,18 @@ function WorkbenchApp() {
     };
   }, [openSharedTabsKey]);
 
-  // Mark active own character edits (skipping initial mount, load events, and shared tabs)
+  // Mark active own character edits (NEVER mark editing when sheet is locked or shared!)
   useEffect(() => {
-    if (isActiveSharedTab) return;
+    if (isActiveSharedTab || activeCharTab.locked) {
+      lastCharEditAtRef.current = 0;
+      return;
+    }
     if (suppressEditMarkRef.current) {
       suppressEditMarkRef.current = false;
       return;
     }
     lastCharEditAtRef.current = Date.now();
-  }, [character, isActiveSharedTab]);
+  }, [character, isActiveSharedTab, activeCharTab.locked]);
 
   // Auto-publish E2E public key on sign-in so party members can message you immediately
   useEffect(() => {
@@ -880,16 +952,57 @@ function WorkbenchApp() {
     };
   }, [user?.uid, user?.displayName, user?.email]);
 
-  // Subscribe to active party's live members & carries (for live carry weight + Equipment Pool + DM peers)
+  // Global E2E DM threads watcher for header unread count & audible notification ping
   useEffect(() => {
-    if (!activePartyCode) {
-      setActivePartyMembers([]);
-      setActivePartyCarries([]);
+    if (!user?.uid) {
+      setDmUnreadCount(0);
+      dmThreadsHydratedRef.current = false;
       return;
     }
+    dmThreadsHydratedRef.current = false;
+    const unsub = subscribeMyDmThreads(user.uid, (threads) => {
+      if (dmOpen && dmInitialTab === 'dm') {
+        lastSeenDmMsRef.current = Date.now();
+        try {
+          localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
+        } catch {
+          // ignore
+        }
+        setDmUnreadCount(0);
+        dmThreadsHydratedRef.current = true;
+        return;
+      }
+      const unread = threads.filter((t) => t.updatedAtMs > lastSeenDmMsRef.current).length;
+      setDmUnreadCount(unread);
+      const newestMs = threads.reduce((mx, t) => Math.max(mx, t.updatedAtMs), 0);
+      if (dmThreadsHydratedRef.current && newestMs > lastDmPingMsRef.current && unread > 0) {
+        lastDmPingMsRef.current = newestMs;
+        playNotificationPing('message');
+      } else if (!dmThreadsHydratedRef.current) {
+        lastDmPingMsRef.current = newestMs;
+      }
+      dmThreadsHydratedRef.current = true;
+    });
+    return () => unsub();
+  }, [user?.uid, dmOpen, dmInitialTab]);
+
+  // Subscribe to active party's live meta, members, carries, chat & action requests
+  useEffect(() => {
+    if (!activePartyCode) {
+      setActivePartyName('');
+      setActivePartyMembers([]);
+      setActivePartyCarries([]);
+      setActivePartyChatMessages([]);
+      setActivePartyActionRequests([]);
+      setPartyChatUnreadCount(0);
+      return;
+    }
+    partyChatHydratedRef.current = false;
+    actionReqsHydratedRef.current = false;
+
     const unsubParty = subscribeToParty(
       activePartyCode,
-      () => {},
+      (meta) => setActivePartyName(meta?.name || activePartyCode),
       (members) => setActivePartyMembers(members),
       () => {},
       () => {},
@@ -898,11 +1011,75 @@ function WorkbenchApp() {
     const unsubCarries = subscribeToPartyCarries(activePartyCode, (carries) =>
       setActivePartyCarries(carries)
     );
+    const unsubChat = subscribeToPartyChat(activePartyCode, (msgs) => {
+      setActivePartyChatMessages(msgs);
+      if (dmOpen && dmInitialTab === 'party') {
+        lastSeenPartyChatMsRef.current = Date.now();
+        try {
+          localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
+        } catch {
+          // ignore
+        }
+        setPartyChatUnreadCount(0);
+        partyChatHydratedRef.current = true;
+        return;
+      }
+      const othersNew = msgs.filter(
+        (m) => m.senderId !== user?.uid && m.createdAtMs > lastSeenPartyChatMsRef.current
+      );
+      setPartyChatUnreadCount(othersNew.length);
+      const newestOtherMs = othersNew.reduce((mx, m) => Math.max(mx, m.createdAtMs), 0);
+      if (
+        partyChatHydratedRef.current &&
+        newestOtherMs > lastPartyChatPingMsRef.current &&
+        othersNew.length > 0
+      ) {
+        lastPartyChatPingMsRef.current = newestOtherMs;
+        playNotificationPing('message');
+      } else if (!partyChatHydratedRef.current) {
+        lastPartyChatPingMsRef.current = newestOtherMs;
+      }
+      partyChatHydratedRef.current = true;
+    });
+    const unsubReqs = subscribeToPartyActionRequests(activePartyCode, user?.uid ?? null, (reqs) => {
+      setActivePartyActionRequests(reqs);
+      const incomingPending = reqs.filter(
+        (r) => r.targetUid === user?.uid && r.status === 'pending'
+      );
+      if (actionReqsHydratedRef.current) {
+        let hasBrandNew = false;
+        for (const r of incomingPending) {
+          if (!seenPendingReqIdsRef.current.has(r.id)) {
+            hasBrandNew = true;
+            seenPendingReqIdsRef.current.add(r.id);
+          }
+        }
+        if (hasBrandNew) {
+          playNotificationPing('request');
+          showToast('New party permission request — open Messages → Requests to review.');
+        }
+      } else {
+        for (const r of incomingPending) seenPendingReqIdsRef.current.add(r.id);
+        actionReqsHydratedRef.current = true;
+      }
+    });
     return () => {
       unsubParty();
       unsubCarries();
+      unsubChat();
+      unsubReqs();
     };
-  }, [activePartyCode]);
+  }, [activePartyCode, user?.uid, dmOpen, dmInitialTab]);
+
+  const pendingIncomingReqCount = useMemo(
+    () =>
+      activePartyActionRequests.filter(
+        (r) => r.targetUid === user?.uid && r.status === 'pending'
+      ).length,
+    [activePartyActionRequests, user?.uid]
+  );
+
+  const totalUnreadCommsCount = dmUnreadCount + partyChatUnreadCount + pendingIncomingReqCount;
 
   const dmKnownPeers = useMemo<DmPeerContact[]>(() => {
     const map = new Map<string, DmPeerContact>();
@@ -923,13 +1100,312 @@ function WorkbenchApp() {
     return Array.from(map.values());
   }, [activePartyMembers, dmExtraPeers, user?.uid]);
 
+  const openCommsModal = (nextTab: CommsTab, peerUid: string | null = null) => {
+    setDmInitialTab(nextTab);
+    setDmInitialPeerUid(peerUid);
+    if (nextTab === 'dm') {
+      lastSeenDmMsRef.current = Date.now();
+      try {
+        localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
+      } catch {
+        // ignore
+      }
+      setDmUnreadCount(0);
+    } else if (nextTab === 'party') {
+      lastSeenPartyChatMsRef.current = Date.now();
+      try {
+        localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
+      } catch {
+        // ignore
+      }
+      setPartyChatUnreadCount(0);
+    }
+    setDmOpen(true);
+  };
+
   const handleOpenDmWithUser = (uid: string, displayName: string) => {
     if (!uid) return;
     setDmExtraPeers((prev) =>
       prev.some((p) => p.uid === uid) ? prev : [{ uid, displayName: displayName || 'Player' }, ...prev]
     );
-    setDmInitialPeerUid(uid);
-    setDmOpen(true);
+    openCommsModal('dm', uid);
+  };
+
+  // Apply or revert a medical action (bandage/stitch/first_aid) to one of the current user's characters
+  const applyMedicalRequestToMyCharacter = async (
+    req: PartyActionRequest,
+    revert: boolean
+  ): Promise<boolean> => {
+    if (!user) return false;
+    let payload: {
+      woundId?: string;
+      woundLocation?: string;
+      previousStatus?: string;
+      nextStatus?: string;
+      note?: string;
+    } = {};
+    try {
+      payload = JSON.parse(req.payloadJson || '{}');
+    } catch {
+      payload = {};
+    }
+
+    const applyToChar = (ch: CorpsCharacter): CorpsCharacter => {
+      const nextStatusRaw = revert
+        ? payload.previousStatus || 'bleeding'
+        : payload.nextStatus || (req.actionType === 'stitch' ? 'stitched' : 'bandaged');
+      const validStatus =
+        nextStatusRaw === 'stitched' || nextStatusRaw === 'bandaged' || nextStatusRaw === 'bleeding'
+          ? nextStatusRaw
+          : 'bandaged';
+
+      let updatedWounds = ch.bleedingWounds || [];
+      if (payload.woundId) {
+        updatedWounds = updatedWounds.map((w) =>
+          w.id === payload.woundId ? { ...w, status: validStatus } : w
+        );
+      }
+
+      const journalEntry = {
+        id: makeSafeId('jrn'),
+        date: new Date().toLocaleDateString(),
+        title: revert
+          ? `Undid ${req.actionType.replace('_', ' ')} by ${req.requesterCharName}`
+          : `${req.actionType.replace('_', ' ')} by ${req.requesterCharName}`,
+        notes: `${req.customMessage || ''}${
+          payload.woundLocation ? ` (${payload.woundLocation} → ${validStatus})` : ''
+        }`.trim(),
+        apDelta: 0,
+        spDelta: 0,
+        aspDelta: 0,
+        bankDelta: 0,
+        incomeDelta: 0,
+        goodsDelta: 0,
+      };
+      return {
+        ...ch,
+        bleedingWounds: updatedWounds,
+        journal: [journalEntry, ...(ch.journal || [])],
+      };
+    };
+
+    // 1. Update any open own tab for this character
+    let updatedChar: CorpsCharacter | null = null;
+    setCharTabs((prev) =>
+      prev.map((t) => {
+        if (t.kind === 'own' && (t.recordId === req.targetCharId || t.character.id === req.targetCharId)) {
+          updatedChar = applyToChar(t.character);
+          return { ...t, character: updatedChar };
+        }
+        return t;
+      })
+    );
+
+    // 2. Also update stored cloud character record and resync to shares & parties
+    const existingCloud = cloudChars.find((c) => c.id === req.targetCharId);
+    if (existingCloud) {
+      let baseChar: CorpsCharacter | null = updatedChar;
+      if (!baseChar) {
+        try {
+          baseChar = applyToChar(JSON.parse(existingCloud.payloadJson) as CorpsCharacter);
+        } catch {
+          baseChar = null;
+        }
+      }
+      if (baseChar) {
+        const nextRec: SavedCharacterRecord = {
+          ...existingCloud,
+          payloadJson: JSON.stringify(baseChar),
+          updatedAtMs: Date.now(),
+        };
+        try {
+          const saved = await saveCloudCharacter(user.uid, nextRec, true);
+          setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+          const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+          if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+            void syncCharacterToMySharesAndParties(
+              user.uid,
+              ownerAlias,
+              saved,
+              myCharShares,
+              joinedPartyCodes
+            ).catch(() => {});
+          }
+          return true;
+        } catch (err) {
+          console.error('Failed saving medical action update:', err);
+        }
+      }
+    }
+    return Boolean(updatedChar);
+  };
+
+  // Auto-reconcile direct ('applied') medical actions performed under 'allow' policy (exactly once per request)
+  useEffect(() => {
+    if (!user?.uid || activePartyActionRequests.length === 0) return;
+    const directApplied = activePartyActionRequests.filter(
+      (r) =>
+        r.targetUid === user.uid &&
+        r.status === 'applied' &&
+        r.actionType !== 'carry' &&
+        !reconciledReqIdsRef.current.has(r.id)
+    );
+    if (directApplied.length === 0) return;
+
+    for (const req of directApplied) {
+      reconciledReqIdsRef.current.add(req.id);
+      try {
+        localStorage.setItem(
+          'corps_reconciled_med_reqs_v1',
+          JSON.stringify(Array.from(reconciledReqIdsRef.current).slice(-120))
+        );
+      } catch {
+        // ignore
+      }
+      void applyMedicalRequestToMyCharacter(req, false).then((ok) => {
+        if (ok) {
+          showToast(
+            `${req.requesterCharName} applied ${req.actionType.replace('_', ' ')} to ${req.targetCharName}. (Undo anytime in Messages → Requests)`
+          );
+        }
+      });
+    }
+  }, [activePartyActionRequests, user?.uid]);
+
+  const handleApproveActionRequest = async (req: PartyActionRequest) => {
+    if (!user) return;
+    try {
+      if (req.actionType === 'carry') {
+        let p: {
+          carryBody?: boolean;
+          bodyMassKg?: number;
+          itemIds?: string[];
+          itemsJson?: string;
+          totalCarriedMassKg?: number;
+        } = {};
+        try {
+          p = JSON.parse(req.payloadJson || '{}');
+        } catch {
+          p = {};
+        }
+        await upsertPartyCarry(req.partyId, {
+          carrierUid: req.requesterUid,
+          carrierName: req.requesterName,
+          carrierCharId: req.requesterCharId,
+          carrierCharName: req.requesterCharName,
+          targetUid: req.targetUid,
+          targetCharId: req.targetCharId,
+          targetCharName: req.targetCharName,
+          carryBody: Boolean(p.carryBody),
+          bodyMassKg: Number(p.bodyMassKg) || 0,
+          itemIds: Array.isArray(p.itemIds) ? p.itemIds : [],
+          itemsJson: String(p.itemsJson || '[]'),
+          totalCarriedMassKg: Number(p.totalCarriedMassKg) || 0,
+        });
+      } else {
+        await applyMedicalRequestToMyCharacter(req, false);
+      }
+      await updatePartyActionRequest(req.partyId, req.id, { status: 'approved' });
+      showToast(`Approved ${req.actionType.replace('_', ' ')} from ${req.requesterCharName}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to approve request.');
+    }
+  };
+
+  const handleDeclineActionRequest = async (req: PartyActionRequest) => {
+    try {
+      await updatePartyActionRequest(req.partyId, req.id, { status: 'declined' });
+      showToast(`Declined request from ${req.requesterCharName}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to decline request.');
+    }
+  };
+
+  const handleUndoActionRequest = async (req: PartyActionRequest) => {
+    try {
+      if (req.actionType === 'carry') {
+        await deletePartyCarry(req.partyId, makePartyCarryId(req.requesterCharId, req.targetCharId));
+      } else {
+        await applyMedicalRequestToMyCharacter(req, true);
+      }
+      await updatePartyActionRequest(req.partyId, req.id, { status: 'undone' });
+      showToast(`Undid ${req.actionType.replace('_', ' ')} by ${req.requesterCharName}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to undo action.');
+    }
+  };
+
+  const handleSaveNpcEncounter = async (group: NpcEncounterGroup, mode: 'local' | 'cloud') => {
+    try {
+      if (mode === 'cloud') {
+        if (!user) {
+          showToast('Sign in with Google first to save encounters to Cloud.');
+          return;
+        }
+        const saved = await saveCloudNpcEncounter(user.uid, group);
+        setCloudNpcEncounters((prev) => [saved, ...prev.filter((g) => g.id !== saved.id)]);
+        showToast(`Saved encounter "${saved.name}" to Cloud.`);
+      } else {
+        const next = upsertLocalNpcEncounter(group);
+        setLocalNpcEncounters(next);
+        showToast(`Saved encounter "${group.name}" locally.`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save NPC encounter.');
+    }
+  };
+
+  const handleDeleteNpcEncounter = async (group: NpcEncounterGroup) => {
+    try {
+      if (group.storage === 'cloud' && user) {
+        await deleteCloudNpcEncounter(user.uid, group.id);
+        setCloudNpcEncounters((prev) => prev.filter((g) => g.id !== group.id));
+      } else {
+        setLocalNpcEncounters(deleteLocalNpcEncounter(group.id));
+      }
+      showToast(`Deleted encounter "${group.name}".`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete NPC encounter.');
+    }
+  };
+
+  const handleOpenOwnCharacterFromParty = (charId: string, fallbackChar?: CorpsCharacter) => {
+    // 1. Focus an already-open editable own tab if present
+    const openTab = charTabs.find(
+      (t) => t.kind === 'own' && (t.recordId === charId || t.character.id === charId)
+    );
+    if (openTab) {
+      setActiveCharTabId(openTab.tabId);
+      setWorkspaceMode('character');
+      showToast(`Switched to editable tab "${openTab.character.name || 'Operative'}".`);
+      return;
+    }
+    // 2. Load from cloud/local saved characters
+    const savedRec =
+      cloudChars.find((c) => c.id === charId) || localChars.find((c) => c.id === charId);
+    if (savedRec) {
+      handleLoadCharacter(savedRec);
+      return;
+    }
+    // 3. Fallback: open the party snapshot in a fresh editable own tab
+    if (fallbackChar) {
+      const newTabId = makeSafeId('tab');
+      setCharTabs((prev) => [
+        ...prev,
+        {
+          tabId: newTabId,
+          kind: 'own',
+          character: { ...fallbackChar, id: charId },
+          recordId: charId,
+          storage: user ? 'cloud' : 'local',
+          dirty: false,
+          locked: Boolean(fallbackChar.locked),
+        },
+      ]);
+      setActiveCharTabId(newTabId);
+      setWorkspaceMode('character');
+      showToast(`Opened "${fallbackChar.name || 'Operative'}" in an editable tab.`);
+    }
   };
 
   // Permanently copy borrowed/carried party items onto the active character + copy any custom Forge build designs
@@ -1056,15 +1532,20 @@ function WorkbenchApp() {
     }
 
     const sendHeartbeat = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      const isHidden = typeof document !== 'undefined' && document.hidden;
       const inSheet = workspaceMode === 'character';
-      const recentlyEdited = Date.now() - lastCharEditAtRef.current < 25_000;
+      const canEdit = !isActiveSharedTab && !activeCharTab.locked;
+      const recentlyEdited = canEdit && Date.now() - lastCharEditAtRef.current < 25_000;
       let state: PresenceActivityState;
       let charIdForPresence = '';
-      if (!inSheet) {
+      if (isHidden) {
+        // Tab is open in background -> show Idle (NEVER Offline while app/tab is still open!)
+        state = 'idle';
+        charIdForPresence = '';
+      } else if (!inSheet) {
         state = 'online';
         charIdForPresence = '';
-      } else if (privacy === 'public' && !isActiveSharedTab && activeCharRecordId && recentlyEdited) {
+      } else if (privacy === 'public' && canEdit && activeCharRecordId && recentlyEdited) {
         state = 'editing';
         charIdForPresence = activeCharRecordId;
       } else {
@@ -1082,13 +1563,13 @@ function WorkbenchApp() {
     };
 
     sendHeartbeat();
-    const timer = window.setInterval(sendHeartbeat, 18_000);
+    const timer = window.setInterval(sendHeartbeat, 22_000);
     const onVis = () => {
+      // Immediately flip between 'idle' (background tab) and active state without going offline
       if (document.hidden) {
-        clearAll();
-      } else {
-        sendHeartbeat();
+        lastCharEditAtRef.current = 0;
       }
+      sendHeartbeat();
     };
     const onBlur = () => {
       if (lastPresenceStateRef.current === 'editing') {
@@ -1096,12 +1577,19 @@ function WorkbenchApp() {
         sendHeartbeat();
       }
     };
+    const onUnload = () => {
+      clearAll();
+    };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
       clearAll();
     };
   }, [
@@ -1111,6 +1599,7 @@ function WorkbenchApp() {
     workspaceMode,
     globalInvisible,
     activeCharRecordId,
+    activeCharTab.locked,
     isActiveSharedTab,
     character.presencePrivacy,
     character.folder,
@@ -1121,9 +1610,18 @@ function WorkbenchApp() {
     joinedPartyCodes,
   ]);
 
-  // Immediate transition to 'editing' when owner starts editing (debounced >= 4s between writes)
+  // Immediate transition to 'editing' when owner starts editing an UNLOCKED sheet (debounced >= 4s)
   useEffect(() => {
-    if (!user?.uid || globalInvisible || workspaceMode !== 'character' || isActiveSharedTab || !activeCharRecordId) return;
+    if (
+      !user?.uid ||
+      globalInvisible ||
+      workspaceMode !== 'character' ||
+      isActiveSharedTab ||
+      activeCharTab.locked ||
+      !activeCharRecordId
+    )
+      return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (sanitizePresencePrivacy(character.presencePrivacy) !== 'public') return;
     if (Date.now() - lastCharEditAtRef.current > 2_000) return;
     if (lastPresenceStateRef.current === 'editing') return;
@@ -1158,13 +1656,15 @@ function WorkbenchApp() {
     globalInvisible,
     workspaceMode,
     activeCharRecordId,
+    activeCharTab.locked,
+    isActiveSharedTab,
     myCharShares,
     cloudChars,
     activePartyCode,
     joinedPartyCodes,
   ]);
 
-  const activeCalcCategory: BuildCategory = tab === 'library' || tab === 'hexmap' ? lastCalcTab : tab;
+  const activeCalcCategory: BuildCategory = tab === 'library' ? lastCalcTab : tab;
 
   const weaponResult = useMemo(() => {
     if (activeCalcCategory === 'conventional') return calcConventional(conv);
@@ -2534,13 +3034,14 @@ function WorkbenchApp() {
               3G3 &amp; CORPS Workbench
             </button>
 
-            {/* 3-Way Workspace Switcher */}
+            {/* 4-Way Top-Level Workspace Switcher */}
             <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
                   ['start', 'Start'],
                   ['character', 'Character Sheet'],
                   ['forge', 'Item & Vehicle Forge'],
+                  ['hexmap', 'Hex Map'],
                 ] as const
               ).map(([mode, lbl]) => {
                 const active = workspaceMode === mode;
@@ -2621,14 +3122,27 @@ function WorkbenchApp() {
                 <button
                   type="button"
                   onClick={() => {
-                    setDmInitialPeerUid(null);
-                    setDmOpen(true);
+                    const preferredTab: CommsTab =
+                      pendingIncomingReqCount > 0
+                        ? 'requests'
+                        : partyChatUnreadCount > 0 && dmUnreadCount === 0
+                          ? 'party'
+                          : 'dm';
+                    openCommsModal(preferredTab, null);
                   }}
-                  title="End-to-End Encrypted Direct Messages"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                  title="Direct Messages (E2E), Party Chat & Action Requests"
+                  className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
                   <span className="hidden sm:inline">Messages</span>
+                  {totalUnreadCommsCount > 0 && (
+                    <span
+                      aria-label={`${totalUnreadCommsCount} unread notifications`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 flex items-center justify-center text-[10px] font-mono-num font-bold bg-[var(--danger)] text-white border border-[var(--bg-surface)]"
+                    >
+                      {totalUnreadCommsCount > 99 ? '99+' : totalUnreadCommsCount}
+                    </span>
+                  )}
                 </button>
               </>
             )}
@@ -2810,9 +3324,65 @@ function WorkbenchApp() {
             activePartyMembers={activePartyMembers}
             activePartyCarries={activePartyCarries}
             onOpenDmWithUser={handleOpenDmWithUser}
+            onOpenPartyChat={() => openCommsModal('party', null)}
+            onUndoActionRequest={handleUndoActionRequest}
+            onOpenOwnCharacter={handleOpenOwnCharacterFromParty}
             onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
+            onShareRollToParty={
+              activePartyCode && user
+                ? async (summaryText) => {
+                    await sendPartyChatMessage(activePartyCode, {
+                      senderUid: user.uid,
+                      senderName: user.displayName || user.email?.split('@')[0] || 'Player',
+                      kind: 'roll',
+                      text: `${character.name ? `[${character.name}] ` : ''}${summaryText}`,
+                    });
+                    showToast('Posted dice roll to Party Chat.');
+                  }
+                : undefined
+            }
+            onSendTokenToHexMap={(tok) => {
+              setPendingDropToken({
+                buildId: makeSafeId(tok.kind),
+                name: tok.label,
+                category: tok.kind,
+                color: tok.color || '#2563eb',
+                imageData: tok.imageData,
+                rangeM: 0,
+                blastM: 0,
+                lengthM: 0.6,
+                widthM: 0.6,
+                speedMs: tok.moveM || 6,
+                dvSummary: tok.shortTag || '',
+                avSummary: tok.size !== undefined ? `Size ${tok.size}` : '',
+                notes: tok.note || '',
+              });
+              setWorkspaceMode('hexmap');
+              showToast(`Sent "${tok.label}" to Tactical Hex Map!`);
+            }}
+            npcEncounters={allNpcEncounters}
+            onSaveNpcEncounter={handleSaveNpcEncounter}
+            onDeleteNpcEncounter={handleDeleteNpcEncounter}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
+          />
+        ) : workspaceMode === 'hexmap' ? (
+          <HexMapView
+            savedBuilds={allBuilds}
+            savedMaps={allMaps}
+            activeBuildToken={activeBuildToken}
+            pendingDropToken={pendingDropToken}
+            onConsumePendingDrop={() => setPendingDropToken(null)}
+            user={user}
+            onSaveMap={handleSaveMap}
+            onDeleteMap={handleDeleteMap}
+            activeCharacter={character}
+            savedCharacters={allChars}
+            activePartyMembers={activePartyMembers}
+            npcEncounters={allNpcEncounters}
+            activePartyCode={activePartyCode}
+            activePartyName={activePartyName}
+            onNotify={showToast}
           />
         ) : wizardOpen ? (
           <BuildWizard
@@ -2839,9 +3409,9 @@ function WorkbenchApp() {
               setWizardOpen(false);
               setWizardInitialTemplate(null);
               setTimeout(() => {
-                setTab('hexmap');
+                setWorkspaceMode('hexmap');
               }, 0);
-              showToast('Ready on Tactical Hex Map — click "Drop Active Build" to place it.');
+              showToast('Ready on Tactical Hex Map — click "Place Active Forge Build" to place it.');
             }}
             onNotify={showToast}
           />
@@ -2924,7 +3494,7 @@ function WorkbenchApp() {
               <Layers className="w-3.5 h-3.5 text-[var(--accent)]" />
               Templates
             </button>
-            {tab !== 'library' && tab !== 'hexmap' && (
+            {tab !== 'library' && (
               <>
                 <button
                   type="button"
@@ -2942,7 +3512,7 @@ function WorkbenchApp() {
                   type="button"
                   onClick={() => {
                     setPendingDropToken(activeBuildToken);
-                    setTab('hexmap');
+                    setWorkspaceMode('hexmap');
                   }}
                   title="Place this build onto the Tactical Hex Map"
                   className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--ok)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
@@ -3002,7 +3572,7 @@ function WorkbenchApp() {
         </div>
 
         {/* Collapsible Discord Plain Text Export */}
-        {showText && tab !== 'library' && tab !== 'hexmap' && (
+        {showText && tab !== 'library' && (
           <div className="mb-4 border border-[var(--border-line)] bg-[var(--bg-well)] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] mb-1.5">
               <span>
@@ -3074,29 +3644,15 @@ function WorkbenchApp() {
             onDeleteBuild={handleDeleteBuild}
             onSendToMap={(b) => {
               setPendingDropToken(buildToHexToken(b));
-              setTab('hexmap');
+              setWorkspaceMode('hexmap');
             }}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
           />
         )}
 
-        {/* Interactive CORPS Hexagonal Tactical Map View */}
-        {tab === 'hexmap' && (
-          <HexMapView
-            savedBuilds={allBuilds}
-            savedMaps={allMaps}
-            activeBuildToken={activeBuildToken}
-            pendingDropToken={pendingDropToken}
-            onConsumePendingDrop={() => setPendingDropToken(null)}
-            user={user}
-            onSaveMap={handleSaveMap}
-            onDeleteMap={handleDeleteMap}
-          />
-        )}
-
         {/* Loaded Build Editing Banner */}
-        {tab !== 'library' && tab !== 'hexmap' && matchingLoadedBuild && (
+        {tab !== 'library' && matchingLoadedBuild && (
           <div className="mb-3 px-3 py-2 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-[var(--ink-muted)] shrink-0">Editing loaded build:</span>
@@ -3130,7 +3686,7 @@ function WorkbenchApp() {
         )}
 
         {/* Asymmetric 2-Column Split Console (desktop side-by-side; mobile pane-switched) */}
-        {tab !== 'library' && tab !== 'hexmap' && (
+        {tab !== 'library' && (
         <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-5 items-start">
           {/* Left Parameter Controls */}
           <section
@@ -3415,12 +3971,21 @@ function WorkbenchApp() {
         }}
       />
 
-      {/* End-to-End Encrypted Direct Messages Modal */}
+      {/* End-to-End Encrypted Direct Messages, Party Chat & Action Requests Modal */}
       <DirectMessagesModal
         open={dmOpen}
         user={user}
         knownPeers={dmKnownPeers}
         initialPeerUid={dmInitialPeerUid}
+        initialTab={dmInitialTab}
+        activePartyCode={activePartyCode}
+        activePartyName={activePartyName}
+        partyChatMessages={activePartyChatMessages}
+        actionRequests={activePartyActionRequests}
+        onApproveActionRequest={handleApproveActionRequest}
+        onDeclineActionRequest={handleDeclineActionRequest}
+        onUndoActionRequest={handleUndoActionRequest}
+        onNotify={showToast}
         onClose={() => setDmOpen(false)}
         onSignIn={handleSignIn}
       />
@@ -3483,7 +4048,7 @@ function WorkbenchApp() {
       )}
 
       {/* Mobile / Tablet Thumb-Zone Pane Switcher (hidden outside Forge Calculator) */}
-      {workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && tab !== 'hexmap' && (
+      {workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && (
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-sm pb-safe">
         <div className="grid grid-cols-[1fr_1fr_auto] items-stretch h-13">
           <button

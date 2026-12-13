@@ -74,7 +74,7 @@ export interface HexToken {
   id: string;
   buildId: string;
   name: string;
-  category: BuildCategory | 'marker';
+  category: BuildCategory | 'marker' | 'character' | 'npc' | 'item';
   q: number;
   r: number;
   facing: number;       // 0..5 (60° hex steps)
@@ -120,8 +120,8 @@ const MAX_SUBTAB = 32;
 const MAX_FOLDER = 48;
 const MAX_NOTES = 500;
 const MAX_IMAGE_CHARS = 160000;
-const MAX_TOKENS = 40;
-const MAX_TERRAIN = 250;
+const MAX_TOKENS = 120;
+const MAX_TERRAIN = 1200;
 
 export function makeSafeId(prefix = 'b'): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -551,8 +551,8 @@ export async function saveCloudMap(
   const path = `users/${uid}/maps/${safeId}`;
   const cleanName = clampStr(map.name, MAX_NAME) || 'Untitled Tactical Map';
   const cleanScale = Math.max(0.5, Math.min(10000, Number(map.hexScaleM) || 2));
-  const cleanCols = Math.max(6, Math.min(36, Math.round(map.gridCols || 18)));
-  const cleanRows = Math.max(6, Math.min(28, Math.round(map.gridRows || 12)));
+  const cleanCols = Math.max(6, Math.min(80, Math.round(map.gridCols || 24)));
+  const cleanRows = Math.max(6, Math.min(60, Math.round(map.gridRows || 18)));
   // Strip base64 thumbnails from hex tokens before storing in cloud map doc to keep map docs tiny
   const cleanTokens = map.tokens.slice(0, MAX_TOKENS).map((t) => ({
     id: clampStr(t.id, 48),
@@ -1443,7 +1443,13 @@ export async function removeUserSubscription(uid: string | null, subId: string):
 
 // ── LIVE PRESENCE HELPERS ────────────────────────────────────────────────────
 
-export type PresenceActivityState = 'online' | 'viewing' | 'editing';
+export type PresenceActivityState = 'online' | 'idle' | 'viewing' | 'editing';
+
+export type InteractionPolicy = 'allow' | 'ask' | 'deny';
+
+export function sanitizeInteractionPolicy(raw: unknown, fallback: InteractionPolicy = 'allow'): InteractionPolicy {
+  return raw === 'allow' || raw === 'ask' || raw === 'deny' ? raw : fallback;
+}
 
 export interface LivePresenceEntry {
   id: string;
@@ -1490,9 +1496,34 @@ export interface SharedCharacterSnapshot {
   presencePrivacy: PresencePrivacyMode;
   payloadJson: string;
   allowCarry?: boolean;
+  carryPolicy?: InteractionPolicy;
+  medicalPolicy?: InteractionPolicy;
   blockedCarrierUids?: string[];
+  blockedActionUids?: string[];
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export function resolveMemberCarryPolicy(snap: Pick<SharedCharacterSnapshot, 'carryPolicy' | 'allowCarry'>): InteractionPolicy {
+  if (snap.carryPolicy === 'allow' || snap.carryPolicy === 'ask' || snap.carryPolicy === 'deny') {
+    return snap.carryPolicy;
+  }
+  return snap.allowCarry === false ? 'deny' : 'allow';
+}
+
+export function resolveMemberMedicalPolicy(snap: Pick<SharedCharacterSnapshot, 'medicalPolicy'>): InteractionPolicy {
+  if (snap.medicalPolicy === 'allow' || snap.medicalPolicy === 'ask' || snap.medicalPolicy === 'deny') {
+    return snap.medicalPolicy;
+  }
+  return 'allow';
+}
+
+export function resolveMemberBlockedUids(snap: Pick<SharedCharacterSnapshot, 'blockedActionUids' | 'blockedCarrierUids'>): string[] {
+  const combined = new Set<string>([
+    ...(snap.blockedCarrierUids || []),
+    ...(snap.blockedActionUids || []),
+  ]);
+  return Array.from(combined).slice(0, 30);
 }
 
 export function normalizeCharShareCode(raw: string): string {
@@ -1531,6 +1562,23 @@ function parseSharedCharDoc(
   parentField: 'shareId' | 'partyId'
 ): SharedCharacterSnapshot {
   const data = d.data();
+  const allowCarry = data.allowCarry !== false;
+  const carryPolicy: InteractionPolicy =
+    data.carryPolicy === 'allow' || data.carryPolicy === 'ask' || data.carryPolicy === 'deny'
+      ? data.carryPolicy
+      : allowCarry
+        ? 'allow'
+        : 'deny';
+  const medicalPolicy: InteractionPolicy =
+    data.medicalPolicy === 'allow' || data.medicalPolicy === 'ask' || data.medicalPolicy === 'deny'
+      ? data.medicalPolicy
+      : 'allow';
+  const blockedCarrierUids = Array.isArray(data.blockedCarrierUids)
+    ? data.blockedCarrierUids.filter((u): u is string => typeof u === 'string').slice(0, 30)
+    : [];
+  const blockedActionUids = Array.isArray(data.blockedActionUids)
+    ? data.blockedActionUids.filter((u): u is string => typeof u === 'string').slice(0, 30)
+    : blockedCarrierUids;
   return {
     id: String(data.id || d.id),
     parentId: String(data[parentField] || ''),
@@ -1542,10 +1590,11 @@ function parseSharedCharDoc(
     folder: sanitizeCharFolder(data.folder),
     presencePrivacy: sanitizePresencePrivacy(data.presencePrivacy),
     payloadJson: String(data.payloadJson || '{}'),
-    allowCarry: data.allowCarry !== false,
-    blockedCarrierUids: Array.isArray(data.blockedCarrierUids)
-      ? data.blockedCarrierUids.filter((u): u is string => typeof u === 'string').slice(0, 30)
-      : [],
+    allowCarry,
+    carryPolicy,
+    medicalPolicy,
+    blockedCarrierUids,
+    blockedActionUids,
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -1554,7 +1603,13 @@ function parseSharedCharDoc(
 function parsePresenceDoc(d: { id: string; data: () => Record<string, unknown> }): LivePresenceEntry {
   const data = d.data();
   const state: PresenceActivityState =
-    data.state === 'editing' ? 'editing' : data.state === 'online' ? 'online' : 'viewing';
+    data.state === 'editing'
+      ? 'editing'
+      : data.state === 'idle'
+        ? 'idle'
+        : data.state === 'online'
+          ? 'online'
+          : 'viewing';
   return {
     id: String(data.id || d.id),
     uid: String(data.uid || d.id),
@@ -2159,6 +2214,36 @@ export async function deleteParty(uid: string, partyCode: string): Promise<void>
     for (const d of splitsSnap.docs) {
       await deleteDoc(doc(db, 'parties', partyCode, 'split_purchases', d.id));
     }
+    const chatSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'chat'), where('partyId', '==', partyCode), limit(200))
+    );
+    for (const d of chatSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'chat', d.id));
+    }
+    const notesSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'notes'), where('partyId', '==', partyCode), where('visibility', '==', 'party'), limit(100))
+    );
+    for (const d of notesSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'notes', d.id)).catch(() => {});
+    }
+    const reqsSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'action_requests'), where('partyId', '==', partyCode), limit(100))
+    );
+    for (const d of reqsSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'action_requests', d.id)).catch(() => {});
+    }
+    const liveMapsSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'live_maps'), where('partyId', '==', partyCode), limit(30))
+    );
+    for (const d of liveMapsSnap.docs) {
+      const cursorsSnap = await getDocs(
+        query(collection(db, 'parties', partyCode, 'live_maps', d.id, 'cursors'), where('partyId', '==', partyCode), where('mapId', '==', d.id), limit(40))
+      );
+      for (const c of cursorsSnap.docs) {
+        await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id, 'cursors', c.id)).catch(() => {});
+      }
+      await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id)).catch(() => {});
+    }
     await deleteDoc(doc(db, 'parties', partyCode));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `parties/${partyCode}`);
@@ -2648,19 +2733,35 @@ export function makePartyCarryId(carrierCharId: string, targetCharId: string): s
 export async function updatePartyMemberCarryPolicy(
   partyCode: string,
   charId: string,
-  opts: { allowCarry: boolean; blockedCarrierUids: string[] }
+  opts: {
+    allowCarry?: boolean;
+    carryPolicy?: InteractionPolicy;
+    medicalPolicy?: InteractionPolicy;
+    blockedCarrierUids?: string[];
+    blockedActionUids?: string[];
+  }
 ): Promise<void> {
   if (!auth.currentUser) {
-    throw new Error('Sign in with Google first to update carry permissions.');
+    throw new Error('Sign in with Google first to update interaction permissions.');
   }
   const cleanBlocked = Array.from(
-    new Set(opts.blockedCarrierUids.filter((u) => typeof u === 'string' && ID_REGEX.test(u)))
+    new Set(
+      [...(opts.blockedActionUids || []), ...(opts.blockedCarrierUids || [])].filter(
+        (u) => typeof u === 'string' && ID_REGEX.test(u)
+      )
+    )
   ).slice(0, 30);
+  const carryPolicy: InteractionPolicy =
+    opts.carryPolicy ?? (opts.allowCarry === false ? 'deny' : 'allow');
+  const medicalPolicy: InteractionPolicy = opts.medicalPolicy ?? 'allow';
   const path = `parties/${partyCode}/members/${charId}`;
   try {
     await updateDoc(doc(db, 'parties', partyCode, 'members', charId), {
-      allowCarry: Boolean(opts.allowCarry),
+      allowCarry: carryPolicy === 'allow',
+      carryPolicy,
+      medicalPolicy,
       blockedCarrierUids: cleanBlocked,
+      blockedActionUids: cleanBlocked,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -2685,8 +2786,11 @@ export async function upsertPartyCarry(
     totalCarriedMassKg: number;
   }
 ): Promise<void> {
-  if (!auth.currentUser || auth.currentUser.uid !== opts.carrierUid) {
-    throw new Error('Sign in with Google first to carry teammates or items.');
+  if (
+    !auth.currentUser ||
+    (auth.currentUser.uid !== opts.carrierUid && auth.currentUser.uid !== opts.targetUid)
+  ) {
+    throw new Error('Sign in with Google first to carry teammates or approve a carry.');
   }
   const carryId = makePartyCarryId(opts.carrierCharId, opts.targetCharId);
   const ref = doc(db, 'parties', partyCode, 'carries', carryId);
@@ -3271,6 +3375,941 @@ export async function sendEncryptedDmMessage(opts: {
     createdAt: serverTimestamp(),
   });
 }
+
+// ── REAL-TIME PARTY GROUP CHAT (/parties/{partyCode}/chat/{msgId}) ───────────
+
+export type PartyChatKind = 'text' | 'roll' | 'system';
+
+export interface PartyChatMessage {
+  id: string;
+  partyId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  imageData: string;
+  kind: PartyChatKind;
+  createdAtMs: number;
+}
+
+export async function sendPartyChatMessage(
+  partyCode: string,
+  opts: {
+    senderUid: string;
+    senderName: string;
+    text: string;
+    imageData?: string;
+    kind?: PartyChatKind;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.senderUid) {
+    throw new Error('Sign in with Google first to send party chat messages.');
+  }
+  const cleanParty = normalizePartyCode(partyCode);
+  if (!SHARE_CODE_REGEX.test(cleanParty)) {
+    throw new Error('Invalid party code.');
+  }
+  const cleanText = clampStr(opts.text, 2000);
+  const cleanImage = String(opts.imageData || '').trim();
+  if (cleanImage.length > 118000) {
+    throw new Error('Image attachment exceeds 118 KB limit. Try a smaller image.');
+  }
+  if (!cleanText && !cleanImage) return;
+  const msgId = makeSafeId('pc');
+  const path = `parties/${cleanParty}/chat/${msgId}`;
+  try {
+    await setDoc(doc(db, 'parties', cleanParty, 'chat', msgId), {
+      id: msgId,
+      partyId: cleanParty,
+      senderId: opts.senderUid,
+      senderName: clampStr(opts.senderName || 'Player', 64) || 'Player',
+      text: cleanText,
+      imageData: cleanImage,
+      kind: opts.kind === 'roll' || opts.kind === 'system' ? opts.kind : 'text',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePartyChatMessage(partyCode: string, msgId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/chat/${msgId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'chat', msgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyChat(
+  rawCode: string,
+  onMessages: (msgs: PartyChatMessage[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onMessages([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'chat'),
+    where('partyId', '==', partyCode),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyChatMessage[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const kind: PartyChatKind =
+            data.kind === 'roll' || data.kind === 'system' ? data.kind : 'text';
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            senderId: String(data.senderId || ''),
+            senderName: String(data.senderName || 'Player'),
+            text: String(data.text || ''),
+            imageData: String(data.imageData || ''),
+            kind,
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      onMessages(list);
+    },
+    (err) => {
+      console.warn('Party chat snapshot error:', err);
+      onMessages([]);
+    }
+  );
+}
+
+// ── PARTY CHARACTER NOTES (/parties/{partyCode}/notes/{noteId}) ──────────────
+
+export type PartyNoteVisibility = 'party' | 'private';
+
+export interface PartyCharacterNote {
+  id: string;
+  partyId: string;
+  targetCharId: string;
+  authorUid: string;
+  authorName: string;
+  visibility: PartyNoteVisibility;
+  text: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function upsertPartyCharacterNote(
+  partyCode: string,
+  opts: {
+    id?: string;
+    targetCharId: string;
+    authorUid: string;
+    authorName: string;
+    visibility: PartyNoteVisibility;
+    text: string;
+  }
+): Promise<string> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.authorUid) {
+    throw new Error('Sign in with Google first to save party character notes.');
+  }
+  const cleanParty = normalizePartyCode(partyCode);
+  const cleanText = clampStr(opts.text, 2000);
+  if (!cleanText) throw new Error('Note text cannot be empty.');
+  const noteId = opts.id && ID_REGEX.test(opts.id) ? opts.id.slice(0, 64) : makeSafeId('nt');
+  const ref = doc(db, 'parties', cleanParty, 'notes', noteId);
+  const path = `parties/${cleanParty}/notes/${noteId}`;
+  const cleanAuthor = clampStr(opts.authorName || 'Player', 64) || 'Player';
+  const cleanVis: PartyNoteVisibility = opts.visibility === 'private' ? 'private' : 'party';
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        authorName: cleanAuthor,
+        visibility: cleanVis,
+        text: cleanText,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: noteId,
+        partyId: cleanParty,
+        targetCharId: clampStr(opts.targetCharId, 64),
+        authorUid: opts.authorUid,
+        authorName: cleanAuthor,
+        visibility: cleanVis,
+        text: cleanText,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return noteId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePartyCharacterNote(partyCode: string, noteId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/notes/${noteId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'notes', noteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyNotes(
+  rawCode: string,
+  myUid: string | null,
+  onNotes: (notes: PartyCharacterNote[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode) || !myUid) {
+    onNotes([]);
+    return () => {};
+  }
+
+  let sharedDocs: PartyCharacterNote[] = [];
+  let myDocs: PartyCharacterNote[] = [];
+
+  const parseNote = (d: { id: string; data: () => Record<string, unknown> }): PartyCharacterNote => {
+    const data = d.data();
+    return {
+      id: String(data.id || d.id),
+      partyId: String(data.partyId || partyCode),
+      targetCharId: String(data.targetCharId || ''),
+      authorUid: String(data.authorUid || ''),
+      authorName: String(data.authorName || 'Player'),
+      visibility: data.visibility === 'private' ? 'private' : 'party',
+      text: String(data.text || ''),
+      createdAtMs: tsToMs(data.createdAt),
+      updatedAtMs: tsToMs(data.updatedAt),
+    };
+  };
+
+  const emit = () => {
+    const map = new Map<string, PartyCharacterNote>();
+    for (const n of sharedDocs) map.set(n.id, n);
+    for (const n of myDocs) map.set(n.id, n);
+    onNotes(Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+  };
+
+  const unsubShared = onSnapshot(
+    query(
+      collection(db, 'parties', partyCode, 'notes'),
+      where('partyId', '==', partyCode),
+      where('visibility', '==', 'party'),
+      limit(100)
+    ),
+    (snap) => {
+      sharedDocs = snap.docs.map((d) => parseNote(d));
+      emit();
+    },
+    () => {
+      sharedDocs = [];
+      emit();
+    }
+  );
+
+  const unsubMine = onSnapshot(
+    query(
+      collection(db, 'parties', partyCode, 'notes'),
+      where('partyId', '==', partyCode),
+      where('authorUid', '==', myUid),
+      limit(100)
+    ),
+    (snap) => {
+      myDocs = snap.docs.map((d) => parseNote(d));
+      emit();
+    },
+    () => {
+      myDocs = [];
+      emit();
+    }
+  );
+
+  return () => {
+    unsubShared();
+    unsubMine();
+  };
+}
+
+// ── CROSS-PLAYER ACTION REQUESTS (/parties/{partyCode}/action_requests/{id}) ─
+
+export type PartyActionType = 'carry' | 'bandage' | 'stitch' | 'first_aid';
+export type PartyActionStatus = 'pending' | 'approved' | 'declined' | 'applied' | 'undone';
+
+export interface PartyActionRequest {
+  id: string;
+  partyId: string;
+  actionType: PartyActionType;
+  requesterUid: string;
+  requesterName: string;
+  requesterCharId: string;
+  requesterCharName: string;
+  targetUid: string;
+  targetCharId: string;
+  targetCharName: string;
+  skillName: string;
+  skillLevel: number;
+  customMessage: string;
+  payloadJson: string;
+  status: PartyActionStatus;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function createPartyActionRequest(
+  partyCode: string,
+  opts: {
+    actionType: PartyActionType;
+    requesterUid: string;
+    requesterName: string;
+    requesterCharId: string;
+    requesterCharName: string;
+    targetUid: string;
+    targetCharId: string;
+    targetCharName: string;
+    skillName: string;
+    skillLevel: number;
+    customMessage: string;
+    payloadJson: string;
+    status: 'pending' | 'applied';
+  }
+): Promise<string> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.requesterUid) {
+    throw new Error('Sign in with Google first to send party action requests.');
+  }
+  const cleanParty = normalizePartyCode(partyCode);
+  const reqId = makeSafeId('act');
+  const path = `parties/${cleanParty}/action_requests/${reqId}`;
+  const cleanPayload = String(opts.payloadJson || '{}');
+  if (cleanPayload.length > 295000) {
+    throw new Error('Action payload exceeds 295 KB limit.');
+  }
+  try {
+    await setDoc(doc(db, 'parties', cleanParty, 'action_requests', reqId), {
+      id: reqId,
+      partyId: cleanParty,
+      actionType: opts.actionType,
+      requesterUid: opts.requesterUid,
+      requesterName: clampStr(opts.requesterName || 'Player', 64) || 'Player',
+      requesterCharId: clampStr(opts.requesterCharId || '', 64),
+      requesterCharName: clampStr(opts.requesterCharName || 'Operative', MAX_NAME),
+      targetUid: opts.targetUid,
+      targetCharId: clampStr(opts.targetCharId, 64),
+      targetCharName: clampStr(opts.targetCharName || 'Teammate', MAX_NAME) || 'Teammate',
+      skillName: clampStr(opts.skillName || '', 64),
+      skillLevel: Math.max(0, Math.min(50, Math.round(Number(opts.skillLevel) || 0))),
+      customMessage: clampStr(opts.customMessage || '', 500),
+      payloadJson: cleanPayload,
+      status: opts.status === 'applied' ? 'applied' : 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return reqId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePartyActionRequest(
+  partyCode: string,
+  reqId: string,
+  patch: { status: PartyActionStatus; payloadJson?: string }
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first.');
+  }
+  const path = `parties/${partyCode}/action_requests/${reqId}`;
+  const data: Record<string, unknown> = {
+    status: patch.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.payloadJson !== undefined) {
+    data.payloadJson = patch.payloadJson;
+  }
+  try {
+    await updateDoc(doc(db, 'parties', partyCode, 'action_requests', reqId), data);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartyActionRequest(partyCode: string, reqId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/action_requests/${reqId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'action_requests', reqId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyActionRequests(
+  rawCode: string,
+  myUid: string | null,
+  onRequests: (reqs: PartyActionRequest[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode) || !myUid) {
+    onRequests([]);
+    return () => {};
+  }
+
+  let incomingReqs: PartyActionRequest[] = [];
+  let outgoingReqs: PartyActionRequest[] = [];
+
+  const parseReq = (d: { id: string; data: () => Record<string, unknown> }): PartyActionRequest => {
+    const data = d.data();
+    const actionType: PartyActionType =
+      data.actionType === 'carry' ||
+      data.actionType === 'bandage' ||
+      data.actionType === 'stitch' ||
+      data.actionType === 'first_aid'
+        ? data.actionType
+        : 'first_aid';
+    const status: PartyActionStatus =
+      data.status === 'approved' ||
+      data.status === 'declined' ||
+      data.status === 'applied' ||
+      data.status === 'undone'
+        ? data.status
+        : 'pending';
+    return {
+      id: String(data.id || d.id),
+      partyId: String(data.partyId || partyCode),
+      actionType,
+      requesterUid: String(data.requesterUid || ''),
+      requesterName: String(data.requesterName || 'Player'),
+      requesterCharId: String(data.requesterCharId || ''),
+      requesterCharName: String(data.requesterCharName || ''),
+      targetUid: String(data.targetUid || ''),
+      targetCharId: String(data.targetCharId || ''),
+      targetCharName: String(data.targetCharName || ''),
+      skillName: String(data.skillName || ''),
+      skillLevel: Number(data.skillLevel || 0),
+      customMessage: String(data.customMessage || ''),
+      payloadJson: String(data.payloadJson || '{}'),
+      status,
+      createdAtMs: tsToMs(data.createdAt),
+      updatedAtMs: tsToMs(data.updatedAt),
+    };
+  };
+
+  const emit = () => {
+    const map = new Map<string, PartyActionRequest>();
+    for (const r of incomingReqs) map.set(r.id, r);
+    for (const r of outgoingReqs) map.set(r.id, r);
+    onRequests(Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+  };
+
+  const unsubIn = onSnapshot(
+    query(
+      collection(db, 'parties', partyCode, 'action_requests'),
+      where('partyId', '==', partyCode),
+      where('targetUid', '==', myUid),
+      limit(60)
+    ),
+    (snap) => {
+      incomingReqs = snap.docs.map((d) => parseReq(d));
+      emit();
+    },
+    () => {
+      incomingReqs = [];
+      emit();
+    }
+  );
+
+  const unsubOut = onSnapshot(
+    query(
+      collection(db, 'parties', partyCode, 'action_requests'),
+      where('partyId', '==', partyCode),
+      where('requesterUid', '==', myUid),
+      limit(60)
+    ),
+    (snap) => {
+      outgoingReqs = snap.docs.map((d) => parseReq(d));
+      emit();
+    },
+    () => {
+      outgoingReqs = [];
+      emit();
+    }
+  );
+
+  return () => {
+    unsubIn();
+    unsubOut();
+  };
+}
+
+// ── LIVE PARTY HEX MAPS & BOUNDED LIVE CURSORS ───────────────────────────────
+
+export interface PartyLiveMap {
+  id: string;
+  partyId: string;
+  name: string;
+  hexScaleM: number;
+  gridCols: number;
+  gridRows: number;
+  tokens: HexToken[];
+  terrain: HexTerrainCell[];
+  updatedByUid: string;
+  updatedByName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PartyMapCursor {
+  id: string;
+  partyId: string;
+  mapId: string;
+  uid: string;
+  displayName: string;
+  color: string;
+  x: number;
+  y: number;
+  q: number;
+  r: number;
+  active: boolean;
+  updatedAtMs: number;
+}
+
+export async function upsertPartyLiveMap(
+  partyCode: string,
+  uid: string,
+  displayName: string,
+  map: {
+    id?: string;
+    name: string;
+    hexScaleM: number;
+    gridCols: number;
+    gridRows: number;
+    tokens: HexToken[];
+    terrain: HexTerrainCell[];
+  }
+): Promise<string> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to sync a live Party Hex Map.');
+  }
+  const cleanParty = normalizePartyCode(partyCode);
+  const safeId = map.id && ID_REGEX.test(map.id) ? map.id.slice(0, 64) : makeSafeId('pmap');
+  const ref = doc(db, 'parties', cleanParty, 'live_maps', safeId);
+  const path = `parties/${cleanParty}/live_maps/${safeId}`;
+
+  const cleanName = clampStr(map.name, MAX_NAME) || 'Party Tactical Map';
+  const cleanScale = Math.max(0.5, Math.min(10000, Number(map.hexScaleM) || 2));
+  const cleanCols = Math.max(6, Math.min(80, Math.round(map.gridCols || 24)));
+  const cleanRows = Math.max(6, Math.min(60, Math.round(map.gridRows || 18)));
+  const cleanTokens = map.tokens.slice(0, MAX_TOKENS).map((t) => ({
+    id: clampStr(t.id, 48),
+    buildId: clampStr(t.buildId, 64),
+    name: clampStr(t.name, 80),
+    category: t.category,
+    q: Math.round(t.q),
+    r: Math.round(t.r),
+    facing: ((Math.round(t.facing) % 6) + 6) % 6,
+    color: clampStr(t.color, 24),
+    rangeM: Number.isFinite(t.rangeM) ? t.rangeM : 0,
+    blastM: Number.isFinite(t.blastM) ? t.blastM : 0,
+    lengthM: Number.isFinite(t.lengthM) ? t.lengthM : 0,
+    widthM: Number.isFinite(t.widthM) ? t.widthM : 0,
+    speedMs: Number.isFinite(t.speedMs) ? t.speedMs : 0,
+    dvSummary: clampStr(t.dvSummary, 64),
+    avSummary: clampStr(t.avSummary, 64),
+    notes: clampStr(t.notes, 200),
+  }));
+  const cleanTerrain = map.terrain
+    .filter((c) => c.type !== 'clear')
+    .slice(0, MAX_TERRAIN)
+    .map((c) => ({ q: Math.round(c.q), r: Math.round(c.r), type: c.type }));
+  const cleanUpdater = clampStr(displayName || 'Player', 64) || 'Player';
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: cleanName,
+        hexScaleM: cleanScale,
+        gridCols: cleanCols,
+        gridRows: cleanRows,
+        tokens: cleanTokens,
+        terrain: cleanTerrain,
+        updatedByUid: uid,
+        updatedByName: cleanUpdater,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        partyId: cleanParty,
+        name: cleanName,
+        hexScaleM: cleanScale,
+        gridCols: cleanCols,
+        gridRows: cleanRows,
+        tokens: cleanTokens,
+        terrain: cleanTerrain,
+        updatedByUid: uid,
+        updatedByName: cleanUpdater,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePartyLiveMap(partyCode: string, mapId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    const cSnap = await getDocs(
+      query(
+        collection(db, 'parties', partyCode, 'live_maps', mapId, 'cursors'),
+        where('partyId', '==', partyCode),
+        where('mapId', '==', mapId),
+        limit(40)
+      )
+    );
+    for (const c of cSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', mapId, 'cursors', c.id)).catch(() => {});
+    }
+    await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', mapId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `parties/${partyCode}/live_maps/${mapId}`);
+  }
+}
+
+export function subscribeToPartyLiveMaps(
+  rawCode: string,
+  onMaps: (maps: PartyLiveMap[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onMaps([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'live_maps'),
+    where('partyId', '==', partyCode),
+    limit(20)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyLiveMap[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            name: String(data.name || 'Party Map'),
+            hexScaleM: Number(data.hexScaleM || 2),
+            gridCols: Number(data.gridCols || 24),
+            gridRows: Number(data.gridRows || 18),
+            tokens: Array.isArray(data.tokens) ? (data.tokens as HexToken[]) : [],
+            terrain: Array.isArray(data.terrain) ? (data.terrain as HexTerrainCell[]) : [],
+            updatedByUid: String(data.updatedByUid || ''),
+            updatedByName: String(data.updatedByName || 'Player'),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onMaps(list);
+    },
+    (err) => {
+      console.warn('Party live maps snapshot error:', err);
+      onMaps([]);
+    }
+  );
+}
+
+export async function upsertPartyMapCursor(
+  partyCode: string,
+  mapId: string,
+  cursor: {
+    uid: string;
+    displayName: string;
+    color: string;
+    x: number;
+    y: number;
+    q: number;
+    r: number;
+    active: boolean;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== cursor.uid || auth.currentUser.emailVerified === false) return;
+  if (!SHARE_CODE_REGEX.test(partyCode) || !ID_REGEX.test(mapId)) return;
+  const ref = doc(db, 'parties', partyCode, 'live_maps', mapId, 'cursors', cursor.uid);
+  try {
+    await setDoc(ref, {
+      id: cursor.uid,
+      partyId: partyCode,
+      mapId,
+      uid: cursor.uid,
+      displayName: clampStr(cursor.displayName || 'Player', 64) || 'Player',
+      color: clampStr(cursor.color || '#0284c7', 24) || '#0284c7',
+      x: Math.max(-10000, Math.min(50000, Math.round(cursor.x * 10) / 10)),
+      y: Math.max(-10000, Math.min(50000, Math.round(cursor.y * 10) / 10)),
+      q: Math.max(-10, Math.min(120, Math.round(cursor.q))),
+      r: Math.max(-10, Math.min(120, Math.round(cursor.r))),
+      active: Boolean(cursor.active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal live cursor sync error
+  }
+}
+
+export async function clearPartyMapCursor(partyCode: string, mapId: string, uid: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!SHARE_CODE_REGEX.test(partyCode) || !ID_REGEX.test(mapId)) return;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', mapId, 'cursors', uid));
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeToPartyMapCursors(
+  rawCode: string,
+  mapId: string,
+  onCursors: (cursors: PartyMapCursor[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode) || !ID_REGEX.test(mapId)) {
+    onCursors([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'live_maps', mapId, 'cursors'),
+    where('partyId', '==', partyCode),
+    where('mapId', '==', mapId),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyMapCursor[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          partyId: String(data.partyId || partyCode),
+          mapId: String(data.mapId || mapId),
+          uid: String(data.uid || d.id),
+          displayName: String(data.displayName || 'Player'),
+          color: String(data.color || '#0284c7'),
+          x: Number(data.x || 0),
+          y: Number(data.y || 0),
+          q: Number(data.q || 0),
+          r: Number(data.r || 0),
+          active: Boolean(data.active),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      });
+      onCursors(list);
+    },
+    () => {
+      onCursors([]);
+    }
+  );
+}
+
+// ── SIMPLIFIED NPC & ENEMY ENCOUNTER ROSTERS (/users/{uid}/encounters/{id}) ──
+
+export interface NpcSkillLine {
+  name: string;
+  level: number;
+}
+
+export interface NpcEncounterEntry {
+  id: string;
+  name: string;
+  role: 'enemy' | 'npc' | 'ally';
+  archetype: string;
+  attrs: {
+    STR: number;
+    AGL: number;
+    AWR: number;
+    WIL: number;
+    HLT: number;
+    PWR: number;
+  };
+  skills: NpcSkillLine[];
+  armorSummary: string;
+  weaponSummary: string;
+  nlDamage: number;
+  ltDamage: number;
+  impairment: number;
+  bleedingNote: string;
+  status: 'active' | 'stunned' | 'unconscious' | 'dead' | 'fled';
+  moveM: number;
+  size: number;
+  color: string;
+  notes: string;
+}
+
+export interface NpcEncounterGroup {
+  id: string;
+  ownerId: string;
+  name: string;
+  notes: string;
+  entries: NpcEncounterEntry[];
+  storage: 'local' | 'cloud';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+const LOCAL_NPCS_KEY = '3g3_corps_npc_encounters_v1';
+
+export function loadLocalNpcEncounters(): NpcEncounterGroup[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_NPCS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((x) => x && typeof x === 'object' && typeof x.id === 'string')
+      .map((x) => ({
+        ...x,
+        entries: Array.isArray(x.entries) ? x.entries : [],
+        storage: 'local' as const,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function upsertLocalNpcEncounter(group: NpcEncounterGroup): NpcEncounterGroup[] {
+  const clean: NpcEncounterGroup = { ...group, storage: 'local' };
+  const all = loadLocalNpcEncounters();
+  const idx = all.findIndex((g) => g.id === clean.id);
+  const next = idx >= 0 ? all.map((g, i) => (i === idx ? clean : g)) : [clean, ...all];
+  try {
+    localStorage.setItem(LOCAL_NPCS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota warning
+  }
+  return next;
+}
+
+export function deleteLocalNpcEncounter(id: string): NpcEncounterGroup[] {
+  const next = loadLocalNpcEncounters().filter((g) => g.id !== id);
+  try {
+    localStorage.setItem(LOCAL_NPCS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export async function listCloudNpcEncounters(uid: string): Promise<NpcEncounterGroup[]> {
+  const path = `users/${uid}/encounters`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'encounters'),
+      where('ownerId', '==', uid),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        let entries: NpcEncounterEntry[] = [];
+        try {
+          const parsed = JSON.parse(String(data.entriesJson || '[]'));
+          if (Array.isArray(parsed)) entries = parsed as NpcEncounterEntry[];
+        } catch {
+          entries = [];
+        }
+        return {
+          id: String(data.id || d.id),
+          ownerId: String(data.ownerId || uid),
+          name: String(data.name || 'Encounter'),
+          notes: String(data.notes || ''),
+          entries,
+          storage: 'cloud' as const,
+          createdAtMs: tsToMs(data.createdAt),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudNpcEncounter(
+  uid: string,
+  group: NpcEncounterGroup
+): Promise<NpcEncounterGroup> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to save encounters to Cloud.');
+  }
+  const safeId = ID_REGEX.test(group.id) ? group.id.slice(0, 64) : makeSafeId('enc');
+  const path = `users/${uid}/encounters/${safeId}`;
+  const cleanName = clampStr(group.name, MAX_NAME) || 'Encounter';
+  const cleanNotes = clampStr(group.notes, MAX_NOTES);
+  const entriesJson = JSON.stringify((group.entries || []).slice(0, 80));
+  if (entriesJson.length > 295000) {
+    throw new Error('Encounter roster exceeds 295 KB cloud limit.');
+  }
+
+  let exists = false;
+  try {
+    const ref = doc(db, 'users', uid, 'encounters', safeId);
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+    if (exists) {
+      await updateDoc(ref, {
+        name: cleanName,
+        notes: cleanNotes,
+        entriesJson,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        ownerId: uid,
+        name: cleanName,
+        notes: cleanNotes,
+        entriesJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const now = Date.now();
+    return {
+      ...group,
+      id: safeId,
+      ownerId: uid,
+      name: cleanName,
+      notes: cleanNotes,
+      storage: 'cloud',
+      createdAtMs: exists ? group.createdAtMs || now : now,
+      updatedAtMs: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudNpcEncounter(uid: string, encId: string): Promise<void> {
+  const path = `users/${uid}/encounters/${encId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'encounters', encId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 
 
 

@@ -37,6 +37,24 @@ const LOC_ROLL_MAP: Record<number, HitLocKey> = {
   10: 'rLeg',
 };
 
+const BLEEDER_LOCATION_PRESETS: {
+  key: HitLocKey | 'custom';
+  label: string;
+  defaultDmg: number;
+  efOffset: number; // CORPS p.49: Head +3, Torso/Abdomen +1, Limbs +0
+  defaultInterval: number;
+}[] = [
+  { key: 'head', label: 'Head (1)', defaultDmg: 4, efOffset: 3, defaultInterval: 2 },
+  { key: 'torso', label: 'Torso (3-4)', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
+  { key: 'abdomen', label: 'Abdomen (6)', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
+  { key: 'lArm', label: 'Left Arm (2)', defaultDmg: 3, efOffset: 0, defaultInterval: 5 },
+  { key: 'rArm', label: 'Right Arm (5)', defaultDmg: 3, efOffset: 0, defaultInterval: 5 },
+  { key: 'lLeg', label: 'Left Leg (7-8)', defaultDmg: 3, efOffset: 0, defaultInterval: 4 },
+  { key: 'rLeg', label: 'Right Leg (9-10)', defaultDmg: 3, efOffset: 0, defaultInterval: 4 },
+  { key: 'wholeBody', label: 'Whole Body / Systemic', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
+  { key: 'custom', label: 'Custom Location...', defaultDmg: 4, efOffset: 0, defaultInterval: 3 },
+];
+
 export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
   character,
   derived,
@@ -55,13 +73,27 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
   const [locKey, setLocKey] = useState<HitLocKey>('torso');
   const [calledShot, setCalledShot] = useState<'none' | 'eye' | 'throat' | 'groin' | 'spine'>('none');
   const [koRollResult, setKoRollResult] = useState<string>('');
+  const [hitManualEfRoll, setHitManualEfRoll] = useState<number>(0); // 0 = auto random 1d10, 1..10 = player-entered roll
 
-  // Manual Bleeder form
+  // Manual Bleeder form (Location Preset + Manual overrides + Eventually Fatal Roll)
+  const [manLocPreset, setManLocPreset] = useState<HitLocKey | 'custom'>('torso');
   const [manLoc, setManLoc] = useState('Torso (3-4)');
   const [manDmg, setManDmg] = useState(4);
-  const [manDiff, setManDiff] = useState(4);
+  const [manDiff, setManDiff] = useState(5);
   const [manInterval, setManInterval] = useState(3);
   const [manBroken, setManBroken] = useState(false);
+
+  const applyBleederPreset = (presetKey: HitLocKey | 'custom') => {
+    setManLocPreset(presetKey);
+    const p = BLEEDER_LOCATION_PRESETS.find((x) => x.key === presetKey);
+    if (!p) return;
+    if (presetKey !== 'custom') {
+      setManLoc(p.label);
+      setManDmg(p.defaultDmg);
+      setManDiff(Math.max(1, p.defaultDmg + p.efOffset));
+      setManInterval(p.defaultInterval);
+    }
+  };
 
   // Detect Toughness / Frailness & Pain Tolerance from character traits
   const traitCombatMods = useMemo(() => {
@@ -90,7 +122,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         calledShot,
         soak: locRow?.soak ?? 0,
         bt: locRow?.bt ?? 0,
-        hlt: derived.currentHlt > 0 ? derived.currentHlt : character.attrs.HLT,
+        hlt: character.attrs.HLT,
         wil: character.attrs.WIL,
         wilApt: derived.attrApt.WIL,
         str: character.attrs.STR,
@@ -98,7 +130,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         toughnessMult: traitCombatMods.toughnessMult,
         hasPainTolerance: traitCombatMods.hasPainTol,
       }),
-    [incomingDv, attackType, locKey, calledShot, locRow, derived.currentHlt, derived.attrApt.WIL, character.attrs.HLT, character.attrs.WIL, character.attrs.STR, fabricArmor, traitCombatMods]
+    [incomingDv, attackType, locKey, calledShot, locRow, derived.attrApt.WIL, character.attrs.HLT, character.attrs.WIL, character.attrs.STR, fabricArmor, traitCombatMods]
   );
 
   // Advance bleeding timers by dt minutes (CORPS p. 49 doubling interval: R -> 2R -> 4R...)
@@ -181,7 +213,10 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
     let bleeder: BleedingWound | undefined;
     let rollMsg = '';
     if (startBleeder && hitRes.lethal > 0 && hitRes.evFatalTarget > 0) {
-      const roll = Math.floor(Math.random() * 10) + 1;
+      const roll =
+        hitManualEfRoll >= 1 && hitManualEfRoll <= 10
+          ? Math.round(hitManualEfRoll)
+          : Math.floor(Math.random() * 10) + 1;
       const target = hitRes.evFatalTarget;
       const isAutokill = hitRes.autokillTarget > 0 && roll <= hitRes.autokillTarget;
       if (roll <= target) {
@@ -198,12 +233,12 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
           brokenBone: hitRes.brokenBone,
         };
         if (isAutokill) {
-          rollMsg = ` Rolled ${roll} ≤ ${Math.min(10, hitRes.autokillTarget)}${hitRes.autokillTarget >= 10 ? ' (100%)' : ''}: INSTANT AUTOKILL! (Ev. Fatal Diff ${target}, bleeder @ ${roll}m)`;
+          rollMsg = ` Ev. Fatal Roll ${roll} ≤ ${Math.min(10, hitRes.autokillTarget)}${hitRes.autokillTarget >= 10 ? ' (100%)' : ''}: INSTANT AUTOKILL! (Ev. Fatal Diff ${target}, 1st HLT loss @ ${roll}m)`;
         } else {
-          rollMsg = ` Rolled ${roll} ≤ ${Math.min(10, target)}${target >= 10 ? ' (100%)' : ''}: Eventually Fatal bleeder started (1st tick @ ${roll}m, 1st Aid Diff ${target})!`;
+          rollMsg = ` Ev. Fatal Roll ${roll} ≤ ${Math.min(10, target)}${target >= 10 ? ' (100%)' : ''}: Eventually Fatal bleeder started (1st HLT loss @ ${roll}m, 1st Aid Diff ${target})!`;
         }
       } else {
-        rollMsg = ` Rolled ${roll} > ${target}: No arterial bleed triggered.`;
+        rollMsg = ` Ev. Fatal Roll ${roll} > ${target}: No arterial bleed triggered.`;
       }
     }
     const brokenNote = hitRes.brokenBone ? `Broken bone — ${locLabel} (DV ${incomingDv})` : undefined;
@@ -225,13 +260,19 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
             </span>
           )}
           {derived.bleedUnconsciousMin !== null && (
-            <span className="text-[11px] font-mono-num text-[var(--warn)] font-semibold">
-              KO: {derived.bleedUnconsciousMin}m
+            <span
+              className="text-[11px] font-mono-num text-[var(--warn)] font-semibold"
+              title={`Time remaining until Unconscious based on pre-bleed HLT (${derived.bleedKoHltBudget} HLT, reduced only by NL/Exertion)`}
+            >
+              KO: {derived.bleedUnconsciousMin}m ({derived.bleedKoHltBudget} HLT)
             </span>
           )}
           {derived.bleedDeathMin !== null && (
-            <span className="text-[11px] font-mono-num text-[var(--danger)] font-bold">
-              Death: {derived.bleedDeathMin}m
+            <span
+              className="text-[11px] font-mono-num text-[var(--danger)] font-bold"
+              title={`Time remaining until Death based on pre-bleed HLT minus Whole Body LT damage (${derived.bleedDeathHltBudget} HLT)`}
+            >
+              Death: {derived.bleedDeathMin}m ({derived.bleedDeathHltBudget} HLT)
             </span>
           )}
         </div>
@@ -433,7 +474,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleApplyHit(false)}
@@ -442,29 +483,68 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
               Apply Wound to Sheet
             </button>
             {hitRes.evFatalTarget > 0 && (
-              <button
-                type="button"
-                onClick={() => handleApplyHit(true)}
-                className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--danger)] text-white cursor-pointer hover:opacity-90"
-              >
-                Apply Wound + Roll Ev. Fatal (≤{Math.min(10, hitRes.evFatalTarget)}
-                {hitRes.evFatalTarget >= 10 ? ' · 100%' : ''})
-              </button>
+              <>
+                <label
+                  className="inline-flex items-center gap-1 px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px]"
+                  title="Optional manual Eventually Fatal 1d10 roll (1–10 min to lose 1st HLT). Leave 0 to roll randomly."
+                >
+                  <span className="text-[var(--ink-muted)]">Ev.Fatal Roll:</span>
+                  <CompactNumInput
+                    value={hitManualEfRoll}
+                    min={0}
+                    max={10}
+                    fallback={0}
+                    onChange={setHitManualEfRoll}
+                    className="w-10 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                  />
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    {hitManualEfRoll > 0 ? `${hitManualEfRoll}m` : 'auto'}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleApplyHit(true)}
+                  className="px-2.5 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--danger)] text-white cursor-pointer hover:opacity-90"
+                >
+                  Apply + {hitManualEfRoll > 0 ? `Use Roll ${hitManualEfRoll}m` : 'Roll Ev. Fatal'} (≤
+                  {Math.min(10, hitRes.evFatalTarget)}
+                  {hitRes.evFatalTarget >= 10 ? ' · 100%' : ''})
+                </button>
+              </>
             )}
           </div>
         </div>
       )}
 
-      {/* Manual Bleeder Quick Form */}
+      {/* Manual Bleeder Quick Form (Location Presets + Full Manual Overrides + Ev. Fatal Roll) */}
       {manualOpen && (
         <div className="p-2.5 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] space-y-2 text-[11px]">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            <label>
-              <span className="text-[var(--ink-muted)] block">Location</span>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            <label className="col-span-2 sm:col-span-2">
+              <span className="text-[var(--ink-muted)] block">Hit Location Preset</span>
+              <select
+                value={manLocPreset}
+                onChange={(e) => applyBleederPreset(e.target.value as HitLocKey | 'custom')}
+                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+              >
+                {BLEEDER_LOCATION_PRESETS.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.label}
+                    {p.key !== 'custom' ? ` (LT ${p.defaultDmg}, EF +${p.efOffset})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="col-span-2 sm:col-span-3">
+              <span className="text-[var(--ink-muted)] block">Location Label (Manual Override)</span>
               <input
                 type="text"
                 value={manLoc}
-                onChange={(e) => setManLoc(e.target.value)}
+                onChange={(e) => {
+                  setManLoc(e.target.value);
+                  setManLocPreset('custom');
+                }}
+                placeholder="e.g. Left Leg — Femoral Artery..."
                 className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)]"
               />
             </label>
@@ -476,7 +556,8 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                 fallback={1}
                 onChange={(v) => {
                   setManDmg(v);
-                  setManDiff(v);
+                  const preset = BLEEDER_LOCATION_PRESETS.find((x) => x.key === manLocPreset);
+                  setManDiff(Math.max(1, v + (preset?.efOffset ?? 0)));
                 }}
                 className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
               />
@@ -491,25 +572,30 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                 className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
               />
             </label>
-            <label>
+            <label className="col-span-2 sm:col-span-3">
               <span className="text-[var(--ink-muted)] flex items-center justify-between">
-                <span>1st Tick (m)</span>
+                <span>Eventually Fatal Roll (mins to 1st HLT loss)</span>
                 <button
                   type="button"
                   onClick={() => setManInterval(Math.floor(Math.random() * 10) + 1)}
-                  className="text-[var(--accent)] font-semibold cursor-pointer"
+                  className="text-[var(--accent)] font-semibold cursor-pointer hover:underline"
                 >
-                  1d10
+                  Roll 1d10
                 </button>
               </span>
-              <CompactNumInput
-                value={manInterval}
-                min={1}
-                max={10}
-                fallback={1}
-                onChange={setManInterval}
-                className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-              />
+              <div className="flex items-center gap-1.5">
+                <CompactNumInput
+                  value={manInterval}
+                  min={1}
+                  max={10}
+                  fallback={1}
+                  onChange={setManInterval}
+                  className="w-16 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+                <span className="text-[10px] font-mono-num text-[var(--ink-muted)] truncate">
+                  Ticks @ {manInterval}m → {manInterval * 2}m → {manInterval * 4}m → {manInterval * 8}m
+                </span>
+              </div>
             </label>
           </div>
           <div className="flex items-center justify-between gap-2">

@@ -6,6 +6,7 @@ import {
   CorpsCharacter,
   EQUIP_SLOT_LABELS,
   TraitCostModValue,
+  calcCharacter,
   formatTraitCostModLabel,
   normalizeTraitCostMod,
 } from '../engine/characterMath';
@@ -1748,4 +1749,196 @@ export function splitDiscordMessages(text: string, maxLen = 1950): string[] {
   flush();
   return parts.length > 0 ? parts : [''];
 }
+
+// ── FULL PARTY EXPORT FORMATTER (DISCORD / LEDGER / DEBUG JSON) ──────────────
+
+export type PartyExportMode = 'overview' | 'ledger' | 'full_characters' | 'debug_json';
+
+export const PARTY_EXPORT_OPTS: { id: PartyExportMode; label: string; desc: string }[] = [
+  { id: 'overview', label: 'Party Overview (Discord)', desc: 'Roster vitals, attributes, top skills & combined wealth' },
+  { id: 'ledger', label: 'Wealth, Stash & Gear Ledger', desc: 'Combined credits, party stash & every member’s equipment' },
+  { id: 'full_characters', label: 'Full Party Characters (All Sheets)', desc: 'Complete Discord dossiers for every operative in the party' },
+  { id: 'debug_json', label: 'Debug JSON Snapshot', desc: 'Structured JSON of party, members & stash (no base64 photos)' },
+];
+
+export interface PartyExportMemberInput {
+  id: string;
+  ownerName: string;
+  ch: CorpsCharacter;
+}
+
+export interface PartyExportStashInput {
+  name: string;
+  qty: number;
+  unitCostCr: number;
+  unitMassKg: number;
+  category: string;
+  addedByName: string;
+  notes: string;
+}
+
+export function formatPartyExport(opts: {
+  partyName: string;
+  partyCode: string;
+  partyCreditsCr: number;
+  members: PartyExportMemberInput[];
+  stash: PartyExportStashInput[];
+  mode: PartyExportMode;
+}): string {
+  const { partyName, partyCode, partyCreditsCr, members, stash, mode } = opts;
+
+  let totalBank = 0;
+  let totalGoods = 0;
+  let totalIncome = 0;
+  let totalMaxLoaned = 0;
+  const computed = members.map((m) => {
+    const derived = calcCharacter(m.ch);
+    totalBank += derived.inTheBankCr;
+    totalGoods += derived.materialGoodsCr;
+    totalIncome += derived.monthlyIncomeCr;
+    totalMaxLoaned += derived.maxLoanedGoodsCr;
+    const locs = Object.values(m.ch.hitLocs || {});
+    const nl = locs.reduce((s, l) => s + Math.max(0, Number(l?.nl) || 0), 0);
+    const lt = locs.reduce((s, l) => s + Math.max(0, Number(l?.lt) || 0), 0);
+    const maxImp = locs.reduce((mx, l) => Math.max(mx, Math.max(0, Number(l?.imp) || 0)), 0);
+    const activeBleeders = (m.ch.bleedingWounds || []).filter((w) => w.status === 'bleeding').length;
+    return { ...m, derived, nl, lt, maxImp, activeBleeders };
+  });
+
+  if (mode === 'debug_json') {
+    const cleanPayload = {
+      exportedAt: new Date().toISOString(),
+      party: {
+        name: partyName,
+        code: partyCode,
+        partyCreditsCr,
+        combinedWealth: {
+          memberBankCr: totalBank,
+          partyPoolCr: partyCreditsCr,
+          combinedBankAndPoolCr: totalBank + partyCreditsCr,
+          materialGoodsCr: totalGoods,
+          monthlyIncomeCr: totalIncome,
+          maxLoanedGoodsCr: totalMaxLoaned,
+          totalPurchasingPowerCr: totalBank + partyCreditsCr + totalGoods,
+        },
+      },
+      members: computed.map((m) => ({
+        id: m.id,
+        ownerName: m.ownerName,
+        character: {
+          ...m.ch,
+          photos: (m.ch.photos || []).map((p) => ({ id: p.id, caption: p.caption, hasImage: Boolean(p.imageData) })),
+          equipment: (m.ch.equipment || []).map((e) => ({ ...e, imageData: e.imageData ? '[omitted]' : '' })),
+        },
+        summary: {
+          currentHlt: m.derived.currentHlt,
+          baseHlt: m.ch.attrs.HLT,
+          nl: m.nl,
+          lt: m.lt,
+          maxImp: m.maxImp,
+          activeBleeders: m.activeBleeders,
+          carriedMassKg: m.derived.carriedMassKg,
+          encumbrancePenalty: m.derived.encumbrancePenalty,
+          bankCr: m.derived.inTheBankCr,
+          goodsCr: m.derived.materialGoodsCr,
+          monthlyIncomeCr: m.derived.monthlyIncomeCr,
+        },
+      })),
+      stash,
+    };
+    return JSON.stringify(cleanPayload, null, 2);
+  }
+
+  if (mode === 'full_characters') {
+    const header = [
+      `# Party Dossiers — ${partyName} (\`${partyCode}\`)`,
+      `> **Operatives:** ${computed.length} · **Party Pool:** ${partyCreditsCr.toLocaleString()} Cr · **Combined Bank + Pool:** ${(totalBank + partyCreditsCr).toLocaleString()} Cr · **Material Goods:** ${totalGoods.toLocaleString()} Cr · **Monthly Income:** ${totalIncome.toLocaleString()} Cr/mo`,
+    ].join('\n');
+    if (computed.length === 0) return `${header}\n\n*No characters linked to this Party yet.*`;
+    const sheets = computed.map(
+      (m) => `_Player: ${m.ownerName}_\n${formatCharacterDiscord(m.ch, m.derived, 'full_pretty')}`
+    );
+    return [header, ...sheets].join('\n\n────────────────────────\n\n');
+  }
+
+  if (mode === 'ledger') {
+    const sections: string[] = [];
+    sections.push(
+      [
+        `## ${partyName} (\`${partyCode}\`) — Wealth, Stash & Equipment Ledger`,
+        `> **Party Pool:** ${partyCreditsCr.toLocaleString()} Cr · **Member Bank:** ${totalBank.toLocaleString()} Cr · **Combined Liquid:** ${(totalBank + partyCreditsCr).toLocaleString()} Cr`,
+        `> **Material Goods:** ${totalGoods.toLocaleString()} Cr · **Combined Purchasing Power:** ${(totalBank + partyCreditsCr + totalGoods).toLocaleString()} Cr · **Monthly Income:** ${totalIncome.toLocaleString()} Cr/mo`,
+      ].join('\n')
+    );
+
+    if (stash.length > 0) {
+      const stLines = [`### Party Stash (${stash.length} entries)`];
+      for (const st of stash) {
+        stLines.push(
+          `• **${st.name}** ×${st.qty} — ${st.unitMassKg} kg · ${st.unitCostCr.toLocaleString()} Cr ea (by ${st.addedByName})${st.notes ? ` · *${st.notes}*` : ''}`
+        );
+      }
+      sections.push(stLines.join('\n'));
+    } else {
+      sections.push('### Party Stash\n*Empty*');
+    }
+
+    for (const m of computed) {
+      const lines = [
+        `### ${m.ch.name || 'Unnamed'} (${m.ownerName}) — Bank ${m.derived.inTheBankCr.toLocaleString()} Cr · Goods ${m.derived.materialGoodsCr.toLocaleString()} Cr · Load ${m.derived.carriedMassKg} kg`,
+      ];
+      if (!m.ch.equipment || m.ch.equipment.length === 0) {
+        lines.push('*No equipment listed.*');
+      } else {
+        for (const it of m.ch.equipment) {
+          const status = it.equipped && it.slot !== 'stowed' ? it.slot : 'stowed';
+          lines.push(
+            `• **${it.name}** [${status}] — ${it.massKg} kg · ${(it.costCr || 0).toLocaleString()} Cr${it.summaryText ? ` · ${it.summaryText}` : it.dvSummary ? ` · ${it.dvSummary}` : ''}`
+          );
+        }
+      }
+      sections.push(lines.join('\n'));
+    }
+
+    return sections.join('\n\n');
+  }
+
+  // Default: 'overview'
+  const sections: string[] = [];
+  sections.push(
+    [
+      `## Party Overview — ${partyName} (\`${partyCode}\`)`,
+      `> **Operatives:** ${computed.length} · **Combined Bank + Pool:** ${(totalBank + partyCreditsCr).toLocaleString()} Cr (Pool ${partyCreditsCr.toLocaleString()} Cr) · **Goods:** ${totalGoods.toLocaleString()} Cr · **Income:** ${totalIncome.toLocaleString()} Cr/mo`,
+    ].join('\n')
+  );
+
+  for (const m of computed) {
+    const a = m.ch.attrs;
+    const topSkills = [...m.derived.skillsComputed]
+      .sort((x, y) => y.level - x.level)
+      .slice(0, 6)
+      .map((s) => `${s.name} ${s.level}`)
+      .join(', ');
+    const lines = [
+      `### ${m.ch.name || 'Unnamed'} — ${m.ch.occupation || 'Operative'} *(${m.ownerName})*`,
+      `> **Attrs:** STR ${a.STR} · AGL ${a.AGL} · AWR ${a.AWR} · WIL ${a.WIL} · HLT ${a.HLT} · POW ${a.POW}`,
+      `> **Vitals:** HLT ${m.derived.currentHlt}/${a.HLT} · Dmg NL ${m.nl}/LT ${m.lt} · Imp ${m.maxImp}${m.activeBleeders > 0 ? ` · **${m.activeBleeders} BLEEDING**` : ''} · Def ${m.derived.baseDefense}/Dodge ${m.derived.plusDodge} · Load ${m.derived.carriedMassKg} kg (${m.derived.encumbrancePenalty})`,
+      `> **Finances:** Bank ${m.derived.inTheBankCr.toLocaleString()} Cr · Goods ${m.derived.materialGoodsCr.toLocaleString()} Cr · Income ${m.derived.monthlyIncomeCr.toLocaleString()} Cr/mo`,
+    ];
+    if (topSkills) {
+      lines.push(`> **Top Skills:** ${topSkills}`);
+    }
+    sections.push(lines.join('\n'));
+  }
+
+  if (stash.length > 0) {
+    sections.push(
+      `### Party Stash (${stash.length})\n` +
+        stash.map((s) => `• **${s.name}** ×${s.qty} (${s.unitCostCr.toLocaleString()} Cr, ${s.unitMassKg} kg)`).join('\n')
+    );
+  }
+
+  return sections.join('\n\n');
+}
+
 

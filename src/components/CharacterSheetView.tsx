@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Hand, Lock, Undo2, Unlock, Users } from 'lucide-react';
+import { Dices, Hand, Lock, Undo2, Unlock, Users } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   BleedingWound,
@@ -29,6 +29,7 @@ import {
   makeDefaultCharacter,
   parseClipToAmmoState,
   savedBuildToEquipment,
+  scaleBodyForSizeChange,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
@@ -43,6 +44,8 @@ import {
   CharShareCollection,
   CharShareScope,
   LivePresenceEntry,
+  NpcEncounterGroup,
+  PartyActionRequest,
   PartyCarryRecord,
   PartyCollection,
   SavedBuild,
@@ -83,6 +86,12 @@ import {
   SharedCharacterBanner,
   TraitCostModPopover,
 } from './CharacterSheetPopovers';
+import {
+  DiceRollPresetRequest,
+  DiceRollRecord,
+  DiceRollerModal,
+} from './DiceRollerModal';
+import { NpcEncounterPanel } from './NpcEncounterPanel';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
@@ -134,7 +143,24 @@ interface CharacterSheetViewProps {
   activePartyMembers?: SharedCharacterSnapshot[];
   activePartyCarries?: PartyCarryRecord[];
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
+  onOpenPartyChat?: () => void;
+  onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onOpenOwnCharacter?: (charId: string, fallbackChar?: CorpsCharacter) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
+  onShareRollToParty?: (summaryText: string, record: DiceRollRecord) => Promise<void>;
+  onSendTokenToHexMap?: (token: {
+    label: string;
+    shortTag: string;
+    color: string;
+    imageData?: string;
+    size?: number;
+    moveM?: number;
+    note?: string;
+    kind: 'character' | 'npc' | 'item';
+  }) => void;
+  npcEncounters?: NpcEncounterGroup[];
+  onSaveNpcEncounter?: (group: NpcEncounterGroup, mode: 'local' | 'cloud') => Promise<void>;
+  onDeleteNpcEncounter?: (group: NpcEncounterGroup) => Promise<void>;
   savingBusy: boolean;
   saveStatus: string;
 }
@@ -145,6 +171,7 @@ type CharSubTab =
   | 'journal'
   | 'calculators'
   | 'bestiary'
+  | 'npcs'
   | 'reference'
   | 'roster'
   | 'party';
@@ -347,7 +374,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   activePartyMembers,
   activePartyCarries,
   onOpenDmWithUser,
+  onOpenPartyChat,
+  onUndoActionRequest,
+  onOpenOwnCharacter,
   onCopyBorrowedItemsPermanently,
+  onShareRollToParty,
+  onSendTokenToHexMap,
+  npcEncounters = [],
+  onSaveNpcEncounter,
+  onDeleteNpcEncounter,
   savingBusy,
   saveStatus,
 }) => {
@@ -390,6 +425,31 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [discordOpen, setDiscordOpen] = useState(false);
   const [discordMode, setDiscordMode] = useState<CharacterDiscordMode>('full_pretty');
   const [discordCopiedKey, setDiscordCopiedKey] = useState<string | null>(null);
+
+  // Dice & CORPS Test Roller modal state
+  const [diceModalOpen, setDiceModalOpen] = useState(false);
+  const [dicePreset, setDicePreset] = useState<DiceRollPresetRequest | null>(null);
+
+  const openQuickRoll = (
+    preset: Partial<DiceRollPresetRequest> & {
+      label: string;
+      mode: 'corps_test' | 'vs_target' | 'flat';
+      statValue?: number;
+      autoRoll?: boolean;
+    }
+  ) => {
+    setDicePreset({
+      label: preset.label,
+      mode: preset.mode,
+      level: preset.level ?? preset.statValue,
+      difficulty: preset.difficulty,
+      target: preset.target,
+      sides: preset.sides,
+      count: preset.count,
+      modifier: preset.modifier,
+    });
+    setDiceModalOpen(true);
+  };
 
   // Skill catalog drawer state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
@@ -1503,6 +1563,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               ['journal', `Journal (${(character.journal || []).length})`],
               ['calculators', 'Field Calcs'],
               ['bestiary', 'Bestiary'],
+              [
+                'npcs',
+                `NPCs & Enemies${
+                  npcEncounters.length > 0 ? ` (${npcEncounters.length})` : ''
+                }`,
+              ],
               ['reference', 'Reference'],
               ['roster', `Roster (${savedCharacters.length})`],
               [
@@ -1610,6 +1676,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               <span>Read-Only Live</span>
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setDicePreset(null);
+              setDiceModalOpen(true);
+            }}
+            title="Open CORPS 1d10 Test & Polyhedral Dice Roller"
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] cursor-pointer hover:bg-[var(--accent-sec)] hover:text-white"
+          >
+            <Dices className="w-3.5 h-3.5" />
+            <span>Roll Dice</span>
+          </button>
 
           <button
             type="button"
@@ -1825,15 +1904,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 )}
               </label>
 
-              <label className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}>
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">
-                  Height ({signed(derived.heightPctVsAvg)}%)
+              <label
+                className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
+                title={`Normal CORPS height at Size ${signed(derived.sizeLevel)} is ${derived.normalHeightCm} cm`}
+              >
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block truncate">
+                  Height ({signed(derived.heightPctVsAvg)}% vs {derived.normalHeightCm}cm)
                 </span>
                 <div className="flex items-center gap-1">
                   <BufferedNumInput
                     value={character.heightCm}
-                    min={30}
-                    fallback={175}
+                    min={10}
+                    fallback={derived.normalHeightCm}
                     locked={isLocked}
                     lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
                     onChange={(v) => upd('heightCm', v)}
@@ -1942,7 +2024,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     locked={isLocked}
                     lockedDisplay={derived.sizeLevel === 0 ? '0 (Normal)' : signed(derived.sizeLevel)}
                     lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
-                    onChange={(v) => upd('sizeLevel', Math.max(-10, Math.min(20, Math.round(v))))}
+                    onChange={(v) => {
+                      const nextSize = Math.max(-10, Math.min(20, Math.round(v)));
+                      setCharacter((prev) => {
+                        const prevSize = Number.isFinite(Number(prev.sizeLevel))
+                          ? Math.round(Number(prev.sizeLevel))
+                          : derived.sizeLevel;
+                        if (nextSize === prevSize) return prev;
+                        const scaled = scaleBodyForSizeChange(
+                          prev.weightKg,
+                          prev.heightCm,
+                          prevSize,
+                          nextSize
+                        );
+                        return {
+                          ...prev,
+                          sizeLevel: nextSize,
+                          weightKg: scaled.weightKg,
+                          heightCm: scaled.heightCm,
+                        };
+                      });
+                    }}
                     className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
                   />
                   {derived.sizeLevel !== 0 && (
@@ -2127,7 +2229,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="col-span-4 italic">Attributes</span>
                   <span className="col-span-3 text-center">Lv</span>
                   <span className="col-span-2 text-center" title="ROUND(Attr / 4)">Apt</span>
-                  <span className="col-span-3 text-right">Pts</span>
+                  <span className="col-span-3 text-right">Pts / Roll</span>
                 </div>
                 {CHAR_ATTR_KEYS.map((k) => (
                     <div
@@ -2158,9 +2260,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <span className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold">
                         {derived.attrApt[k]}
                       </span>
-                      <span className="col-span-3 text-right font-mono-num font-semibold bg-[var(--bg-well)] px-1.5 py-0.5">
-                        {derived.attrCost[k]}
-                      </span>
+                      <div className="col-span-3 flex items-center justify-end gap-1">
+                        <span className="font-mono-num font-semibold bg-[var(--bg-well)] px-1.5 py-0.5">
+                          {derived.attrCost[k]}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openQuickRoll({
+                              mode: 'corps_test',
+                              label: `${k} Attribute Test`,
+                              statValue: character.attrs[k],
+                              autoRoll: true,
+                            })
+                          }
+                          title={`Roll CORPS 1d10 test for ${k} (${character.attrs[k]})`}
+                          aria-label={`Roll ${k} test`}
+                          className="p-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                        >
+                          <Dices className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                 ))}
               </div>
@@ -2661,7 +2781,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 : 'border-[var(--border-line)] opacity-70 hover:opacity-100'
                             }`}
                           >
-                            <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-cover" />
+                            <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-contain bg-[var(--bg-well)]" />
                           </button>
                         ))}
                       </div>
@@ -2670,8 +2790,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 ) : (
                   <div className="grid grid-cols-2 gap-1.5">
                     {character.photos.map((ph, i) => (
-                      <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-canvas)]">
-                        <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-cover" />
+                      <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-well)]">
+                        <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-contain" />
                         {!isLocked && (
                           <button
                             type="button"
@@ -3560,17 +3680,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-12 px-1.5 py-1 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] gap-1">
-                  <span className={isLocked ? 'col-span-5' : 'col-span-4'}>Skill / Sub-skill</span>
-                  <span className="col-span-2 text-center">Attr</span>
-                  <span className="col-span-1 text-center">Lv</span>
-                  <span className="col-span-1 text-center" title="Difficulty modifier (+1 harder, -1/-2 easier)">Diff</span>
-                  <span className="col-span-1 text-center">SP</span>
-                  <span className="col-span-1 text-center" title="Extra SP spent — counts against Remaining SP">Msc</span>
-                  <span className="col-span-1 text-center">Exp</span>
-                  {!isLocked && <span className="col-span-1" />}
-                </div>
-
                 {derived.skillsComputed.length === 0 ? (
                   <div className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)] italic">
                     {isLocked
@@ -3578,346 +3687,456 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       : 'No skills added yet. Open "Skill Catalog", click "+ Free Skills", or "+ Primary".'}
                   </div>
                 ) : (
-                  <div className="divide-y divide-[var(--border-line)]">
-                    {derived.skillsComputed.map((sk) => (
-                      <div key={sk.id} className="py-1.5">
-                        {/* Primary Skill Row */}
-                        <div className="grid grid-cols-12 gap-1 px-1.5 items-center text-[11px]">
-                          <div className={`${isLocked ? 'col-span-5' : 'col-span-4'} flex items-center gap-1 min-w-0`}>
-                            {isLocked ? (
-                              <span className="font-semibold text-[var(--ink-main)] truncate">
-                                {sk.name || '—'}
-                              </span>
-                            ) : (
-                              <input
-                                type="text"
-                                placeholder="Primary skill..."
-                                value={sk.name}
-                                onChange={(e) => updSkill(sk.id, { name: e.target.value })}
-                                className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
-                              />
-                            )}
-                            {isLocked ? (
-                              <>
-                                {sk.isFree && (
-                                  <span className="shrink-0 text-[10px] font-semibold text-[var(--accent)]">
-                                    Free
-                                  </span>
-                                )}
-                                {sk.familiarity && (
-                                  <span className="shrink-0 text-[10px] font-semibold text-[var(--accent-sec)]">
-                                    Fam
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  aria-pressed={Boolean(sk.isFree)}
-                                  onClick={() => updSkill(sk.id, { isFree: !sk.isFree })}
-                                  title="Free = 0 SP (CORPS p. 12)"
-                                  className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
-                                    sk.isFree
-                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
-                                      : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
-                                  }`}
-                                >
-                                  Free
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-pressed={Boolean(sk.familiarity)}
-                                  onClick={() => updSkill(sk.id, { familiarity: !sk.familiarity })}
-                                  title="Fam = 2 SP (credited toward raising skill past Aptitude, CORPS p. 7)"
-                                  className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
-                                    sk.familiarity
-                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
-                                      : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
-                                  }`}
-                                >
-                                  Fam
-                                </button>
-                              </>
-                            )}
-                            <TraitCostModPopover
-                              value={sk.costMultMode}
-                              onChange={(nextMod) => updSkill(sk.id, { costMultMode: nextMod })}
-                              labelContext={sk.name || 'Skill'}
-                              locked={isLocked}
-                            />
-                          </div>
-                          {isLocked ? (
-                            <span className="col-span-2 text-center font-mono-num text-[11px] text-[var(--ink-muted)]">
-                              {sk.attr}({derived.attrApt[sk.attr]})
-                            </span>
-                          ) : (
-                            <select
-                              value={sk.attr}
-                              aria-label={`Attribute for ${sk.name || 'skill'}`}
-                              onChange={(e) => updSkill(sk.id, { attr: e.target.value as CharAttrKey })}
-                              className="col-span-2 bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[11px] min-w-0"
-                            >
-                              {CHAR_ATTR_KEYS.map((ak) => (
-                                <option key={ak} value={ak}>
-                                  {ak}({derived.attrApt[ak]})
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <BufferedNumInput
-                            value={sk.level}
-                            min={0}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName={`col-span-1 text-center font-mono-num font-bold ${sk.exceedsAttr ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                            onChange={(v) => updSkill(sk.id, { level: v })}
-                            className={`col-span-1 bg-[var(--bg-canvas)] border text-center font-mono-num min-w-0 py-0.5 ${
-                              sk.exceedsAttr ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                            }`}
-                            title={`Max equal to ${sk.attr} (${sk.attrMax})`}
-                          />
-                          <BufferedNumInput
-                            value={sk.costShift}
-                            min={-4}
-                            max={4}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedDisplay={sk.costShift === 0 ? '0' : signed(sk.costShift)}
-                            lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                            onChange={(v) => updSkill(sk.id, { costShift: v })}
-                            title="Difficulty modifier (-2..+4, e.g. +1 Medicine)"
-                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
-                          />
-                          <span
-                            className={`col-span-1 text-center font-mono-num font-bold ${
-                              sk.easyZeroWarning ? 'text-[var(--warn)]' : 'text-[var(--accent)]'
-                            }`}
-                          >
-                            {sk.cost}
-                          </span>
-                          <BufferedNumInput
-                            value={sk.misc}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                            onChange={(v) => updSkill(sk.id, { misc: v })}
-                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
-                          />
-                          <BufferedNumInput
-                            value={sk.exp}
-                            min={0}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                            onChange={(v) => updSkill(sk.id, { exp: v })}
-                            className="col-span-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
-                          />
-                          {!isLocked && (
-                            <div className="col-span-1 flex items-center justify-end gap-0.5">
-                              <button
-                                type="button"
-                                onClick={() => addSecondarySkill(sk.id)}
-                                title="Add Secondary Skill"
-                                aria-label={`Add Secondary skill under ${sk.name || 'Primary'}`}
-                                className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[11px] font-bold text-[var(--accent-sec)] cursor-pointer hover:border-[var(--accent-sec)]"
-                              >
-                                +2°
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => delSkill(sk.id)}
-                                title="Delete skill"
-                                aria-label={`Delete skill ${sk.name || 'Primary'}`}
-                                className="text-[var(--danger)] font-bold cursor-pointer px-0.5"
-                              >
-                                ×
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Nested Secondary Skills */}
-                        {sk.secondaryComputed.length > 0 && (
-                          <div className="mt-1 pl-3 pr-1.5 space-y-1">
-                            {sk.secondaryComputed.map((sec) => (
-                              <div key={sec.id} className="space-y-1">
-                                <div className="grid grid-cols-12 gap-1 items-center bg-[var(--bg-well)] px-1 py-0.5 border-l-2 border-[var(--accent-sec)] text-[11px]">
-                                  <div className={`${isLocked ? 'col-span-5' : 'col-span-4'} flex items-center gap-1 min-w-0`}>
-                                    <span className="text-[var(--ink-muted)] shrink-0">↳</span>
-                                    {isLocked ? (
-                                      <span className="text-[var(--ink-main)] truncate">{sec.name || '—'}</span>
-                                    ) : (
-                                      <input
-                                        type="text"
-                                        placeholder="Secondary skill..."
-                                        value={sec.name}
-                                        onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
-                                        className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
-                                      />
-                                    )}
-                                  </div>
-                                  <span className="col-span-2 text-center text-[11px] font-mono-num text-[var(--ink-muted)]">
-                                    2° (≤{sec.maxAllowed})
-                                  </span>
-                                  <BufferedNumInput
-                                    value={sec.level}
-                                    min={0}
-                                    fallback={0}
-                                    locked={isLocked}
-                                    lockedClassName={`col-span-1 text-center font-mono-num font-bold ${sec.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
-                                    className={`col-span-1 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                      sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                    }`}
-                                    title={`Secondary max: half of ${sk.name || 'Primary'} (${sec.maxAllowed})`}
-                                  />
-                                  <BufferedNumInput
-                                    value={sec.costShift}
-                                    min={-4}
-                                    max={4}
-                                    fallback={0}
-                                    locked={isLocked}
-                                    lockedDisplay={sec.costShift === 0 ? '0' : signed(sec.costShift)}
-                                    lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { costShift: v })}
-                                    title="Secondary difficulty modifier"
-                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                  />
-                                  <span className="col-span-1 text-center font-mono-num font-bold text-[var(--accent-sec)] text-[11px]">
-                                    {sec.cost}
-                                  </span>
-                                  <BufferedNumInput
-                                    value={sec.misc}
-                                    fallback={0}
-                                    locked={isLocked}
-                                    lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { misc: v })}
-                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                  />
-                                  <BufferedNumInput
-                                    value={sec.exp}
-                                    min={0}
-                                    fallback={0}
-                                    locked={isLocked}
-                                    lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                    onChange={(v) => updSecondarySkill(sk.id, sec.id, { exp: v })}
-                                    className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                  />
-                                  {!isLocked && (
-                                    <div className="col-span-1 flex items-center justify-end gap-0.5">
+                  <div className="overflow-x-auto">
+                    <table className="w-full table-fixed border-collapse text-[11px]">
+                      <colgroup>
+                        <col />
+                        <col className="w-[74px]" />
+                        <col className="w-[40px]" />
+                        <col className="w-[40px]" />
+                        <col className="w-[34px]" />
+                        <col className="w-[38px]" />
+                        <col className="w-[38px]" />
+                        <col className={isLocked ? 'w-[30px]' : 'w-[68px]'} />
+                      </colgroup>
+                      <thead>
+                        <tr className="text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] bg-[var(--bg-surface)]">
+                          <th className="text-left font-normal px-1.5 py-1">Skill / Sub-skill</th>
+                          <th className="text-center font-normal px-0.5 py-1">Attr</th>
+                          <th className="text-center font-normal px-0.5 py-1">Lv</th>
+                          <th className="text-center font-normal px-0.5 py-1" title="Difficulty modifier (+1 harder, -1/-2 easier)">Diff</th>
+                          <th className="text-center font-normal px-0.5 py-1">SP</th>
+                          <th className="text-center font-normal px-0.5 py-1" title="Extra SP spent — counts against Remaining SP">Msc</th>
+                          <th className="text-center font-normal px-0.5 py-1">Exp</th>
+                          <th className="text-right font-normal px-1 py-1">{isLocked ? 'Roll' : 'Roll / Act'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-line)]">
+                        {derived.skillsComputed.map((sk) => (
+                          <React.Fragment key={sk.id}>
+                            {/* Primary Skill Row */}
+                            <tr className="bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/40">
+                              <td className="px-1.5 py-1 align-middle">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  {isLocked ? (
+                                    <span className="font-semibold text-[var(--ink-main)] truncate">
+                                      {sk.name || '—'}
+                                    </span>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      placeholder="Primary skill..."
+                                      value={sk.name}
+                                      onChange={(e) => updSkill(sk.id, { name: e.target.value })}
+                                      className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
+                                    />
+                                  )}
+                                  {isLocked ? (
+                                    <>
+                                      {sk.isFree && (
+                                        <span className="shrink-0 text-[10px] font-semibold text-[var(--accent)]">
+                                          Free
+                                        </span>
+                                      )}
+                                      {sk.familiarity && (
+                                        <span className="shrink-0 text-[10px] font-semibold text-[var(--accent-sec)]">
+                                          Fam
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <>
                                       <button
                                         type="button"
-                                        onClick={() => addTertiarySkill(sk.id, sec.id)}
-                                        title="Add Tertiary Skill"
-                                        aria-label={`Add Tertiary specialty under ${sec.name || 'Secondary'}`}
-                                        className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px] font-bold text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+                                        aria-pressed={Boolean(sk.isFree)}
+                                        onClick={() => updSkill(sk.id, { isFree: !sk.isFree })}
+                                        title="Free = 0 SP (CORPS p. 12)"
+                                        className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
+                                          sk.isFree
+                                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                                            : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                                        }`}
                                       >
-                                        +3°
+                                        Free
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => delSecondarySkill(sk.id, sec.id)}
-                                        aria-label={`Delete secondary skill ${sec.name || 'Secondary'}`}
+                                        aria-pressed={Boolean(sk.familiarity)}
+                                        onClick={() => updSkill(sk.id, { familiarity: !sk.familiarity })}
+                                        title="Fam = 2 SP (credited toward raising skill past Aptitude, CORPS p. 7)"
+                                        className={`shrink-0 px-1 py-0.5 text-[10px] leading-tight border cursor-pointer transition-colors ${
+                                          sk.familiarity
+                                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
+                                            : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                                        }`}
+                                      >
+                                        Fam
+                                      </button>
+                                    </>
+                                  )}
+                                  <TraitCostModPopover
+                                    value={sk.costMultMode}
+                                    onChange={(nextMod) => updSkill(sk.id, { costMultMode: nextMod })}
+                                    labelContext={sk.name || 'Skill'}
+                                    locked={isLocked}
+                                  />
+                                </div>
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                {isLocked ? (
+                                  <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">
+                                    {sk.attr}({derived.attrApt[sk.attr]})
+                                  </span>
+                                ) : (
+                                  <select
+                                    value={sk.attr}
+                                    aria-label={`Attribute for ${sk.name || 'skill'}`}
+                                    onChange={(e) => updSkill(sk.id, { attr: e.target.value as CharAttrKey })}
+                                    className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[10.5px] min-w-0"
+                                  >
+                                    {CHAR_ATTR_KEYS.map((ak) => (
+                                      <option key={ak} value={ak}>
+                                        {ak}({derived.attrApt[ak]})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                <BufferedNumInput
+                                  value={sk.level}
+                                  min={0}
+                                  fallback={0}
+                                  locked={isLocked}
+                                  lockedClassName={`w-full text-center font-mono-num font-bold ${sk.exceedsAttr ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                  onChange={(v) => updSkill(sk.id, { level: v })}
+                                  className={`w-full bg-[var(--bg-canvas)] border text-center font-mono-num min-w-0 py-0.5 ${
+                                    sk.exceedsAttr ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                  }`}
+                                  title={`Max equal to ${sk.attr} (${sk.attrMax})`}
+                                />
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                <BufferedNumInput
+                                  value={sk.costShift}
+                                  min={-4}
+                                  max={4}
+                                  fallback={0}
+                                  locked={isLocked}
+                                  lockedDisplay={sk.costShift === 0 ? '0' : signed(sk.costShift)}
+                                  lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                  onChange={(v) => updSkill(sk.id, { costShift: v })}
+                                  title="Difficulty modifier (-2..+4, e.g. +1 Medicine)"
+                                  className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                                />
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                <span
+                                  className={`font-mono-num font-bold ${
+                                    sk.easyZeroWarning ? 'text-[var(--warn)]' : 'text-[var(--accent)]'
+                                  }`}
+                                >
+                                  {sk.cost}
+                                </span>
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                <BufferedNumInput
+                                  value={sk.misc}
+                                  fallback={0}
+                                  locked={isLocked}
+                                  lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                  onChange={(v) => updSkill(sk.id, { misc: v })}
+                                  className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                                />
+                              </td>
+                              <td className="px-0.5 py-1 text-center align-middle">
+                                <BufferedNumInput
+                                  value={sk.exp}
+                                  min={0}
+                                  fallback={0}
+                                  locked={isLocked}
+                                  lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                  onChange={(v) => updSkill(sk.id, { exp: v })}
+                                  className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
+                                />
+                              </td>
+                              <td className="px-1 py-1 align-middle">
+                                <div className="flex items-center justify-end gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openQuickRoll({
+                                        mode: 'corps_test',
+                                        label: sk.name || 'Primary Skill',
+                                        statValue: sk.level,
+                                        autoRoll: true,
+                                      })
+                                    }
+                                    title={`Roll ${sk.name || 'Primary'} (Lv ${sk.level})`}
+                                    aria-label={`Roll ${sk.name || 'Primary'}`}
+                                    className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                                  >
+                                    <Dices className="w-3 h-3" />
+                                  </button>
+                                  {!isLocked && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => addSecondarySkill(sk.id)}
+                                        title="Add Secondary Skill"
+                                        aria-label={`Add Secondary skill under ${sk.name || 'Primary'}`}
+                                        className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[10.5px] font-bold text-[var(--accent-sec)] cursor-pointer hover:border-[var(--accent-sec)]"
+                                      >
+                                        +2°
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => delSkill(sk.id)}
+                                        title="Delete skill"
+                                        aria-label={`Delete skill ${sk.name || 'Primary'}`}
                                         className="text-[var(--danger)] font-bold cursor-pointer px-0.5"
                                       >
                                         ×
                                       </button>
-                                    </div>
+                                    </>
                                   )}
                                 </div>
+                              </td>
+                            </tr>
 
-                                {/* Nested Tertiary Skills */}
-                                {sec.tertiaryComputed.length > 0 && (
-                                  <div className="pl-4 space-y-0.5">
-                                    {sec.tertiaryComputed.map((ter) => (
-                                      <div
-                                        key={ter.id}
-                                        className="grid grid-cols-12 gap-1 items-center bg-[var(--bg-canvas)] px-1 py-0.5 border-l-2 border-[var(--border-strong)] text-[11px]"
+                            {/* Nested Secondary & Tertiary Skills (Exact Same Fixed Columns) */}
+                            {sk.secondaryComputed.map((sec) => (
+                              <React.Fragment key={sec.id}>
+                                <tr className="bg-[var(--bg-well)]">
+                                  <td className="pl-3.5 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--accent-sec)]">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                                      {isLocked ? (
+                                        <span className="text-[var(--ink-main)] truncate">{sec.name || '—'}</span>
+                                      ) : (
+                                        <input
+                                          type="text"
+                                          placeholder="Secondary skill..."
+                                          value={sec.name}
+                                          onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
+                                          className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
+                                        />
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                    2° (≤{sec.maxAllowed})
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle">
+                                    <BufferedNumInput
+                                      value={sec.level}
+                                      min={0}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      lockedClassName={`w-full text-center font-mono-num font-bold ${sec.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                      onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
+                                      className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                        sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                      }`}
+                                      title={`Secondary max: half of ${sk.name || 'Primary'} (${sec.maxAllowed})`}
+                                    />
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle">
+                                    <BufferedNumInput
+                                      value={sec.costShift}
+                                      min={-4}
+                                      max={4}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      lockedDisplay={sec.costShift === 0 ? '0' : signed(sec.costShift)}
+                                      lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                      onChange={(v) => updSecondarySkill(sk.id, sec.id, { costShift: v })}
+                                      title="Secondary difficulty modifier"
+                                      className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                    />
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle">
+                                    <span className="font-mono-num font-bold text-[var(--accent-sec)]">
+                                      {sec.cost}
+                                    </span>
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle">
+                                    <BufferedNumInput
+                                      value={sec.misc}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                      onChange={(v) => updSecondarySkill(sk.id, sec.id, { misc: v })}
+                                      className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                    />
+                                  </td>
+                                  <td className="px-0.5 py-0.5 text-center align-middle">
+                                    <BufferedNumInput
+                                      value={sec.exp}
+                                      min={0}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                      onChange={(v) => updSecondarySkill(sk.id, sec.id, { exp: v })}
+                                      className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                    />
+                                  </td>
+                                  <td className="px-1 py-0.5 align-middle">
+                                    <div className="flex items-center justify-end gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openQuickRoll({
+                                            mode: 'corps_test',
+                                            label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'}`,
+                                            statValue: sk.level + sec.level,
+                                            autoRoll: true,
+                                          })
+                                        }
+                                        title={`Roll ${sec.name || 'Secondary'} (Eff ${sk.level + sec.level} = ${sk.level}+${sec.level})`}
+                                        aria-label={`Roll ${sec.name || 'Secondary'}`}
+                                        className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                                       >
-                                        <div className={`${isLocked ? 'col-span-5' : 'col-span-4'} flex items-center gap-1 min-w-0`}>
-                                          <span className="text-[var(--ink-muted)] shrink-0">↳↳</span>
-                                          {isLocked ? (
-                                            <span className="text-[var(--ink-main)] truncate">{ter.name || '—'}</span>
-                                          ) : (
-                                            <input
-                                              type="text"
-                                              placeholder="Tertiary specialty..."
-                                              value={ter.name}
-                                              onChange={(e) => updTertiarySkill(sk.id, sec.id, ter.id, { name: e.target.value })}
-                                              className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
-                                            />
-                                          )}
-                                        </div>
-                                        <span className="col-span-2 text-center text-[11px] font-mono-num text-[var(--ink-muted)]">
-                                          3° (≤{ter.maxAllowed})
-                                        </span>
-                                        <BufferedNumInput
-                                          value={ter.level}
-                                          min={0}
-                                          fallback={0}
-                                          locked={isLocked}
-                                          lockedClassName={`col-span-1 text-center font-mono-num font-bold ${ter.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
-                                          className={`col-span-1 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                            ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                          }`}
-                                          title={`Tertiary max: half of ${sec.name || 'Secondary'} (${ter.maxAllowed})`}
-                                        />
-                                        <BufferedNumInput
-                                          value={ter.costShift}
-                                          min={-4}
-                                          max={4}
-                                          fallback={0}
-                                          locked={isLocked}
-                                          lockedDisplay={ter.costShift === 0 ? '0' : signed(ter.costShift)}
-                                          lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { costShift: v })}
-                                          title="Tertiary difficulty modifier"
-                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                        />
-                                        <span className="col-span-1 text-center font-mono-num font-bold text-[var(--ink-main)] text-[11px]">
-                                          {ter.cost}
-                                        </span>
-                                        <BufferedNumInput
-                                          value={ter.misc}
-                                          fallback={0}
-                                          locked={isLocked}
-                                          lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { misc: v })}
-                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                        />
-                                        <BufferedNumInput
-                                          value={ter.exp}
-                                          min={0}
-                                          fallback={0}
-                                          locked={isLocked}
-                                          lockedClassName="col-span-1 text-center font-mono-num text-[var(--ink-muted)]"
-                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { exp: v })}
-                                          className="col-span-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
-                                        />
-                                        {!isLocked && (
-                                          <div className="col-span-1 flex justify-end">
-                                            <button
-                                              type="button"
-                                              onClick={() => delTertiarySkill(sk.id, sec.id, ter.id)}
-                                              aria-label={`Delete tertiary specialty ${ter.name || 'Tertiary'}`}
-                                              className="text-[var(--danger)] font-bold cursor-pointer px-1"
-                                            >
-                                              ×
-                                            </button>
-                                          </div>
+                                        <Dices className="w-3 h-3" />
+                                      </button>
+                                      {!isLocked && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => addTertiarySkill(sk.id, sec.id)}
+                                            title="Add Tertiary Skill"
+                                            aria-label={`Add Tertiary specialty under ${sec.name || 'Secondary'}`}
+                                            className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10.5px] font-bold text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+                                          >
+                                            +3°
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => delSecondarySkill(sk.id, sec.id)}
+                                            aria-label={`Delete secondary skill ${sec.name || 'Secondary'}`}
+                                            className="text-[var(--danger)] font-bold cursor-pointer px-0.5"
+                                          >
+                                            ×
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+
+                                {sec.tertiaryComputed.map((ter) => (
+                                  <tr key={ter.id} className="bg-[var(--bg-canvas)]">
+                                    <td className="pl-6 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--border-strong)]">
+                                      <div className="flex items-center gap-1 min-w-0">
+                                        <span className="text-[var(--ink-muted)] shrink-0">↳↳</span>
+                                        {isLocked ? (
+                                          <span className="text-[var(--ink-main)] truncate">{ter.name || '—'}</span>
+                                        ) : (
+                                          <input
+                                            type="text"
+                                            placeholder="Tertiary specialty..."
+                                            value={ter.name}
+                                            onChange={(e) => updTertiarySkill(sk.id, sec.id, ter.id, { name: e.target.value })}
+                                            className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
+                                          />
                                         )}
                                       </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                      3° (≤{ter.maxAllowed})
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle">
+                                      <BufferedNumInput
+                                        value={ter.level}
+                                        min={0}
+                                        fallback={0}
+                                        locked={isLocked}
+                                        lockedClassName={`w-full text-center font-mono-num font-bold ${ter.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                        onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
+                                        className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                          ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                        }`}
+                                        title={`Tertiary max: half of ${sec.name || 'Secondary'} (${ter.maxAllowed})`}
+                                      />
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle">
+                                      <BufferedNumInput
+                                        value={ter.costShift}
+                                        min={-4}
+                                        max={4}
+                                        fallback={0}
+                                        locked={isLocked}
+                                        lockedDisplay={ter.costShift === 0 ? '0' : signed(ter.costShift)}
+                                        lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                        onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { costShift: v })}
+                                        title="Tertiary difficulty modifier"
+                                        className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                      />
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle">
+                                      <span className="font-mono-num font-bold text-[var(--ink-main)]">
+                                        {ter.cost}
+                                      </span>
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle">
+                                      <BufferedNumInput
+                                        value={ter.misc}
+                                        fallback={0}
+                                        locked={isLocked}
+                                        lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                        onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { misc: v })}
+                                        className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                      />
+                                    </td>
+                                    <td className="px-0.5 py-0.5 text-center align-middle">
+                                      <BufferedNumInput
+                                        value={ter.exp}
+                                        min={0}
+                                        fallback={0}
+                                        locked={isLocked}
+                                        lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
+                                        onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { exp: v })}
+                                        className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] text-center font-mono-num text-[11px] min-w-0 py-0.5"
+                                      />
+                                    </td>
+                                    <td className="px-1 py-0.5 align-middle">
+                                      <div className="flex items-center justify-end gap-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openQuickRoll({
+                                              mode: 'corps_test',
+                                              label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'} / ${ter.name || 'Tertiary'}`,
+                                              statValue: sk.level + sec.level + ter.level,
+                                              autoRoll: true,
+                                            })
+                                          }
+                                          title={`Roll ${ter.name || 'Tertiary'} (Eff ${sk.level + sec.level + ter.level})`}
+                                          aria-label={`Roll ${ter.name || 'Tertiary'}`}
+                                          className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                                        >
+                                          <Dices className="w-3 h-3" />
+                                        </button>
+                                        {!isLocked && (
+                                          <button
+                                            type="button"
+                                            onClick={() => delTertiarySkill(sk.id, sec.id, ter.id)}
+                                            aria-label={`Delete tertiary specialty ${ter.name || 'Tertiary'}`}
+                                            className="text-[var(--danger)] font-bold cursor-pointer px-1"
+                                          >
+                                            ×
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </React.Fragment>
                             ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                          </React.Fragment>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
                 <div className="bg-[var(--bg-well)] border-t border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-2 font-bold text-[11px]">
@@ -4404,7 +4623,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-center gap-2 cursor-grab active:cursor-grabbing hover:border-[var(--accent)]"
                         >
                           {b.imageData ? (
-                            <img src={b.imageData} alt={b.name} className="w-10 h-10 object-cover border border-[var(--border-line)] shrink-0" />
+                            <img src={b.imageData} alt={b.name} className="w-10 h-10 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0" />
                           ) : (
                             <div className="w-10 h-10 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center text-[11px] font-mono-num text-[var(--ink-muted)] shrink-0">
                               TL{b.tl}
@@ -4598,7 +4817,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       className="flex-1 min-w-[120px] px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
                     />
                     {newItemImage && (
-                      <img src={newItemImage} alt="Preview" className="w-8 h-8 object-cover border border-[var(--border-line)]" />
+                      <img src={newItemImage} alt="Preview" className="w-8 h-8 object-contain bg-[var(--bg-well)] border border-[var(--border-line)]" />
                     )}
                   </div>
                   {itemImgError && <div className="text-[11px] text-[var(--danger)]">{itemImgError}</div>}
@@ -5184,6 +5403,33 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
+      {/* ── SUB-TAB: SIMPLIFIED NPCS & ENEMIES ── */}
+      {subTab === 'npcs' && (
+        <NpcEncounterPanel
+          user={user}
+          encounters={npcEncounters}
+          onSaveEncounter={async (group, mode) => {
+            if (onSaveNpcEncounter) {
+              await onSaveNpcEncounter(group, mode);
+            }
+          }}
+          onDeleteEncounter={async (group) => {
+            if (onDeleteNpcEncounter) {
+              await onDeleteNpcEncounter(group);
+            }
+          }}
+          onQuickRoll={({ label, level }) =>
+            openQuickRoll({
+              mode: 'corps_test',
+              label,
+              level,
+            })
+          }
+          onSendTokenToHexMap={onSendTokenToHexMap}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* ── SUB-TAB 8: LIVE PARTY, SHARED STASH, BEST-SKILL FINDER & SAVED SHARES ── */}
       {subTab === 'party' && (
         <PartyAndSharesPanel
@@ -5232,6 +5478,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           }}
           onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}
           onOpenDmWithUser={onOpenDmWithUser}
+          onOpenPartyChat={onOpenPartyChat}
+          onUndoActionRequest={onUndoActionRequest}
+          onOpenOwnCharacter={(charId, fallbackChar) => {
+            if (onOpenOwnCharacter) {
+              onOpenOwnCharacter(charId, fallbackChar);
+              setSubTab('sheet');
+            }
+          }}
           onOpenInLiveTab={(sourceType, code, snap, presence) => {
             onOpenSharedCharTab(sourceType, code, snap, presence);
             setSubTab('sheet');
@@ -5240,6 +5494,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           onNotify={onNotify}
         />
       )}
+
+      {/* ── CORPS DICE & TEST ROLLER MODAL ── */}
+      <DiceRollerModal
+        open={diceModalOpen}
+        onClose={() => setDiceModalOpen(false)}
+        character={character}
+        initialRequest={dicePreset}
+        canShareToParty={Boolean(activePartyCode && onShareRollToParty)}
+        onShareRollToParty={onShareRollToParty}
+      />
     </div>
   );
 };
@@ -5290,7 +5554,7 @@ const EquipmentItemCard: React.FC<{
           <img
             src={resolvedImage}
             alt={item.name}
-            className="w-11 h-11 object-cover border border-[var(--border-line)] shrink-0"
+            className="w-11 h-11 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
           />
         ) : (
           <div className="w-11 h-11 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0">
