@@ -69,7 +69,15 @@ export interface SavedBuild {
   updatedAtMs: number;
 }
 
-export type TerrainType = 'clear' | 'light_cover' | 'heavy_cover' | 'wall' | 'water' | 'difficult' | 'smoke';
+export type TerrainType =
+  | 'clear'
+  | 'floor'
+  | 'light_cover'
+  | 'heavy_cover'
+  | 'wall'
+  | 'water'
+  | 'difficult'
+  | 'smoke';
 
 export interface HexToken {
   id: string;
@@ -78,9 +86,11 @@ export interface HexToken {
   category: BuildCategory | 'marker' | 'character' | 'npc' | 'item';
   q: number;
   r: number;
+  z?: number;           // Elevation layer (integer, default 0)
   facing: number;       // 0..5 (60° hex steps)
   color: string;
   imageData?: string;
+  customIcon?: string;  // Optional explicit icon badge override
   rangeM: number;       // CORPS RMod in meters
   blastM: number;       // Explosion full-DV / half-DV outer radius in meters
   lengthM: number;
@@ -94,7 +104,20 @@ export interface HexToken {
 export interface HexTerrainCell {
   q: number;
   r: number;
+  z?: number;           // Elevation layer (integer, default 0)
   type: TerrainType;
+}
+
+export interface HexTileOverlay {
+  id: string;
+  z: number;
+  q: number;            // Top-left anchor hex column
+  r: number;            // Top-left anchor hex row
+  spanCols: number;     // Width in hex columns (1..24)
+  spanRows: number;     // Height in hex rows (1..24)
+  imageData: string;    // Cropped data URL or HTTPS image URL
+  label: string;
+  opacity: number;      // 0.1..1
 }
 
 export interface SavedHexMap {
@@ -106,6 +129,7 @@ export interface SavedHexMap {
   gridRows: number;
   tokens: HexToken[];
   terrain: HexTerrainCell[];
+  tileOverlays?: HexTileOverlay[];
   storage: 'local' | 'cloud';
   createdAtMs: number;
   updatedAtMs: number;
@@ -122,7 +146,8 @@ const MAX_FOLDER = 48;
 const MAX_NOTES = 500;
 const MAX_IMAGE_CHARS = 160000;
 const MAX_TOKENS = 120;
-const MAX_TERRAIN = 1200;
+const MAX_TERRAIN = 2400;
+const MAX_TILE_OVERLAYS = 24;
 
 export function makeSafeId(prefix = 'b'): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -252,6 +277,32 @@ export async function compressImageFile(file: File): Promise<string> {
     throw new Error('Image is still too large after compression. Please use a simpler or smaller image.');
   }
   return tiny;
+}
+
+/** Read an uploaded image preserving animated GIFs when within byte limit, otherwise compressing static images */
+export async function readImagePreservingGif(
+  file: File,
+  maxBytes = 190000,
+  maxDim = 420,
+): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (PNG, JPG, WebP, or GIF).');
+  }
+  if (file.type === 'image/gif') {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read GIF file.'));
+      reader.readAsDataURL(file);
+    });
+    if (rawDataUrl.length <= maxBytes) {
+      return rawDataUrl;
+    }
+    throw new Error(
+      `Animated GIF is too large (${Math.round(rawDataUrl.length / 1024)} KB). Keep GIFs under ${Math.round(maxBytes / 1024)} KB or paste an HTTPS GIF URL instead.`,
+    );
+  }
+  return compressCharImage(file, maxBytes, maxDim);
 }
 
 /** Compress character portrait or owned item thumbnail within a strict KB ceiling */
@@ -532,6 +583,7 @@ export async function listCloudMaps(uid: string): Promise<SavedHexMap[]> {
           gridRows: Number(data.gridRows || 12),
           tokens: Array.isArray(data.tokens) ? (data.tokens as HexToken[]) : [],
           terrain: Array.isArray(data.terrain) ? (data.terrain as HexTerrainCell[]) : [],
+          tileOverlays: Array.isArray(data.tileOverlays) ? (data.tileOverlays as HexTileOverlay[]) : [],
           storage: 'cloud' as const,
           createdAtMs: tsToMs(data.createdAt),
           updatedAtMs: tsToMs(data.updatedAt),
@@ -541,6 +593,60 @@ export async function listCloudMaps(uid: string): Promise<SavedHexMap[]> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+function sanitizeHexTokensForCloud(tokens: HexToken[]): HexToken[] {
+  return tokens.slice(0, MAX_TOKENS).map((t) => {
+    const cleanImg =
+      typeof t.imageData === 'string' && t.imageData.length <= 36000 ? t.imageData : '';
+    const out: HexToken = {
+      id: clampStr(t.id, 48),
+      buildId: clampStr(t.buildId, 64),
+      name: clampStr(t.name, 80),
+      category: t.category,
+      q: Math.round(t.q),
+      r: Math.round(t.r),
+      z: Math.max(-5, Math.min(10, Math.round(Number(t.z) || 0))),
+      facing: ((Math.round(t.facing) % 6) + 6) % 6,
+      color: clampStr(t.color, 24),
+      rangeM: Number.isFinite(t.rangeM) ? t.rangeM : 0,
+      blastM: Number.isFinite(t.blastM) ? t.blastM : 0,
+      lengthM: Number.isFinite(t.lengthM) ? t.lengthM : 0,
+      widthM: Number.isFinite(t.widthM) ? t.widthM : 0,
+      speedMs: Number.isFinite(t.speedMs) ? t.speedMs : 0,
+      dvSummary: clampStr(t.dvSummary, 64),
+      avSummary: clampStr(t.avSummary, 64),
+      notes: clampStr(t.notes, 200),
+    };
+    if (cleanImg) out.imageData = cleanImg;
+    if (typeof t.customIcon === 'string' && t.customIcon.trim()) {
+      out.customIcon = clampStr(t.customIcon, 32);
+    }
+    return out;
+  });
+}
+
+function sanitizeHexOverlaysForCloud(overlays?: HexTileOverlay[]): HexTileOverlay[] {
+  if (!Array.isArray(overlays)) return [];
+  let budget = 420000;
+  const out: HexTileOverlay[] = [];
+  for (const ov of overlays.slice(0, MAX_TILE_OVERLAYS)) {
+    const img = typeof ov.imageData === 'string' ? ov.imageData : '';
+    if (!img || img.length > 140000 || img.length > budget) continue;
+    budget -= img.length;
+    out.push({
+      id: clampStr(ov.id, 48) || makeSafeId('ov'),
+      z: Math.max(-5, Math.min(10, Math.round(Number(ov.z) || 0))),
+      q: Math.round(Number(ov.q) || 0),
+      r: Math.round(Number(ov.r) || 0),
+      spanCols: Math.max(1, Math.min(40, Math.round(Number(ov.spanCols) || 1))),
+      spanRows: Math.max(1, Math.min(40, Math.round(Number(ov.spanRows) || 1))),
+      imageData: img,
+      label: clampStr(ov.label || 'Tile Overlay', 64),
+      opacity: Math.max(0.1, Math.min(1, Number(ov.opacity ?? 1) || 1)),
+    });
+  }
+  return out;
 }
 
 export async function saveCloudMap(
@@ -554,29 +660,17 @@ export async function saveCloudMap(
   const cleanScale = Math.max(0.5, Math.min(10000, Number(map.hexScaleM) || 2));
   const cleanCols = Math.max(6, Math.min(80, Math.round(map.gridCols || 24)));
   const cleanRows = Math.max(6, Math.min(60, Math.round(map.gridRows || 18)));
-  // Strip base64 thumbnails from hex tokens before storing in cloud map doc to keep map docs tiny
-  const cleanTokens = map.tokens.slice(0, MAX_TOKENS).map((t) => ({
-    id: clampStr(t.id, 48),
-    buildId: clampStr(t.buildId, 64),
-    name: clampStr(t.name, 80),
-    category: t.category,
-    q: Math.round(t.q),
-    r: Math.round(t.r),
-    facing: ((Math.round(t.facing) % 6) + 6) % 6,
-    color: clampStr(t.color, 24),
-    rangeM: Number.isFinite(t.rangeM) ? t.rangeM : 0,
-    blastM: Number.isFinite(t.blastM) ? t.blastM : 0,
-    lengthM: Number.isFinite(t.lengthM) ? t.lengthM : 0,
-    widthM: Number.isFinite(t.widthM) ? t.widthM : 0,
-    speedMs: Number.isFinite(t.speedMs) ? t.speedMs : 0,
-    dvSummary: clampStr(t.dvSummary, 64),
-    avSummary: clampStr(t.avSummary, 64),
-    notes: clampStr(t.notes, 200),
-  }));
+  const cleanTokens = sanitizeHexTokensForCloud(map.tokens);
   const cleanTerrain = map.terrain
     .filter((c) => c.type !== 'clear')
     .slice(0, MAX_TERRAIN)
-    .map((c) => ({ q: Math.round(c.q), r: Math.round(c.r), type: c.type }));
+    .map((c) => ({
+      q: Math.round(c.q),
+      r: Math.round(c.r),
+      z: Math.max(-5, Math.min(10, Math.round(Number(c.z) || 0))),
+      type: c.type,
+    }));
+  const cleanOverlays = sanitizeHexOverlaysForCloud(map.tileOverlays);
 
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
     throw new Error('Please sign in with your Google account to save maps to the cloud.');
@@ -598,6 +692,7 @@ export async function saveCloudMap(
         gridRows: cleanRows,
         tokens: cleanTokens,
         terrain: cleanTerrain,
+        tileOverlays: cleanOverlays,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -610,6 +705,7 @@ export async function saveCloudMap(
         gridRows: cleanRows,
         tokens: cleanTokens,
         terrain: cleanTerrain,
+        tileOverlays: cleanOverlays,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -625,6 +721,7 @@ export async function saveCloudMap(
       gridRows: cleanRows,
       tokens: cleanTokens,
       terrain: cleanTerrain,
+      tileOverlays: cleanOverlays,
       storage: 'cloud',
       createdAtMs: exists ? map.createdAtMs || now : now,
       updatedAtMs: now,
@@ -3894,6 +3991,7 @@ export interface PartyLiveMap {
   gridRows: number;
   tokens: HexToken[];
   terrain: HexTerrainCell[];
+  tileOverlays?: HexTileOverlay[];
   updatedByUid: string;
   updatedByName: string;
   createdAtMs: number;
@@ -3927,6 +4025,7 @@ export async function upsertPartyLiveMap(
     gridRows: number;
     tokens: HexToken[];
     terrain: HexTerrainCell[];
+    tileOverlays?: HexTileOverlay[];
   }
 ): Promise<string> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
@@ -3941,28 +4040,17 @@ export async function upsertPartyLiveMap(
   const cleanScale = Math.max(0.5, Math.min(10000, Number(map.hexScaleM) || 2));
   const cleanCols = Math.max(6, Math.min(80, Math.round(map.gridCols || 24)));
   const cleanRows = Math.max(6, Math.min(60, Math.round(map.gridRows || 18)));
-  const cleanTokens = map.tokens.slice(0, MAX_TOKENS).map((t) => ({
-    id: clampStr(t.id, 48),
-    buildId: clampStr(t.buildId, 64),
-    name: clampStr(t.name, 80),
-    category: t.category,
-    q: Math.round(t.q),
-    r: Math.round(t.r),
-    facing: ((Math.round(t.facing) % 6) + 6) % 6,
-    color: clampStr(t.color, 24),
-    rangeM: Number.isFinite(t.rangeM) ? t.rangeM : 0,
-    blastM: Number.isFinite(t.blastM) ? t.blastM : 0,
-    lengthM: Number.isFinite(t.lengthM) ? t.lengthM : 0,
-    widthM: Number.isFinite(t.widthM) ? t.widthM : 0,
-    speedMs: Number.isFinite(t.speedMs) ? t.speedMs : 0,
-    dvSummary: clampStr(t.dvSummary, 64),
-    avSummary: clampStr(t.avSummary, 64),
-    notes: clampStr(t.notes, 200),
-  }));
+  const cleanTokens = sanitizeHexTokensForCloud(map.tokens);
   const cleanTerrain = map.terrain
     .filter((c) => c.type !== 'clear')
     .slice(0, MAX_TERRAIN)
-    .map((c) => ({ q: Math.round(c.q), r: Math.round(c.r), type: c.type }));
+    .map((c) => ({
+      q: Math.round(c.q),
+      r: Math.round(c.r),
+      z: Math.max(-5, Math.min(10, Math.round(Number(c.z) || 0))),
+      type: c.type,
+    }));
+  const cleanOverlays = sanitizeHexOverlaysForCloud(map.tileOverlays);
   const cleanUpdater = clampStr(displayName || 'Player', 64) || 'Player';
 
   try {
@@ -3975,6 +4063,7 @@ export async function upsertPartyLiveMap(
         gridRows: cleanRows,
         tokens: cleanTokens,
         terrain: cleanTerrain,
+        tileOverlays: cleanOverlays,
         updatedByUid: uid,
         updatedByName: cleanUpdater,
         updatedAt: serverTimestamp(),
@@ -3989,6 +4078,7 @@ export async function upsertPartyLiveMap(
         gridRows: cleanRows,
         tokens: cleanTokens,
         terrain: cleanTerrain,
+        tileOverlays: cleanOverlays,
         updatedByUid: uid,
         updatedByName: cleanUpdater,
         createdAt: serverTimestamp(),
@@ -4050,6 +4140,7 @@ export function subscribeToPartyLiveMaps(
             gridRows: Number(data.gridRows || 18),
             tokens: Array.isArray(data.tokens) ? (data.tokens as HexToken[]) : [],
             terrain: Array.isArray(data.terrain) ? (data.terrain as HexTerrainCell[]) : [],
+            tileOverlays: Array.isArray(data.tileOverlays) ? (data.tileOverlays as HexTileOverlay[]) : [],
             updatedByUid: String(data.updatedByUid || ''),
             updatedByName: String(data.updatedByName || 'Player'),
             createdAtMs: tsToMs(data.createdAt),
@@ -4401,6 +4492,38 @@ export async function addPartyActivityLog(
   }
 }
 
+export async function updatePartyActivityLog(
+  partyCode: string,
+  logId: string,
+  patch: { summary: string; detail: string }
+): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in with Google to edit activity logs.');
+  const code = normalizePartyCode(partyCode);
+  if (!SHARE_CODE_REGEX.test(code) || !ID_REGEX.test(logId)) return;
+  const path = `parties/${code}/activity_logs/${logId}`;
+  try {
+    await updateDoc(doc(db, 'parties', code, 'activity_logs', logId), {
+      summary: clampStr(patch.summary || 'Action', 300) || 'Action',
+      detail: clampStr(patch.detail || '', 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartyActivityLog(partyCode: string, logId: string): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in with Google to delete activity logs.');
+  const code = normalizePartyCode(partyCode);
+  if (!SHARE_CODE_REGEX.test(code) || !ID_REGEX.test(logId)) return;
+  const path = `parties/${code}/activity_logs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', code, 'activity_logs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export function subscribeToPartyActivityLogs(
   rawCode: string,
   onLogs: (logs: PartyActivityLog[]) => void
@@ -4413,7 +4536,7 @@ export function subscribeToPartyActivityLogs(
   const q = query(
     collection(db, 'parties', partyCode, 'activity_logs'),
     where('partyId', '==', partyCode),
-    limit(120)
+    limit(150)
   );
   return onSnapshot(
     q,
@@ -4720,6 +4843,455 @@ export function subscribeToPartySkillTrees(
     }
   );
 }
+
+// ── USER PROFILES, FRIENDS, BLOCKING & DIRECT PARTY INVITES ──────────────────
+
+export interface UserProfileRecord {
+  id: string;
+  displayName: string;
+  about: string;
+  avatarData: string;
+  discordId: string;
+  discordUsername: string;
+  updatedAtMs: number;
+}
+
+export interface BlockedUserRecord {
+  id: string;
+  ownerId: string;
+  blockedUid: string;
+  blockedName: string;
+  createdAtMs: number;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  participants: [string, string];
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  toName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PartyInviteRecord {
+  id: string;
+  participants: [string, string];
+  partyCode: string;
+  partyName: string;
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  toName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function makeFriendRequestId(uidA: string, uidB: string): string {
+  const sorted = [uidA, uidB].map((u) => u.replace(/[^a-zA-Z0-9_-]/g, '')).sort();
+  return `fr_${sorted[0].slice(0, 56)}_${sorted[1].slice(0, 56)}`;
+}
+
+export async function getUserProfile(uid: string): Promise<UserProfileRecord | null> {
+  if (!auth.currentUser || !ID_REGEX.test(uid)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'user_profiles', uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      id: String(d.id || snap.id),
+      displayName: String(d.displayName || 'Player'),
+      about: String(d.about || ''),
+      avatarData: String(d.avatarData || ''),
+      discordId: String(d.discordId || ''),
+      discordUsername: String(d.discordUsername || ''),
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserProfile(
+  uid: string,
+  profile: {
+    displayName: string;
+    about: string;
+    avatarData: string;
+    discordId?: string;
+    discordUsername?: string;
+  }
+): Promise<UserProfileRecord> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to update your profile.');
+  }
+  const cleanName = clampStr(profile.displayName || 'Player', 64) || 'Player';
+  const cleanAbout = clampStr(profile.about || '', 500);
+  const cleanAvatar = String(profile.avatarData || '').trim();
+  if (cleanAvatar.length > 218000) {
+    throw new Error('Avatar image/GIF exceeds 215 KB limit. Use a smaller file or HTTPS URL.');
+  }
+  const cleanDiscordId = clampStr(profile.discordId || '', 32);
+  const cleanDiscordUsername = clampStr(profile.discordUsername || '', 64);
+  const ref = doc(db, 'user_profiles', uid);
+  const path = `user_profiles/${uid}`;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        displayName: cleanName,
+        about: cleanAbout,
+        avatarData: cleanAvatar,
+        discordId: cleanDiscordId,
+        discordUsername: cleanDiscordUsername,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: uid,
+        displayName: cleanName,
+        about: cleanAbout,
+        avatarData: cleanAvatar,
+        discordId: cleanDiscordId,
+        discordUsername: cleanDiscordUsername,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: uid,
+      displayName: cleanName,
+      about: cleanAbout,
+      avatarData: cleanAvatar,
+      discordId: cleanDiscordId,
+      discordUsername: cleanDiscordUsername,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToMyProfile(
+  uid: string,
+  onProfile: (p: UserProfileRecord | null) => void
+): () => void {
+  if (!ID_REGEX.test(uid)) {
+    onProfile(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'user_profiles', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onProfile(null);
+        return;
+      }
+      const d = snap.data();
+      onProfile({
+        id: String(d.id || snap.id),
+        displayName: String(d.displayName || 'Player'),
+        about: String(d.about || ''),
+        avatarData: String(d.avatarData || ''),
+        discordId: String(d.discordId || ''),
+        discordUsername: String(d.discordUsername || ''),
+        updatedAtMs: tsToMs(d.updatedAt),
+      });
+    },
+    () => onProfile(null)
+  );
+}
+
+export async function blockUser(
+  ownerUid: string,
+  blockedUid: string,
+  blockedName: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== ownerUid) {
+    throw new Error('Sign in with Google to block users.');
+  }
+  const cleanTarget = blockedUid.trim();
+  if (!ID_REGEX.test(cleanTarget) || cleanTarget === ownerUid) {
+    throw new Error('Invalid user ID to block.');
+  }
+  const path = `users/${ownerUid}/blocked/${cleanTarget}`;
+  try {
+    await setDoc(doc(db, 'users', ownerUid, 'blocked', cleanTarget), {
+      id: cleanTarget,
+      ownerId: ownerUid,
+      blockedUid: cleanTarget,
+      blockedName: clampStr(blockedName || 'Blocked User', 64),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function unblockUser(ownerUid: string, blockedUid: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== ownerUid) return;
+  const path = `users/${ownerUid}/blocked/${blockedUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', ownerUid, 'blocked', blockedUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToBlockedUsers(
+  ownerUid: string,
+  onBlocked: (list: BlockedUserRecord[]) => void
+): () => void {
+  if (!ID_REGEX.test(ownerUid)) {
+    onBlocked([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'users', ownerUid, 'blocked'),
+    where('ownerId', '==', ownerUid),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: BlockedUserRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            ownerId: String(data.ownerId || ownerUid),
+            blockedUid: String(data.blockedUid || d.id),
+            blockedName: String(data.blockedName || 'User'),
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onBlocked(list);
+    },
+    () => onBlocked([])
+  );
+}
+
+export async function sendFriendRequest(
+  fromUid: string,
+  fromName: string,
+  toUid: string,
+  toName?: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== fromUid) {
+    throw new Error('Sign in with Google to send friend requests.');
+  }
+  const cleanTo = toUid.trim();
+  if (!ID_REGEX.test(cleanTo) || cleanTo === fromUid) {
+    throw new Error('Enter a valid User ID different from your own.');
+  }
+  const reqId = makeFriendRequestId(fromUid, cleanTo);
+  const ref = doc(db, 'friend_requests', reqId);
+  const path = `friend_requests/${reqId}`;
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const st = existing.data()?.status;
+      if (st === 'accepted') throw new Error('You are already friends with this user.');
+      if (st === 'pending') throw new Error('A friend request is already pending between you.');
+      // Re-sending after decline: delete old declined doc first
+      await deleteDoc(ref);
+    }
+    const resolvedName = toName?.trim() || (await getUserProfile(cleanTo))?.displayName || 'Player';
+    const sorted = [fromUid, cleanTo].sort() as [string, string];
+    await setDoc(ref, {
+      id: reqId,
+      participants: sorted,
+      fromUid,
+      fromName: clampStr(fromName || 'Player', 64) || 'Player',
+      toUid: cleanTo,
+      toName: clampStr(resolvedName, 64),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('already') || error.message.includes('valid'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function respondFriendRequest(
+  reqId: string,
+  status: 'accepted' | 'declined',
+  myDisplayName: string
+): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in with Google first.');
+  const path = `friend_requests/${reqId}`;
+  try {
+    await updateDoc(doc(db, 'friend_requests', reqId), {
+      status,
+      toName: clampStr(myDisplayName || 'Player', 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFriendLink(reqId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `friend_requests/${reqId}`;
+  try {
+    await deleteDoc(doc(db, 'friend_requests', reqId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToFriendRequests(
+  uid: string,
+  onRecords: (records: FriendRequestRecord[]) => void
+): () => void {
+  if (!ID_REGEX.test(uid)) {
+    onRecords([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'friend_requests'),
+    where('participants', 'array-contains', uid),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: FriendRequestRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const p = Array.isArray(data.participants) ? data.participants : [String(data.fromUid || ''), String(data.toUid || '')];
+          return {
+            id: String(data.id || d.id),
+            participants: [String(p[0] || ''), String(p[1] || '')] as [string, string],
+            fromUid: String(data.fromUid || ''),
+            fromName: String(data.fromName || 'Player'),
+            toUid: String(data.toUid || ''),
+            toName: String(data.toName || 'Player'),
+            status: (data.status === 'accepted' || data.status === 'declined' ? data.status : 'pending') as 'pending' | 'accepted' | 'declined',
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onRecords(list);
+    },
+    () => onRecords([])
+  );
+}
+
+export async function sendPartyInvite(opts: {
+  partyCode: string;
+  partyName: string;
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  toName?: string;
+}): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== opts.fromUid) {
+    throw new Error('Sign in with Google to send party invites.');
+  }
+  const cleanCode = normalizePartyCode(opts.partyCode);
+  const cleanTo = opts.toUid.trim();
+  if (!SHARE_CODE_REGEX.test(cleanCode) || !ID_REGEX.test(cleanTo) || cleanTo === opts.fromUid) {
+    throw new Error('Invalid party code or target user ID.');
+  }
+  const inviteId = makeSafeId('pinv');
+  const path = `party_invites/${inviteId}`;
+  try {
+    await setDoc(doc(db, 'party_invites', inviteId), {
+      id: inviteId,
+      participants: [opts.fromUid, cleanTo].sort(),
+      partyCode: cleanCode,
+      partyName: clampStr(opts.partyName || cleanCode, MAX_NAME) || cleanCode,
+      fromUid: opts.fromUid,
+      fromName: clampStr(opts.fromName || 'GM', 64) || 'GM',
+      toUid: cleanTo,
+      toName: clampStr(opts.toName || 'Player', 64),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function respondPartyInvite(
+  inviteId: string,
+  status: 'accepted' | 'declined',
+  myDisplayName: string
+): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in with Google first.');
+  const path = `party_invites/${inviteId}`;
+  try {
+    await updateDoc(doc(db, 'party_invites', inviteId), {
+      status,
+      toName: clampStr(myDisplayName || 'Player', 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartyInvite(inviteId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'party_invites', inviteId));
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeToPartyInvites(
+  uid: string,
+  onInvites: (invites: PartyInviteRecord[]) => void
+): () => void {
+  if (!ID_REGEX.test(uid)) {
+    onInvites([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'party_invites'),
+    where('participants', 'array-contains', uid),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyInviteRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const p = Array.isArray(data.participants) ? data.participants : [String(data.fromUid || ''), String(data.toUid || '')];
+          return {
+            id: String(data.id || d.id),
+            participants: [String(p[0] || ''), String(p[1] || '')] as [string, string],
+            partyCode: String(data.partyCode || ''),
+            partyName: String(data.partyName || ''),
+            fromUid: String(data.fromUid || ''),
+            fromName: String(data.fromName || 'GM'),
+            toUid: String(data.toUid || ''),
+            toName: String(data.toName || 'Player'),
+            status: (data.status === 'accepted' || data.status === 'declined' ? data.status : 'pending') as 'pending' | 'accepted' | 'declined',
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onInvites(list);
+    },
+    () => onInvites([])
+  );
+}
+
 
 
 

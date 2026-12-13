@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Bell,
@@ -6,17 +6,21 @@ import {
   ExternalLink,
   Eye,
   HeartPulse,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Play,
   Radio,
   Square,
   Users,
 } from 'lucide-react';
 import {
+  FriendRequestRecord,
   LivePresenceEntry,
   PartyActionRequest,
   PartyChatMessage,
   PartyCollection,
+  PartyInviteRecord,
   SharedCharacterSnapshot,
 } from '../lib/storage';
 import {
@@ -40,6 +44,13 @@ interface RightWorkbenchSidebarProps {
   initialPeerUid?: string | null;
   activePartyCode: string | null;
   activePartyMeta: PartyCollection | null;
+  availableParties?: { code: string; name: string }[];
+  onSelectPartyCode?: (code: string) => void;
+  blockedUids?: string[];
+  friendRequests?: FriendRequestRecord[];
+  partyInvites?: PartyInviteRecord[];
+  onAcceptPartyInvite?: (partyCode: string, partyName: string) => Promise<void>;
+  campaignPanelNode?: React.ReactNode;
   partyMembers: SharedCharacterSnapshot[];
   partyPresence: LivePresenceEntry[];
   partyChatMessages: PartyChatMessage[];
@@ -69,6 +80,13 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   initialPeerUid,
   activePartyCode,
   activePartyMeta,
+  availableParties = [],
+  onSelectPartyCode,
+  blockedUids = [],
+  friendRequests = [],
+  partyInvites = [],
+  onAcceptPartyInvite,
+  campaignPanelNode,
   partyMembers,
   partyPresence,
   partyChatMessages,
@@ -86,8 +104,11 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   onNotify,
   onSignIn,
 }) => {
+  const [wideDrawer, setWideDrawer] = useState(false);
+
+  const showPartyTab = showPartyQuickTab || Boolean(campaignPanelNode);
   const effectivePanel: SidebarPanelId =
-    !showPartyQuickTab && activePanel === 'party' ? 'dm' : activePanel;
+    !showPartyTab && activePanel === 'party' ? 'dm' : activePanel;
 
   const parsedMembers = useMemo(() => {
     return partyMembers.map((snap) => {
@@ -110,7 +131,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       label: 'Party',
       icon: <Users className="w-3.5 h-3.5" />,
       badge: 0,
-      show: showPartyQuickTab,
+      show: showPartyTab,
     },
     {
       id: 'dm',
@@ -190,14 +211,20 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
 
       {/* Collapsible Drawer Body */}
       {open && (
-        <aside className="w-[340px] sm:w-[390px] max-w-[88vw] h-full border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto">
+        <aside
+          className={`${
+            wideDrawer
+              ? 'w-[92vw] sm:w-[700px] lg:w-[780px] max-w-[94vw]'
+              : 'w-[340px] sm:w-[400px] max-w-[88vw]'
+          } h-full border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto transition-[width] duration-150`}
+        >
           {effectivePanel === 'party' ? (
             <>
-              <div className="px-3 py-2 border-b border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
+              <div className="px-3 py-2 border-b border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Users className="w-4 h-4 text-[var(--accent)] shrink-0" />
                   <h2 className="text-xs font-bold truncate">
-                    {activePartyMeta ? activePartyMeta.name : 'Party Quick Panel'}
+                    {activePartyMeta ? activePartyMeta.name : 'Campaign & Party'}
                   </h2>
                   {activePartyMeta?.campaignActive && (
                     <span className="px-1 py-0 text-[9.5px] font-mono-num font-bold border border-emerald-600/50 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 shrink-0">
@@ -206,6 +233,15 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setWideDrawer((v) => !v)}
+                    title={wideDrawer ? 'Standard sidebar width' : 'Expand sidebar width'}
+                    className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    {wideDrawer ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                    {wideDrawer ? 'Compact' : 'Wide'}
+                  </button>
                   {onOpenFullCampaignTab && (
                     <button
                       type="button"
@@ -229,7 +265,9 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
               </div>
 
               <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
-                {!activePartyCode || !activePartyMeta ? (
+                {campaignPanelNode ? (
+                  campaignPanelNode
+                ) : !activePartyCode || !activePartyMeta ? (
                   <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-4 text-center space-y-2">
                     <p className="text-[11px] text-[var(--ink-muted)]">
                       No active Party selected. Open the Campaign / GM workspace to create or join a Party.
@@ -396,6 +434,12 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                 }}
                 activePartyCode={activePartyCode}
                 activePartyName={activePartyMeta?.name}
+                availableParties={availableParties}
+                onSelectPartyCode={onSelectPartyCode}
+                blockedUids={blockedUids}
+                incomingFriendReqs={friendRequests}
+                incomingPartyInvites={partyInvites}
+                onAcceptPartyInvite={onAcceptPartyInvite}
                 partyChatMessages={partyChatMessages}
                 actionRequests={actionRequests}
                 onApproveActionRequest={onApproveActionRequest}

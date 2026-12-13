@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Backpack,
+  Check,
   ChevronDown,
   ChevronUp,
   Coins,
@@ -8,15 +9,27 @@ import {
   Hand,
   HeartPulse,
   Package,
+  Pencil,
   Radio,
   ScrollText,
+  Trash2,
+  X,
 } from 'lucide-react';
-import { PartyActivityLog, PartyActivityLogKind } from '../lib/storage';
+import {
+  PartyActivityLog,
+  PartyActivityLogKind,
+  deletePartyActivityLog,
+  updatePartyActivityLog,
+} from '../lib/storage';
 
 interface CampaignLogWidgetProps {
   campaignActive: boolean;
+  partyCode?: string | null;
   partyName?: string;
+  currentUserUid?: string | null;
+  partyOwnerId?: string | null;
   logs: PartyActivityLog[];
+  onNotify?: (msg: string) => void;
 }
 
 const KIND_STYLE: Record<
@@ -63,12 +76,54 @@ function formatTimeShort(ms: number): string {
 
 export const CampaignLogWidget: React.FC<CampaignLogWidgetProps> = ({
   campaignActive,
+  partyCode,
   partyName,
+  currentUserUid,
+  partyOwnerId,
   logs,
+  onNotify,
 }) => {
   const [expanded, setExpanded] = useState(true);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editSummary, setEditSummary] = useState('');
+  const [editDetail, setEditDetail] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   if (!campaignActive) return null;
+
+  const startEdit = (entry: PartyActivityLog) => {
+    setEditingId(entry.id);
+    setEditSummary(entry.summary);
+    setEditDetail(entry.detail || '');
+  };
+
+  const saveEdit = async (entryId: string) => {
+    if (!partyCode || !editSummary.trim()) return;
+    setBusyId(entryId);
+    try {
+      await updatePartyActivityLog(partyCode, entryId, {
+        summary: editSummary.trim(),
+        detail: editDetail.trim(),
+      });
+      setEditingId(null);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not update log entry.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const deleteEntry = async (entryId: string) => {
+    if (!partyCode) return;
+    setBusyId(entryId);
+    try {
+      await deletePartyActivityLog(partyCode, entryId);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not delete log entry.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   if (!expanded) {
     return (
@@ -127,10 +182,15 @@ export const CampaignLogWidget: React.FC<CampaignLogWidgetProps> = ({
         ) : (
           logs.map((entry) => {
             const meta = KIND_STYLE[entry.kind] || KIND_STYLE.system;
+            const canModify =
+              Boolean(partyCode && currentUserUid) &&
+              (entry.actorUid === currentUserUid || partyOwnerId === currentUserUid);
+            const isEditing = editingId === entry.id;
+            const isBusy = busyId === entry.id;
             return (
               <div
                 key={entry.id}
-                className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 space-y-0.5"
+                className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 space-y-1"
               >
                 <div className="flex items-center justify-between gap-1">
                   <span
@@ -139,17 +199,80 @@ export const CampaignLogWidget: React.FC<CampaignLogWidgetProps> = ({
                     {meta.icon}
                     <span>{entry.kind}</span>
                   </span>
-                  <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)]">
-                    {formatTimeShort(entry.createdAtMs)}
-                  </span>
-                </div>
-                <div className="text-[11px] font-medium text-[var(--ink-main)] leading-snug break-words">
-                  {entry.summary}
-                </div>
-                {entry.detail && (
-                  <div className="text-[10px] font-mono-num text-[var(--ink-muted)] leading-snug break-words">
-                    {entry.detail}
+                  <div className="flex items-center gap-1">
+                    <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)]">
+                      {formatTimeShort(entry.createdAtMs)}
+                    </span>
+                    {canModify && !isEditing && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => startEdit(entry)}
+                          title="Edit log entry"
+                          className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer disabled:opacity-40"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void deleteEntry(entry.id)}
+                          title="Delete log entry"
+                          className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
+                </div>
+                {isEditing ? (
+                  <div className="space-y-1">
+                    <input
+                      type="text"
+                      value={editSummary}
+                      onChange={(e) => setEditSummary(e.target.value)}
+                      maxLength={240}
+                      className="w-full px-1.5 py-0.5 text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-line)]"
+                    />
+                    <input
+                      type="text"
+                      value={editDetail}
+                      onChange={(e) => setEditDetail(e.target.value)}
+                      maxLength={400}
+                      placeholder="Optional detail..."
+                      className="w-full px-1.5 py-0.5 text-[10px] font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)]"
+                    />
+                    <div className="flex justify-end gap-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void saveEdit(entry.id)}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        <Check className="w-2.5 h-2.5" /> Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-[11px] font-medium text-[var(--ink-main)] leading-snug break-words">
+                      {entry.summary}
+                    </div>
+                    {entry.detail && (
+                      <div className="text-[10px] font-mono-num text-[var(--ink-muted)] leading-snug break-words">
+                        {entry.detail}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             );

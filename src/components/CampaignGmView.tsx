@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BookOpen,
+  Check,
   Cloud,
   HardDrive,
+  Pencil,
   Play,
   Plus,
   Radio,
+  ScrollText,
+  Search,
   Share2,
   Skull,
   Square,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import {
   CHAR_ATTR_KEYS,
@@ -30,26 +35,31 @@ import {
   LivePresenceEntry,
   NpcEncounterGroup,
   PartyActionRequest,
+  PartyActivityLog,
   PartyActivityLogKind,
   PartyCollection,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
   SharedCharacterSnapshot,
+  deletePartyActivityLog,
   makeSafeId,
+  updatePartyActivityLog,
 } from '../lib/storage';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 import { NpcEncounterPanel } from './NpcEncounterPanel';
 import { DiceRollPresetRequest, DiceRollRecord, DiceRollerModal } from './DiceRollerModal';
 
-export type CampaignSubTab = 'party' | 'npcs' | 'skill_trees';
+export type CampaignSubTab = 'party' | 'npcs' | 'skill_trees' | 'activity_log';
 
 const CAMPAIGN_SUBTAB_KEY = 'corps_campaign_subtab_v1';
 
 function loadSavedCampaignSubTab(): CampaignSubTab {
   try {
     const raw = localStorage.getItem(CAMPAIGN_SUBTAB_KEY);
-    if (raw === 'party' || raw === 'npcs' || raw === 'skill_trees') return raw;
+    if (raw === 'party' || raw === 'npcs' || raw === 'skill_trees' || raw === 'activity_log') {
+      return raw;
+    }
   } catch {
     // ignore storage errors
   }
@@ -67,6 +77,8 @@ interface CampaignGmViewProps {
   myCharShares: CharShareCollection[];
   activePartyCode: string | null;
   activePartyMeta: PartyCollection | null;
+  partyActivityLogs?: PartyActivityLog[];
+  compactSidebar?: boolean;
   activeCharShareCode: string | null;
   npcEncounters: NpcEncounterGroup[];
   localSkillTrees: CustomSkillTree[];
@@ -153,6 +165,8 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   myCharShares,
   activePartyCode,
   activePartyMeta,
+  partyActivityLogs = [],
+  compactSidebar = false,
   activeCharShareCode,
   npcEncounters,
   localSkillTrees,
@@ -190,6 +204,15 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<CampaignSubTab>(() => loadSavedCampaignSubTab());
   const [togglingCampaign, setTogglingCampaign] = useState(false);
+
+  // Activity Log Search / Filter / Inline Edit & Delete state
+  const [logSearch, setLogSearch] = useState('');
+  const [logKindFilter, setLogKindFilter] = useState<'all' | PartyActivityLogKind>('all');
+  const [editingLogId, setEditingLogId] = useState<string | null>(null);
+  const [editLogSummary, setEditLogSummary] = useState('');
+  const [editLogDetail, setEditLogDetail] = useState('');
+  const [confirmDelLogId, setConfirmDelLogId] = useState<string | null>(null);
+  const [logBusyId, setLogBusyId] = useState<string | null>(null);
 
   // NPC quick-roll modal
   const [diceOpen, setDiceOpen] = useState(false);
@@ -386,25 +409,77 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
     }
   };
 
+  const filteredActivityLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    return partyActivityLogs.filter((entry) => {
+      if (logKindFilter !== 'all' && entry.kind !== logKindFilter) return false;
+      if (!q) return true;
+      return (
+        entry.summary.toLowerCase().includes(q) ||
+        (entry.detail || '').toLowerCase().includes(q) ||
+        (entry.actorName || '').toLowerCase().includes(q) ||
+        entry.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [partyActivityLogs, logKindFilter, logSearch]);
+
+  const handleSaveLogEdit = async (entryId: string) => {
+    if (!activePartyCode || !editLogSummary.trim()) return;
+    setLogBusyId(entryId);
+    try {
+      await updatePartyActivityLog(activePartyCode, entryId, {
+        summary: editLogSummary.trim(),
+        detail: editLogDetail.trim(),
+      });
+      setEditingLogId(null);
+      onNotify('Activity log entry updated.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to update activity log.');
+    } finally {
+      setLogBusyId(null);
+    }
+  };
+
+  const handleDeleteLogEntry = async (entryId: string) => {
+    if (!activePartyCode) return;
+    setLogBusyId(entryId);
+    try {
+      await deletePartyActivityLog(activePartyCode, entryId);
+      setConfirmDelLogId(null);
+      onNotify('Activity log entry deleted.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to delete activity log.');
+    } finally {
+      setLogBusyId(null);
+    }
+  };
+
   const isCampaignLive = Boolean(activePartyMeta?.campaignActive);
 
   return (
-    <div className="space-y-3">
+    <div className={compactSidebar ? 'space-y-2.5 text-xs' : 'space-y-3'}>
       {/* Top Campaign / GM Bar with Sub-Tabs + Live Campaign Start/End Control */}
-      <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div
+        className={`border border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 ${
+          compactSidebar ? 'p-2' : 'px-3 py-2'
+        }`}
+      >
         <div className="flex flex-wrap items-stretch border border-[var(--border-line)]">
           {(
             [
-              ['party', 'Party & Live Shares', Users],
-              ['npcs', `NPCs & Enemies (${npcEncounters.length})`, Skull],
-              ['skill_trees', `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
+              ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
+              ['npcs', compactSidebar ? `NPCs (${npcEncounters.length})` : `NPCs & Enemies (${npcEncounters.length})`, Skull],
+              ['skill_trees', compactSidebar ? `Skills (${allTreeCards.length})` : `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
+              ['activity_log', `Activity Log (${partyActivityLogs.length})`, ScrollText],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
               onClick={() => setSubTab(id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 ${
+                compactSidebar ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 min-h-[34px] text-xs'
+              } font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
                 subTab === id
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                   : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
@@ -909,6 +984,200 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 4: CAMPAIGN ACTIVITY LOG (CURRENT & PREVIOUS SESSIONS) */}
+      {subTab === 'activity_log' && (
+        <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <ScrollText className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ink-main)]">
+                  Party Activity &amp; Session Log
+                </h2>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  View, search, edit, or delete logged rolls, gear swaps, stash transfers, and session events across current and previous sessions.
+                </p>
+              </div>
+            </div>
+            {activePartyMeta && (
+              <span className="font-mono-num text-[10.5px] px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)]">
+                {activePartyMeta.name} · {filteredActivityLogs.length} / {partyActivityLogs.length} entries
+              </span>
+            )}
+          </div>
+
+          {!activePartyCode || !activePartyMeta ? (
+            <div className="p-6 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] text-center text-[var(--ink-muted)]">
+              Select or join an active Party to inspect and manage its Campaign Activity Log.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Search logs by actor, item, roll, or note..."
+                    className="w-full pl-7 pr-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
+                  />
+                </div>
+                <select
+                  value={logKindFilter}
+                  onChange={(e) => setLogKindFilter(e.target.value as 'all' | PartyActivityLogKind)}
+                  className="px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs font-mono-num"
+                >
+                  <option value="all">All Event Types</option>
+                  <option value="dice">Dice Rolls</option>
+                  <option value="equip">Equipment / Readiness</option>
+                  <option value="stash">Party Stash</option>
+                  <option value="purchase">Purchases / Journal</option>
+                  <option value="carry">Carry / Lift</option>
+                  <option value="medical">Medical / First Aid</option>
+                  <option value="system">Session / System</option>
+                </select>
+              </div>
+
+              {filteredActivityLogs.length === 0 ? (
+                <div className="p-6 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] text-center text-[var(--ink-muted)]">
+                  No activity log entries match your filter yet. Start a Campaign Session or log dice rolls and gear actions to populate history.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[580px] overflow-y-auto pr-0.5">
+                  {filteredActivityLogs.map((entry) => {
+                    const canModify =
+                      Boolean(user?.uid) &&
+                      (entry.actorUid === user?.uid || activePartyMeta.ownerId === user?.uid);
+                    const isEditing = editingLogId === entry.id;
+                    const isConfirmDel = confirmDelLogId === entry.id;
+                    const isBusy = logBusyId === entry.id;
+                    const ts = entry.createdAtMs
+                      ? new Date(entry.createdAtMs).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '';
+                    return (
+                      <div
+                        key={entry.id}
+                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 text-[10px] font-mono-num font-bold uppercase border border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]">
+                              {entry.kind}
+                            </span>
+                            <span className="text-[11px] font-semibold text-[var(--ink-main)]">
+                              {entry.actorName || 'Player'}
+                            </span>
+                            {ts && (
+                              <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                                · {ts}
+                              </span>
+                            )}
+                          </div>
+                          {canModify && !isEditing && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setEditingLogId(entry.id);
+                                  setEditLogSummary(entry.summary);
+                                  setEditLogDetail(entry.detail || '');
+                                  setConfirmDelLogId(null);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+                                title="Edit log entry"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  if (!isConfirmDel) {
+                                    setConfirmDelLogId(entry.id);
+                                    return;
+                                  }
+                                  void handleDeleteLogEntry(entry.id);
+                                }}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] border cursor-pointer disabled:opacity-40 ${
+                                  isConfirmDel
+                                    ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-bold'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] hover:border-[var(--danger)]'
+                                }`}
+                                title="Delete log entry"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                {isConfirmDel ? 'Confirm?' : 'Delete'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {isEditing ? (
+                          <div className="space-y-1.5 pt-1">
+                            <input
+                              type="text"
+                              value={editLogSummary}
+                              onChange={(e) => setEditLogSummary(e.target.value)}
+                              maxLength={240}
+                              placeholder="Event summary..."
+                              className="w-full px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs font-medium"
+                            />
+                            <textarea
+                              rows={2}
+                              value={editLogDetail}
+                              onChange={(e) => setEditLogDetail(e.target.value)}
+                              maxLength={500}
+                              placeholder="Optional detail or roll breakdown..."
+                              className="w-full px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] font-mono-num"
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy || !editLogSummary.trim()}
+                                onClick={() => void handleSaveLogEdit(entry.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+                              >
+                                <Check className="w-3 h-3" /> Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingLogId(null)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" /> Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-xs font-medium text-[var(--ink-main)] break-words">
+                              {entry.summary}
+                            </div>
+                            {entry.detail && (
+                              <div className="text-[11px] font-mono-num text-[var(--ink-muted)] whitespace-pre-wrap break-words bg-[var(--bg-well)] px-2 py-1 border border-[var(--border-line)]">
+                                {entry.detail}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 

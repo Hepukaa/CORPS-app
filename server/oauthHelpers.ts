@@ -1,0 +1,290 @@
+import crypto from 'node:crypto';
+import type { Request, Response } from 'express';
+
+export interface DiscordOAuthUser {
+  id: string;
+  username: string;
+  globalName: string | null;
+  avatar: string | null;
+  avatarUrl: string | null;
+}
+
+export interface OAuthStateEntry {
+  nonce: string;
+  createdAt: number;
+}
+
+export interface OAuthSessionEntry {
+  discordUser: DiscordOAuthUser;
+  accessToken: string;
+  createdAt: number;
+}
+
+export interface SyncedDiscordCharacter {
+  id: string;
+  name: string;
+  concept: string;
+  discordText: string;
+  photoDataUrl?: string;
+  photoUrl?: string;
+  photoCaption?: string;
+  updatedAt: number;
+}
+
+const STATE_TTL_MS = 10 * 60 * 1000;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_STATE_ENTRIES = 500;
+const MAX_SESSION_ENTRIES = 2000;
+const MAX_SYNCED_USERS = 1000;
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __corpsOAuthStateStore: Map<string, OAuthStateEntry> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsOAuthSessionStore: Map<string, OAuthSessionEntry> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordCharStore: Map<string, SyncedDiscordCharacter[]> | undefined;
+}
+
+export const oauthStateStore: Map<string, OAuthStateEntry> =
+  globalThis.__corpsOAuthStateStore ?? (globalThis.__corpsOAuthStateStore = new Map());
+
+export const oauthSessionStore: Map<string, OAuthSessionEntry> =
+  globalThis.__corpsOAuthSessionStore ?? (globalThis.__corpsOAuthSessionStore = new Map());
+
+export const discordCharStore: Map<string, SyncedDiscordCharacter[]> =
+  globalThis.__corpsDiscordCharStore ?? (globalThis.__corpsDiscordCharStore = new Map());
+
+export const STATE_COOKIE_NAME = 'oauth_state_nonce';
+export const SESSION_COOKIE_NAME = 'oauth_session';
+
+export function getAppBaseUrl(req: Request): string {
+  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
+  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
+  return `${proto}://${host}`;
+}
+
+export function getExpectedOrigin(req: Request): string {
+  try {
+    return new URL(getAppBaseUrl(req)).origin;
+  } catch {
+    return `http://${req.get('host') || 'localhost:3000'}`;
+  }
+}
+
+export function isTrustedOrigin(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Same-origin requests without Origin header or server tools
+  const expected = getExpectedOrigin(req);
+  if (origin === expected) return true;
+  // Allow localhost dev / Electron local wrapper origin when APP_URL is not localhost
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function setOAuthCookie(res: Response, name: string, value: string, maxAgeSec: number, req: Request): void {
+  const baseUrl = getAppBaseUrl(req);
+  const isHttps = baseUrl.startsWith('https://');
+  // Never add Partitioned; SameSite=None requires Secure on HTTPS (use Lax on plain http localhost).
+  const attrs = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) attrs.push('Secure');
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+export function clearOAuthCookie(res: Response, name: string, req: Request): void {
+  setOAuthCookie(res, name, '', 0, req);
+}
+
+export function pruneStateStore(): void {
+  const now = Date.now();
+  for (const [k, v] of oauthStateStore.entries()) {
+    if (now - v.createdAt > STATE_TTL_MS) oauthStateStore.delete(k);
+  }
+  while (oauthStateStore.size > MAX_STATE_ENTRIES) {
+    const first = oauthStateStore.keys().next().value;
+    if (!first) break;
+    oauthStateStore.delete(first);
+  }
+}
+
+export function pruneSessionStore(): void {
+  const now = Date.now();
+  for (const [k, v] of oauthSessionStore.entries()) {
+    if (now - v.createdAt > SESSION_TTL_MS) oauthSessionStore.delete(k);
+  }
+  while (oauthSessionStore.size > MAX_SESSION_ENTRIES) {
+    const first = oauthSessionStore.keys().next().value;
+    if (!first) break;
+    oauthSessionStore.delete(first);
+  }
+}
+
+export function createOAuthState(): { state: string; nonce: string } {
+  pruneStateStore();
+  const state = crypto.randomBytes(24).toString('hex');
+  const nonce = crypto.randomBytes(24).toString('hex');
+  oauthStateStore.set(state, { nonce, createdAt: Date.now() });
+  return { state, nonce };
+}
+
+export function verifyAndConsumeState(state: string, cookieNonce: string | undefined): boolean {
+  pruneStateStore();
+  if (!state || !cookieNonce) return false;
+  const entry = oauthStateStore.get(state);
+  if (!entry) return false;
+  oauthStateStore.delete(state); // Single-use
+  const a = Buffer.from(entry.nonce, 'utf8');
+  const b = Buffer.from(cookieNonce, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function createOAuthSession(discordUser: DiscordOAuthUser, accessToken: string): string {
+  pruneSessionStore();
+  const sessionId = crypto.randomBytes(24).toString('hex');
+  oauthSessionStore.set(sessionId, {
+    discordUser,
+    accessToken,
+    createdAt: Date.now(),
+  });
+  return sessionId;
+}
+
+export function getOAuthSession(req: Request): OAuthSessionEntry | null {
+  pruneSessionStore();
+  const sid = typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string' ? req.cookies[SESSION_COOKIE_NAME] : '';
+  if (!sid) return null;
+  const entry = oauthSessionStore.get(sid);
+  if (!entry) return null;
+  return entry;
+}
+
+export function saveSyncedCharacters(discordUserId: string, chars: SyncedDiscordCharacter[]): void {
+  if (!discordCharStore.has(discordUserId) && discordCharStore.size >= MAX_SYNCED_USERS) {
+    const first = discordCharStore.keys().next().value;
+    if (first) discordCharStore.delete(first);
+  }
+  discordCharStore.set(discordUserId, chars);
+}
+
+export function verifyDiscordSignature(
+  rawBody: Buffer,
+  signatureHex: string | undefined,
+  timestamp: string | undefined,
+  publicKeyHex: string | undefined,
+): boolean {
+  if (!rawBody || !signatureHex || !timestamp || !publicKeyHex) return false;
+  try {
+    const cleanKey = publicKeyHex.trim();
+    const cleanSig = signatureHex.trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(cleanKey) || !/^[0-9a-fA-F]{128}$/.test(cleanSig)) {
+      return false;
+    }
+    // ASN.1 SPKI DER header for raw 32-byte Ed25519 public key
+    const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+    const derKey = Buffer.concat([spkiPrefix, Buffer.from(cleanKey, 'hex')]);
+    const keyObj = crypto.createPublicKey({ key: derKey, format: 'der', type: 'spki' });
+    const message = Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]);
+    const signature = Buffer.from(cleanSig, 'hex');
+    return crypto.verify(null, message, keyObj, signature);
+  } catch {
+    return false;
+  }
+}
+
+export interface ResolvedImageAttachment {
+  buffer: Buffer;
+  filename: string;
+  contentType: string;
+}
+
+export async function resolveCharacterAttachment(
+  char: SyncedDiscordCharacter,
+): Promise<ResolvedImageAttachment | null> {
+  if (char.photoDataUrl && char.photoDataUrl.startsWith('data:image/')) {
+    const match = /^data:(image\/(png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(
+      char.photoDataUrl.trim(),
+    );
+    if (match) {
+      const contentType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+      const ext = match[2] === 'jpeg' ? 'jpg' : match[2];
+      const buf = Buffer.from(match[3].replace(/\s+/g, ''), 'base64');
+      if (buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
+        return { buffer: buf, filename: `portrait.${ext}`, contentType };
+      }
+    }
+  }
+  if (char.photoUrl && /^https:\/\//i.test(char.photoUrl)) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const resp = await fetch(char.photoUrl, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (resp.ok) {
+        const ct = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (ct.startsWith('image/')) {
+          const arr = new Uint8Array(await resp.arrayBuffer());
+          if (arr.byteLength > 0 && arr.byteLength <= 6 * 1024 * 1024) {
+            const extMap: Record<string, string> = {
+              'image/png': 'png',
+              'image/jpeg': 'jpg',
+              'image/webp': 'webp',
+              'image/gif': 'gif',
+            };
+            const ext = extMap[ct] || 'png';
+            return { buffer: Buffer.from(arr), filename: `portrait.${ext}`, contentType: ct };
+          }
+        }
+      }
+    } catch {
+      // Fallback gracefully if remote fetch fails
+    }
+  }
+  return null;
+}
+
+export function buildDiscordMultipartBody(
+  payloadJson: Record<string, unknown>,
+  attachment: ResolvedImageAttachment | null,
+): { body: Buffer; contentType: string } {
+  const boundary = `----CorpsDiscordBoundary${crypto.randomBytes(12).toString('hex')}`;
+  const chunks: Buffer[] = [];
+  const pushStr = (s: string) => chunks.push(Buffer.from(s, 'utf8'));
+
+  pushStr(`--${boundary}\r\n`);
+  pushStr('Content-Disposition: form-data; name="payload_json"\r\n');
+  pushStr('Content-Type: application/json\r\n\r\n');
+  pushStr(JSON.stringify(payloadJson));
+  pushStr('\r\n');
+
+  if (attachment) {
+    pushStr(`--${boundary}\r\n`);
+    pushStr(
+      `Content-Disposition: form-data; name="files[0]"; filename="${attachment.filename}"\r\n`,
+    );
+    pushStr(`Content-Type: ${attachment.contentType}\r\n\r\n`);
+    chunks.push(attachment.buffer);
+    pushStr('\r\n');
+  }
+
+  pushStr(`--${boundary}--\r\n`);
+  return {
+    body: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}

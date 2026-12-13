@@ -23,6 +23,7 @@ import {
   EyeOff,
   Radio,
   Menu,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   ACT_OPTS,
@@ -100,6 +101,7 @@ import {
 import {
   CharEquipmentItem,
   CorpsCharacter,
+  calcCharacter,
   makeDefaultCharacter,
   normalizeTraitCostMod,
   resolveAgingConfig,
@@ -174,6 +176,7 @@ import { BuildTemplate } from './data/templates';
 import {
   DISCORD_FORMAT_OPTS,
   DiscordFormatMode,
+  formatCharacterDiscord,
   formatDebugSnapshot,
   formatExportText,
   formatRealisticPlainText,
@@ -189,10 +192,12 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
+  BlockedUserRecord,
   BuildCategory,
   BuildSummary,
   CharShareCollection,
   CharShareScope,
+  FriendRequestRecord,
   HexToken,
   LivePresenceEntry,
   NpcEncounterGroup,
@@ -202,6 +207,7 @@ import {
   PartyCarryRecord,
   PartyChatMessage,
   PartyCollection,
+  PartyInviteRecord,
   PresenceActivityState,
   SavedBuild,
   SavedCharacterRecord,
@@ -209,6 +215,7 @@ import {
   SavedSubscription,
   SharedCharacterSnapshot,
   SharedCollection,
+  UserProfileRecord,
   addPartyActivityLog,
   charMatchesCharShare,
   clearCharSharePresence,
@@ -265,11 +272,15 @@ import {
   sendPartyChatMessage,
   setPartyCampaignActive,
   subscribeMyDmThreads,
+  subscribeToBlockedUsers,
+  subscribeToFriendRequests,
+  subscribeToMyProfile,
   subscribeToParty,
   subscribeToPartyActionRequests,
   subscribeToPartyActivityLogs,
   subscribeToPartyCarries,
   subscribeToPartyChat,
+  subscribeToPartyInvites,
   subscribeToPartySkillTrees,
   subscribeToSingleSharedCharacter,
   subscribeUserSubscriptions,
@@ -302,6 +313,7 @@ import { CommsTab, DmPeerContact } from './components/DirectMessagesModal';
 import { CampaignGmView } from './components/CampaignGmView';
 import { RightWorkbenchSidebar, SidebarPanelId } from './components/RightWorkbenchSidebar';
 import { CampaignLogWidget } from './components/CampaignLogWidget';
+import { AccountProfileModal } from './components/AccountProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -558,6 +570,26 @@ function WorkbenchApp() {
             nextChar.activePhotoIdx !== t.character.activePhotoIdx) &&
           JSON.stringify({ ...nextChar, photoViewMode: t.character.photoViewMode, activePhotoIdx: t.character.activePhotoIdx }) ===
             JSON.stringify(t.character);
+        // Owners may Draw / Carry / Stow equipment (and adjust ammo) even while their own sheet is locked
+        const onlyReadinessChanged =
+          t.kind !== 'shared' &&
+          nextChar.equipment !== t.character.equipment &&
+          nextChar.equipment.length === t.character.equipment.length &&
+          JSON.stringify({ ...nextChar, equipment: t.character.equipment }) === JSON.stringify(t.character) &&
+          nextChar.equipment.every((it, idx) => {
+            const orig = t.character.equipment[idx];
+            if (!orig || it.id !== orig.id) return false;
+            return (
+              JSON.stringify({
+                ...it,
+                readiness: orig.readiness,
+                equipped: orig.equipped,
+                slot: orig.slot,
+                containerId: orig.containerId,
+                ammo: orig.ammo,
+              }) === JSON.stringify(orig)
+            );
+          });
         if (t.kind === 'shared' || t.locked) {
           if (onlyPhotoViewChanged) {
             return {
@@ -567,6 +599,16 @@ function WorkbenchApp() {
                 photoViewMode: nextChar.photoViewMode,
                 activePhotoIdx: nextChar.activePhotoIdx,
               },
+            };
+          }
+          if (onlyReadinessChanged) {
+            return {
+              ...t,
+              character: {
+                ...t.character,
+                equipment: nextChar.equipment,
+              },
+              dirty: true,
             };
           }
           return t;
@@ -620,6 +662,16 @@ function WorkbenchApp() {
   });
   const [dmInitialPeerUid, setDmInitialPeerUid] = useState<string | null>(null);
   const [dmExtraPeers, setDmExtraPeers] = useState<DmPeerContact[]>([]);
+
+  // User Profile, Friends, Blocking, Direct Party Invites & Discord Modal state
+  const [myProfile, setMyProfile] = useState<UserProfileRecord | null>(null);
+  const [friendRequests, setFriendRequests] = useState<FriendRequestRecord[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
+  const [partyInvites, setPartyInvites] = useState<PartyInviteRecord[]>([]);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState<
+    'profile' | 'friends' | 'requests' | 'discord' | 'blocked'
+  >('profile');
 
   useEffect(() => {
     try {
@@ -913,6 +965,95 @@ function WorkbenchApp() {
     if (activePartyCode) set.add(activePartyCode);
     return Array.from(set);
   }, [myParties, allSubscriptions, activePartyCode]);
+
+  const availableParties = useMemo(() => {
+    const map = new Map<string, { code: string; name: string }>();
+    for (const p of myParties) {
+      map.set(p.id, { code: p.id, name: p.name || p.id });
+    }
+    for (const s of allSubscriptions) {
+      if (s.kind === 'party' && !map.has(s.code)) {
+        map.set(s.code, { code: s.code, name: s.title || s.code });
+      }
+    }
+    if (activePartyCode && !map.has(activePartyCode)) {
+      map.set(activePartyCode, {
+        code: activePartyCode,
+        name: activePartyMeta?.name || activePartyName || activePartyCode,
+      });
+    }
+    return Array.from(map.values());
+  }, [myParties, allSubscriptions, activePartyCode, activePartyMeta?.name, activePartyName]);
+
+  // Real-time Profile, Friend Requests, Blocked Users, and Direct Party Invites subscriptions
+  useEffect(() => {
+    if (!user?.uid) {
+      setMyProfile(null);
+      setFriendRequests([]);
+      setBlockedUsers([]);
+      setPartyInvites([]);
+      return;
+    }
+    const unsubProfile = subscribeToMyProfile(user.uid, (p) => setMyProfile(p));
+    const unsubFriends = subscribeToFriendRequests(user.uid, (list) => setFriendRequests(list));
+    const unsubBlocked = subscribeToBlockedUsers(user.uid, (list) => setBlockedUsers(list));
+    const unsubInvites = subscribeToPartyInvites(user.uid, (list) => setPartyInvites(list));
+    return () => {
+      unsubProfile();
+      unsubFriends();
+      unsubBlocked();
+      unsubInvites();
+    };
+  }, [user?.uid]);
+
+  // Auto-sync saved characters to Discord Bot (/randomchar) whenever Discord is connected
+  useEffect(() => {
+    if (!allChars.length) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const stRes = await fetch('/api/discord/status', { credentials: 'include' });
+        if (!stRes.ok || cancelled) return;
+        const st = (await stRes.json()) as { connected?: boolean };
+        if (!st.connected || cancelled) return;
+        const payloadChars = allChars.slice(0, 60).map((rec) => {
+          let ch: CorpsCharacter;
+          try {
+            ch = JSON.parse(rec.payloadJson) as CorpsCharacter;
+          } catch {
+            ch = makeDefaultCharacter();
+          }
+          const res = calcCharacter(ch);
+          const photo =
+            ch.photos?.find((p) => p.mediaType !== 'video' && p.imageData?.startsWith('data:image/')) ||
+            ch.photos?.[0];
+          return {
+            id: rec.id,
+            name: ch.name || rec.name || 'Unnamed Operative',
+            concept: ch.occupation || '',
+            discordText: formatCharacterDiscord(ch, res),
+            photoDataUrl:
+              photo?.mediaType !== 'video' && photo?.imageData?.startsWith('data:image/')
+                ? photo.imageData
+                : undefined,
+            photoCaption: photo?.caption || '',
+          };
+        });
+        await fetch('/api/discord/sync-characters', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ characters: payloadChars }),
+        });
+      } catch {
+        // silent background sync
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [allChars]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -1265,20 +1406,46 @@ function WorkbenchApp() {
     }
   };
 
+  const blockedUids = useMemo(() => blockedUsers.map((b) => b.blockedUid), [blockedUsers]);
+  const blockedUidSet = useMemo(() => new Set(blockedUids), [blockedUids]);
+
+  const incomingFriendReqCount = useMemo(
+    () => friendRequests.filter((r) => r.toUid === user?.uid && r.status === 'pending').length,
+    [friendRequests, user?.uid]
+  );
+
+  const incomingPartyInviteCount = useMemo(
+    () => partyInvites.filter((i) => i.toUid === user?.uid && i.status === 'pending').length,
+    [partyInvites, user?.uid]
+  );
+
+  const socialAlertCount = incomingFriendReqCount + incomingPartyInviteCount;
+
   const pendingIncomingReqCount = useMemo(
     () =>
       activePartyActionRequests.filter(
         (r) => r.targetUid === user?.uid && r.status === 'pending'
-      ).length,
-    [activePartyActionRequests, user?.uid]
+      ).length + socialAlertCount,
+    [activePartyActionRequests, user?.uid, socialAlertCount]
   );
 
   const totalUnreadCommsCount = dmUnreadCount + partyChatUnreadCount + pendingIncomingReqCount;
 
   const dmKnownPeers = useMemo<DmPeerContact[]>(() => {
     const map = new Map<string, DmPeerContact>();
+    for (const fr of friendRequests) {
+      if (fr.status !== 'accepted' || !user?.uid) continue;
+      const otherUid = fr.fromUid === user.uid ? fr.toUid : fr.fromUid;
+      const otherName = fr.fromUid === user.uid ? fr.toName : fr.fromName;
+      if (!otherUid || otherUid === user.uid || blockedUidSet.has(otherUid)) continue;
+      map.set(otherUid, {
+        uid: otherUid,
+        displayName: otherName || 'Friend',
+        subtitle: 'Friend',
+      });
+    }
     for (const m of activePartyMembers) {
-      if (!m.ownerId || m.ownerId === user?.uid) continue;
+      if (!m.ownerId || m.ownerId === user?.uid || blockedUidSet.has(m.ownerId)) continue;
       if (!map.has(m.ownerId)) {
         map.set(m.ownerId, {
           uid: m.ownerId,
@@ -1288,11 +1455,24 @@ function WorkbenchApp() {
       }
     }
     for (const p of dmExtraPeers) {
-      if (!p.uid || p.uid === user?.uid) continue;
+      if (!p.uid || p.uid === user?.uid || blockedUidSet.has(p.uid)) continue;
       if (!map.has(p.uid)) map.set(p.uid, p);
     }
     return Array.from(map.values());
-  }, [activePartyMembers, dmExtraPeers, user?.uid]);
+  }, [friendRequests, activePartyMembers, dmExtraPeers, user?.uid, blockedUidSet]);
+
+  const linkedPartiesForActiveChar = useMemo(() => {
+    const inActiveParty =
+      Boolean(activePartyCode && activeCharRecordId) &&
+      activePartyMembers.some((m) => m.id === activeCharRecordId);
+    if (inActiveParty && activePartyCode) {
+      const sorted = [...availableParties].sort((a, b) =>
+        a.code === activePartyCode ? -1 : b.code === activePartyCode ? 1 : 0
+      );
+      return sorted;
+    }
+    return availableParties;
+  }, [activePartyCode, activeCharRecordId, activePartyMembers, availableParties]);
 
   const selectSidebarPanel = (panel: SidebarPanelId) => {
     setSidebarPanel(panel);
@@ -1991,11 +2171,21 @@ function WorkbenchApp() {
         summary.sizeMod = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, summary.massKg)) * 3));
         if (arm.mode === 'panel') {
           const effAv = Number(dbg.effAv || arm.panelAv || 0);
-          summary.avSummary = `AV ${effAv}`;
-          summary.primaryStat = `AV ${effAv}${arm.slopeDeg > 0 ? ` (${arm.slopeDeg}° slope)` : ''} · ${summary.massKg.toFixed(1)} kg`;
+          if (arm.protectionMode === 'split') {
+            summary.avSummary = `Soak ${arm.panelSoak ?? 0} / B.T. ${arm.panelBt ?? 0}`;
+          } else {
+            summary.avSummary = `AV ${effAv}`;
+          }
+          summary.primaryStat = `${summary.avSummary}${arm.slopeDeg > 0 ? ` (${arm.slopeDeg}° slope)` : ''} · ${summary.massKg.toFixed(1)} kg`;
         } else {
-          summary.avSummary = `Torso AV ${arm.avTorso} / Head ${arm.avHead}`;
-          summary.primaryStat = `${summary.avSummary} · ${summary.massKg.toFixed(1)} kg${arm.powered ? ` · +${arm.strBonus} STR` : ''}`;
+          if (arm.protectionMode === 'split') {
+            summary.avSummary = `Torso ${arm.soakTorso ?? 0}S/${arm.btTorso ?? 0}BT · Head ${arm.soakHead ?? 0}S/${arm.btHead ?? 0}BT`;
+          } else if (arm.construction === 'common_clothing' && arm.avTorso === 0 && arm.avHead === 0) {
+            summary.avSummary = arm.winterClothing ? 'Winter Clothing' : 'Common Clothing';
+          } else {
+            summary.avSummary = `Torso AV ${arm.avTorso} / Head ${arm.avHead}`;
+          }
+          summary.primaryStat = `${summary.avSummary} · ${summary.massKg.toFixed(1)} kg${arm.powered ? ` · +${arm.strBonus} STR` : ''}${arm.winterClothing && arm.construction !== 'common_clothing' ? ' · Winter' : ''}`;
         }
       } else if (sysSub === 'explosion') {
         tl = exp.tl;
@@ -3287,22 +3477,45 @@ function WorkbenchApp() {
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={() => {
-                if (user) {
-                  setWorkspaceMode('forge');
-                  setTab('library');
-                } else {
-                  void handleSignIn();
-                }
-              }}
-              title={user ? `Signed in as ${user.email} — open Library` : 'Sign in with Google to sync characters & builds'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
-            >
-              <Cloud className={`w-3.5 h-3.5 ${user ? 'text-[var(--ok)]' : 'text-[var(--ink-muted)]'}`} />
-              <span className="max-w-[96px] truncate">{user ? user.email?.split('@')[0] : 'Sign In'}</span>
-            </button>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileModalTab(socialAlertCount > 0 ? 'requests' : 'profile');
+                  setProfileModalOpen(true);
+                }}
+                title="Open Profile, Friends, Invites, Blocked Users & Discord Sync"
+                className="relative inline-flex items-center gap-1.5 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+              >
+                {myProfile?.avatarData || user.photoURL ? (
+                  <img
+                    src={myProfile?.avatarData || user.photoURL || ''}
+                    alt="Profile avatar"
+                    className="w-5 h-5 object-cover border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0"
+                  />
+                ) : (
+                  <UserIcon className="w-3.5 h-3.5 text-[var(--ok)] shrink-0" />
+                )}
+                <span className="max-w-[96px] truncate font-medium">
+                  {myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Profile'}
+                </span>
+                {socialAlertCount > 0 && (
+                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--danger)] text-white text-[9.5px] font-mono-num font-bold flex items-center justify-center">
+                    {socialAlertCount}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                title="Sign in with Google to sync characters, builds, friends & Discord"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+              >
+                <Cloud className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                <span>Sign In</span>
+              </button>
+            )}
 
             {user && (
               <button
@@ -3596,6 +3809,11 @@ function WorkbenchApp() {
             customSkillTrees={allCustomSkillTrees}
             onLogActivity={emitCampaignLog}
             onOpenCampaignTab={() => setWorkspaceMode('campaign')}
+            linkedParties={linkedPartiesForActiveChar}
+            onOpenPartyInSidebar={(code) => {
+              if (code) setActivePartyCode(code);
+              selectSidebarPanel('party');
+            }}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
           />
@@ -3611,6 +3829,7 @@ function WorkbenchApp() {
             myCharShares={myCharShares}
             activePartyCode={activePartyCode}
             activePartyMeta={activePartyMeta}
+            partyActivityLogs={activePartyActivityLogs}
             activeCharShareCode={activeCharShareCode}
             npcEncounters={allNpcEncounters}
             localSkillTrees={localSkillTrees}
@@ -3728,6 +3947,9 @@ function WorkbenchApp() {
             npcEncounters={allNpcEncounters}
             activePartyCode={activePartyCode}
             activePartyName={activePartyName}
+            myParties={myParties}
+            subscriptions={allSubscriptions}
+            onSelectPartyCode={(code) => setActivePartyCode(code || null)}
             onNotify={showToast}
           />
         ) : wizardOpen ? (
@@ -4317,7 +4539,7 @@ function WorkbenchApp() {
         }}
       />
 
-      {/* Collapsible Right Workbench Sidebar (Party Quick Panel + E2E DMs + Party Chat + Requests) */}
+      {/* Collapsible Right Workbench Sidebar (Full Campaign/Party Panel + E2E DMs + Party Chat + Requests) */}
       <RightWorkbenchSidebar
         open={sidebarOpen}
         activePanel={sidebarPanel}
@@ -4329,6 +4551,138 @@ function WorkbenchApp() {
         initialPeerUid={dmInitialPeerUid}
         activePartyCode={activePartyCode}
         activePartyMeta={activePartyMeta}
+        availableParties={availableParties}
+        onSelectPartyCode={(code) => setActivePartyCode(code || null)}
+        blockedUids={blockedUids}
+        friendRequests={friendRequests}
+        partyInvites={partyInvites}
+        onAcceptPartyInvite={async (partyCode, partyName) => {
+          await handleSaveSubscription({
+            kind: 'party',
+            code: partyCode,
+            title: partyName || partyCode,
+          });
+          setActivePartyCode(partyCode);
+          showToast(`Joined party "${partyName || partyCode}"!`);
+        }}
+        campaignPanelNode={
+          workspaceMode !== 'campaign' ? (
+            <CampaignGmView
+              compactSidebar
+              user={user}
+              activeCharacter={character}
+              activeCharRecordId={activeCharRecordId}
+              savedCharacters={allChars}
+              allBuilds={allBuilds}
+              subscriptions={allSubscriptions}
+              myParties={myParties}
+              myCharShares={myCharShares}
+              activePartyCode={activePartyCode}
+              activePartyMeta={activePartyMeta}
+              partyActivityLogs={activePartyActivityLogs}
+              activeCharShareCode={activeCharShareCode}
+              npcEncounters={allNpcEncounters}
+              localSkillTrees={localSkillTrees}
+              cloudSkillTrees={cloudSkillTrees}
+              partySkillTrees={partySkillTrees}
+              onSelectPartyCode={(code) => setActivePartyCode(code)}
+              onSelectCharShareCode={(code) => setActiveCharShareCode(code)}
+              onOpenArmoryShare={(code) => {
+                setActiveShareCode(code);
+                setWorkspaceMode('forge');
+                setWizardOpen(false);
+                setTab('library');
+              }}
+              onSaveSubscription={handleSaveSubscription}
+              onRemoveSubscription={handleRemoveSubscription}
+              onPartyCreated={(party) =>
+                setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])
+              }
+              onPartyDeleted={(code) => {
+                setMyParties((prev) => prev.filter((p) => p.id !== code));
+                if (activePartyCode === code) setActivePartyCode(null);
+              }}
+              onToggleCampaignActive={handleToggleCampaignActive}
+              onClaimItemToActiveCharacter={(item) => {
+                setCharacter((prev) => ({
+                  ...prev,
+                  equipment: [item, ...prev.equipment],
+                }));
+                showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
+              }}
+              onDepositItemFromActiveCharacter={(equipId) => {
+                setCharacter((prev) => ({
+                  ...prev,
+                  equipment: prev.equipment.filter((it) => it.id !== equipId),
+                }));
+              }}
+              onApplyJournalEntry={(entry) => {
+                setCharacter((prev) => ({
+                  ...prev,
+                  journal: [entry, ...(prev.journal || [])],
+                }));
+                showToast(`Logged journal entry: ${entry.title}`);
+              }}
+              onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
+              onOpenDmWithUser={handleOpenDmWithUser}
+              onOpenPartyChat={() => openCommsModal('party', null)}
+              onUndoActionRequest={handleUndoActionRequest}
+              onOpenOwnCharacter={(charId, fallbackChar) => {
+                handleOpenOwnCharacterFromParty(charId, fallbackChar);
+                setWorkspaceMode('character');
+              }}
+              onOpenShareCharacterModal={() => {
+                setShareCharModalScope(activeCharStorage === 'cloud' ? 'single' : 'folder');
+                setShareCharModalFolder(sanitizeCharFolder(character.folder));
+                setShareCharModalOpen(true);
+              }}
+              onOpenInLiveTab={(sourceType, code, snap, presence) => {
+                handleOpenSharedCharTab(sourceType, code, snap, presence);
+                setWorkspaceMode('character');
+              }}
+              onSaveNpcEncounter={handleSaveNpcEncounter}
+              onDeleteNpcEncounter={handleDeleteNpcEncounter}
+              onSendTokenToHexMap={(tok) => {
+                setPendingDropToken({
+                  buildId: makeSafeId(tok.kind),
+                  name: tok.label,
+                  category: tok.kind,
+                  color: tok.color || '#dc2626',
+                  rangeM: 0,
+                  blastM: 0,
+                  lengthM: 0.6,
+                  widthM: 0.6,
+                  speedMs: tok.moveM || 6,
+                  dvSummary: tok.shortTag || '',
+                  avSummary: tok.size !== undefined ? `Size ${tok.size}` : '',
+                  notes: tok.note || '',
+                });
+                setWorkspaceMode('hexmap');
+                showToast(`Sent "${tok.label}" to Tactical Hex Map!`);
+              }}
+              onSaveSkillTreeLocal={handleSaveSkillTreeLocal}
+              onSaveSkillTreeCloud={handleSaveSkillTreeCloud}
+              onPublishSkillTreeToParty={handlePublishSkillTreeToParty}
+              onDeleteSkillTree={handleDeleteSkillTree}
+              onShareRollToParty={
+                activePartyCode && user
+                  ? async (summaryText) => {
+                      await sendPartyChatMessage(activePartyCode, {
+                        senderUid: user.uid,
+                        senderName: user.displayName || user.email?.split('@')[0] || 'GM',
+                        kind: 'roll',
+                        text: summaryText,
+                      });
+                      showToast('Posted dice roll to Party Chat.');
+                    }
+                  : undefined
+              }
+              onLogActivity={emitCampaignLog}
+              onSignIn={handleSignIn}
+              onNotify={showToast}
+            />
+          ) : undefined
+        }
         partyMembers={activePartyMembers}
         partyPresence={activePartyPresence}
         partyChatMessages={activePartyChatMessages}
@@ -4355,11 +4709,47 @@ function WorkbenchApp() {
         onSignIn={handleSignIn}
       />
 
+      {/* User Profile, Friends, Direct Party Invites, Blocking & Discord Modal */}
+      <AccountProfileModal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        initialTab={profileModalTab}
+        user={user}
+        myProfile={myProfile}
+        friendRequests={friendRequests}
+        blockedUsers={blockedUsers}
+        partyInvites={partyInvites}
+        myParties={myParties}
+        subscriptions={allSubscriptions}
+        activePartyMembers={activePartyMembers}
+        savedCharacters={allChars}
+        activeCharacter={character}
+        onOpenDmWithUser={(uid, displayName) => {
+          setProfileModalOpen(false);
+          handleOpenDmWithUser(uid, displayName);
+        }}
+        onAcceptPartyInvite={async (partyCode, partyName) => {
+          await handleSaveSubscription({
+            kind: 'party',
+            code: partyCode,
+            title: partyName || partyCode,
+          });
+          setActivePartyCode(partyCode);
+          showToast(`Joined party "${partyName || partyCode}"!`);
+        }}
+        onSignIn={handleSignIn}
+        onNotify={showToast}
+      />
+
       {/* Floating Compact Square Campaign Activity & Dice Log (Only when Campaign Started) */}
       <CampaignLogWidget
         campaignActive={Boolean(activePartyMeta?.campaignActive)}
+        partyCode={activePartyCode}
         partyName={activePartyMeta?.name}
+        currentUserUid={user?.uid}
+        partyOwnerId={activePartyMeta?.ownerId}
         logs={activePartyActivityLogs}
+        onNotify={showToast}
       />
 
       {/* Save / Edit Build Modal */}

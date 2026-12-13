@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Trash2,
   User as UserIcon,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -28,14 +29,18 @@ import {
 import {
   DmMessageRecord,
   DmThreadRecord,
+  FriendRequestRecord,
   PartyActionRequest,
   PartyChatMessage,
+  PartyInviteRecord,
   UserPublicKeyRecord,
-  compressCharImage,
   deletePartyChatMessage,
   getUserPublicKey,
   makeDmThreadId,
   publishUserPublicKey,
+  readImagePreservingGif,
+  respondFriendRequest,
+  respondPartyInvite,
   sendEncryptedDmMessage,
   sendPartyChatMessage,
   subscribeDmMessages,
@@ -62,6 +67,12 @@ interface DirectMessagesModalProps {
   onTabChange?: (tab: CommsTab) => void;
   activePartyCode?: string | null;
   activePartyName?: string;
+  availableParties?: { code: string; name: string }[];
+  onSelectPartyCode?: (code: string) => void;
+  blockedUids?: string[];
+  incomingFriendReqs?: FriendRequestRecord[];
+  incomingPartyInvites?: PartyInviteRecord[];
+  onAcceptPartyInvite?: (partyCode: string, partyName: string) => Promise<void>;
   partyChatMessages?: PartyChatMessage[];
   actionRequests?: PartyActionRequest[];
   onApproveActionRequest?: (req: PartyActionRequest) => Promise<void>;
@@ -157,6 +168,12 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   onTabChange,
   activePartyCode,
   activePartyName,
+  availableParties = [],
+  onSelectPartyCode,
+  blockedUids = [],
+  incomingFriendReqs = [],
+  incomingPartyInvites = [],
+  onAcceptPartyInvite,
   partyChatMessages,
   actionRequests = [],
   onApproveActionRequest,
@@ -168,6 +185,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
 }) => {
   const myUid = user?.uid || '';
   const myName = user?.displayName || user?.email?.split('@')[0] || 'Player';
+  const blockedSet = useMemo(() => new Set(blockedUids), [blockedUids]);
 
   const [tab, setTab] = useState<CommsTab>(initialTab || 'dm');
   const selectTab = (next: CommsTab) => {
@@ -190,6 +208,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   const [dmImageDraft, setDmImageDraft] = useState<string>('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [dmFeedDragOver, setDmFeedDragOver] = useState(false);
 
   // ── Party Chat State ──
   const [localPartyMessages, setLocalPartyMessages] = useState<PartyChatMessage[]>([]);
@@ -197,6 +216,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   const [partyImageDraft, setPartyImageDraft] = useState<string>('');
   const [partySending, setPartySending] = useState(false);
   const [partyError, setPartyError] = useState<string | null>(null);
+  const [partyFeedDragOver, setPartyFeedDragOver] = useState(false);
 
   // ── Requests Busy State ──
   const [busyReqId, setBusyReqId] = useState<string | null>(null);
@@ -209,9 +229,20 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   const dmFileRef = useRef<HTMLInputElement | null>(null);
   const partyFileRef = useRef<HTMLInputElement | null>(null);
 
-  const effectivePartyMessages = partyChatMessages ?? localPartyMessages;
+  const effectivePartyMessages = useMemo(() => {
+    const raw = partyChatMessages ?? localPartyMessages;
+    return blockedSet.size > 0 ? raw.filter((m) => !blockedSet.has(m.senderId)) : raw;
+  }, [partyChatMessages, localPartyMessages, blockedSet]);
 
-  // Sync initial tab when modal opens
+  const scrollFeedToBottom = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    window.requestAnimationFrame(() => {
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
+  // Sync initial tab when modal opens or embedded panel changes
   useEffect(() => {
     if (!open) return;
     setMuted(isMessagePingMuted());
@@ -231,16 +262,21 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     return subscribeToPartyChat(activePartyCode, (msgs) => setLocalPartyMessages(msgs));
   }, [open, myUid, activePartyCode, partyChatMessages]);
 
-  // Scroll Party Chat to bottom on new messages
-  useEffect(() => {
+  // Scroll Party Chat to newest (bottom) on open, tab switch, party switch, or new messages
+  useLayoutEffect(() => {
     if (!open || tab !== 'party') return;
-    const t = window.setTimeout(() => {
-      if (partyScrollRef.current) {
-        partyScrollRef.current.scrollTop = partyScrollRef.current.scrollHeight;
-      }
-    }, 25);
+    scrollFeedToBottom(partyScrollRef.current);
+    const t = window.setTimeout(() => scrollFeedToBottom(partyScrollRef.current), 60);
     return () => window.clearTimeout(t);
-  }, [open, tab, effectivePartyMessages.length]);
+  }, [open, tab, activePartyCode, effectivePartyMessages.length, scrollFeedToBottom]);
+
+  // Scroll DM Chat to newest (bottom) on open, tab switch, peer switch, or decrypted messages
+  useLayoutEffect(() => {
+    if (!open || tab !== 'dm') return;
+    scrollFeedToBottom(dmScrollRef.current);
+    const t = window.setTimeout(() => scrollFeedToBottom(dmScrollRef.current), 60);
+    return () => window.clearTimeout(t);
+  }, [open, tab, selectedPeerUid, decryptedMessages.length, scrollFeedToBottom]);
 
   // Initialize local ECDH P-256 identity & publish public key
   useEffect(() => {
@@ -276,35 +312,38 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     return subscribeMyDmThreads(myUid, (list) => setThreads(list));
   }, [open, myUid]);
 
-  // Merge known party/share peers + existing thread peers into a unified deduplicated contact list
+  // Merge known party/share peers + existing thread peers into a unified deduplicated contact list (excluding blocked users)
   const contacts = useMemo<DmPeerContact[]>(() => {
     const map = new Map<string, DmPeerContact>();
-    for (const p of knownPeers) {
-      if (!p.uid || p.uid === myUid) continue;
-      if (!map.has(p.uid)) {
-        map.set(p.uid, p);
-      }
-    }
     for (const t of threads) {
       const otherUid = t.p0Uid === myUid ? t.p1Uid : t.p0Uid;
       const otherName = t.p0Uid === myUid ? t.p1Name : t.p0Name;
-      if (!otherUid || otherUid === myUid) continue;
+      if (!otherUid || otherUid === myUid || blockedSet.has(otherUid)) continue;
       if (!map.has(otherUid)) {
         map.set(otherUid, { uid: otherUid, displayName: otherName || 'Player', subtitle: 'Recent chat' });
       }
     }
+    for (const p of knownPeers) {
+      if (!p.uid || p.uid === myUid || blockedSet.has(p.uid)) continue;
+      if (!map.has(p.uid)) {
+        map.set(p.uid, p);
+      } else {
+        const existing = map.get(p.uid)!;
+        map.set(p.uid, { ...existing, displayName: p.displayName || existing.displayName, subtitle: p.subtitle || existing.subtitle });
+      }
+    }
     return Array.from(map.values());
-  }, [knownPeers, threads, myUid]);
+  }, [knownPeers, threads, myUid, blockedSet]);
 
   // Honor initialPeerUid when opening
   useEffect(() => {
     if (!open) return;
-    if (initialPeerUid && initialPeerUid !== myUid) {
+    if (initialPeerUid && initialPeerUid !== myUid && !blockedSet.has(initialPeerUid)) {
       setSelectedPeerUid(initialPeerUid);
-    } else if (!selectedPeerUid && contacts.length > 0) {
+    } else if ((!selectedPeerUid || blockedSet.has(selectedPeerUid)) && contacts.length > 0) {
       setSelectedPeerUid(contacts[0].uid);
     }
-  }, [open, initialPeerUid, myUid, contacts, selectedPeerUid]);
+  }, [open, initialPeerUid, myUid, contacts, selectedPeerUid, blockedSet]);
 
   const activePeer = useMemo(
     () => contacts.find((c) => c.uid === selectedPeerUid) || null,
@@ -400,30 +439,38 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     }
   };
 
+  const attachDmImageFile = useCallback(async (file: File) => {
+    setSendError(null);
+    try {
+      const dataUrl = await readImagePreservingGif(file, 70000, 480);
+      setDmImageDraft(dataUrl);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Could not process image.');
+    }
+  }, []);
+
+  const attachPartyImageFile = useCallback(async (file: File) => {
+    setPartyError(null);
+    try {
+      const dataUrl = await readImagePreservingGif(file, 90000, 560);
+      setPartyImageDraft(dataUrl);
+    } catch (err) {
+      setPartyError(err instanceof Error ? err.message : 'Could not process image.');
+    }
+  }, []);
+
   const handlePickDmImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setSendError(null);
-    try {
-      const compressed = await compressCharImage(file, 70000, 480);
-      setDmImageDraft(compressed);
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Could not process image.');
-    }
+    await attachDmImageFile(file);
   };
 
   const handlePickPartyImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setPartyError(null);
-    try {
-      const compressed = await compressCharImage(file, 90000, 560);
-      setPartyImageDraft(compressed);
-    } catch (err) {
-      setPartyError(err instanceof Error ? err.message : 'Could not process image.');
-    }
+    await attachPartyImageFile(file);
   };
 
   const sendDmNow = async () => {
@@ -534,7 +581,13 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <MessageSquare className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <h2 className="text-xs sm:text-sm font-bold text-[var(--ink-main)]">
-                Comms &amp; Requests
+                {embedded
+                  ? tab === 'dm'
+                    ? 'Direct Messages'
+                    : tab === 'party'
+                      ? 'Party Chat'
+                      : 'Requests & Invites'
+                  : 'Comms & Requests'}
               </h2>
               {tab === 'dm' && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]">
@@ -542,7 +595,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                 </span>
               )}
               {tab === 'party' && activePartyCode && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] max-w-[140px] truncate">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono-num border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] max-w-[150px] truncate">
                   <Users className="w-2.5 h-2.5 shrink-0" /> {activePartyName || activePartyCode}
                 </span>
               )}
@@ -581,57 +634,64 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
           </div>
         </div>
 
-        {/* 3-Tab Strip */}
-        <div className="px-2 pt-1.5 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center gap-1 overflow-x-auto shrink-0">
-          <button
-            type="button"
-            onClick={() => selectTab('dm')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
-              tab === 'dm'
-                ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
-                : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-            }`}
-          >
-            <Lock className="w-3 h-3" />
-            <span>{embedded ? 'DMs' : 'Direct Messages (E2E)'}</span>
-          </button>
+        {/* 3-Tab Strip (Standalone Modal Only — Embedded Sidebar uses outer edge pull-tabs) */}
+        {!embedded && (
+          <div className="px-2 pt-1.5 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center gap-1 overflow-x-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => selectTab('dm')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'dm'
+                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <Lock className="w-3 h-3" />
+              <span>Direct Messages (E2E)</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => selectTab('party')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
-              tab === 'party'
-                ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
-                : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-            }`}
-          >
-            <Users className="w-3 h-3" />
-            <span>Party Chat</span>
-            {activePartyCode && effectivePartyMessages.length > 0 && (
-              <span className="font-mono-num text-[10px] px-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-muted)]">
-                {effectivePartyMessages.length}
-              </span>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => selectTab('party')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'party'
+                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              <span>Party Chat</span>
+              {activePartyCode && effectivePartyMessages.length > 0 && (
+                <span className="font-mono-num text-[10px] px-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-muted)]">
+                  {effectivePartyMessages.length}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => selectTab('requests')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
-              tab === 'requests'
-                ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
-                : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-            }`}
-          >
-            <ShieldAlert className="w-3 h-3" />
-            <span>Requests</span>
-            {pendingIncomingRequests.length > 0 && (
-              <span className="font-mono-num text-[10px] font-bold px-1.5 py-0 bg-[var(--danger)] text-white">
-                {pendingIncomingRequests.length}
-              </span>
-            )}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => selectTab('requests')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border-t border-l border-r cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'requests'
+                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] -mb-px'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <ShieldAlert className="w-3 h-3" />
+              <span>Requests</span>
+              {pendingIncomingRequests.length +
+                incomingFriendReqs.filter((r) => r.toUid === myUid && r.status === 'pending').length +
+                incomingPartyInvites.filter((i) => i.toUid === myUid && i.status === 'pending').length >
+                0 && (
+                <span className="font-mono-num text-[10px] font-bold px-1.5 py-0 bg-[var(--danger)] text-white">
+                  {pendingIncomingRequests.length +
+                    incomingFriendReqs.filter((r) => r.toUid === myUid && r.status === 'pending').length +
+                    incomingPartyInvites.filter((i) => i.toUid === myUid && i.status === 'pending').length}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
 
         {/* Body */}
         {!user ? (
@@ -737,14 +797,44 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                       )}
                     </div>
 
-                    {/* Message Feed */}
+                    {/* Message Feed (supports image drag-and-drop) */}
                     <div
                       ref={dmScrollRef}
-                      className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs"
+                      onDragOver={(e) => {
+                        if (!peerKey) return;
+                        if (e.dataTransfer.types.includes('Files')) {
+                          e.preventDefault();
+                          setDmFeedDragOver(true);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDmFeedDragOver(false);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        setDmFeedDragOver(false);
+                        if (!peerKey) return;
+                        const file = Array.from(e.dataTransfer.files || []).find((f) =>
+                          f.type.startsWith('image/')
+                        );
+                        if (file) {
+                          e.preventDefault();
+                          void attachDmImageFile(file);
+                        }
+                      }}
+                      className={`relative flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs ${
+                        dmFeedDragOver ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''
+                      }`}
                     >
+                      {dmFeedDragOver && (
+                        <div className="sticky top-2 z-10 mx-auto w-fit px-3 py-1.5 border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)] text-[11px] font-bold text-[var(--accent)] shadow">
+                          Drop image to attach to encrypted DM
+                        </div>
+                      )}
                       {decryptedMessages.length === 0 ? (
                         <div className="text-center text-[11px] text-[var(--ink-muted)] py-8">
-                          No messages yet. Text and attached images are encrypted in your browser before leaving your device.
+                          No messages yet. Text and attached images (click attach or drag &amp; drop) are encrypted in your browser before leaving your device.
                         </div>
                       ) : (
                         decryptedMessages.map((m) => {
@@ -781,6 +871,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                     <img
                                       src={m.imageData}
                                       alt="Encrypted attachment"
+                                      onLoad={() => scrollFeedToBottom(dmScrollRef.current)}
                                       className="max-h-56 max-w-full object-contain bg-[var(--bg-well)]"
                                     />
                                   </button>
@@ -841,12 +932,13 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                         onChange={setDraft}
                         onSubmit={() => void sendDmNow()}
                         onPickImageClick={() => dmFileRef.current?.click()}
+                        onDropImageFile={(file) => void attachDmImageFile(file)}
                         disabled={!peerKey}
                         sending={sending}
                         hasAttachment={Boolean(dmImageDraft)}
                         placeholder={
                           peerKey
-                            ? 'Write an encrypted message… (**bold**, *italic*, ||spoiler||)'
+                            ? 'Write an encrypted message or drop an image…'
                             : 'Recipient must open the app once to generate their encryption key'
                         }
                       />
@@ -858,22 +950,76 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
           )
         ) : tab === 'party' ? (
           <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-surface)]">
+            {/* Multi-Party Quick Switch Tab Strip */}
+            {availableParties.length > 0 && onSelectPartyCode && (
+              <div className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)] shrink-0">
+                  Parties:
+                </span>
+                {availableParties.map((p) => {
+                  const active = p.code === activePartyCode;
+                  return (
+                    <button
+                      key={p.code}
+                      type="button"
+                      onClick={() => onSelectPartyCode(p.code)}
+                      className={`px-2 py-1 text-[11px] border whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {p.name || p.code}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {!activePartyCode ? (
               <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
                 <Users className="w-8 h-8 text-[var(--ink-muted)] opacity-60" />
                 <p className="text-xs text-[var(--ink-muted)] max-w-sm">
-                  Open or join a Party in the <strong>Parties &amp; Shares</strong> tab to chat with everyone in the group at once and share dice rolls or images.
+                  Open or join a Party in the <strong>Campaign / GM</strong> panel to chat with everyone in the group at once and share dice rolls or images.
                 </p>
               </div>
             ) : (
               <>
                 <div
                   ref={partyScrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs"
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('Files')) {
+                      e.preventDefault();
+                      setPartyFeedDragOver(true);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setPartyFeedDragOver(false);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    setPartyFeedDragOver(false);
+                    const file = Array.from(e.dataTransfer.files || []).find((f) =>
+                      f.type.startsWith('image/')
+                    );
+                    if (file) {
+                      e.preventDefault();
+                      void attachPartyImageFile(file);
+                    }
+                  }}
+                  className={`relative flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs ${
+                    partyFeedDragOver ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''
+                  }`}
                 >
+                  {partyFeedDragOver && (
+                    <div className="sticky top-2 z-10 mx-auto w-fit px-3 py-1.5 border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)] text-[11px] font-bold text-[var(--accent)] shadow">
+                      Drop image to attach to Party Chat
+                    </div>
+                  )}
                   {effectivePartyMessages.length === 0 ? (
                     <div className="text-center text-[11px] text-[var(--ink-muted)] py-10">
-                      No messages in <strong>{activePartyName || activePartyCode}</strong> yet. Say hello or share a dice roll!
+                      No messages in <strong>{activePartyName || activePartyCode}</strong> yet. Say hello, drop an image, or share a dice roll!
                     </div>
                   ) : (
                     effectivePartyMessages.map((m) => {
@@ -931,6 +1077,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                 <img
                                   src={m.imageData}
                                   alt="Party chat attachment"
+                                  onLoad={() => scrollFeedToBottom(partyScrollRef.current)}
                                   className="max-h-60 max-w-full object-contain bg-[var(--bg-well)]"
                                 />
                               </button>
@@ -986,19 +1133,149 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                     onChange={setPartyDraft}
                     onSubmit={() => void sendPartyNow()}
                     onPickImageClick={() => partyFileRef.current?.click()}
+                    onDropImageFile={(file) => void attachPartyImageFile(file)}
                     sending={partySending}
                     hasAttachment={Boolean(partyImageDraft)}
-                    placeholder={`Message ${activePartyName || 'Party'}… (**bold**, *italic*, ||spoiler||)`}
+                    placeholder={`Message ${activePartyName || 'Party'} or drop an image…`}
                   />
                 </form>
               </>
             )}
           </div>
         ) : (
-          /* Requests & Cross-Player Actions Tab */
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs bg-[var(--bg-surface)]">
+          /* Requests, Invites & Cross-Player Actions Tab */
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-4 text-xs bg-[var(--bg-surface)]">
+            {/* Incoming Friend Requests */}
+            {incomingFriendReqs.filter((r) => r.toUid === myUid && r.status === 'pending').length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>
+                    Friend Requests (
+                    {incomingFriendReqs.filter((r) => r.toUid === myUid && r.status === 'pending').length})
+                  </span>
+                </div>
+                {incomingFriendReqs
+                  .filter((r) => r.toUid === myUid && r.status === 'pending')
+                  .map((req) => (
+                    <div
+                      key={req.id}
+                      className="border-2 border-[var(--accent)]/70 bg-[var(--accent-soft)] p-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ink-main)] truncate">{req.fromName}</div>
+                        <div className="text-[10.5px] text-[var(--ink-muted)]">Wants to add you as a Friend</div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyReqId === req.id}
+                          onClick={async () => {
+                            setBusyReqId(req.id);
+                            try {
+                              await respondFriendRequest(req.id, 'accepted', myName);
+                              onNotify?.(`You and ${req.fromName} are now friends!`);
+                            } catch (err) {
+                              onNotify?.(err instanceof Error ? err.message : 'Could not accept friend request.');
+                            } finally {
+                              setBusyReqId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white cursor-pointer disabled:opacity-40"
+                        >
+                          <Check className="w-3 h-3" /> Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyReqId === req.id}
+                          onClick={async () => {
+                            setBusyReqId(req.id);
+                            try {
+                              await respondFriendRequest(req.id, 'declined', myName);
+                            } finally {
+                              setBusyReqId(null);
+                            }
+                          }}
+                          className="px-2 py-1 text-[11px] border border-[var(--danger)] text-[var(--danger)] bg-[var(--bg-surface)] cursor-pointer disabled:opacity-40"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {/* Incoming Direct Party Invites */}
+            {incomingPartyInvites.filter((i) => i.toUid === myUid && i.status === 'pending').length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5" />
+                  <span>
+                    Direct Party Invites (
+                    {incomingPartyInvites.filter((i) => i.toUid === myUid && i.status === 'pending').length})
+                  </span>
+                </div>
+                {incomingPartyInvites
+                  .filter((i) => i.toUid === myUid && i.status === 'pending')
+                  .map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="border-2 border-emerald-600/70 bg-emerald-600/10 p-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ink-main)] truncate">
+                          {inv.partyName || inv.partyCode}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--ink-muted)]">
+                          Invited by <strong>{inv.fromName}</strong> · Code{' '}
+                          <span className="font-mono-num">{inv.partyCode}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyReqId === inv.id}
+                          onClick={async () => {
+                            setBusyReqId(inv.id);
+                            try {
+                              await respondPartyInvite(inv.id, 'accepted', myName);
+                              if (onAcceptPartyInvite) {
+                                await onAcceptPartyInvite(inv.partyCode, inv.partyName);
+                              }
+                            } catch (err) {
+                              onNotify?.(err instanceof Error ? err.message : 'Could not accept party invite.');
+                            } finally {
+                              setBusyReqId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 text-white cursor-pointer disabled:opacity-40"
+                        >
+                          <Check className="w-3 h-3" /> Accept &amp; Join
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyReqId === inv.id}
+                          onClick={async () => {
+                            setBusyReqId(inv.id);
+                            try {
+                              await respondPartyInvite(inv.id, 'declined', myName);
+                            } finally {
+                              setBusyReqId(null);
+                            }
+                          }}
+                          className="px-2 py-1 text-[11px] border border-[var(--danger)] text-[var(--danger)] bg-[var(--bg-surface)] cursor-pointer disabled:opacity-40"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
             {!activePartyCode ? (
-              <div className="text-center text-[var(--ink-muted)] py-10">
+              <div className="text-center text-[var(--ink-muted)] py-6 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)]">
                 Join or open a Party to manage Carry and Medical / First Aid permission requests.
               </div>
             ) : (

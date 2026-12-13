@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Copy,
+  Crop,
   Crosshair,
   Flame,
   HardDrive,
+  Image as ImageIcon,
   Layers,
   MapPin,
   MousePointer2,
@@ -17,23 +22,29 @@ import {
   Save,
   Skull,
   Trash2,
+  Upload,
   Users,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   HexTerrainCell,
+  HexTileOverlay,
   HexToken,
   NpcEncounterEntry,
   NpcEncounterGroup,
+  PartyCollection,
   PartyLiveMap,
   PartyMapCursor,
   SavedBuild,
   SavedCharacterRecord,
   SavedHexMap,
+  SavedSubscription,
   SharedCharacterSnapshot,
   TerrainType,
   clearPartyMapCursor,
+  compressCharImage,
   deletePartyLiveMap,
   makeSafeId,
   subscribeToPartyLiveMaps,
@@ -44,9 +55,11 @@ import {
 import { CorpsCharacter } from '../engine/characterMath';
 import { corpsRangeCheck } from '../engine/weaponMath';
 import { User } from '../lib/firebase';
+import { HexTileCropModal } from './HexTileCropModal';
+import { HexMapIsoCanvas } from './HexMapIsoCanvas';
 
 const MAX_MAP_TOKENS = 120;
-const MAX_MAP_TERRAIN = 1200;
+const MAX_MAP_TERRAIN = 2400;
 
 interface HexMapViewProps {
   savedBuilds: SavedBuild[];
@@ -63,6 +76,9 @@ interface HexMapViewProps {
   npcEncounters?: NpcEncounterGroup[];
   activePartyCode?: string | null;
   activePartyName?: string;
+  myParties?: PartyCollection[];
+  subscriptions?: SavedSubscription[];
+  onSelectPartyCode?: (code: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -150,16 +166,152 @@ function hashColorForUid(uid: string): string {
 
 const TERRAIN_META: Record<
   TerrainType,
-  { label: string; fill: string; darkFill: string; blocksLos?: boolean; av?: string }
+  { label: string; fill: string; darkFill: string; blocksLos?: boolean; opaqueFloor?: boolean; av?: string }
 > = {
-  clear: { label: 'Clear', fill: '#ffffff', darkFill: '#121f36' },
+  clear: { label: 'Clear (Open / See-Through Z)', fill: '#ffffff', darkFill: '#121f36' },
+  floor: { label: 'Floor / Deck (Opaque Layer)', fill: '#cbd5e1', darkFill: '#1e293b', opaqueFloor: true },
   light_cover: { label: 'Light Cover (AV2)', fill: '#dcfce7', darkFill: '#143322', av: 'AV 2' },
   heavy_cover: { label: 'Heavy Cover (AV10)', fill: '#fde68a', darkFill: '#3b2e0a', av: 'AV 10' },
-  wall: { label: 'Wall (Blocks LOS)', fill: '#64748b', darkFill: '#334155', blocksLos: true, av: 'AV 20+' },
+  wall: { label: 'Wall (Blocks LOS)', fill: '#64748b', darkFill: '#334155', blocksLos: true, opaqueFloor: true, av: 'AV 20+' },
   water: { label: 'Water', fill: '#bae6fd', darkFill: '#0c2d48' },
   difficult: { label: 'Difficult / Rubble', fill: '#fed7aa', darkFill: '#3f230d' },
   smoke: { label: 'Smoke (Blocks LOS)', fill: '#e2e8f0', darkFill: '#2b303a', blocksLos: true },
 };
+
+function renderTerrainSymbol(tType: TerrainType, cx: number, cy: number, s: number): React.ReactNode {
+  const r = s * 0.44;
+  switch (tType) {
+    case 'wall':
+      return (
+        <g className="pointer-events-none" stroke="rgba(255,255,255,0.45)" strokeWidth={1}>
+          <rect x={cx - r} y={cy - r * 0.72} width={r * 2} height={r * 1.44} fill="none" />
+          <line x1={cx - r} y1={cy} x2={cx + r} y2={cy} />
+          <line x1={cx} y1={cy - r * 0.72} x2={cx} y2={cy} />
+          <line x1={cx - r * 0.45} y1={cy} x2={cx - r * 0.45} y2={cy + r * 0.72} />
+          <line x1={cx + r * 0.45} y1={cy} x2={cx + r * 0.45} y2={cy + r * 0.72} />
+        </g>
+      );
+    case 'floor':
+      return (
+        <g className="pointer-events-none" stroke="rgba(100,116,139,0.45)" strokeWidth={0.85}>
+          <line x1={cx - r} y1={cy - r * 0.45} x2={cx + r} y2={cy - r * 0.45} />
+          <line x1={cx - r} y1={cy + r * 0.45} x2={cx + r} y2={cy + r * 0.45} />
+          <line x1={cx - r * 0.35} y1={cy - r * 0.45} x2={cx - r * 0.35} y2={cy + r * 0.45} />
+          <line x1={cx + r * 0.35} y1={cy - r * 0.45} x2={cx + r * 0.35} y2={cy + r * 0.45} />
+        </g>
+      );
+    case 'difficult':
+      return (
+        <g className="pointer-events-none" fill="rgba(154,52,18,0.42)" stroke="rgba(124,45,18,0.65)" strokeWidth={0.8}>
+          <polygon points={`${cx - r * 0.75},${cy + r * 0.4} ${cx - r * 0.3},${cy - r * 0.4} ${cx + r * 0.15},${cy + r * 0.35}`} />
+          <polygon points={`${cx - r * 0.05},${cy + r * 0.45} ${cx + r * 0.45},${cy - r * 0.2} ${cx + r * 0.85},${cy + r * 0.45}`} />
+          <circle cx={cx + r * 0.1} cy={cy - r * 0.55} r={Math.max(1.2, s * 0.07)} />
+        </g>
+      );
+    case 'water':
+      return (
+        <g className="pointer-events-none" fill="none" stroke="rgba(2,132,199,0.65)" strokeWidth={1.1} strokeLinecap="round">
+          <path d={`M ${cx - r * 0.8} ${cy - r * 0.25} Q ${cx - r * 0.4} ${cy - r * 0.6}, ${cx} ${cy - r * 0.25} T ${cx + r * 0.8} ${cy - r * 0.25}`} />
+          <path d={`M ${cx - r * 0.8} ${cy + r * 0.3} Q ${cx - r * 0.4} ${cy - r * 0.05}, ${cx} ${cy + r * 0.3} T ${cx + r * 0.8} ${cy + r * 0.3}`} />
+        </g>
+      );
+    case 'light_cover':
+      return (
+        <g className="pointer-events-none" fill="rgba(22,163,74,0.38)" stroke="rgba(21,128,61,0.68)" strokeWidth={0.9}>
+          <circle cx={cx - r * 0.35} cy={cy + r * 0.1} r={r * 0.42} />
+          <circle cx={cx + r * 0.35} cy={cy + r * 0.1} r={r * 0.42} />
+          <circle cx={cx} cy={cy - r * 0.3} r={r * 0.44} />
+        </g>
+      );
+    case 'heavy_cover':
+      return (
+        <g className="pointer-events-none" fill="rgba(180,83,9,0.45)" stroke="rgba(146,64,14,0.75)" strokeWidth={1}>
+          <path d={`M ${cx - r * 0.85} ${cy + r * 0.45} L ${cx - r * 0.65} ${cy - r * 0.4} L ${cx + r * 0.65} ${cy - r * 0.4} L ${cx + r * 0.85} ${cy + r * 0.45} Z`} />
+          <line x1={cx - r * 0.72} y1={cy} x2={cx + r * 0.72} y2={cy} />
+        </g>
+      );
+    case 'smoke':
+      return (
+        <g className="pointer-events-none" fill="rgba(100,116,139,0.28)" stroke="rgba(148,163,184,0.75)" strokeWidth={0.9} strokeDasharray="2 2">
+          <circle cx={cx - r * 0.3} cy={cy} r={r * 0.45} />
+          <circle cx={cx + r * 0.32} cy={cy - r * 0.15} r={r * 0.48} />
+          <circle cx={cx} cy={cy + r * 0.25} r={r * 0.38} />
+        </g>
+      );
+    default:
+      return null;
+  }
+}
+
+function renderTokenCategoryIcon(category: HexToken['category'], r: number): React.ReactNode {
+  const k = r / 14;
+  return (
+    <g transform={`scale(${k.toFixed(3)})`} className="pointer-events-none">
+      {category === 'conventional' && (
+        <g stroke="#ffffff" strokeWidth={1.7} strokeLinecap="round" fill="none">
+          <line x1={-8} y1={-0.5} x2={8} y2={-0.5} />
+          <line x1={-2} y1={-0.5} x2={-4} y2={5.5} />
+          <line x1={2} y1={-0.5} x2={2} y2={4} />
+          <line x1={-8} y1={-0.5} x2={-9} y2={3.5} />
+        </g>
+      )}
+      {category === 'energy' && (
+        <polygon points="1,-8 -5,1 0,1 -2,8 6,-1 1,-1" fill="#fde047" stroke="#ffffff" strokeWidth={0.9} />
+      )}
+      {category === 'melee' && (
+        <g stroke="#ffffff" strokeWidth={1.8} strokeLinecap="round">
+          <line x1={-6} y1={6} x2={6} y2={-6} />
+          <line x1={-5.5} y1={1} x2={-1} y2={5.5} />
+        </g>
+      )}
+      {category === 'vehicle' && (
+        <g fill="none" stroke="#ffffff" strokeWidth={1.6}>
+          <rect x={-7} y={-4} width={14} height={8} rx={2} />
+          <line x1={-2.5} y1={-4} x2={-2.5} y2={4} />
+          <line x1={4} y1={0} x2={9} y2={0} />
+        </g>
+      )}
+      {category === 'systems' && (
+        <path d="M0,-7.5 L6.5,-4 L5.2,3 L0,7.5 L-5.2,3 L-6.5,-4 Z" fill="none" stroke="#ffffff" strokeWidth={1.6} />
+      )}
+      {category === 'special' && (
+        <g fill="none" stroke="#ffffff" strokeWidth={1.6}>
+          <circle cx={0} cy={1.5} r={5} />
+          <line x1={0} y1={-3.5} x2={3} y2={-7} />
+          <circle cx={4} cy={-7.5} r={1.2} fill="#fde047" stroke="none" />
+        </g>
+      )}
+      {category === 'reverse' && (
+        <g fill="none" stroke="#ffffff" strokeWidth={1.5}>
+          <circle cx={0} cy={0} r={5.5} />
+          <line x1={-7.5} y1={0} x2={7.5} y2={0} />
+          <line x1={0} y1={-7.5} x2={0} y2={7.5} />
+        </g>
+      )}
+      {category === 'npc' && (
+        <g fill="none" stroke="#ffffff" strokeWidth={1.5}>
+          <circle cx={0} cy={-1} r={5} />
+          <circle cx={-2} cy={-1} r={0.9} fill="#ffffff" />
+          <circle cx={2} cy={-1} r={0.9} fill="#ffffff" />
+          <line x1={-2.5} y1={5.5} x2={2.5} y2={5.5} />
+        </g>
+      )}
+      {category === 'item' && (
+        <g fill="none" stroke="#ffffff" strokeWidth={1.6}>
+          <rect x={-5.5} y={-4.5} width={11} height={9} rx={1} />
+          <line x1={-5.5} y1={-1} x2={5.5} y2={-1} />
+          <line x1={0} y1={-1} x2={0} y2={4.5} />
+        </g>
+      )}
+      {(category === 'character' || category === 'marker') && (
+        <g fill="#ffffff">
+          <circle cx={0} cy={-4} r={3.1} />
+          <path d="M-5.5,6.5 C-5.5,1 5.5,1 5.5,6.5 Z" />
+        </g>
+      )}
+    </g>
+  );
+}
 
 const TOKEN_COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed', '#0891b2', '#be185d'];
 
@@ -316,7 +468,8 @@ function mapSignature(
   gridCols: number,
   gridRows: number,
   tokens: HexToken[],
-  terrain: HexTerrainCell[]
+  terrain: HexTerrainCell[],
+  tileOverlays: HexTileOverlay[] = []
 ): string {
   return JSON.stringify({
     name,
@@ -330,8 +483,10 @@ function mapSignature(
       category: t.category,
       q: t.q,
       r: t.r,
+      z: t.z ?? 0,
       facing: t.facing,
       color: t.color,
+      imageData: t.imageData ? t.imageData.slice(0, 64) + t.imageData.length : '',
       rangeM: t.rangeM,
       blastM: t.blastM,
       lengthM: t.lengthM,
@@ -342,6 +497,16 @@ function mapSignature(
       notes: t.notes,
     })),
     terrain,
+    tileOverlays: tileOverlays.map((o) => ({
+      id: o.id,
+      q: o.q,
+      r: o.r,
+      z: o.z,
+      spanCols: o.spanCols,
+      spanRows: o.spanRows,
+      opacity: o.opacity,
+      len: o.imageData.length,
+    })),
   });
 }
 
@@ -360,6 +525,9 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   npcEncounters = [],
   activePartyCode,
   activePartyName,
+  myParties = [],
+  subscriptions = [],
+  onSelectPartyCode,
   onNotify,
 }) => {
   const [mapId, setMapId] = useState<string>(() => makeSafeId('map'));
@@ -370,7 +538,12 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const [gridRows, setGridRows] = useState(16);
   const [zoom, setZoom] = useState(1);
 
-  const [tool, setTool] = useState<'select' | 'measure' | 'terrain'>('select');
+  const [viewMode, setViewMode] = useState<'2d' | 'iso'>('2d');
+  const [activeZ, setActiveZ] = useState<number>(0);
+  const [tileOverlays, setTileOverlays] = useState<HexTileOverlay[]>([]);
+  const [showCropModal, setShowCropModal] = useState<boolean>(false);
+
+  const [tool, setTool] = useState<'select' | 'terrain'>('select');
   const [terrainBrush, setTerrainBrush] = useState<TerrainType>('wall');
   const [tokens, setTokens] = useState<HexToken[]>([]);
   const [terrain, setTerrain] = useState<HexTerrainCell[]>([]);
@@ -378,9 +551,24 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const [placingToken, setPlacingToken] = useState<Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> | null>(null);
   const [paletteTab, setPaletteTab] = useState<'builds' | 'chars' | 'npcs' | 'items'>('builds');
   const [selectedEncId, setSelectedEncId] = useState<string>('');
+  const [customTokenUrl, setCustomTokenUrl] = useState<string>('');
 
+  // Alt+Drag Measure LOS & Range
   const [measureA, setMeasureA] = useState<{ q: number; r: number } | null>(null);
   const [measureB, setMeasureB] = useState<{ q: number; r: number } | null>(null);
+  const isMeasuringRef = useRef<boolean>(false);
+
+  // Drag-and-Snap token movement on 2D Hex Grid
+  const [draggingToken, setDraggingToken] = useState<{
+    id: string;
+    hoverQ: number;
+    hoverR: number;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+  } | null>(null);
+  const draggingTokenRef = useRef<typeof draggingToken>(null);
+  draggingTokenRef.current = draggingToken;
 
   const [showRanges, setShowRanges] = useState(true);
   const [showBlasts, setShowBlasts] = useState(true);
@@ -405,16 +593,61 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   const lastSyncedSigRef = useRef<string>('');
   const lastCursorSentRef = useRef<number>(0);
 
-  // Global pointer-up cleanup for smooth terrain drag painting
+  // Combined available parties (owned + joined) for built-in Party switcher
+  const availableParties = useMemo(() => {
+    const map = new Map<string, { code: string; name: string }>();
+    for (const p of myParties) {
+      map.set(p.id, { code: p.id, name: p.name || p.id });
+    }
+    for (const sub of subscriptions) {
+      if (sub.kind === 'party' && sub.code && !map.has(sub.code)) {
+        map.set(sub.code, { code: sub.code, name: sub.title || sub.code });
+      }
+    }
+    if (activePartyCode && !map.has(activePartyCode)) {
+      map.set(activePartyCode, { code: activePartyCode, name: activePartyName || activePartyCode });
+    }
+    return Array.from(map.values());
+  }, [myParties, subscriptions, activePartyCode, activePartyName]);
+
+  // Keyboard Escape clears active LOS measurement or placement mode
   useEffect(() => {
-    const stopPainting = () => {
-      isPaintingRef.current = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMeasureA(null);
+        setMeasureB(null);
+        setPlacingToken(null);
+        setDraggingToken(null);
+        isMeasuringRef.current = false;
+      }
     };
-    window.addEventListener('pointerup', stopPainting);
-    window.addEventListener('pointercancel', stopPainting);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Global pointer-up cleanup for terrain painting, Alt+Drag measure, and token drag-and-snap
+  useEffect(() => {
+    const onPointerUp = () => {
+      isPaintingRef.current = false;
+      isMeasuringRef.current = false;
+      const drag = draggingTokenRef.current;
+      if (drag) {
+        if (drag.moved) {
+          setTokens((prev) =>
+            prev.map((t) =>
+              t.id === drag.id ? { ...t, q: drag.hoverQ, r: drag.hoverR } : t
+            )
+          );
+          setSelectedTokenId(drag.id);
+        }
+        setDraggingToken(null);
+      }
+    };
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     return () => {
-      window.removeEventListener('pointerup', stopPainting);
-      window.removeEventListener('pointercancel', stopPainting);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
     };
   }, []);
 
@@ -452,7 +685,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       activeLiveMap.gridCols,
       activeLiveMap.gridRows,
       activeLiveMap.tokens,
-      activeLiveMap.terrain
+      activeLiveMap.terrain,
+      activeLiveMap.tileOverlays || []
     );
     if (remoteSig === lastSyncedSigRef.current) return;
     isApplyingRemoteRef.current = true;
@@ -463,6 +697,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     setGridRows(Math.max(6, Math.min(60, activeLiveMap.gridRows || 16)));
     setTokens(activeLiveMap.tokens || []);
     setTerrain(activeLiveMap.terrain || []);
+    setTileOverlays(activeLiveMap.tileOverlays || []);
     window.setTimeout(() => {
       isApplyingRemoteRef.current = false;
     }, 50);
@@ -472,7 +707,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
   useEffect(() => {
     if (!activeLiveMapId || !activePartyCode || !user) return;
     if (isApplyingRemoteRef.current) return;
-    const sig = mapSignature(mapName, hexScaleM, gridCols, gridRows, tokens, terrain);
+    const sig = mapSignature(mapName, hexScaleM, gridCols, gridRows, tokens, terrain, tileOverlays);
     if (sig === lastSyncedSigRef.current) return;
 
     const timer = window.setTimeout(async () => {
@@ -492,6 +727,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
             gridRows,
             tokens,
             terrain,
+            tileOverlays,
           }
         );
       } catch (err) {
@@ -501,7 +737,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       }
     }, 750);
     return () => window.clearTimeout(timer);
-  }, [activeLiveMapId, activePartyCode, user, mapName, hexScaleM, gridCols, gridRows, tokens, terrain]);
+  }, [activeLiveMapId, activePartyCode, user, mapName, hexScaleM, gridCols, gridRows, tokens, terrain, tileOverlays]);
 
   // Subscribe to bounded teammate cursors for the active Party Live Map
   useEffect(() => {
@@ -528,22 +764,55 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       id: makeSafeId('tok'),
       q: centerQ,
       r: centerR,
+      z: activeZ,
       facing: 0,
     };
     setTokens((prev) => [...prev.slice(0, MAX_MAP_TOKENS - 1), newTok]);
     setSelectedTokenId(newTok.id);
     setTool('select');
-    setStatusMsg(`Placed "${newTok.name}" at (${centerQ}, ${centerR}). Click any hex to move it.`);
+    setStatusMsg(`Placed "${newTok.name}" at (${centerQ}, ${centerR}, Z${activeZ}). Drag token to move.`);
     onConsumePendingDrop();
-  }, [pendingDropToken, gridCols, gridRows, onConsumePendingDrop]);
+  }, [pendingDropToken, gridCols, gridRows, activeZ, onConsumePendingDrop]);
 
+  // Active Z-layer terrain map
   const terrainMap = useMemo(() => {
     const m = new Map<string, TerrainType>();
     for (const c of terrain) {
-      if (c.type !== 'clear') m.set(`${c.q},${c.r}`, c.type);
+      if ((c.z ?? 0) === activeZ && c.type !== 'clear') {
+        m.set(`${c.q},${c.r}`, c.type);
+      }
     }
     return m;
-  }, [terrain]);
+  }, [terrain, activeZ]);
+
+  // Nearest visible lower Z-layer terrain & tokens (for blur-through under 'clear' hexes)
+  const lowerLayers = useMemo(() => {
+    const zSet = new Set<number>();
+    for (const c of terrain) if ((c.z ?? 0) < activeZ && c.type !== 'clear') zSet.add(c.z ?? 0);
+    for (const t of tokens) if ((t.z ?? 0) < activeZ) zSet.add(t.z ?? 0);
+    for (const o of tileOverlays) if ((o.z ?? 0) < activeZ) zSet.add(o.z ?? 0);
+    return Array.from(zSet).sort((a, b) => a - b);
+  }, [terrain, tokens, tileOverlays, activeZ]);
+
+  const activeLayerTokens = useMemo(
+    () => tokens.filter((t) => (t.z ?? 0) === activeZ),
+    [tokens, activeZ]
+  );
+
+  const activeLayerOverlays = useMemo(
+    () => tileOverlays.filter((o) => (o.z ?? 0) === activeZ),
+    [tileOverlays, activeZ]
+  );
+
+  const layerSummary = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (let z = -2; z <= 4; z++) counts.set(z, 0);
+    counts.set(activeZ, 0);
+    for (const t of tokens) counts.set(t.z ?? 0, (counts.get(t.z ?? 0) || 0) + 1);
+    for (const c of terrain) if (c.type !== 'clear') counts.set(c.z ?? 0, (counts.get(c.z ?? 0) || 0) + 1);
+    for (const o of tileOverlays) counts.set(o.z ?? 0, (counts.get(o.z ?? 0) || 0) + 1);
+    return Array.from(counts.entries()).sort((a, b) => a[0] - b[0]);
+  }, [tokens, terrain, tileOverlays, activeZ]);
 
   const selectedToken = useMemo(
     () => tokens.find((t) => t.id === selectedTokenId) || null,
@@ -635,14 +904,14 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
 
   function paintTerrainCell(q: number, r: number) {
     setTerrain((prev) => {
-      const existing = prev.find((c) => c.q === q && c.r === r);
+      const existing = prev.find((c) => c.q === q && c.r === r && (c.z ?? 0) === activeZ);
       if (terrainBrush === 'clear') {
         if (!existing) return prev;
-        return prev.filter((c) => !(c.q === q && c.r === r));
+        return prev.filter((c) => !(c.q === q && c.r === r && (c.z ?? 0) === activeZ));
       }
       if (existing && existing.type === terrainBrush) return prev;
-      const filtered = prev.filter((c) => !(c.q === q && c.r === r));
-      return [...filtered.slice(0, MAX_MAP_TERRAIN - 1), { q, r, type: terrainBrush }];
+      const filtered = prev.filter((c) => !(c.q === q && c.r === r && (c.z ?? 0) === activeZ));
+      return [...filtered.slice(0, MAX_MAP_TERRAIN - 1), { q, r, z: activeZ, type: terrainBrush }];
     });
   }
 
@@ -653,12 +922,13 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
         id: makeSafeId('tok'),
         q,
         r,
+        z: activeZ,
         facing: 0,
       };
       setTokens((prev) => [...prev.slice(0, MAX_MAP_TOKENS - 1), newTok]);
       setSelectedTokenId(newTok.id);
       setPlacingToken(null);
-      setStatusMsg(`Placed "${newTok.name}" at (${q}, ${r}).`);
+      setStatusMsg(`Placed "${newTok.name}" at (${q}, ${r}, Z${activeZ}).`);
       return;
     }
 
@@ -667,49 +937,70 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       return;
     }
 
-    if (tool === 'measure') {
-      if (!measureA || (measureA && measureB)) {
-        setMeasureA({ q, r });
-        setMeasureB(null);
-      } else {
-        setMeasureB({ q, r });
-      }
-      return;
-    }
-
-    const clickedTok = tokens.find((t) => t.q === q && t.r === r);
+    const clickedTok = activeLayerTokens.find((t) => t.q === q && t.r === r);
     if (clickedTok) {
       setSelectedTokenId(clickedTok.id === selectedTokenId ? null : clickedTok.id);
       return;
     }
     if (selectedTokenId) {
-      setTokens((prev) => prev.map((t) => (t.id === selectedTokenId ? { ...t, q, r } : t)));
+      setTokens((prev) =>
+        prev.map((t) => (t.id === selectedTokenId ? { ...t, q, r, z: activeZ } : t))
+      );
     }
   }
 
+  function clientPointToHex(clientX: number, clientY: number): { q: number; r: number; x: number; y: number } | null {
+    if (!svgRef.current) return null;
+    const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = ((clientX - rect.left) / rect.width) * svgW;
+    const y = ((clientY - rect.top) / rect.height) * svgH;
+    const raw = approxHexFromSvgXY(x, y, hexSize);
+    const q = Math.max(0, Math.min(gridCols - 1, raw.q));
+    const r = Math.max(0, Math.min(gridRows - 1, raw.r));
+    return { q, r, x, y };
+  }
+
   function handleSvgPointerMove(e: React.PointerEvent<SVGSVGElement>) {
-    if (!activePartyCode || !activeLiveMapId || !user || !svgRef.current) return;
+    const pt = clientPointToHex(e.clientX, e.clientY);
+    if (!pt) return;
+
+    // Update live Alt+Drag LOS measurement
+    if (isMeasuringRef.current) {
+      setMeasureB({ q: pt.q, r: pt.r });
+    }
+
+    // Update live token drag-and-snap hover target
+    const drag = draggingTokenRef.current;
+    if (drag) {
+      const moved =
+        drag.moved ||
+        Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 5;
+      if (moved !== drag.moved || pt.q !== drag.hoverQ || pt.r !== drag.hoverR) {
+        setDraggingToken({
+          ...drag,
+          moved,
+          hoverQ: pt.q,
+          hoverR: pt.r,
+        });
+      }
+    }
+
+    // Broadcast live party teammate cursor (throttled)
+    if (!activePartyCode || !activeLiveMapId || !user) return;
     const now = Date.now();
     if (now - lastCursorSentRef.current < 160) return;
-
-    const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = ((e.clientX - rect.left) / rect.width) * svgW;
-    const y = ((e.clientY - rect.top) / rect.height) * svgH;
-
-    // Strictly enforce cursor stays inside SVG hex map bounds
-    if (x < 0 || y < 0 || x > svgW || y > svgH) return;
+    if (pt.x < 0 || pt.y < 0 || pt.x > svgW || pt.y > svgH) return;
 
     lastCursorSentRef.current = now;
-    const { q, r } = approxHexFromSvgXY(x, y, hexSize);
     void upsertPartyMapCursor(activePartyCode, activeLiveMapId, {
       uid: user.uid,
       displayName: user.displayName || user.email?.split('@')[0] || 'Player',
       color: hashColorForUid(user.uid),
-      x,
-      y,
-      q,
-      r,
+      x: pt.x,
+      y: pt.y,
+      q: pt.q,
+      r: pt.r,
       active: true,
     });
   }
@@ -765,6 +1056,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
           gridRows,
           tokens,
           terrain,
+          tileOverlays,
         }
       );
       lastSyncedSigRef.current = mapSignature(
@@ -773,7 +1065,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
         gridCols,
         gridRows,
         tokens,
-        terrain
+        terrain,
+        tileOverlays
       );
       setActiveLiveMapId(newLiveId);
       const msg = `Shared "${mapName}" as a Live Party Map! Teammates can now move tokens and see live cursors.`;
@@ -821,6 +1114,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
         gridRows,
         tokens,
         terrain,
+        tileOverlays,
         storage: target,
         createdAtMs: now,
         updatedAtMs: now,
@@ -848,6 +1142,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     setGridRows(Math.max(6, Math.min(60, m.gridRows || 16)));
     setTokens(m.tokens || []);
     setTerrain(m.terrain || []);
+    setTileOverlays(m.tileOverlays || []);
     setSelectedTokenId(null);
     setMeasureA(null);
     setMeasureB(null);
@@ -867,10 +1162,11 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
       id: makeSafeId('tok'),
       q: Math.min(gridCols - 1, startQ + (idx % 5)),
       r: Math.min(gridRows - 1, startR + Math.floor(idx / 5)),
+      z: activeZ,
       facing: 0,
     }));
     setTokens((prev) => [...prev, ...added].slice(0, MAX_MAP_TOKENS));
-    setStatusMsg(`Dropped ${added.length} NPCs from "${enc.name}" onto the map.`);
+    setStatusMsg(`Dropped ${added.length} NPCs from "${enc.name}" onto Z${activeZ}.`);
   }
 
   const selectedEncounter = useMemo(
@@ -894,8 +1190,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Live Party Hex Map Sync Bar */}
-      {activePartyCode && (
+      {/* Live Party Hex Map Sync Bar (with built-in Party Selector) */}
+      {(activePartyCode || availableParties.length > 0) && (
         <div
           className={`border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
             activeLiveMapId
@@ -910,28 +1206,53 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   activeLiveMapId ? 'text-[var(--ok)] animate-pulse' : 'text-[var(--ink-muted)]'
                 }`}
               />
-              {activeLiveMapId ? 'Live Party Map Active' : `Party Ready (${activePartyName || activePartyCode})`}
+              {activeLiveMapId ? 'Live Party Map' : 'Party Sync'}
             </span>
-            <select
-              aria-label="Select Live Party Map"
-              value={activeLiveMapId || ''}
-              onChange={(e) => {
-                const nextId = e.target.value || null;
-                if (activeLiveMapId && user) {
-                  void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
-                }
-                lastSyncedSigRef.current = '';
-                setActiveLiveMapId(nextId);
-              }}
-              className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
-            >
-              <option value="">Personal Map (Local / Private)</option>
-              {partyLiveMaps.map((pm) => (
-                <option key={pm.id} value={pm.id}>
-                  LIVE: {pm.name} ({pm.gridCols}×{pm.gridRows} · {pm.tokens.length} tok)
-                </option>
-              ))}
-            </select>
+            {onSelectPartyCode && availableParties.length > 0 && (
+              <select
+                aria-label="Select Active Party"
+                value={activePartyCode || ''}
+                onChange={(e) => {
+                  const nextCode = e.target.value;
+                  if (activePartyCode && activeLiveMapId && user) {
+                    void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+                  }
+                  setActiveLiveMapId(null);
+                  lastSyncedSigRef.current = '';
+                  onSelectPartyCode(nextCode);
+                }}
+                className="px-2 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              >
+                <option value="">Choose Party…</option>
+                {availableParties.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    Party: {p.name} ({p.code})
+                  </option>
+                ))}
+              </select>
+            )}
+            {activePartyCode && (
+              <select
+                aria-label="Select Live Party Map"
+                value={activeLiveMapId || ''}
+                onChange={(e) => {
+                  const nextId = e.target.value || null;
+                  if (activeLiveMapId && user) {
+                    void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+                  }
+                  lastSyncedSigRef.current = '';
+                  setActiveLiveMapId(nextId);
+                }}
+                className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              >
+                <option value="">Personal Map (Local / Private)</option>
+                {partyLiveMaps.map((pm) => (
+                  <option key={pm.id} value={pm.id}>
+                    LIVE: {pm.name} ({pm.gridCols}×{pm.gridRows} · {pm.tokens.length} tok)
+                  </option>
+                ))}
+              </select>
+            )}
             {activeLiveMap && (
               <span className="text-[11px] text-[var(--ink-muted)]">
                 {syncingLive
@@ -942,42 +1263,44 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!activeLiveMapId ? (
-              <button
-                type="button"
-                disabled={!user || syncingLive}
-                onClick={() => void handleShareCurrentToParty()}
-                className="px-2.5 py-1 text-xs font-semibold border border-[var(--ok)] bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
-              >
-                Share Current Map to Party
-              </button>
-            ) : (
-              <>
+          {activePartyCode && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!activeLiveMapId ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (user) void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
-                    setActiveLiveMapId(null);
-                  }}
-                  className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  disabled={!user || syncingLive}
+                  onClick={() => void handleShareCurrentToParty()}
+                  className="px-2.5 py-1 text-xs font-semibold border border-[var(--ok)] bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
                 >
-                  Leave Live Map
+                  Share Current Map to Party
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteLivePartyMap()}
-                  className={`px-2 py-1 text-xs border cursor-pointer ${
-                    confirmDelLiveMap
-                      ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
-                      : 'border-[var(--border-line)] text-[var(--danger)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  {confirmDelLiveMap ? 'Confirm Delete?' : 'Delete Party Map'}
-                </button>
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (user) void clearPartyMapCursor(activePartyCode, activeLiveMapId, user.uid);
+                      setActiveLiveMapId(null);
+                    }}
+                    className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    Leave Live Map
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteLivePartyMap()}
+                    className={`px-2 py-1 text-xs border cursor-pointer ${
+                      confirmDelLiveMap
+                        ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
+                        : 'border-[var(--border-line)] text-[var(--danger)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {confirmDelLiveMap ? 'Confirm Delete?' : 'Delete Party Map'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1136,10 +1459,11 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 setConfirmClear(false);
                 setTokens([]);
                 setTerrain([]);
+                setTileOverlays([]);
                 setSelectedTokenId(null);
                 setMeasureA(null);
                 setMeasureB(null);
-                setStatusMsg('Cleared map tokens and terrain.');
+                setStatusMsg('Cleared map tokens, terrain, and tile overlays.');
               }}
               className={`inline-flex items-center gap-1 px-2 py-1 text-xs border cursor-pointer ${
                 confirmClear
@@ -1152,7 +1476,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
           </div>
         </div>
 
-        {/* Modes & Overlay Toggles */}
+        {/* Modes, Z-Layer Bar, Tile Upload, 2.5D Toggle & Overlay Toggles */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-line)] text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -1167,21 +1491,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
               }`}
             >
-              <MousePointer2 className="w-3.5 h-3.5" /> Select / Move
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTool('measure');
-                setPlacingToken(null);
-              }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 border cursor-pointer ${
-                tool === 'measure'
-                  ? 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white font-semibold'
-                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
-              }`}
-            >
-              <Ruler className="w-3.5 h-3.5" /> Measure LOS &amp; Range
+              <MousePointer2 className="w-3.5 h-3.5" /> Select / Drag Tokens
             </button>
             <button
               type="button"
@@ -1195,7 +1505,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
               }`}
             >
-              <Paintbrush className="w-3.5 h-3.5" /> Paint Terrain (Drag)
+              <Paintbrush className="w-3.5 h-3.5" /> Paint Terrain
             </button>
 
             {tool === 'terrain' && (
@@ -1211,6 +1521,60 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   </option>
                 ))}
               </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowCropModal(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+              title="Upload and crop a floor or terrain texture to snap onto hexes"
+            >
+              <Crop className="w-3.5 h-3.5 text-[var(--accent)]" /> Upload Tile
+            </button>
+
+            {/* 2D / 2.5D Iso View Switcher */}
+            <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-canvas)]">
+              <button
+                type="button"
+                onClick={() => setViewMode('2d')}
+                className={`px-2 py-1 text-xs cursor-pointer ${
+                  viewMode === '2d'
+                    ? 'bg-[var(--accent-sec)] text-white font-semibold'
+                    : 'text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                2D Grid
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('iso')}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs border-l border-[var(--border-line)] cursor-pointer ${
+                  viewMode === 'iso'
+                    ? 'bg-[var(--accent-sec)] text-white font-semibold'
+                    : 'text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <Box className="w-3 h-3" /> 2.5D Iso
+              </button>
+            </div>
+
+            <span
+              className="inline-flex items-center gap-1 px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px] text-[var(--ink-muted)]"
+              title="Hold Alt + Left-Click Drag anywhere on the 2D grid to measure LOS and Range"
+            >
+              <Ruler className="w-3 h-3 text-[var(--accent-sec)]" /> Alt+Drag: LOS &amp; Range
+            </span>
+            {measureA && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMeasureA(null);
+                  setMeasureB(null);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 border border-[var(--accent-sec)] text-[var(--accent-sec)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
+              >
+                <X className="w-3 h-3" /> Clear Measure
+              </button>
             )}
           </div>
 
@@ -1252,6 +1616,51 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               Coords
             </label>
           </div>
+        </div>
+
+        {/* Multi-Z Elevation Layer Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-line)] text-xs">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] mr-1">
+              <Layers className="w-3.5 h-3.5 text-[var(--accent)]" /> Z-Layer:
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveZ((z) => Math.max(-3, z - 1))}
+              className="p-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="Go down one Z-layer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {layerSummary.map(([zVal, cnt]) => (
+              <button
+                key={zVal}
+                type="button"
+                onClick={() => setActiveZ(zVal)}
+                className={`px-2 py-0.5 text-[11px] font-mono-num border cursor-pointer ${
+                  activeZ === zVal
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                    : cnt > 0
+                      ? 'border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-main)]'
+                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Z{zVal >= 0 ? `+${zVal}` : zVal}
+                {cnt > 0 ? ` (${cnt})` : ''}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setActiveZ((z) => Math.min(5, z + 1))}
+              className="p-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="Go up one Z-layer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <span className="text-[11px] text-[var(--ink-muted)]">
+            Clear hexes show blurred lower layers · Paint <strong>Floor</strong> to block lower visibility
+          </span>
         </div>
       </div>
 
@@ -1593,7 +2002,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     {selectedToken.name}
                   </div>
                   <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
-                    Hex ({selectedToken.q}, {selectedToken.r}) · Facing {selectedToken.facing * 60}°
+                    Hex ({selectedToken.q}, {selectedToken.r}) · Z{(selectedToken.z ?? 0) >= 0 ? `+${selectedToken.z ?? 0}` : selectedToken.z} · {selectedToken.facing * 60}°
                   </div>
                 </div>
                 <span
@@ -1609,6 +2018,75 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   className="w-full h-28 object-contain bg-[var(--bg-well)] border border-[var(--border-line)]"
                 />
               )}
+
+              {/* Custom Token Image Upload / URL */}
+              <div className="space-y-1 bg-[var(--bg-well)] p-2 border border-[var(--border-line)]">
+                <div className="flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
+                  <span className="inline-flex items-center gap-1">
+                    <ImageIcon className="w-3 h-3" /> Token Custom Image
+                  </span>
+                  {selectedToken.imageData && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTokens((prev) =>
+                          prev.map((t) => (t.id === selectedToken.id ? { ...t, imageData: undefined } : t))
+                        )
+                      }
+                      className="text-[var(--danger)] hover:underline cursor-pointer normal-case"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <label className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0">
+                    <Upload className="w-3 h-3" /> Upload
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!f) return;
+                        try {
+                          const dataUrl = await compressCharImage(f, 32000, 160);
+                          setTokens((prev) =>
+                            prev.map((t) =>
+                              t.id === selectedToken.id ? { ...t, imageData: dataUrl } : t
+                            )
+                          );
+                          setStatusMsg(`Updated custom image for "${selectedToken.name}".`);
+                        } catch {
+                          setStatusMsg('Could not read image file.');
+                        }
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={customTokenUrl}
+                    onChange={(e) => setCustomTokenUrl(e.target.value)}
+                    placeholder="https:// image URL…"
+                    className="flex-1 min-w-0 px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = customTokenUrl.trim();
+                      if (!/^https?:\/\//i.test(u)) return;
+                      setTokens((prev) =>
+                        prev.map((t) => (t.id === selectedToken.id ? { ...t, imageData: u } : t))
+                      );
+                      setCustomTokenUrl('');
+                    }}
+                    className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                  >
+                    Set
+                  </button>
+                </div>
+              </div>
 
               <div className="space-y-1 font-mono-num text-[11px] bg-[var(--bg-well)] p-2 border border-[var(--border-line)]">
                 {selectedToken.dvSummary && (
@@ -1674,6 +2152,34 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    const nextZ = Math.max(-3, (selectedToken.z ?? 0) - 1);
+                    setTokens((prev) =>
+                      prev.map((t) => (t.id === selectedToken.id ? { ...t, z: nextZ } : t))
+                    );
+                    setActiveZ(nextZ);
+                  }}
+                  className="px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] font-mono-num cursor-pointer"
+                  title="Move token down 1 Z-layer"
+                >
+                  Z−
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextZ = Math.min(5, (selectedToken.z ?? 0) + 1);
+                    setTokens((prev) =>
+                      prev.map((t) => (t.id === selectedToken.id ? { ...t, z: nextZ } : t))
+                    );
+                    setActiveZ(nextZ);
+                  }}
+                  className="px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] font-mono-num cursor-pointer"
+                  title="Move token up 1 Z-layer"
+                >
+                  Z+
+                </button>
+                <button
+                  type="button"
                   onClick={duplicateSelected}
                   className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
                   title="Duplicate token"
@@ -1712,7 +2218,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 ))}
               </div>
               <p className="text-[10px] text-[var(--ink-muted)]">
-                Click any empty hex on the map to move this token there.
+                Drag this token directly onto any hex to snap-move it, or click an empty hex.
               </p>
             </div>
           )}
@@ -1758,6 +2264,49 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
             </div>
           )}
 
+          {/* Map Tile Overlays Manager */}
+          {tileOverlays.length > 0 && (
+            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-1.5 text-xs">
+              <div className="font-semibold text-[11px] uppercase tracking-wider text-[var(--ink-muted)] flex items-center justify-between">
+                <span className="inline-flex items-center gap-1">
+                  <Crop className="w-3.5 h-3.5 text-[var(--accent)]" /> Map Tile Textures ({tileOverlays.length})
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {tileOverlays.map((ov) => (
+                  <div
+                    key={ov.id}
+                    className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{ov.label}</div>
+                      <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                        ({ov.q},{ov.r}) · {ov.spanCols}×{ov.spanRows} · Z{ov.z >= 0 ? `+${ov.z}` : ov.z}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveZ(ov.z)}
+                        className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTileOverlays((prev) => prev.filter((o) => o.id !== ov.id))}
+                        className="p-1 text-[var(--danger)] hover:opacity-80 cursor-pointer"
+                        title="Remove tile overlay"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Tokens Roster */}
           {tokens.length > 0 && (
             <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-1.5 text-xs">
@@ -1771,6 +2320,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedTokenId(t.id);
+                      setActiveZ(t.z ?? 0);
                       setTool('select');
                     }}
                     className={`w-full py-1.5 px-1.5 flex items-center justify-between text-left hover:bg-[var(--bg-well)] cursor-pointer ${
@@ -1782,7 +2332,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                       <span className="truncate">{t.name}</span>
                     </span>
                     <span className="text-[10px] font-mono-num text-[var(--ink-muted)] shrink-0 ml-2">
-                      ({t.q},{t.r})
+                      ({t.q},{t.r}) Z{(t.z ?? 0) >= 0 ? `+${t.z ?? 0}` : t.z}
                     </span>
                   </button>
                 ))}
@@ -1812,48 +2362,165 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
             </div>
           )}
 
+          {viewMode === 'iso' ? (
+            <HexMapIsoCanvas
+              gridCols={gridCols}
+              gridRows={gridRows}
+              hexScaleM={hexScaleM}
+              activeZ={activeZ}
+              tokens={tokens}
+              terrain={terrain}
+              tileOverlays={tileOverlays}
+              tokenImages={tokenImages}
+              selectedTokenId={selectedTokenId}
+              onSelectToken={(id) => setSelectedTokenId(id)}
+              onClickHex={(q, r, z) => {
+                if (z === activeZ && selectedTokenId && !placingToken) {
+                  setTokens((prev) =>
+                    prev.map((t) => (t.id === selectedTokenId ? { ...t, q, r, z } : t))
+                  );
+                }
+              }}
+            />
+          ) : (
           <div className="overflow-auto max-h-[74vh] p-2">
             <svg
               ref={svgRef}
               width={svgW}
               height={svgH}
               viewBox={`0 0 ${svgW} ${svgH}`}
+              onPointerDown={(e) => {
+                // Alt + Left-Click Drag anywhere on the map measures LOS & Range cleanly
+                if (e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  const pt = clientPointToHex(e.clientX, e.clientY);
+                  if (pt) {
+                    isMeasuringRef.current = true;
+                    setMeasureA({ q: pt.q, r: pt.r });
+                    setMeasureB({ q: pt.q, r: pt.r });
+                  }
+                }
+              }}
               onPointerMove={handleSvgPointerMove}
               onPointerLeave={handleSvgPointerLeave}
               className="select-none block mx-auto"
               role="img"
-              aria-label={`CORPS tactical hex map (${gridCols} by ${gridRows} hexes, ${hexScaleM} meters per hex)`}
+              aria-label={`CORPS tactical hex map (${gridCols} by ${gridRows} hexes, ${hexScaleM} meters per hex, Z${activeZ})`}
             >
               <defs>
                 <clipPath id="hex-map-viewport-clip">
                   <rect x={0} y={0} width={svgW} height={svgH} />
                 </clipPath>
+                <filter id="hex-lower-blur">
+                  <feGaussianBlur stdDeviation="2.4" />
+                </filter>
               </defs>
 
-              {/* 1. Hex Cells */}
+              {/* 0. Blurred Lower Z-Layers (visible through 'clear' hexes on activeZ) */}
+              {lowerLayers.length > 0 && (
+                <g filter="url(#hex-lower-blur)" opacity={0.58} className="pointer-events-none">
+                  {lowerLayers.map((lz) => (
+                    <g key={`lower-z-${lz}`}>
+                      {terrain
+                        .filter((c) => (c.z ?? 0) === lz && c.type !== 'clear')
+                        .map((c) => {
+                          const { cx, cy } = hexCenter(c.q, c.r, hexSize);
+                          const fillClass =
+                            c.type === 'floor'
+                              ? 'fill-slate-300 dark:fill-slate-800'
+                              : c.type === 'light_cover'
+                                ? 'fill-emerald-200 dark:fill-emerald-950'
+                                : c.type === 'heavy_cover'
+                                  ? 'fill-amber-300 dark:fill-amber-950'
+                                  : c.type === 'wall'
+                                    ? 'fill-slate-500 dark:fill-slate-700'
+                                    : c.type === 'water'
+                                      ? 'fill-sky-300 dark:fill-sky-950'
+                                      : c.type === 'difficult'
+                                        ? 'fill-orange-300 dark:fill-orange-950'
+                                        : 'fill-slate-400 dark:fill-slate-600';
+                          return (
+                            <polygon
+                              key={`lz-${lz}-${c.q}-${c.r}`}
+                              points={hexPoints(cx, cy, hexSize - 0.5)}
+                              className={fillClass}
+                            />
+                          );
+                        })}
+                      {tileOverlays
+                        .filter((o) => (o.z ?? 0) === lz)
+                        .map((ov) => {
+                          const tl = hexCenter(ov.q, ov.r, hexSize);
+                          const ox = tl.cx - hexSize * SQRT3 * 0.5;
+                          const oy = tl.cy - hexSize;
+                          const ow = hexSize * SQRT3 * (ov.spanCols + 0.5);
+                          const oh = hexSize * (1.5 * ov.spanRows + 0.5);
+                          return (
+                            <image
+                              key={`lz-ov-${ov.id}`}
+                              href={ov.imageData}
+                              x={ox}
+                              y={oy}
+                              width={ow}
+                              height={oh}
+                              opacity={ov.opacity}
+                              preserveAspectRatio="none"
+                            />
+                          );
+                        })}
+                      {tokens
+                        .filter((t) => (t.z ?? 0) === lz)
+                        .map((t) => {
+                          const { cx, cy } = hexCenter(t.q, t.r, hexSize);
+                          return (
+                            <circle
+                              key={`lz-tok-${t.id}`}
+                              cx={cx}
+                              cy={cy}
+                              r={hexSize * 0.45}
+                              fill={t.color}
+                              opacity={0.75}
+                            />
+                          );
+                        })}
+                    </g>
+                  ))}
+                </g>
+              )}
+
+              {/* 1. Active Layer Hex Cells ('clear' is semi-transparent if lowerLayers exist; 'floor' is fully opaque) */}
               {Array.from({ length: gridRows }).map((_, r) =>
                 Array.from({ length: gridCols }).map((__, q) => {
                   const { cx, cy } = hexCenter(q, r, hexSize);
                   const tType = terrainMap.get(`${q},${r}`) || 'clear';
                   const isLosCell = losInfo?.line.some((c) => c.q === q && c.r === r);
+                  const isDragHover =
+                    draggingToken?.moved &&
+                    draggingToken.hoverQ === q &&
+                    draggingToken.hoverR === r;
                   const fillClass =
                     tType === 'clear'
-                      ? 'fill-[#faf9f6] dark:fill-[#181c20]'
-                      : tType === 'light_cover'
-                        ? 'fill-emerald-100 dark:fill-emerald-950'
-                        : tType === 'heavy_cover'
-                          ? 'fill-amber-200 dark:fill-amber-950'
-                          : tType === 'wall'
-                            ? 'fill-slate-500 dark:fill-slate-700'
-                            : tType === 'water'
-                              ? 'fill-sky-200 dark:fill-sky-950'
-                              : tType === 'difficult'
-                                ? 'fill-orange-200 dark:fill-orange-950'
-                                : 'fill-slate-300 dark:fill-slate-600';
+                      ? lowerLayers.length > 0
+                        ? 'fill-[#faf9f6]/45 dark:fill-[#181c20]/45'
+                        : 'fill-[#faf9f6] dark:fill-[#181c20]'
+                      : tType === 'floor'
+                        ? 'fill-slate-200 dark:fill-slate-800'
+                        : tType === 'light_cover'
+                          ? 'fill-emerald-100 dark:fill-emerald-950'
+                          : tType === 'heavy_cover'
+                            ? 'fill-amber-200 dark:fill-amber-950'
+                            : tType === 'wall'
+                              ? 'fill-slate-500 dark:fill-slate-700'
+                              : tType === 'water'
+                                ? 'fill-sky-200 dark:fill-sky-950'
+                                : tType === 'difficult'
+                                  ? 'fill-orange-200 dark:fill-orange-950'
+                                  : 'fill-slate-300 dark:fill-slate-600';
                   return (
                     <g
                       key={`${q}-${r}`}
                       onPointerDown={(e) => {
+                        if (e.altKey) return;
                         if (tool === 'terrain' && !placingToken) {
                           e.preventDefault();
                           isPaintingRef.current = true;
@@ -1865,7 +2532,8 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                           paintTerrainCell(q, r);
                         }
                       }}
-                      onClick={() => {
+                      onClick={(e) => {
+                        if (e.altKey) return;
                         if (tool !== 'terrain' || placingToken) {
                           handleHexClick(q, r);
                         }
@@ -1874,9 +2542,14 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     >
                       <polygon
                         points={hexPoints(cx, cy, hexSize - 0.5)}
-                        className={`${fillClass} stroke-neutral-300 dark:stroke-neutral-700 group-hover:stroke-blue-500`}
-                        strokeWidth={isLosCell ? 1.8 : 0.9}
+                        className={`${fillClass} ${
+                          isDragHover
+                            ? 'stroke-cyan-400'
+                            : 'stroke-neutral-300 dark:stroke-neutral-700 group-hover:stroke-blue-500'
+                        }`}
+                        strokeWidth={isDragHover ? 2.4 : isLosCell ? 1.8 : 0.9}
                       />
+                      {tType !== 'clear' && renderTerrainSymbol(tType, cx, cy, hexSize)}
                       {showCoords && (
                         <text
                           x={cx}
@@ -1893,9 +2566,31 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 })
               )}
 
-              {/* 2. Explosion Blast Radii for all blast tokens */}
+              {/* 1.5 Active Z-Layer Uploaded & Cropped Map Tile Overlays */}
+              {activeLayerOverlays.map((ov) => {
+                const tl = hexCenter(ov.q, ov.r, hexSize);
+                const ox = tl.cx - hexSize * SQRT3 * 0.5;
+                const oy = tl.cy - hexSize;
+                const ow = hexSize * SQRT3 * (ov.spanCols + 0.5);
+                const oh = hexSize * (1.5 * ov.spanRows + 0.5);
+                return (
+                  <image
+                    key={ov.id}
+                    href={ov.imageData}
+                    x={ox}
+                    y={oy}
+                    width={ow}
+                    height={oh}
+                    opacity={ov.opacity}
+                    preserveAspectRatio="none"
+                    className="pointer-events-none"
+                  />
+                );
+              })}
+
+              {/* 2. Explosion Blast Radii for active-layer blast tokens */}
               {showBlasts &&
-                tokens
+                activeLayerTokens
                   .filter((t) => t.blastM > 0)
                   .map((t) => {
                     const { cx, cy } = hexCenter(t.q, t.r, hexSize);
@@ -1935,6 +2630,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
 
               {/* 3. Selected Token Range Rings & 1-Turn Move Reach */}
               {selectedToken &&
+                (selectedToken.z ?? 0) === activeZ &&
                 (() => {
                   const { cx, cy } = hexCenter(selectedToken.q, selectedToken.r, hexSize);
                   const movePx =
@@ -1995,9 +2691,12 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   );
                 })()}
 
-              {/* 4. Tokens (Vehicle Footprints + Character/NPC/Item Markers) */}
-              {tokens.map((t) => {
-                const { cx, cy } = hexCenter(t.q, t.r, hexSize);
+              {/* 4. Tokens (Vehicle Footprints + Distinct Category Icons + Drag-and-Snap) */}
+              {activeLayerTokens.map((t) => {
+                const isBeingDragged = draggingToken?.id === t.id && draggingToken.moved;
+                const drawQ = isBeingDragged ? draggingToken.hoverQ : t.q;
+                const drawR = isBeingDragged ? draggingToken.hoverR : t.r;
+                const { cx, cy } = hexCenter(drawQ, drawR, hexSize);
                 const isSel = t.id === selectedTokenId;
                 const angleDeg = t.facing * 60;
                 const showHull = t.lengthM >= hexScaleM * 0.85 && t.widthM > 0;
@@ -2012,15 +2711,27 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                   <g
                     key={t.id}
                     transform={`translate(${cx}, ${cy})`}
-                    onClick={(e) => {
+                    opacity={isBeingDragged ? 0.78 : 1}
+                    onPointerDown={(e) => {
+                      if (e.altKey || tool === 'terrain' || placingToken) return;
+                      if (e.button !== 0) return;
                       e.stopPropagation();
-                      if (tool === 'measure') {
-                        handleHexClick(t.q, t.r);
-                      } else {
-                        setSelectedTokenId(isSel ? null : t.id);
-                      }
+                      setDraggingToken({
+                        id: t.id,
+                        hoverQ: t.q,
+                        hoverR: t.r,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        moved: false,
+                      });
                     }}
-                    className="cursor-pointer"
+                    onClick={(e) => {
+                      if (e.altKey) return;
+                      e.stopPropagation();
+                      if (draggingTokenRef.current?.moved) return;
+                      setSelectedTokenId(isSel ? null : t.id);
+                    }}
+                    className="cursor-grab active:cursor-grabbing"
                   >
                     {showHull ? (
                       <g transform={`rotate(${angleDeg})`}>
@@ -2031,10 +2742,11 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                           height={hullW}
                           rx={3}
                           fill={t.color}
-                          fillOpacity={0.78}
+                          fillOpacity={0.82}
                           stroke={isSel ? '#facc15' : '#ffffff'}
                           strokeWidth={isSel ? 2.5 : 1.4}
                         />
+                        {renderTokenCategoryIcon(t.category, Math.min(hullW * 0.45, 13))}
                         <polygon
                           points={`${hullL / 2 - 2},0 ${hullL / 2 - 9},-4 ${hullL / 2 - 9},4`}
                           fill="#ffffff"
@@ -2042,16 +2754,54 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                       </g>
                     ) : t.category === 'item' ? (
                       <g>
-                        <rect
-                          x={-hexSize * 0.42}
-                          y={-hexSize * 0.42}
-                          width={hexSize * 0.84}
-                          height={hexSize * 0.84}
-                          rx={3}
-                          fill={t.color}
-                          stroke={isSel ? '#facc15' : '#ffffff'}
-                          strokeWidth={isSel ? 2.5 : 1.4}
-                        />
+                        {imgHref ? (
+                          <>
+                            <defs>
+                              <clipPath id={clipId}>
+                                <rect
+                                  x={-hexSize * 0.46}
+                                  y={-hexSize * 0.46}
+                                  width={hexSize * 0.92}
+                                  height={hexSize * 0.92}
+                                  rx={3}
+                                />
+                              </clipPath>
+                            </defs>
+                            <rect
+                              x={-hexSize * 0.48}
+                              y={-hexSize * 0.48}
+                              width={hexSize * 0.96}
+                              height={hexSize * 0.96}
+                              rx={4}
+                              fill="#0f172a"
+                              stroke={isSel ? '#facc15' : t.color}
+                              strokeWidth={isSel ? 2.5 : 1.6}
+                            />
+                            <image
+                              href={imgHref}
+                              x={-hexSize * 0.46}
+                              y={-hexSize * 0.46}
+                              width={hexSize * 0.92}
+                              height={hexSize * 0.92}
+                              preserveAspectRatio="xMidYMid meet"
+                              clipPath={`url(#${clipId})`}
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <rect
+                              x={-hexSize * 0.44}
+                              y={-hexSize * 0.44}
+                              width={hexSize * 0.88}
+                              height={hexSize * 0.88}
+                              rx={3}
+                              fill={t.color}
+                              stroke={isSel ? '#facc15' : '#ffffff'}
+                              strokeWidth={isSel ? 2.5 : 1.4}
+                            />
+                            {renderTokenCategoryIcon('item', hexSize * 0.36)}
+                          </>
+                        )}
                       </g>
                     ) : (
                       <g>
@@ -2079,12 +2829,15 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                             />
                           </>
                         ) : (
-                          <circle
-                            r={tokR}
-                            fill={t.color}
-                            stroke={isSel ? '#facc15' : '#ffffff'}
-                            strokeWidth={isSel ? 2.5 : 1.5}
-                          />
+                          <>
+                            <circle
+                              r={tokR}
+                              fill={t.color}
+                              stroke={isSel ? '#facc15' : '#ffffff'}
+                              strokeWidth={isSel ? 2.5 : 1.5}
+                            />
+                            {renderTokenCategoryIcon(t.category, tokR * 0.72)}
+                          </>
                         )}
                         <g transform={`rotate(${angleDeg})`}>
                           <polygon
@@ -2107,7 +2860,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                 );
               })}
 
-              {/* 5. LOS Measurement Beam */}
+              {/* 5. LOS Measurement Beam (Alt + Drag) */}
               {measureA &&
                 (() => {
                   const pa = hexCenter(measureA.q, measureA.r, hexSize);
@@ -2218,6 +2971,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               )}
             </svg>
           </div>
+          )}
 
           {/* Map Legend Footer */}
           <div className="px-3 py-2 border-t border-[var(--border-line)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
@@ -2277,6 +3031,22 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Upload & Crop Map Tile Modal */}
+      <HexTileCropModal
+        open={showCropModal}
+        onClose={() => setShowCropModal(false)}
+        activeZ={activeZ}
+        gridCols={gridCols}
+        gridRows={gridRows}
+        onConfirm={(ov) => {
+          setTileOverlays((prev) => [...prev.slice(-11), ov]);
+          setActiveZ(ov.z);
+          setStatusMsg(
+            `Applied tile "${ov.label}" (${ov.spanCols}×${ov.spanRows} hexes) to Z${ov.z >= 0 ? `+${ov.z}` : ov.z}.`
+          );
+        }}
+      />
     </div>
   );
 };

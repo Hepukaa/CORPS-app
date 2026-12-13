@@ -86,7 +86,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'ownerId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
-        'tokens', 'terrain', 'createdAt', 'updatedAt'
+        'tokens', 'terrain', 'tileOverlays', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == mapId &&
@@ -99,8 +99,9 @@ service cloud.firestore {
       data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 60 &&
       data.tokens is list && data.tokens.size() <= 120 &&
       (data.tokens.size() == 0 || data.tokens[0] is map) &&
-      data.terrain is list && data.terrain.size() <= 1200 &&
+      data.terrain is list && data.terrain.size() <= 2400 &&
       (data.terrain.size() == 0 || data.terrain[0] is map) &&
+      (!('tileOverlays' in data) || (data.tileOverlays is list && data.tileOverlays.size() <= 24 && (data.tileOverlays.size() == 0 || data.tileOverlays[0] is map))) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -357,20 +358,20 @@ service cloud.firestore {
         'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt'
+        'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == logId &&
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
       isValidId(data.actorUid) &&
-      data.actorUid == request.auth.uid &&
       data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 64 &&
       data.charName is string && data.charName.size() <= 100 &&
       data.kind is string && data.kind in ['dice', 'equip', 'stash', 'purchase', 'carry', 'medical', 'system'] &&
       data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
       data.detail is string && data.detail.size() <= 1000 &&
-      data.createdAt is timestamp;
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidPartyMember(data, partyCode, charId) {
@@ -577,7 +578,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'partyId', 'name', 'hexScaleM', 'gridCols', 'gridRows',
-        'tokens', 'terrain', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        'tokens', 'terrain', 'tileOverlays', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == mapId &&
@@ -589,8 +590,9 @@ service cloud.firestore {
       data.gridRows is number && data.gridRows >= 6 && data.gridRows <= 60 &&
       data.tokens is list && data.tokens.size() <= 120 &&
       (data.tokens.size() == 0 || data.tokens[0] is map) &&
-      data.terrain is list && data.terrain.size() <= 1200 &&
+      data.terrain is list && data.terrain.size() <= 2400 &&
       (data.terrain.size() == 0 || data.terrain[0] is map) &&
+      (!('tileOverlays' in data) || (data.tileOverlays is list && data.tileOverlays.size() <= 24 && (data.tileOverlays.size() == 0 || data.tileOverlays[0] is map))) &&
       isValidId(data.updatedByUid) &&
       data.updatedByUid == request.auth.uid &&
       data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 64 &&
@@ -729,6 +731,97 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+        'id', 'displayName', 'about', 'avatarData', 'discordId', 'discordUsername', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'displayName', 'about', 'avatarData', 'discordId', 'discordUsername', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == uid &&
+      data.id == request.auth.uid &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+      data.about is string && data.about.size() <= 500 &&
+      data.avatarData is string && data.avatarData.size() <= 220000 &&
+      data.discordId is string && data.discordId.size() <= 32 &&
+      data.discordUsername is string && data.discordUsername.size() <= 64 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBlockedUser(data, userId, blockedUid) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'blockedUid', 'blockedName', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'blockedUid', 'blockedName', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == blockedUid &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.blockedUid) &&
+      data.blockedUid == blockedUid &&
+      data.blockedUid != request.auth.uid &&
+      data.blockedName is string && data.blockedName.size() <= 64 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidFriendRequest(data, reqId) {
+      return data.keys().hasAll([
+        'id', 'participants', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'participants', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == reqId &&
+      data.participants is list &&
+      data.participants.size() == 2 &&
+      isValidId(data.participants[0]) &&
+      isValidId(data.participants[1]) &&
+      data.participants[0] != data.participants[1] &&
+      isValidId(data.fromUid) &&
+      isValidId(data.toUid) &&
+      data.fromUid != data.toUid &&
+      data.fromUid in data.participants &&
+      data.toUid in data.participants &&
+      data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 64 &&
+      data.toName is string && data.toName.size() <= 64 &&
+      data.status is string && data.status in ['pending', 'accepted', 'declined'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyInvite(data, inviteId) {
+      return data.keys().hasAll([
+        'id', 'participants', 'partyCode', 'partyName', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'participants', 'partyCode', 'partyName', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == inviteId &&
+      data.participants is list &&
+      data.participants.size() == 2 &&
+      isValidId(data.participants[0]) &&
+      isValidId(data.participants[1]) &&
+      data.participants[0] != data.participants[1] &&
+      isValidShareCode(data.partyCode) &&
+      data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100 &&
+      isValidId(data.fromUid) &&
+      isValidId(data.toUid) &&
+      data.fromUid != data.toUid &&
+      data.fromUid in data.participants &&
+      data.toUid in data.participants &&
+      data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 64 &&
+      data.toName is string && data.toName.size() <= 64 &&
+      data.status is string && data.status in ['pending', 'accepted', 'declined'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function getShare(shareCode) {
       return get(/databases/$(database)/documents/shares/$(shareCode)).data;
     }
@@ -865,14 +958,30 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update tactical hex map layout, tokens, or terrain
+          // Action: Update tactical hex map layout, tokens, terrain, or tile overlays
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain', 'updatedAt'
+            'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain', 'tileOverlays', 'updatedAt'
           ])
         );
       allow delete: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidDocId(mapId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // User-owned private blocked-users list
+    match /users/{userId}/blocked/{blockedUid} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(blockedUid) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(blockedUid)
+        && isValidBlockedUser(incoming(), userId, blockedUid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(blockedUid)
         && existing().ownerId == request.auth.uid;
     }
 
@@ -1650,9 +1759,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Live collaborative edit of party hex map layout, tokens, or terrain
+            // Action: Live collaborative edit of party hex map layout, tokens, terrain, or tile overlays
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain',
+              'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain', 'tileOverlays',
               'updatedByUid', 'updatedByName', 'updatedAt'
             ])
           );
@@ -1777,12 +1886,35 @@ service cloud.firestore {
           && isValidShareCode(partyCode)
           && isValidDocId(logId)
           && isValidPartyActivityLog(incoming(), partyCode, logId)
+          && incoming().actorUid == request.auth.uid
           && partyExists(partyCode)
           && getParty(partyCode).active == true
           && 'campaignActive' in getParty(partyCode)
           && getParty(partyCode).campaignActive == true
           && incoming().createdAt == request.time;
-        allow update: if false;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(logId)
+          && isValidPartyActivityLog(incoming(), partyCode, logId)
+          && partyExists(partyCode)
+          && (
+            existing().actorUid == request.auth.uid ||
+            getParty(partyCode).ownerId == request.auth.uid
+          )
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().actorUid == existing().actorUid
+          && incoming().actorName == existing().actorName
+          && incoming().charName == existing().charName
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Author or Party GM edits activity log summary or detail
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'summary', 'detail', 'updatedAt'
+            ])
+          );
         allow delete: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(logId)
@@ -1873,6 +2005,108 @@ service cloud.firestore {
           && isValidDocId(msgId)
           && existing().senderId == request.auth.uid;
       }
+    }
+
+    // Non-PII User Profiles (single-doc lookup by UID only; no collection scraping)
+    match /user_profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update display name, about bio, avatar/GIF, or linked Discord handle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'about', 'avatarData', 'discordId', 'discordUsername', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(uid) && isValidId(uid);
+    }
+
+    // Friend Requests & Active Mutual Friendships
+    match /friend_requests/{reqId} {
+      allow get: if isSignedIn()
+        && isValidId(reqId)
+        && (resource == null || request.auth.uid in existing().participants);
+      allow list: if isSignedIn()
+        && request.auth.uid in resource.data.participants;
+      allow create: if isVerified()
+        && isValidId(reqId)
+        && isValidFriendRequest(incoming(), reqId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(reqId)
+        && request.auth.uid in existing().participants
+        && isValidFriendRequest(incoming(), reqId)
+        && existing().toUid == request.auth.uid
+        && existing().status == 'pending'
+        && incoming().status in ['accepted', 'declined']
+        && incoming().id == existing().id
+        && incoming().participants == existing().participants
+        && incoming().fromUid == existing().fromUid
+        && incoming().fromName == existing().fromName
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Recipient accepts or declines pending friend request
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'toName', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidId(reqId)
+        && request.auth.uid in existing().participants;
+    }
+
+    // Direct Party / Campaign Invitations
+    match /party_invites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidDocId(inviteId)
+        && (resource == null || request.auth.uid in existing().participants);
+      allow list: if isSignedIn()
+        && request.auth.uid in resource.data.participants;
+      allow create: if isVerified()
+        && isValidDocId(inviteId)
+        && isValidPartyInvite(incoming(), inviteId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && partyExists(incoming().partyCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidDocId(inviteId)
+        && existing().toUid == request.auth.uid
+        && isValidPartyInvite(incoming(), inviteId)
+        && existing().status == 'pending'
+        && incoming().status in ['accepted', 'declined']
+        && incoming().id == existing().id
+        && incoming().participants == existing().participants
+        && incoming().partyCode == existing().partyCode
+        && incoming().partyName == existing().partyName
+        && incoming().fromUid == existing().fromUid
+        && incoming().fromName == existing().fromName
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Recipient accepts or declines pending party invitation
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'toName', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidDocId(inviteId)
+        && request.auth.uid in existing().participants;
     }
   }
 }

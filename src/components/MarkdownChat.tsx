@@ -207,6 +207,7 @@ interface MarkdownChatComposerProps {
   onChange: (next: string) => void;
   onSubmit: () => void;
   onPickImageClick?: () => void;
+  onDropImageFile?: (file: File) => void;
   disabled?: boolean;
   sending?: boolean;
   hasAttachment?: boolean;
@@ -219,6 +220,7 @@ export const MarkdownChatComposer: React.FC<MarkdownChatComposerProps> = ({
   onChange,
   onSubmit,
   onPickImageClick,
+  onDropImageFile,
   disabled = false,
   sending = false,
   hasAttachment = false,
@@ -227,6 +229,43 @@ export const MarkdownChatComposer: React.FC<MarkdownChatComposerProps> = ({
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropImageFile || disabled || sending) return;
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!dragOver) setDragOver(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    setDragOver(false);
+    if (!onDropImageFile || disabled || sending) return;
+    const files = Array.from(e.dataTransfer.files || []);
+    const imgFile = files.find((f) => f.type.startsWith('image/'));
+    if (imgFile) {
+      e.preventDefault();
+      onDropImageFile(imgFile);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onDropImageFile || disabled || sending) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((item) => item.type.startsWith('image/'));
+    const file = imgItem?.getAsFile();
+    if (file) {
+      e.preventDefault();
+      onDropImageFile(file);
+    }
+  };
 
   const wrapSelection = (before: string, after = before, placeholderText = 'text') => {
     const el = textareaRef.current;
@@ -292,7 +331,19 @@ export const MarkdownChatComposer: React.FC<MarkdownChatComposerProps> = ({
   };
 
   return (
-    <div className="space-y-1.5">
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`relative space-y-1.5 transition-all ${
+        dragOver ? 'ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]/50 p-1' : ''
+      }`}
+    >
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)]/90 text-xs font-bold text-[var(--accent)]">
+          Drop image here to attach
+        </div>
+      )}
       {/* Live WYSIWYM Preview Bar (when toggled on and draft has content) */}
       {showPreview && value.trim() && (
         <div className="p-2 border border-[var(--accent)]/60 bg-[var(--bg-surface)] text-xs space-y-1">
@@ -311,7 +362,7 @@ export const MarkdownChatComposer: React.FC<MarkdownChatComposerProps> = ({
               type="button"
               disabled={disabled || sending}
               onClick={onPickImageClick}
-              title="Attach image"
+              title="Attach image (or drag & drop / paste)"
               className="p-1 text-[var(--ink-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-surface)] cursor-pointer disabled:opacity-40"
             >
               <ImagePlus className="w-3.5 h-3.5" />
@@ -415,6 +466,7 @@ export const MarkdownChatComposer: React.FC<MarkdownChatComposerProps> = ({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           maxLength={maxLength}
           disabled={disabled || sending}
           placeholder={placeholder}

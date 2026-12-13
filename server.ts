@@ -1,0 +1,551 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  buildDiscordMultipartBody,
+  clearOAuthCookie,
+  createOAuthSession,
+  createOAuthState,
+  discordCharStore,
+  getAppBaseUrl,
+  getExpectedOrigin,
+  getOAuthSession,
+  isTrustedOrigin,
+  oauthSessionStore,
+  resolveCharacterAttachment,
+  saveSyncedCharacters,
+  setOAuthCookie,
+  verifyAndConsumeState,
+  verifyDiscordSignature,
+  type DiscordOAuthUser,
+  type SyncedDiscordCharacter,
+} from './server/oauthHelpers.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+type RawBodyRequest = Request & { rawBody?: Buffer };
+
+function getDiscordConfig() {
+  return {
+    clientId: (process.env.DISCORD_CLIENT_ID || '').trim(),
+    clientSecret: (process.env.DISCORD_CLIENT_SECRET || '').trim(),
+    botToken: (process.env.DISCORD_BOT_TOKEN || '').trim(),
+    publicKey: (process.env.DISCORD_PUBLIC_KEY || '').trim(),
+  };
+}
+
+function buildDiscordMessageData(
+  char: SyncedDiscordCharacter,
+  attachment: { filename: string } | null,
+) {
+  const fullText = (char.discordText || '').trim();
+  // Discord content limit is 2000 chars; embed description is up to 4096 chars.
+  // Keep the exact formatCharacterDiscord printout intact!
+  const useContent = fullText.length <= 1980;
+  const content = useContent ? fullText : '';
+  const embed: Record<string, unknown> = {
+    title: char.name || 'Unnamed Character',
+    color: 0xf59e0b,
+    footer: { text: '3G3 & CORPS Workbench • /randomchar' },
+  };
+  if (!useContent) {
+    embed.description = fullText.slice(0, 4090);
+  } else if (char.photoCaption) {
+    embed.description = char.photoCaption.slice(0, 200);
+  } else if (char.concept) {
+    embed.description = char.concept.slice(0, 200);
+  }
+
+  const attachments: Array<Record<string, unknown>> = [];
+  if (attachment) {
+    embed.image = { url: `attachment://${attachment.filename}` };
+    attachments.push({ id: 0, filename: attachment.filename });
+  } else if (char.photoUrl && /^https:\/\//i.test(char.photoUrl)) {
+    embed.image = { url: char.photoUrl };
+  }
+
+  return {
+    content: content || undefined,
+    embeds: [embed],
+    attachments: attachments.length > 0 ? attachments : undefined,
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(cookieParser());
+  app.use(
+    express.json({
+      limit: '8mb',
+      verify: (req, _res, buf) => {
+        (req as RawBodyRequest).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
+
+  // ── Discord OAuth2: Get authorization URL ──────────────────────────────────
+  const handleGetAuthUrl = (req: Request, res: Response) => {
+    const cfg = getDiscordConfig();
+    if (!cfg.clientId || !cfg.clientSecret) {
+      res.status(503).json({
+        configured: false,
+        error:
+          'Discord OAuth is not configured yet. Add DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in AI Studio Secrets.',
+      });
+      return;
+    }
+    const { state, nonce } = createOAuthState();
+    setOAuthCookie(res, STATE_COOKIE_NAME, nonce, 600, req);
+
+    const redirectUri = `${getAppBaseUrl(req)}/auth/callback`;
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      scope: 'identify',
+      state,
+      prompt: 'consent',
+    });
+    res.json({
+      configured: true,
+      url: `https://discord.com/oauth2/authorize?${params.toString()}`,
+    });
+  };
+
+  app.get('/api/auth/url', handleGetAuthUrl);
+  app.get('/api/auth/discord/url', handleGetAuthUrl);
+
+  // ── Discord OAuth2: Callback (both with and without trailing slash) ────────
+  const handleOAuthCallback = async (req: Request, res: Response) => {
+    const cfg = getDiscordConfig();
+    const expectedOrigin = getExpectedOrigin(req);
+    const sendPopupResult = (ok: boolean, message: string) => {
+      const safeMsg = message.replace(/[<>&"'`]/g, '');
+      const eventType = ok ? 'OAUTH_AUTH_SUCCESS' : 'OAUTH_AUTH_ERROR';
+      res
+        .status(ok ? 200 : 400)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Discord Sign-In</title></head>
+<body style="font-family:system-ui,sans-serif;background:#0a0b0d;color:#e4e4e7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+  <div>
+    <h2 style="margin:0 0 8px 0;font-size:16px;">${ok ? 'Discord Connected' : 'Discord Connection Failed'}</h2>
+    <p style="margin:0;font-size:13px;color:#a1a1aa;">${safeMsg}</p>
+  </div>
+  <script>
+    (function () {
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(${JSON.stringify({ type: eventType, provider: 'discord', message: safeMsg })}, ${JSON.stringify(expectedOrigin)});
+        }
+      } catch (e) {}
+      setTimeout(function () { window.close(); }, ${ok ? 350 : 1800});
+    })();
+  </script>
+</body>
+</html>`);
+    };
+
+    if (!cfg.clientId || !cfg.clientSecret) {
+      sendPopupResult(false, 'Server is missing DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET.');
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
+
+    if (oauthErr) {
+      clearOAuthCookie(res, STATE_COOKIE_NAME, req);
+      sendPopupResult(false, `Discord returned: ${oauthErr}`);
+      return;
+    }
+
+    const cookieNonce =
+      typeof req.cookies?.[STATE_COOKIE_NAME] === 'string'
+        ? req.cookies[STATE_COOKIE_NAME]
+        : undefined;
+    clearOAuthCookie(res, STATE_COOKIE_NAME, req);
+
+    if (!code || !verifyAndConsumeState(state, cookieNonce)) {
+      sendPopupResult(false, 'Invalid or expired OAuth state. Please try connecting again.');
+      return;
+    }
+
+    try {
+      const redirectUri = `${getAppBaseUrl(req)}/auth/callback`;
+      const body = new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+      });
+
+      const tokenResp = await fetch('https://discord.com/api/v10/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+
+      if (!tokenResp.ok) {
+        sendPopupResult(false, `Discord token exchange failed (${tokenResp.status}).`);
+        return;
+      }
+
+      const tokenJson = (await tokenResp.json()) as { access_token?: string };
+      if (!tokenJson.access_token) {
+        sendPopupResult(false, 'Discord did not return an access token.');
+        return;
+      }
+
+      const meResp = await fetch('https://discord.com/api/v10/users/@me', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      if (!meResp.ok) {
+        sendPopupResult(false, `Failed to load Discord profile (${meResp.status}).`);
+        return;
+      }
+
+      const me = (await meResp.json()) as {
+        id: string;
+        username: string;
+        global_name?: string | null;
+        avatar?: string | null;
+      };
+      const avatarExt = me.avatar?.startsWith('a_') ? 'gif' : 'png';
+      const avatarUrl = me.avatar
+        ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.${avatarExt}?size=128`
+        : null;
+
+      const discordUser: DiscordOAuthUser = {
+        id: me.id,
+        username: me.username,
+        globalName: me.global_name ?? null,
+        avatar: me.avatar ?? null,
+        avatarUrl,
+      };
+
+      const sessionId = createOAuthSession(discordUser, tokenJson.access_token);
+      setOAuthCookie(res, SESSION_COOKIE_NAME, sessionId, 7 * 24 * 60 * 60, req);
+      sendPopupResult(true, 'You can close this window and return to 3G3 & CORPS Workbench.');
+    } catch {
+      sendPopupResult(false, 'Unexpected error completing Discord sign-in.');
+    }
+  };
+
+  app.get('/auth/callback', handleOAuthCallback);
+  app.get('/auth/callback/', handleOAuthCallback);
+
+  // ── Discord OAuth2: Session status & logout ────────────────────────────────
+  const handleStatus = (req: Request, res: Response) => {
+    const cfg = getDiscordConfig();
+    const session = getOAuthSession(req);
+    const syncedCount = session ? (discordCharStore.get(session.discordUser.id)?.length ?? 0) : 0;
+    res.json({
+      configured: Boolean(cfg.clientId && cfg.clientSecret),
+      botConfigured: Boolean(cfg.botToken && cfg.clientId),
+      interactionsConfigured: Boolean(cfg.publicKey),
+      connected: Boolean(session),
+      discordUser: session ? session.discordUser : null,
+      syncedCount,
+    });
+  };
+  app.get('/api/auth/status', handleStatus);
+  app.get('/api/auth/discord/status', handleStatus);
+  app.get('/api/discord/status', handleStatus);
+
+  const handleLogout = (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const sid =
+      typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+        ? req.cookies[SESSION_COOKIE_NAME]
+        : '';
+    if (sid) oauthSessionStore.delete(sid);
+    clearOAuthCookie(res, SESSION_COOKIE_NAME, req);
+    res.json({ ok: true });
+  };
+  app.post('/api/auth/logout', handleLogout);
+  app.post('/api/auth/discord/logout', handleLogout);
+
+  // ── Discord Bot: Sync authenticated user's characters for /randomchar ──────
+  app.post('/api/discord/sync-characters', (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const session = getOAuthSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Connect Discord first to sync characters.' });
+      return;
+    }
+    const rawList = Array.isArray(req.body?.characters) ? req.body.characters : [];
+    const sanitized: SyncedDiscordCharacter[] = [];
+    for (const item of rawList.slice(0, 100)) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').slice(0, 80).trim();
+      const name = String(item.name || 'Unnamed Character').slice(0, 120).trim();
+      const concept = String(item.concept || '').slice(0, 200).trim();
+      const discordText = String(item.discordText || '').slice(0, 4096);
+      const photoDataUrl =
+        typeof item.photoDataUrl === 'string' &&
+        item.photoDataUrl.startsWith('data:image/') &&
+        item.photoDataUrl.length <= 2_500_000
+          ? item.photoDataUrl
+          : undefined;
+      const photoUrl =
+        typeof item.photoUrl === 'string' &&
+        /^https:\/\//i.test(item.photoUrl) &&
+        item.photoUrl.length <= 2000
+          ? item.photoUrl
+          : undefined;
+      const photoCaption =
+        typeof item.photoCaption === 'string' ? item.photoCaption.slice(0, 200) : undefined;
+      if (!id || !discordText) continue;
+      sanitized.push({
+        id,
+        name,
+        concept,
+        discordText,
+        photoDataUrl,
+        photoUrl,
+        photoCaption,
+        updatedAt: Date.now(),
+      });
+    }
+    saveSyncedCharacters(session.discordUser.id, sanitized);
+    res.json({ ok: true, syncedCount: sanitized.length });
+  });
+
+  // ── Discord Bot: Register /randomchar slash command ────────────────────────
+  app.post('/api/discord/register-commands', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const session = getOAuthSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Connect Discord first.' });
+      return;
+    }
+    const cfg = getDiscordConfig();
+    if (!cfg.botToken || !cfg.clientId) {
+      res.status(503).json({
+        error: 'Server is missing DISCORD_BOT_TOKEN or DISCORD_CLIENT_ID.',
+      });
+      return;
+    }
+    try {
+      const guildId =
+        typeof req.body?.guildId === 'string' && /^\d{15,22}$/.test(req.body.guildId.trim())
+          ? req.body.guildId.trim()
+          : '';
+      const endpoint = guildId
+        ? `https://discord.com/api/v10/applications/${cfg.clientId}/guilds/${guildId}/commands`
+        : `https://discord.com/api/v10/applications/${cfg.clientId}/commands`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${cfg.botToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: 'randomchar',
+          description:
+            'Post a random 3G3 & CORPS character (with stats & portrait) from your linked account',
+          type: 1,
+        }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        res.status(resp.status).json({
+          error: `Discord rejected command registration (${resp.status}). ${text.slice(0, 180)}`,
+        });
+        return;
+      }
+      const created = await resp.json();
+      res.json({ ok: true, command: created });
+    } catch {
+      res.status(500).json({ error: 'Failed to contact Discord API.' });
+    }
+  });
+
+  // ── Discord Bot: Post or preview a random character from connected user ────
+  app.post('/api/discord/send-random', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const session = getOAuthSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Connect Discord first.' });
+      return;
+    }
+    const chars = discordCharStore.get(session.discordUser.id) || [];
+    if (chars.length === 0) {
+      res.status(400).json({
+        error: 'No characters are synced yet. Click Sync Characters first.',
+      });
+      return;
+    }
+    const picked = chars[crypto.randomInt(chars.length)];
+    const mode = req.body?.mode === 'preview' ? 'preview' : 'send';
+    if (mode === 'preview') {
+      res.json({
+        ok: true,
+        character: {
+          id: picked.id,
+          name: picked.name,
+          discordText: picked.discordText,
+          hasAttachment: Boolean(picked.photoDataUrl || picked.photoUrl),
+        },
+      });
+      return;
+    }
+
+    const cfg = getDiscordConfig();
+    if (!cfg.botToken) {
+      res.status(503).json({ error: 'Server is missing DISCORD_BOT_TOKEN.' });
+      return;
+    }
+    const channelId =
+      typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
+    if (!/^\d{15,22}$/.test(channelId)) {
+      res.status(400).json({ error: 'Enter a valid numeric Discord Channel ID.' });
+      return;
+    }
+
+    try {
+      const attachment = await resolveCharacterAttachment(picked);
+      const messagePayload = buildDiscordMessageData(picked, attachment);
+      const { body, contentType } = buildDiscordMultipartBody(messagePayload, attachment);
+      const resp = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${cfg.botToken}`,
+          'Content-Type': contentType,
+        },
+        body: new Uint8Array(body),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        res.status(resp.status).json({
+          error: `Discord refused message (${resp.status}). Ensure the bot is in that server with Send Messages & Attach Files permission. ${text.slice(0, 140)}`,
+        });
+        return;
+      }
+      res.json({ ok: true, characterName: picked.name });
+    } catch {
+      res.status(500).json({ error: 'Failed to send random character to Discord.' });
+    }
+  });
+
+  // ── Discord Bot: Official Ed25519-verified Interactions Endpoint (/randomchar) ─
+  app.post('/api/discord/interactions', async (req: RawBodyRequest, res: Response) => {
+    const cfg = getDiscordConfig();
+    const signature = req.header('X-Signature-Ed25519');
+    const timestamp = req.header('X-Signature-Timestamp');
+    const rawBody = req.rawBody;
+
+    if (!rawBody || !verifyDiscordSignature(rawBody, signature, timestamp, cfg.publicKey)) {
+      res.status(401).send('Invalid request signature');
+      return;
+    }
+
+    const interaction = req.body as {
+      type?: number;
+      data?: { name?: string };
+      member?: { user?: { id?: string } };
+      user?: { id?: string };
+    };
+
+    // Type 1: PING
+    if (interaction?.type === 1) {
+      res.json({ type: 1 });
+      return;
+    }
+
+    // Type 2: APPLICATION_COMMAND
+    if (interaction?.type === 2 && interaction.data?.name === 'randomchar') {
+      const discordUserId = interaction.member?.user?.id || interaction.user?.id || '';
+      const chars = discordUserId ? discordCharStore.get(discordUserId) || [] : [];
+      if (chars.length === 0) {
+        res.json({
+          type: 4,
+          data: {
+            flags: 64,
+            content:
+              'No 3G3 & CORPS characters are synced to your Discord account yet. Open the workbench, connect Discord in your Account Profile, and click Sync Characters.',
+          },
+        });
+        return;
+      }
+
+      const picked = chars[crypto.randomInt(chars.length)];
+      const attachment = await resolveCharacterAttachment(picked);
+      const data = buildDiscordMessageData(picked, attachment);
+      const payload = { type: 4, data };
+
+      if (attachment) {
+        const { body, contentType } = buildDiscordMultipartBody(payload, attachment);
+        res.status(200).setHeader('Content-Type', contentType).send(body);
+        return;
+      }
+      res.json(payload);
+      return;
+    }
+
+    res.json({
+      type: 4,
+      data: { flags: 64, content: 'Unknown command. Try /randomchar.' },
+    });
+  });
+
+  const httpServer = http.createServer(app);
+
+  // ── Frontend Vite middleware (dev) or dist/ static assets (prod) ───────────
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : true,
+        watch: hmrDisabled ? null : undefined,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`3G3 & CORPS Workbench server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

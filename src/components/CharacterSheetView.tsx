@@ -7,14 +7,18 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Dices,
+  Film,
   Hand,
   Link2,
   Lock,
+  Plus,
   Sliders,
   Undo2,
   Unlink2,
   Unlock,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -84,6 +88,7 @@ import {
   compressCharImage,
   deletePartyCarry,
   makeSafeId,
+  readImagePreservingGif,
   sanitizeCharFolder,
   sanitizePresencePrivacy,
   upsertPartyCarry,
@@ -193,6 +198,8 @@ interface CharacterSheetViewProps {
   customSkillTrees?: CustomSkillTree[];
   onLogActivity?: (kind: PartyActivityLogKind, summary: string, detail?: string) => void;
   onOpenCampaignTab?: () => void;
+  linkedParties?: { code: string; name: string }[];
+  onOpenPartyInSidebar?: (partyCode?: string) => void;
   savingBusy: boolean;
   saveStatus: string;
 }
@@ -348,8 +355,17 @@ const BufferedNumInput: React.FC<{
   );
 };
 
-function inferEquipActiveSlot(item: CharEquipmentItem): EquipSlot {
-  if (item.slot && item.slot !== 'stowed') return item.slot;
+function isVideoMediaItem(ph?: { imageData?: string; mediaType?: 'image' | 'video' } | null): boolean {
+  if (!ph || !ph.imageData) return false;
+  if (ph.mediaType === 'video') return true;
+  if (ph.imageData.startsWith('data:video/')) return true;
+  return /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(ph.imageData.trim());
+}
+
+function inferEquipActiveSlot(item: CharEquipmentItem, excludeWeaponHand = false): EquipSlot {
+  if (item.slot && item.slot !== 'stowed' && (!excludeWeaponHand || item.slot !== 'weapon_hand')) {
+    return item.slot;
+  }
   const soakVal = item.soak !== undefined ? item.soak : item.av;
   const btVal = item.bt ?? 0;
   const hasArmor = soakVal > 0 || btVal > 0 || Boolean(item.locArmor && Object.keys(item.locArmor).length > 0);
@@ -364,14 +380,16 @@ function inferEquipActiveSlot(item: CharEquipmentItem): EquipSlot {
     if (/greave|pant|trouser|leg|shin|thigh/.test(n)) return 'legs';
     return 'torso';
   }
-  const isWeapon = Boolean(
-    item.dvSummary ||
-      item.rm !== undefined ||
-      item.rof ||
-      item.meleeLength !== undefined ||
-      item.ammo?.enabled
-  );
-  if (isWeapon) return 'weapon_hand';
+  if (!excludeWeaponHand) {
+    const isWeapon = Boolean(
+      item.dvSummary ||
+        item.rm !== undefined ||
+        item.rof ||
+        item.meleeLength !== undefined ||
+        item.ammo?.enabled
+    );
+    if (isWeapon) return 'weapon_hand';
+  }
   return 'carried';
 }
 
@@ -424,6 +442,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   customSkillTrees = [],
   onLogActivity,
   onOpenCampaignTab,
+  linkedParties = [],
+  onOpenPartyInSidebar,
   savingBusy,
   saveStatus,
 }) => {
@@ -451,6 +471,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [rosterFolderFilter, setRosterFolderFilter] = useState<string>('all');
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
+  const [showMediaUploader, setShowMediaUploader] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(true);
+  const [partyPickerOpen, setPartyPickerOpen] = useState(false);
 
   // Formula calculator & Trait modifier modals + Skill collapse state
   const [formulaModalTarget, setFormulaModalTarget] = useState<
@@ -1189,6 +1212,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }));
 
   const setItemReadiness = (item: CharEquipmentItem, nextReadiness: EquipReadiness) => {
+    if (isSharedTab) return;
+    const carriedSlot =
+      item.slot === 'stowed' || item.slot === 'weapon_hand'
+        ? inferEquipActiveSlot(item, true)
+        : item.slot;
     const patch: Partial<CharEquipmentItem> =
       nextReadiness === 'drawn'
         ? {
@@ -1201,12 +1229,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           ? {
               readiness: 'carried',
               equipped: true,
-              slot:
-                item.slot === 'stowed' || item.slot === 'weapon_hand'
-                  ? inferEquipActiveSlot(item) === 'weapon_hand'
-                    ? 'carried'
-                    : inferEquipActiveSlot(item)
-                  : item.slot,
+              slot: carriedSlot === 'weapon_hand' ? 'carried' : carriedSlot,
             }
           : {
               readiness: 'stowed',
@@ -1304,36 +1327,64 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       companions: (prev.companions || []).filter((c) => c.id !== id),
     }));
 
-  // Photo gallery handlers (supports FileList from picker OR drag-and-drop)
+  // Photo / GIF / Video gallery handlers (supports FileList from picker OR drag-and-drop)
   const processPhotoFiles = async (files: File[]) => {
     setPhotoError('');
-    const imgs = files.filter((f) => f.type.startsWith('image/'));
-    if (!imgs.length) {
-      setPhotoError('Please drop image files (PNG, JPG, WebP, GIF).');
+    const mediaFiles = files.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'));
+    if (!mediaFiles.length) {
+      setPhotoError('Please choose image, GIF, or video files (PNG, JPG, WebP, GIF, MP4, WebM).');
       return;
     }
     if (character.photos.length >= 6) {
-      setPhotoError('Maximum 6 photos per character sheet.');
+      setPhotoError('Maximum 6 media items per character sheet.');
       return;
     }
     try {
-      const added: { id: string; imageData: string; caption: string }[] = [];
-      for (const f of imgs.slice(0, 6 - character.photos.length)) {
-        const compressed = await compressCharImage(f, 85000, 560);
-        added.push({
-          id: makeSafeId('ph'),
-          imageData: compressed,
-          caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
-        });
+      const added: { id: string; imageData: string; caption: string; mediaType?: 'image' | 'video' }[] = [];
+      for (const f of mediaFiles.slice(0, 6 - character.photos.length)) {
+        if (f.type.startsWith('video/')) {
+          if (f.size > 560_000) {
+            setPhotoError(
+              `"${f.name}" is over 550 KB. For larger videos, paste a direct https:// .mp4 or .webm URL instead.`
+            );
+            continue;
+          }
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(new Error('Could not read video file.'));
+            reader.readAsDataURL(f);
+          });
+          if (dataUrl) {
+            added.push({
+              id: makeSafeId('ph'),
+              imageData: dataUrl,
+              caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+              mediaType: 'video',
+            });
+          }
+        } else {
+          // Preserve animated GIFs directly (up to 220KB), compress static photos cleanly
+          const mediaData = await readImagePreservingGif(f, 220_000, 560);
+          added.push({
+            id: makeSafeId('ph'),
+            imageData: mediaData,
+            caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+            mediaType: 'image',
+          });
+        }
       }
-      setCharacter((prev) => ({
-        ...prev,
-        photos: [...prev.photos, ...added],
-        activePhotoIdx: prev.photos.length,
-      }));
-      setPhotoCaptionInput('');
+      if (added.length > 0) {
+        setCharacter((prev) => ({
+          ...prev,
+          photos: [...prev.photos, ...added],
+          activePhotoIdx: prev.photos.length,
+        }));
+        setPhotoCaptionInput('');
+        setShowMediaUploader(false);
+      }
     } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : 'Failed to process photo.');
+      setPhotoError(err instanceof Error ? err.message : 'Failed to process media.');
     }
   };
 
@@ -1354,9 +1405,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const droppedUrl = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
     if (droppedUrl && (droppedUrl.startsWith('https://') || droppedUrl.startsWith('http://'))) {
       if (character.photos.length < 6) {
+        const trimmed = droppedUrl.trim();
+        const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(trimmed);
         setCharacter((prev) => ({
           ...prev,
-          photos: [...prev.photos, { id: makeSafeId('ph'), imageData: droppedUrl.trim(), caption: 'Dropped Image' }],
+          photos: [
+            ...prev.photos,
+            {
+              id: makeSafeId('ph'),
+              imageData: trimmed,
+              caption: isVid ? 'Dropped Video' : 'Dropped Image',
+              mediaType: isVid ? 'video' : 'image',
+            },
+          ],
           activePhotoIdx: prev.photos.length,
         }));
       }
@@ -1367,23 +1428,30 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     setPhotoError('');
     const u = photoUrlInput.trim();
     if (!u.startsWith('https://') && !u.startsWith('http://')) {
-      setPhotoError('Please enter a valid http:// or https:// image URL.');
+      setPhotoError('Please enter a valid http:// or https:// image, GIF, or video URL.');
       return;
     }
     if (character.photos.length >= 6) {
-      setPhotoError('Maximum 6 photos per character sheet.');
+      setPhotoError('Maximum 6 media items per character sheet.');
       return;
     }
+    const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(u);
     setCharacter((prev) => ({
       ...prev,
       photos: [
         ...prev.photos,
-        { id: makeSafeId('ph'), imageData: u, caption: photoCaptionInput.trim() || 'Character Photo' },
+        {
+          id: makeSafeId('ph'),
+          imageData: u,
+          caption: photoCaptionInput.trim() || (isVid ? 'Character Video' : 'Character Photo'),
+          mediaType: isVid ? 'video' : 'image',
+        },
       ],
       activePhotoIdx: prev.photos.length,
     }));
     setPhotoUrlInput('');
     setPhotoCaptionInput('');
+    setShowMediaUploader(false);
   };
 
   const removePhoto = (idx: number) => {
@@ -1412,15 +1480,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     if (dragEquipId) {
       setCharacter((prev) => ({
         ...prev,
-        equipment: prev.equipment.map((it) =>
-          it.id === dragEquipId
-            ? {
-                ...it,
-                equipped: equipNow,
-                slot: equipNow ? (it.slot === 'stowed' ? 'carried' : it.slot) : 'stowed',
-              }
-            : it
-        ),
+        equipment: prev.equipment.map((it) => {
+          if (it.id !== dragEquipId) return it;
+          if (!equipNow) {
+            return { ...it, equipped: false, readiness: 'stowed', slot: 'stowed' };
+          }
+          const nextSlot = it.slot === 'stowed' ? inferEquipActiveSlot(it, true) : it.slot;
+          return {
+            ...it,
+            equipped: true,
+            readiness: nextSlot === 'weapon_hand' ? 'drawn' : 'carried',
+            slot: nextSlot,
+          };
+        }),
       }));
       setDragEquipId(null);
     }
@@ -1713,16 +1785,75 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               {label}
             </button>
           ))}
-          {onOpenCampaignTab && (
-            <button
-              type="button"
-              onClick={onOpenCampaignTab}
-              title="Open Campaign / GM workspace (Parties, Shares, NPCs, Custom Skill Trees)"
-              className="px-2.5 py-1.5 min-h-[34px] text-xs font-medium border-l border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec-soft)] cursor-pointer inline-flex items-center gap-1"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Campaign / GM</span>
-            </button>
+          {(onOpenPartyInSidebar || onOpenCampaignTab) && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (linkedParties.length === 1 && onOpenPartyInSidebar) {
+                    onOpenPartyInSidebar(linkedParties[0].code);
+                    setPartyPickerOpen(false);
+                  } else if (linkedParties.length > 1 && onOpenPartyInSidebar) {
+                    setPartyPickerOpen((v) => !v);
+                  } else if (onOpenPartyInSidebar) {
+                    onOpenPartyInSidebar();
+                  } else {
+                    onOpenCampaignTab?.();
+                  }
+                }}
+                title={
+                  linkedParties.length === 1
+                    ? `Open linked party "${linkedParties[0].name}" in side panel`
+                    : linkedParties.length > 1
+                      ? `Choose which of ${linkedParties.length} linked parties to open in side panel`
+                      : 'Open Campaign / GM workspace in side panel'
+                }
+                className="px-2.5 py-1.5 min-h-[34px] text-xs font-medium border-l border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec-soft)] cursor-pointer inline-flex items-center gap-1"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {linkedParties.length === 1
+                    ? linkedParties[0].name.slice(0, 14)
+                    : 'Campaign / GM'}
+                </span>
+                {linkedParties.length > 1 && <ChevronDown className="w-3 h-3" />}
+              </button>
+              {partyPickerOpen && linkedParties.length > 1 && (
+                <div className="absolute right-0 top-full mt-1 z-40 w-56 border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl text-xs">
+                  <div className="px-2.5 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                    Character Parties ({linkedParties.length})
+                  </div>
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {linkedParties.map((lp) => (
+                      <button
+                        key={lp.code}
+                        type="button"
+                        onClick={() => {
+                          setPartyPickerOpen(false);
+                          onOpenPartyInSidebar?.(lp.code);
+                        }}
+                        className="w-full px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="font-semibold text-[var(--ink-main)] truncate">{lp.name}</span>
+                        <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
+                          {lp.code}
+                        </span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartyPickerOpen(false);
+                        onOpenPartyInSidebar?.();
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-[11px] text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Open All Parties / GM Tools →
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -3001,50 +3132,67 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="text-xs font-bold italic text-[var(--ink-main)]">
                     Appearance ({character.photos.length}/6)
                   </span>
-                  {character.photos.length > 0 && (
-                    <div className="flex border border-[var(--border-line)] text-[11px]">
+                  <div className="flex items-center gap-1">
+                    {!isLocked && (
                       <button
                         type="button"
-                        onClick={() => upd('photoViewMode', 'single')}
-                        className={`px-1.5 py-0.5 cursor-pointer ${
-                          character.photoViewMode === 'single'
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                            : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                        onClick={() => setShowMediaUploader((v) => !v)}
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] border cursor-pointer ${
+                          showMediaUploader
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                            : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)]'
                         }`}
+                        title="Toggle media upload & URL controls"
                       >
-                        Single
+                        <Plus className="w-3 h-3" />
+                        <span>Add Media</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => upd('photoViewMode', 'grid')}
-                        className={`px-1.5 py-0.5 cursor-pointer border-l border-[var(--border-line)] ${
-                          character.photoViewMode === 'grid'
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                            : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
-                        }`}
-                      >
-                        Multi-Grid
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    {character.photos.length > 0 && (
+                      <div className="flex border border-[var(--border-line)] text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => upd('photoViewMode', 'single')}
+                          className={`px-1.5 py-0.5 cursor-pointer ${
+                            character.photoViewMode === 'single'
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                              : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          Single
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => upd('photoViewMode', 'grid')}
+                          className={`px-1.5 py-0.5 cursor-pointer border-l border-[var(--border-line)] ${
+                            character.photoViewMode === 'grid'
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                              : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          Multi-Grid
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {character.photos.length === 0 ? (
-                  <div className={`${isLocked ? 'h-40' : 'h-80 sm:h-96'} border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-4 text-center`}>
+                  <div className={`${isLocked ? 'h-40' : 'h-72 sm:h-80'} border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-4 text-center`}>
                     <div className="text-xs font-semibold text-[var(--ink-main)]">
-                      {photoDragOver ? 'Drop Character Photo(s) Here!' : 'No Character Photos'}
+                      {photoDragOver ? 'Drop Photo, GIF, or Video Here!' : 'No Character Media'}
                     </div>
                     {!isLocked && (
                       <>
                         <p className="text-[11px] text-[var(--ink-muted)] mt-1">
-                          Drag &amp; drop portrait image files directly onto this box, or upload up to 6 photos to cycle or view side-by-side.
+                          Drag &amp; drop images, animated GIFs, or short videos (MP4/WebM), or click below to upload up to 6 items.
                         </p>
                         <button
                           type="button"
                           onClick={() => photoFileRef.current?.click()}
                           className="mt-3 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
                         >
-                          Upload Photo(s)
+                          Upload Image / GIF / Video
                         </button>
                       </>
                     )}
@@ -3054,13 +3202,37 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {(() => {
                       const idx = Math.max(0, Math.min(character.activePhotoIdx, character.photos.length - 1));
                       const active = character.photos[idx];
+                      const activeIsVideo = isVideoMediaItem(active);
                       return (
                         <div className="relative border border-[var(--border-line)] bg-[var(--bg-canvas)]">
-                          <img
-                            src={active.imageData}
-                            alt={active.caption || 'Character portrait'}
-                            className="w-full h-80 sm:h-96 object-contain"
-                          />
+                          {activeIsVideo ? (
+                            <div className="relative bg-black">
+                              <video
+                                key={active.id}
+                                src={active.imageData}
+                                controls
+                                playsInline
+                                loop
+                                muted={videoMuted}
+                                className="w-full h-80 sm:h-96 object-contain bg-black"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setVideoMuted((m) => !m)}
+                                title={videoMuted ? 'Unmute video' : 'Mute video'}
+                                className="absolute top-2 right-2 px-2 py-1 text-[11px] font-semibold bg-black/75 text-white border border-white/25 inline-flex items-center gap-1 cursor-pointer hover:bg-black"
+                              >
+                                {videoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                                <span>{videoMuted ? 'Muted' : 'Sound On'}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <img
+                              src={active.imageData}
+                              alt={active.caption || 'Character portrait'}
+                              className="w-full h-80 sm:h-96 object-contain"
+                            />
+                          )}
                           {character.photos.length > 1 && (
                             <>
                               <button
@@ -3082,8 +3254,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             </>
                           )}
                           <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between text-[11px]">
-                            <span className="truncate font-medium">
-                              {active.caption || `Photo ${idx + 1}`} ({idx + 1}/{character.photos.length})
+                            <span className="truncate font-medium inline-flex items-center gap-1">
+                              {activeIsVideo && <Film className="w-3 h-3 text-[var(--accent)] shrink-0" />}
+                              {active.caption || `Media ${idx + 1}`} ({idx + 1}/{character.photos.length})
                             </span>
                             {!isLocked && (
                               <button
@@ -3100,94 +3273,118 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     })()}
                     {character.photos.length > 1 && (
                       <div className="mt-1.5 flex gap-1 overflow-x-auto pb-1">
-                        {character.photos.map((ph, i) => (
-                          <button
-                            key={ph.id}
-                            type="button"
-                            onClick={() => upd('activePhotoIdx', i)}
-                            className={`w-11 h-11 shrink-0 border cursor-pointer overflow-hidden ${
-                              i === character.activePhotoIdx
-                                ? 'border-2 border-[var(--accent)]'
-                                : 'border-[var(--border-line)] opacity-70 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-contain bg-[var(--bg-well)]" />
-                          </button>
-                        ))}
+                        {character.photos.map((ph, i) => {
+                          const isVid = isVideoMediaItem(ph);
+                          return (
+                            <button
+                              key={ph.id}
+                              type="button"
+                              onClick={() => upd('activePhotoIdx', i)}
+                              className={`w-11 h-11 shrink-0 border cursor-pointer overflow-hidden relative bg-[var(--bg-well)] ${
+                                i === character.activePhotoIdx
+                                  ? 'border-2 border-[var(--accent)]'
+                                  : 'border-[var(--border-line)] opacity-70 hover:opacity-100'
+                              }`}
+                            >
+                              {isVid ? (
+                                <div className="w-full h-full flex items-center justify-center bg-neutral-900 text-white">
+                                  <Film className="w-4 h-4" />
+                                </div>
+                              ) : (
+                                <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-contain bg-[var(--bg-well)]" />
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-1.5">
-                    {character.photos.map((ph, i) => (
-                      <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-well)]">
-                        <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-contain" />
-                        {!isLocked && (
-                          <button
-                            type="button"
-                            onClick={() => removePhoto(i)}
-                            title="Remove photo"
-                            className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
-                          >
-                            ×
-                          </button>
-                        )}
-                        {ph.caption && (
-                          <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
-                            {ph.caption}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                    {character.photos.map((ph, i) => {
+                      const isVid = isVideoMediaItem(ph);
+                      return (
+                        <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-well)]">
+                          {isVid ? (
+                            <video
+                              src={ph.imageData}
+                              controls
+                              playsInline
+                              muted={videoMuted}
+                              className="w-full h-40 object-contain bg-black"
+                            />
+                          ) : (
+                            <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-contain" />
+                          )}
+                          {!isLocked && (
+                            <button
+                              type="button"
+                              onClick={() => removePhoto(i)}
+                              title="Remove media"
+                              className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          )}
+                          {ph.caption && (
+                            <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
+                              {ph.caption}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Add Photo Controls */}
+                {/* Collapsible Add Photo / GIF / Video Controls */}
                 {!isLocked && (
                   <>
                     <input
                       ref={photoFileRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/*,video/mp4,video/webm,video/ogg,video/quicktime"
                       multiple
                       onChange={handlePhotoUpload}
                       className="hidden"
                     />
-                    <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-1 text-[11px]">
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          placeholder="Caption (optional)"
-                          value={photoCaptionInput}
-                          onChange={(e) => setPhotoCaptionInput(e.target.value)}
-                          className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => photoFileRef.current?.click()}
-                          className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--bg-well)] font-semibold cursor-pointer hover:border-[var(--accent)] shrink-0"
-                        >
-                          + Upload
-                        </button>
+                    {(showMediaUploader || character.photos.length === 0) && (
+                      <div className="mt-2 pt-2 border-t border-[var(--border-line)] space-y-1 text-[11px]">
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            placeholder="Caption (optional)"
+                            value={photoCaptionInput}
+                            onChange={(e) => setPhotoCaptionInput(e.target.value)}
+                            className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => photoFileRef.current?.click()}
+                            className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--bg-well)] font-semibold cursor-pointer hover:border-[var(--accent)] shrink-0"
+                          >
+                            + Upload
+                          </button>
+                        </div>
+                        <div className="flex gap-1">
+                          <input
+                            type="url"
+                            placeholder="Paste Image, GIF, or Video (.mp4/.webm) URL..."
+                            value={photoUrlInput}
+                            onChange={(e) => setPhotoUrlInput(e.target.value)}
+                            className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddPhotoUrl}
+                            className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)] shrink-0"
+                          >
+                            Add URL
+                          </button>
+                        </div>
+                        {photoError && <div className="text-[11px] text-[var(--danger)]">{photoError}</div>}
                       </div>
-                      <div className="flex gap-1">
-                        <input
-                          type="url"
-                          placeholder="Or drop image / paste URL..."
-                          value={photoUrlInput}
-                          onChange={(e) => setPhotoUrlInput(e.target.value)}
-                          className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleAddPhotoUrl}
-                          className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)] shrink-0"
-                        >
-                          Add URL
-                        </button>
-                      </div>
-                      {photoError && <div className="text-[11px] text-[var(--danger)]">{photoError}</div>}
-                    </div>
+                    )}
                   </>
                 )}
               </div>
@@ -3370,7 +3567,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   <span className="block text-[10px] text-[var(--ink-muted)]">+{spareMagMass}kg</span>
                                 )}
                               </div>
-                              {!isLocked && (
+                              {!isSharedTab && (
                                 <div className="inline-flex items-center border border-[var(--border-line)] font-sans">
                                   {(
                                     [
@@ -3382,7 +3579,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     <button
                                       key={mode}
                                       type="button"
-                                      onClick={() => setItemReadiness(it, mode)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setItemReadiness(it, mode);
+                                      }}
                                       title={tip}
                                       className={`px-1 py-0 text-[9.5px] font-semibold cursor-pointer border-r last:border-r-0 border-[var(--border-line)] ${
                                         readiness === mode
@@ -6041,7 +6241,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   return (
                     <div
                       key={recKey}
-                      className={`border p-2.5 flex items-center gap-2.5 ${
+                      onDoubleClick={() => {
+                        onLoadCharacter(rec);
+                        setSubTab('sheet');
+                      }}
+                      title="Double-click to open character sheet"
+                      className={`border p-2.5 flex items-center gap-2.5 cursor-pointer hover:border-[var(--accent)] transition-colors ${
                         isActive
                           ? 'border-2 border-[var(--accent)] bg-[var(--accent-soft)]'
                           : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
@@ -6437,7 +6642,11 @@ const EquipmentItemCard: React.FC<{
               <button
                 key={mode}
                 type="button"
-                onClick={() => onSetReadiness(mode)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSetReadiness(mode);
+                }}
                 className={`inline-flex items-center gap-0.5 px-1.5 py-1 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer font-semibold ${
                   readiness === mode
                     ? mode === 'drawn'

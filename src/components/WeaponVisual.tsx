@@ -315,28 +315,48 @@ const FirearmSchematic: React.FC<{
   pitchDeg,
 }) => {
   const total = Math.max(10, barrelCm + receiverCm + stockCm);
-  const drawW = 240;
+  // Scale overall drawn length smoothly with real weapon length (pistols compact, rifles full-width)
+  const drawW = Math.max(116, Math.min(256, 86 + total * 1.42));
   const x0 = -drawW / 2;
-  const bW = Math.max(18, (barrelCm / total) * drawW);
-  const rW = Math.max(24, (receiverCm / total) * drawW);
-  const sW = stockCm > 0 ? Math.max(18, (stockCm / total) * drawW) : 0;
-  const scale = drawW / (bW + rW + sW);
-  const bw = bW * scale;
-  const rw = rW * scale;
-  const sw = sW * scale;
+
+  // Keep authentic component ratios without artificially starving the receiver or stretching short barrels
+  const rawBar = Math.max(4, barrelCm);
+  const rawRec = Math.max(6, receiverCm);
+  const rawStk = stockCm > 0 ? Math.max(6, stockCm) : 0;
+  const rawSum = rawBar + rawRec + rawStk;
+
+  let bw = (rawBar / rawSum) * drawW;
+  let rw = (rawRec / rawSum) * drawW;
+  let sw = (rawStk / rawSum) * drawW;
+
+  // Enforce readable minimum pixel widths while preserving relative proportions
+  const minRec = Math.min(drawW * 0.34, 28);
+  const minBar = Math.min(drawW * 0.25, 16);
+  const minStk = rawStk > 0 ? Math.min(drawW * 0.24, 18) : 0;
+  bw = Math.max(minBar, bw);
+  rw = Math.max(minRec, rw);
+  sw = rawStk > 0 ? Math.max(minStk, sw) : 0;
+  const normScale = drawW / (bw + rw + sw);
+  bw *= normScale;
+  rw *= normScale;
+  sw *= normScale;
+
+  // Realistic forend/handguard sleeve covers the rear portion of longer rifle/SMG barrels
+  const hasForend = !energyKind && rawStk > 0 && bw > rw * 0.6;
+  const forendW = hasForend ? Math.min(bw * 0.42, rw * 0.72) : 0;
 
   const stockX = x0;
   const recX = stockX + sw;
   const barX = recX + rw;
-  const gripX = bullpup ? recX + rw * 0.65 : recX + rw * 0.18;
-  const magX = bullpup ? recX + rw * 0.2 : recX + rw * 0.6;
+  const gripX = bullpup ? recX + rw * 0.65 : recX + rw * 0.2;
+  const magX = bullpup ? recX + rw * 0.22 : recX + rw * 0.62;
 
-  // Flat 2D offsets
-  const flatStockX = 20;
+  // Flat 2D offsets (centered horizontally so shorter guns look compact rather than stretched)
+  const flatStockX = Math.max(18, (320 - drawW) / 2);
   const flatRecX = flatStockX + sw;
   const flatBarX = flatRecX + rw;
-  const flatGripX = bullpup ? flatRecX + rw * 0.65 : flatRecX + rw * 0.18;
-  const flatMagX = bullpup ? flatRecX + rw * 0.2 : flatRecX + rw * 0.6;
+  const flatGripX = bullpup ? flatRecX + rw * 0.65 : flatRecX + rw * 0.2;
+  const flatMagX = bullpup ? flatRecX + rw * 0.22 : flatRecX + rw * 0.62;
 
   const prj = (x: number, y: number, z: number) => projectWeaponPt({ x, y, z }, yawDeg, pitchDeg);
 
@@ -375,13 +395,15 @@ const FirearmSchematic: React.FC<{
           <line x1="12" y1="68" x2="308" y2="68" stroke="currentColor" strokeOpacity="0.18" strokeWidth="0.75" />
           {sw > 0 && isoPrismFaces(stockX, recX, -6, 6, -4, 4, yawDeg, pitchDeg, 'currentColor', 'currentColor', 0.16)}
           {isoPrismFaces(recX, barX, -7, 8, -5, 5, yawDeg, pitchDeg, 'currentColor', 'currentColor', 0.24)}
+          {forendW > 4 &&
+            isoPrismFaces(barX, barX + forendW, -4, 6, -4, 4, yawDeg, pitchDeg, 'currentColor', 'currentColor', 0.18)}
           {isoPrismFaces(
-            barX,
+            barX + (forendW > 4 ? forendW * 0.85 : 0),
             barX + (hasSuppressor ? Math.max(10, bw * 0.72) : hasMuzzleBrake ? Math.max(10, bw - 8) : bw),
             energyKind === 'rail' ? -4 : -2,
             energyKind === 'rail' ? 5 : 4,
-            -3,
-            3,
+            -2.6,
+            2.6,
             yawDeg,
             pitchDeg,
             'currentColor',
@@ -473,11 +495,28 @@ const FirearmSchematic: React.FC<{
             strokeWidth="1.25"
           />
 
+          {forendW > 4 && (
+            <rect
+              x={flatBarX}
+              y="22"
+              width={forendW}
+              height="10.5"
+              fill="currentColor"
+              fillOpacity="0.15"
+              stroke="currentColor"
+              strokeWidth="1.05"
+            />
+          )}
+
           <rect
-            x={flatBarX}
-            y={energyKind === 'rail' ? '21' : '23'}
-            width={hasSuppressor ? Math.max(10, bw * 0.72) : hasMuzzleBrake ? Math.max(10, bw - 8) : bw}
-            height={energyKind === 'rail' ? '10' : '6'}
+            x={flatBarX + (forendW > 4 ? forendW : 0)}
+            y={energyKind === 'rail' ? '21' : '23.5'}
+            width={Math.max(
+              6,
+              (hasSuppressor ? Math.max(10, bw * 0.72) : hasMuzzleBrake ? Math.max(10, bw - 8) : bw) -
+                (forendW > 4 ? forendW : 0)
+            )}
+            height={energyKind === 'rail' ? '10' : '5.5'}
             fill="currentColor"
             fillOpacity={energyKind ? '0.14' : '0.78'}
             stroke="currentColor"

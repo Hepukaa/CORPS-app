@@ -132,7 +132,11 @@
         },
         "terrain": {
           "type": "array",
-          "description": "Bounded list (<= 1200) of non-clear terrain hexes."
+          "description": "Bounded list (<= 2400) of non-clear terrain hexes across Z layers."
+        },
+        "tileOverlays": {
+          "type": "array",
+          "description": "Optional bounded list (<= 24) of cropped image tile overlays mapped onto hex spans per Z layer."
         },
         "createdAt": {
           "type": "string",
@@ -1588,9 +1592,74 @@
         "kind": { "type": "string", "enum": ["dice", "equip", "stash", "purchase", "carry", "medical", "system"] },
         "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
         "detail": { "type": "string", "maxLength": 1000 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "partyId", "actorUid", "actorName", "charName", "kind", "summary", "detail", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly lookup-able non-PII user profile (display name, about bio, static/GIF avatar, and linked Discord alias).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "about": { "type": "string", "maxLength": 500 },
+        "avatarData": { "type": "string", "maxLength": 220000 },
+        "discordId": { "type": "string", "maxLength": 32 },
+        "discordUsername": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "displayName", "about", "avatarData", "discordId", "discordUsername", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Private owner-only record of a blocked user UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedName": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "blockedUid", "blockedName", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Two-user friend request and mutual friendship link (status='accepted' represents an active friendship).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array", "description": "Two distinct Firebase Auth UIDs." },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toName": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participants", "fromUid", "fromName", "toUid", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "PartyInvite": {
+      "title": "PartyInvite",
+      "description": "Direct campaign/party invite sent from one player to another.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array", "description": "Two distinct Firebase Auth UIDs [fromUid, toUid]." },
+        "partyCode": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toName": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participants", "partyCode", "partyName", "fromUid", "fromName", "toUid", "toName", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1701,6 +1770,22 @@
     "/dm_threads/{threadId}/messages/{msgId}": {
       "schema": { "$ref": "#/entities/DirectMessage" },
       "description": "End-to-end encrypted direct messages inside a two-party thread."
+    },
+    "/user_profiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII account profiles (display name, about bio, avatar/GIF, linked Discord username) for friend inspection and header avatars."
+    },
+    "/users/{userId}/blocked/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Private list of user UIDs blocked by the account owner."
+    },
+    "/friend_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests and active mutual friendships restricted strictly to the two participants."
+    },
+    "/party_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/PartyInvite" },
+      "description": "Direct party/campaign invitations restricted strictly to sender and recipient."
     }
   }
 }

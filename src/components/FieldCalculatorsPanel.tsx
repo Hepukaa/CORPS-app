@@ -234,6 +234,49 @@ export function computeAllFieldCalcs(
     inAtmosphere: inp.fallInAir,
   });
 
+  // Auto-detect worn/carried armor, winter clothing, civilian clothing, blankets, and climate suits
+  const activeGear = (character.equipment || []).filter((it) => it.equipped && it.readiness !== 'stowed' && it.slot !== 'stowed');
+  let detectedWinter = false;
+  let detectedWinterTl = 0;
+  let detectedClimateLvl = 0;
+  let detectedSealed = false;
+  let detectedClothingWarmthC = 0;
+  const detectedGearTags: string[] = [];
+
+  for (const it of activeGear) {
+    const nm = `${it.name || ''} ${it.notes || ''}`.toLowerCase();
+    const isWinterItem =
+      Boolean(it.winterClothing) ||
+      /\b(winter|arctic|parka|cold[\s-]?weather|thermal suit|insulated coat|snowsuit)\b/.test(nm);
+    const isCommonCloth =
+      Boolean(it.clothingLayer) ||
+      /\b(clothing|clothes|jacket|coat|sweater|uniform|fatigues|hoodie|blanket|sleeping bag)\b/.test(nm);
+    if (isWinterItem) {
+      detectedWinter = true;
+      const itemTl = Number(it.winterTl || it.sourceBuildSnapshot?.tl || 11);
+      detectedWinterTl = Math.max(detectedWinterTl, itemTl);
+      detectedGearTags.push(`${it.name} (Winter TL${itemTl})`);
+    } else if (isCommonCloth) {
+      const shift = typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) ? it.thermalShiftC : 2;
+      detectedClothingWarmthC = Math.max(detectedClothingWarmthC, shift);
+      detectedGearTags.push(`${it.name} (+${shift}°C)`);
+    } else if (typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) && it.thermalShiftC !== 0) {
+      detectedClothingWarmthC += it.thermalShiftC;
+      detectedGearTags.push(`${it.name} (${it.thermalShiftC > 0 ? '+' : ''}${it.thermalShiftC}°C)`);
+    }
+    const cLvl = Math.max(0, Math.min(3, Math.round(Number(it.climateLvl || 0))));
+    if (cLvl > detectedClimateLvl) {
+      detectedClimateLvl = cLvl;
+      detectedGearTags.push(`${it.name} (Climate ±${cLvl * 20}°C)`);
+    }
+    if (it.sealedSuit || /\b(sealed|vacuum suit|spacesuit|hazmat|nbc|drysuit)\b/.test(nm)) {
+      detectedSealed = true;
+    }
+  }
+
+  const effectiveWinterClothing = inp.envWinterClothing || detectedWinter;
+  const effectiveWinterTl = inp.envWinterClothing ? inp.envWinterTl : detectedWinterTl || inp.envWinterTl;
+
   const tempResult = calcFeltTemperature({
     ambientC: inp.envAmbientC,
     medium: inp.envMedium,
@@ -241,8 +284,11 @@ export function computeAllFieldCalcs(
     wet: inp.envWet,
     armorBt: maxArmorBt,
     armorCoverage,
-    winterClothing: inp.envWinterClothing,
-    winterTl: inp.envWinterTl,
+    winterClothing: effectiveWinterClothing,
+    winterTl: effectiveWinterTl,
+    clothingWarmthC: detectedClothingWarmthC,
+    climateControlC: detectedClimateLvl * 20,
+    sealedSuit: detectedSealed,
   });
 
   const htsResult = calcHungerThirstSleep({
@@ -333,6 +379,8 @@ export function computeAllFieldCalcs(
     shotResult,
     fallResult,
     tempResult,
+    detectedGearTags,
+    detectedSealed,
     htsResult,
     exertionResult,
     recoveryResult,
@@ -455,6 +503,8 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     shotResult,
     fallResult,
     tempResult,
+    detectedGearTags,
+    detectedSealed,
     htsResult,
     exertionResult,
     recoveryResult,
@@ -930,11 +980,22 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
           )}
         </div>
 
-        <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] space-y-0.5">
-          <div className="flex justify-between">
+        <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] space-y-1">
+          <div className="flex flex-wrap justify-between gap-1">
             <span><strong>{tempResult.condition}</strong></span>
-            <span>Wind {signed(tempResult.windChillC)}°C · Armor +{tempResult.armorWarmthC}°C</span>
+            <span>
+              Wind {signed(tempResult.windChillC)}°C · Armor +{tempResult.armorWarmthC}°C
+              {tempResult.winterBonusC > 0 ? ` · Winter +${tempResult.winterBonusC}°C` : ''}
+              {tempResult.clothingWarmthC !== 0 ? ` · Cloth ${signed(tempResult.clothingWarmthC)}°C` : ''}
+              {tempResult.climateShiftC !== 0 ? ` · Climate ${signed(tempResult.climateShiftC)}°C` : ''}
+            </span>
           </div>
+          {detectedGearTags.length > 0 && (
+            <div className="text-[10px] text-[var(--accent-sec)]">
+              Auto-equipped gear: {detectedGearTags.slice(0, 4).join(' · ')}
+              {detectedSealed ? ' · Sealed Suit' : ''}
+            </div>
+          )}
         </div>
 
         {/* Hunger / Thirst / Sleep Mini-Tracker (CORPS pp. 93-94) */}

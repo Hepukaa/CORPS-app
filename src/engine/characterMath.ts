@@ -28,6 +28,7 @@ export interface CharPhoto {
   id: string;
   imageData: string;
   caption: string;
+  mediaType?: 'image' | 'video';
 }
 
 export type TraitModTarget =
@@ -675,6 +676,13 @@ export interface CharEquipmentItem {
   ammo?: WeaponAmmoState;
   imageData: string;
   notes: string;
+  /** Optional thermal / clothing / climate-control metadata from Armor & Personal Forge */
+  winterClothing?: boolean;
+  winterTl?: number;
+  clothingLayer?: boolean;
+  thermalShiftC?: number;
+  climateLvl?: number;
+  sealedSuit?: boolean;
   /** Compact Forge build metadata so teammates who carry & copy this custom item can also copy the Forge design */
   sourceBuildSnapshot?: {
     name: string;
@@ -1845,6 +1853,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 function splitArmorSoakBt(av: number, construction: ArmorInput['construction']): { soak: number; bt: number } {
   const clean = Math.max(0, Math.round(av));
   if (clean <= 0) return { soak: 0, bt: 0 };
+  if (construction === 'common_clothing') {
+    const soak = Math.floor(clean * 0.25);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
   if (construction === 'soft' || construction === 'archaic_soft') {
     const soak = Math.floor(clean * 0.45);
     return { soak, bt: Math.max(0, clean - soak) };
@@ -1992,6 +2004,13 @@ export function savedBuildToEquipment(
   let meleeSkillMod = Number.isFinite(Number(s.meleeSkillMod)) ? Number(s.meleeSkillMod) : undefined;
   let damageType = s.damageType;
 
+  let winterClothing: boolean | undefined;
+  let winterTl: number | undefined;
+  let clothingLayer: boolean | undefined;
+  let thermalShiftC: number | undefined;
+  let climateLvl: number | undefined;
+  let sealedSuit: boolean | undefined;
+
   // Recompute missing fields from payload for backwards compatibility with older saved builds
   try {
     if (build.category === 'systems' && build.subTab === 'armor') {
@@ -2014,9 +2033,32 @@ export function savedBuildToEquipment(
         size = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, massKg)) * 3));
       }
 
-      const mainSplit = splitArmorSoakBt(av, armorInput.construction);
-      soak = mainSplit.soak;
-      bt = mainSplit.bt;
+      if (armorInput.winterClothing) {
+        winterClothing = true;
+        winterTl = effTl;
+      }
+      if (armorInput.construction === 'common_clothing' || armorInput.winterClothing) {
+        clothingLayer = true;
+      }
+      if (typeof der.thermalShiftC === 'number' && Number.isFinite(der.thermalShiftC) && der.thermalShiftC !== 0) {
+        thermalShiftC = der.thermalShiftC;
+      }
+      if (Number(armorInput.climateLvl) > 0) {
+        climateLvl = Math.round(Number(armorInput.climateLvl));
+      }
+      if (armorInput.sealed) {
+        sealedSuit = true;
+      }
+
+      const isSplit = armorInput.protectionMode === 'split';
+      if (isSplit) {
+        soak = Math.max(0, Math.round(Number(der.soak ?? armorInput.soakTorso ?? armorInput.panelSoak ?? 0)));
+        bt = Math.max(0, Math.round(Number(der.bt ?? armorInput.btTorso ?? armorInput.panelBt ?? 0)));
+      } else {
+        const mainSplit = splitArmorSoakBt(av, armorInput.construction);
+        soak = mainSplit.soak;
+        bt = mainSplit.bt;
+      }
 
       if (armorInput.mode === 'panel') {
         slot = 'carried';
@@ -2024,43 +2066,58 @@ export function savedBuildToEquipment(
         soak = 0;
         bt = 0;
       } else {
-        // Build exact per-zone locArmor so Torso AV never bleeds into Head/Arms/Legs!
+        // Build exact per-zone locArmor so Torso values never bleed into Head/Arms/Legs
         const zones: Partial<Record<HitLocKey, { soak: number; bt: number }>> = {};
-        const headAv = Math.max(0, Math.round(Number(armorInput.avHead) || 0));
-        const torsoAv = Math.max(0, Math.round(Number(armorInput.avTorso) || 0));
-        const armsAv = Math.max(0, Math.round(Number(armorInput.avArms) || 0));
-        const legsAv = Math.max(0, Math.round(Number(armorInput.avLegs) || 0));
+        const zp = (der.zoneProtection as Record<string, { av: number; soak: number; bt: number }> | undefined) || {};
+        const getZone = (name: string, avFallback: number) => {
+          if (zp[name]) return { soak: Math.max(0, Math.round(zp[name].soak)), bt: Math.max(0, Math.round(zp[name].bt)) };
+          return splitArmorSoakBt(Math.max(0, Math.round(avFallback)), armorInput.construction);
+        };
+        const headP = getZone('head', Number(armorInput.avHead) || 0);
+        const torsoP = getZone('torso', Number(armorInput.avTorso) || 0);
+        const armsP = getZone('arms', Number(armorInput.avArms) || 0);
+        const legsP = getZone('legs', Number(armorInput.avLegs) || 0);
 
-        if (headAv > 0) zones.head = splitArmorSoakBt(headAv, armorInput.construction);
-        if (torsoAv > 0) {
-          const ts = splitArmorSoakBt(torsoAv, armorInput.construction);
-          zones.torso = ts;
-          zones.abdomen = ts;
+        if (headP.soak > 0 || headP.bt > 0) zones.head = headP;
+        if (torsoP.soak > 0 || torsoP.bt > 0) {
+          zones.torso = torsoP;
+          zones.abdomen = torsoP;
         }
-        if (armsAv > 0) {
-          const as = splitArmorSoakBt(armsAv, armorInput.construction);
-          zones.lArm = as;
-          zones.rArm = as;
+        if (armsP.soak > 0 || armsP.bt > 0) {
+          zones.lArm = armsP;
+          zones.rArm = armsP;
         }
-        if (legsAv > 0) {
-          const ls = splitArmorSoakBt(legsAv, armorInput.construction);
-          zones.lLeg = ls;
-          zones.rLeg = ls;
+        if (legsP.soak > 0 || legsP.bt > 0) {
+          zones.lLeg = legsP;
+          zones.rLeg = legsP;
         }
-        if (headAv > 0 && torsoAv > 0 && armsAv > 0 && legsAv > 0) {
-          zones.wholeBody = splitArmorSoakBt(Math.min(headAv, torsoAv, armsAv, legsAv), armorInput.construction);
+        if (
+          (headP.soak + headP.bt) > 0 &&
+          (torsoP.soak + torsoP.bt) > 0 &&
+          (armsP.soak + armsP.bt) > 0 &&
+          (legsP.soak + legsP.bt) > 0
+        ) {
+          zones.wholeBody = {
+            soak: Math.min(headP.soak, torsoP.soak, armsP.soak, legsP.soak),
+            bt: Math.min(headP.bt, torsoP.bt, armsP.bt, legsP.bt),
+          };
         }
         if (Object.keys(zones).length > 0) {
           locArmor = zones;
         }
 
-        if (armorInput.sealed || armorInput.powered || (torsoAv > 0 && armsAv > 0 && legsAv > 0)) {
+        const hasTorso = torsoP.soak + torsoP.bt > 0;
+        const hasArms = armsP.soak + armsP.bt > 0;
+        const hasLegs = legsP.soak + legsP.bt > 0;
+        const hasHead = headP.soak + headP.bt > 0;
+
+        if (armorInput.sealed || armorInput.powered || armorInput.winterClothing || armorInput.construction === 'common_clothing' || (hasTorso && hasArms && hasLegs)) {
           slot = 'full_suit';
-        } else if (headAv > 0 && torsoAv === 0) {
+        } else if (hasHead && !hasTorso) {
           slot = 'head';
-        } else if (armsAv > 0 && torsoAv === 0) {
+        } else if (hasArms && !hasTorso) {
           slot = 'arms';
-        } else if (legsAv > 0 && torsoAv === 0) {
+        } else if (hasLegs && !hasTorso) {
           slot = 'legs';
         } else {
           slot = 'torso';
@@ -2227,6 +2284,12 @@ export function savedBuildToEquipment(
       massKg
     ),
     imageData: safeImageData,
+    winterClothing,
+    winterTl,
+    clothingLayer,
+    thermalShiftC,
+    climateLvl,
+    sealedSuit,
     notes: build.notes || '',
     sourceBuildSnapshot: (() => {
       try {
@@ -2864,26 +2927,50 @@ export function calcFeltTemperature(inp: {
   armorCoverage: 'none' | 'torso' | 'partial' | 'full'; // ×0, ×1, ×2, ×3
   winterClothing: boolean;
   winterTl: number;
+  clothingWarmthC?: number; // extra insulation shift from worn clothing / blankets (°C)
+  climateControlC?: number; // active suit climate regulation ±°C (20 / 40 / 60)
+  sealedSuit?: boolean;     // pressurized/sealed suit blocks wind & water chill
 }) {
   const T = Number(inp.ambientC) || 0;
   const windCapped = Math.max(0, Math.min(5, Number(inp.windMs) || 0));
+  const isSealed = Boolean(inp.sealedSuit);
 
-  // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air
-  const windChillC = inp.medium === 'air' ? -windCapped * (inp.wet ? 3 : 1) : 0;
+  // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air; sealed suits block windchill
+  const windChillC =
+    inp.medium === 'air' && !isSealed ? -windCapped * (inp.wet ? 3 : 1) : 0;
 
   // Armor adds Blunt Trauma (B.T.) ×1 (torso), ×2 (torso + head or limbs), ×3 (full body)
   const covMult =
     inp.armorCoverage === 'full' ? 3 : inp.armorCoverage === 'partial' ? 2 : inp.armorCoverage === 'torso' ? 1 : 0;
   const armorWarmthC = Math.max(0, Number(inp.armorBt) || 0) * covMult;
 
-  // Winter insulated clothes add cold protection scaling with TL / 2 (base ~2°C × TL/2 = TL°C up to ~25°C at TL12)
-  const winterBonusC = inp.winterClothing ? Math.round(4 * Math.max(1, Number(inp.winterTl) || 10) / 2) : 0;
+  // Winter insulated clothes add cold protection scaling with TL / 2
+  const winterBonusC = inp.winterClothing ? Math.round((4 * Math.max(1, Number(inp.winterTl) || 10)) / 2) : 0;
+  const extraClothingC = Number(inp.clothingWarmthC) || 0;
 
-  // In water, wind doesn't apply; winter clothing only protects if sealed/drysuit
-  const rawEffectiveC =
+  // In water, wind doesn't apply; winter/sealed drysuit insulates
+  let rawEffectiveC =
     inp.medium === 'water'
-      ? T + (inp.armorCoverage === 'full' ? armorWarmthC * 0.5 : 0)
-      : T + windChillC + armorWarmthC + (T < 16 ? winterBonusC : inp.winterClothing ? Math.round(winterBonusC * 0.5) : 0);
+      ? T +
+        (isSealed
+          ? armorWarmthC + winterBonusC * 0.6 + extraClothingC * 0.5
+          : inp.armorCoverage === 'full'
+            ? armorWarmthC * 0.5
+            : 0)
+      : T +
+        windChillC +
+        armorWarmthC +
+        (T < 16 ? winterBonusC + extraClothingC : inp.winterClothing ? Math.round(winterBonusC * 0.5) + Math.max(0, extraClothingC) : extraClothingC);
+
+  // Active Suit Climate Control pulls felt temperature toward comfortable 22°C by up to ±climateControlC
+  const climCap = Math.max(0, Number(inp.climateControlC) || 0);
+  let climateShiftC = 0;
+  if (climCap > 0) {
+    const targetC = 22;
+    const diff = targetC - rawEffectiveC;
+    climateShiftC = Math.sign(diff) * Math.min(Math.abs(diff), climCap);
+    rawEffectiveC += climateShiftC;
+  }
 
   const feltC = r(rawEffectiveC, 1);
   const feltF = r((feltC * 9) / 5 + 32, 1);
@@ -2893,7 +2980,7 @@ export function calcFeltTemperature(inp: {
   let condition = 'Comfortable (No Temp Exertion)';
   let forcesBaseExertion = false;
 
-  if (inp.medium === 'water') {
+  if (inp.medium === 'water' && !isSealed) {
     // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C adds +1 exertion level
     if (feltC < 21) {
       zone = 'cold';
@@ -2907,7 +2994,7 @@ export function calcFeltTemperature(inp: {
       condition = feltC >= 60 ? 'Scalding Water (Physical Burn)' : 'Hot Water Fatigue';
     }
   } else {
-    // CORPS p. 83 Air: 16–30°C normal; 5–15°C mild cool (0); <5°C = +1 per 10°C step; >30°C = +1 per 5°C step
+    // CORPS p. 83 Air (or inside sealed suit): 16–30°C normal; 5–15°C mild cool (0); <5°C = +1 per 10°C step; >30°C = +1 per 5°C step
     if (feltC < 5) {
       zone = 'cold';
       tempExertionMod = Math.ceil((5 - feltC) / 10);
@@ -2931,6 +3018,8 @@ export function calcFeltTemperature(inp: {
     windChillC: r(windChillC, 1),
     armorWarmthC: r(armorWarmthC, 1),
     winterBonusC,
+    clothingWarmthC: r(extraClothingC, 1),
+    climateShiftC: r(climateShiftC, 1),
     tempExertionMod,
     forcesBaseExertion,
     zone,

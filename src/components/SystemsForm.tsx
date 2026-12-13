@@ -776,14 +776,27 @@ export const ArmorForm: React.FC<{
       avFeet: av,
     }));
 
+  const isSplit = v.protectionMode === 'split';
+
+  const setAllSplit = (soak: number, bt: number) =>
+    setV((prev) => ({
+      ...prev,
+      soakHead: soak, btHead: bt,
+      soakTorso: soak, btTorso: bt,
+      soakArms: soak, btArms: bt,
+      soakHands: soak, btHands: bt,
+      soakLegs: soak, btLegs: bt,
+      soakFeet: soak, btFeet: bt,
+    }));
+
   return (
     <div>
-      <GroupHeader title="Armor Role, Era & Material (CORPS pp. 64–66 · VDS pp. 48–54)" />
+      <GroupHeader title="Armor, Clothing & Material (CORPS pp. 64–66, 83 · VDS pp. 48–54)" />
       <SelField
-        label="Armor mode"
+        label="Armor / Clothing mode"
         value={v.mode}
         options={[
-          ['personal', 'Personal Body Armor / Suit (6 hit locations)'],
+          ['personal', 'Personal Body Armor / Clothing / Suit (6 hit locations)'],
           ['panel', 'Armor Plate / Ballistic Shield (single panel)'],
         ]}
         onChange={(x) => upd('mode', x as ArmorInput['mode'])}
@@ -797,62 +810,149 @@ export const ArmorForm: React.FC<{
       />
       <NumField label="Outdated armor TL offset (−5 to 0)" value={v.tlOffset} onChange={(x) => upd('tlOffset', x)} min={-5} max={0} />
       <SelField
-        label="Armor construction"
+        label="Construction / Apparel type"
         value={v.construction}
         options={[
           ['soft', 'Flexible Ballistic Weave (Kevlar / Aramid, TL9+, ×1.5 Cr)'],
           ['rigid', 'Rigid Plate / Composite Shell (full AV vs all damage)'],
           ['chain', 'Chainmail / Linked Metal (TL4+, ½ AV vs blunt/guns)'],
           ['archaic_soft', 'Padded / Heavy Leather (×0.7 mass, ½ AV vs pierce/guns)'],
+          ['common_clothing', 'Common / Civilian Clothing (light cloth, everyday wear)'],
         ]}
         onChange={(x) => upd('construction', x as ArmorConstruction)}
       />
+      <SelField
+        label="Protection input mode"
+        value={v.protectionMode || 'av'}
+        options={[
+          ['av', 'Unified AV (Auto-split Soak & Blunt Trauma)'],
+          ['split', 'Independent Soak & Blunt Trauma (Soak-only / B.T.-only)'],
+        ]}
+        onChange={(x) => upd('protectionMode', x as 'av' | 'split')}
+      />
+      {v.mode === 'personal' && (
+        <>
+          <CheckField
+            label="Winter / Arctic Insulated Clothing (cold protection scales with TL)"
+            checked={Boolean(v.winterClothing)}
+            onChange={(x) => upd('winterClothing', x)}
+          />
+          {(Boolean(v.winterClothing) || v.construction === 'common_clothing') && (
+            <NumField
+              label="Custom thermal shift °C (0 = auto from TL)"
+              value={v.thermalBonusC || 0}
+              onChange={(x) => upd('thermalBonusC', x)}
+              min={-30}
+              max={60}
+            />
+          )}
+        </>
+      )}
 
       {v.mode === 'personal' ? (
         <>
-          <GroupHeader title="Wearer & Hit Location Coverage (CORPS pp. 64–65)" />
+          <GroupHeader title={isSplit ? 'Wearer & Independent Soak / B.T. Coverage' : 'Wearer & Hit Location Coverage (CORPS pp. 64–65)'} />
           <NumField label="Wearer height (m)" value={v.wearerHeightM} onChange={(x) => upd('wearerHeightM', x)} step={0.05} min={0.8} max={3.5} />
           <NumField label="Wearer STR (encumbrance)" value={v.wearerStr} onChange={(x) => upd('wearerStr', x)} min={1} max={20} />
 
-          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1 text-[11px]">
-            <span className="text-[var(--ink-muted)]">Quick fill:</span>
-            <button
-              type="button"
-              onClick={() => setV((p) => ({ ...p, avHead: 0, avTorso: Math.max(4, p.avTorso || 6), avArms: 0, avHands: 0, avLegs: 0, avFeet: 0 }))}
-              className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-            >
-              Vest only
-            </button>
-            <button
-              type="button"
-              onClick={() => setAllLocations(Math.max(4, v.avTorso || 6))}
-              className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-            >
-              Full Suit (= Torso AV)
-            </button>
-            <button
-              type="button"
-              onClick={() => setAllLocations(0)}
-              className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-            >
-              Clear All
-            </button>
-          </div>
+          {!isSplit ? (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1 text-[11px]">
+                <span className="text-[var(--ink-muted)]">Quick fill:</span>
+                <button
+                  type="button"
+                  onClick={() => setV((p) => ({ ...p, avHead: 0, avTorso: Math.max(4, p.avTorso || 6), avArms: 0, avHands: 0, avLegs: 0, avFeet: 0 }))}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Vest only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllLocations(Math.max(4, v.avTorso || 6))}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Full Suit (= Torso AV)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllLocations(0)}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-1.5 py-1.5">
-            <MiniNumField label="Head AV (8%)" value={v.avHead} onChange={(x) => upd('avHead', x)} />
-            <MiniNumField label="Torso AV (36%)" value={v.avTorso} onChange={(x) => upd('avTorso', x)} />
-            <MiniNumField label="Arms AV (18%)" value={v.avArms} onChange={(x) => upd('avArms', x)} />
-            <MiniNumField label="Hands AV (5%)" value={v.avHands} onChange={(x) => upd('avHands', x)} />
-            <MiniNumField label="Legs AV (27%)" value={v.avLegs} onChange={(x) => upd('avLegs', x)} />
-            <MiniNumField label="Feet AV (6%)" value={v.avFeet} onChange={(x) => upd('avFeet', x)} />
-          </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-1.5 py-1.5">
+                <MiniNumField label="Head AV (8%)" value={v.avHead} onChange={(x) => upd('avHead', x)} />
+                <MiniNumField label="Torso AV (36%)" value={v.avTorso} onChange={(x) => upd('avTorso', x)} />
+                <MiniNumField label="Arms AV (18%)" value={v.avArms} onChange={(x) => upd('avArms', x)} />
+                <MiniNumField label="Hands AV (5%)" value={v.avHands} onChange={(x) => upd('avHands', x)} />
+                <MiniNumField label="Legs AV (27%)" value={v.avLegs} onChange={(x) => upd('avLegs', x)} />
+                <MiniNumField label="Feet AV (6%)" value={v.avFeet} onChange={(x) => upd('avFeet', x)} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1 text-[11px]">
+                <span className="text-[var(--ink-muted)]">Quick fill:</span>
+                <button
+                  type="button"
+                  onClick={() => setAllSplit(0, Math.max(2, v.btTorso || 2))}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  B.T. Only (Padding)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllSplit(Math.max(4, v.soakTorso || 6), 0)}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Soak Only (Shell)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllSplit(0, 0)}
+                  className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 py-1.5">
+                {(
+                  [
+                    ['Head (8%)', 'soakHead', 'btHead'],
+                    ['Torso (36%)', 'soakTorso', 'btTorso'],
+                    ['Arms (18%)', 'soakArms', 'btArms'],
+                    ['Hands (5%)', 'soakHands', 'btHands'],
+                    ['Legs (27%)', 'soakLegs', 'btLegs'],
+                    ['Feet (6%)', 'soakFeet', 'btFeet'],
+                  ] as const
+                ).map(([label, sk, bk]) => (
+                  <div key={sk} className="border border-[var(--border-line)] bg-[var(--bg-well)] p-1.5">
+                    <div className="text-[11px] font-bold text-[var(--ink-main)] mb-1">{label}</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <MiniNumField label="Soak" value={Number(v[sk] || 0)} onChange={(x) => upd(sk, x)} />
+                      <MiniNumField label="B.T." value={Number(v[bk] || 0)} onChange={(x) => upd(bk, x)} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </>
       ) : (
         <>
           <GroupHeader title="Armor Plate / Shield Dimensions (VDS pp. 48–51)" />
           <NumField label="Plate / shield area (m²)" value={v.panelAreaM2} onChange={(x) => upd('panelAreaM2', x)} step={0.05} min={0.05} />
-          <NumField label="Base Armor Value (AV)" value={v.panelAv} onChange={(x) => upd('panelAv', x)} min={1} />
+          {!isSplit ? (
+            <NumField label="Base Armor Value (AV)" value={v.panelAv} onChange={(x) => upd('panelAv', x)} min={1} />
+          ) : (
+            <div className="grid grid-cols-2 gap-2 py-1">
+              <MiniNumField label="Panel Soak" value={Number(v.panelSoak || 0)} onChange={(x) => upd('panelSoak', x)} />
+              <MiniNumField label="Panel B.T." value={Number(v.panelBt || 0)} onChange={(x) => upd('panelBt', x)} />
+            </div>
+          )}
           <SelField
             label="Armor slope angle"
             value={v.slopeDeg}

@@ -1815,7 +1815,7 @@ export function calcBuilding(v: BuildingInput): CalcResult {
 // 8. PERSONAL BODY ARMOR, RIGID PLATES, SHIELDS & POWERED BATTLESUITS
 //    Official CORPS v1.0 pp. 64–66, 70 & CORPS VDS 1.0 pp. 48–54, 60, 71–72
 // ============================================================================
-export type ArmorConstruction = 'soft' | 'rigid' | 'archaic_soft' | 'chain';
+export type ArmorConstruction = 'soft' | 'rigid' | 'archaic_soft' | 'chain' | 'common_clothing';
 
 export interface ArmorInput {
   tl: number;
@@ -1823,6 +1823,11 @@ export interface ArmorInput {
   material: MaterialClassKey;
   tlOffset: number; // 0 to -5 (outdated armor discount, VDS p. 50)
   construction: ArmorConstruction;
+  // Protection input mode: unified AV (standard) or independent Soak & Blunt Trauma (B.T.)
+  protectionMode?: 'av' | 'split';
+  // Common / Winter insulated clothing properties (CORPS p. 83)
+  winterClothing?: boolean;
+  thermalBonusC?: number; // optional manual thermal shift override (°C), 0 = auto from winterClothing/TL
   // Personal body armor coverage (AV per hit location; 0 = uncovered)
   wearerHeightM: number; // default 1.75 m -> 1.80 m² standard human body area
   wearerStr: number;     // CORPS STR (default 4) for encumbrance check
@@ -1832,9 +1837,24 @@ export interface ArmorInput {
   avHands: number;
   avLegs: number;
   avFeet: number;
+  // Independent Soak / Blunt Trauma (B.T.) per hit location (used when protectionMode === 'split')
+  soakHead?: number;
+  btHead?: number;
+  soakTorso?: number;
+  btTorso?: number;
+  soakArms?: number;
+  btArms?: number;
+  soakHands?: number;
+  btHands?: number;
+  soakLegs?: number;
+  btLegs?: number;
+  soakFeet?: number;
+  btFeet?: number;
   // Standalone panel / ballistic shield mode
   panelAreaM2: number;
   panelAv: number;
+  panelSoak?: number;
+  panelBt?: number;
   slopeDeg: number; // 0..80° (rigid/panel only, VDS p. 51)
   // Enhancements (VDS pp. 52–54, 60–72)
   hardened: number; // 0 = none, 1 = +50% vs energy (×2 Cr), 2 = ×2 vs energy (×4 Cr)
@@ -1859,6 +1879,9 @@ export const DEFAULT_ARMOR: ArmorInput = {
   material: 'light',
   tlOffset: 0,
   construction: 'soft',
+  protectionMode: 'av',
+  winterClothing: false,
+  thermalBonusC: 0,
   wearerHeightM: 1.75,
   wearerStr: 4,
   avHead: 0,
@@ -1867,8 +1890,22 @@ export const DEFAULT_ARMOR: ArmorInput = {
   avHands: 0,
   avLegs: 0,
   avFeet: 0,
+  soakHead: 0,
+  btHead: 0,
+  soakTorso: 3,
+  btTorso: 3,
+  soakArms: 0,
+  btArms: 0,
+  soakHands: 0,
+  btHands: 0,
+  soakLegs: 0,
+  btLegs: 0,
+  soakFeet: 0,
+  btFeet: 0,
   panelAreaM2: 0.65,
   panelAv: 16,
+  panelSoak: 14,
+  panelBt: 2,
   slopeDeg: 0,
   hardened: 0,
   specialArmor: 'none',
@@ -1889,6 +1926,88 @@ export const ARMOR_PRESETS: { name: string; input: ArmorInput }[] = [
   {
     name: 'Kevlar Vest (TL11)',
     input: { ...DEFAULT_ARMOR },
+  },
+  {
+    name: 'Common Civilian Clothing (TL11)',
+    input: {
+      ...DEFAULT_ARMOR,
+      tl: 11,
+      material: 'light',
+      construction: 'common_clothing',
+      protectionMode: 'split',
+      winterClothing: false,
+      thermalBonusC: 2,
+      avHead: 0,
+      avTorso: 0,
+      avArms: 0,
+      avHands: 0,
+      avLegs: 0,
+      avFeet: 0,
+      soakHead: 0,
+      btHead: 0,
+      soakTorso: 0,
+      btTorso: 1,
+      soakArms: 0,
+      btArms: 0,
+      soakHands: 0,
+      btHands: 0,
+      soakLegs: 0,
+      btLegs: 1,
+      soakFeet: 0,
+      btFeet: 1,
+    },
+  },
+  {
+    name: 'Heavy Winter / Arctic Clothing (TL11)',
+    input: {
+      ...DEFAULT_ARMOR,
+      tl: 11,
+      material: 'light',
+      construction: 'common_clothing',
+      protectionMode: 'split',
+      winterClothing: true,
+      thermalBonusC: 0,
+      avHead: 0,
+      avTorso: 0,
+      avArms: 0,
+      avHands: 0,
+      avLegs: 0,
+      avFeet: 0,
+      soakHead: 0,
+      btHead: 1,
+      soakTorso: 0,
+      btTorso: 2,
+      soakArms: 0,
+      btArms: 2,
+      soakHands: 0,
+      btHands: 1,
+      soakLegs: 0,
+      btLegs: 2,
+      soakFeet: 0,
+      btFeet: 2,
+    },
+  },
+  {
+    name: 'Impact Padding (B.T.-Only, TL11)',
+    input: {
+      ...DEFAULT_ARMOR,
+      tl: 11,
+      material: 'light',
+      construction: 'archaic_soft',
+      protectionMode: 'split',
+      soakHead: 0,
+      btHead: 2,
+      soakTorso: 0,
+      btTorso: 4,
+      soakArms: 0,
+      btArms: 2,
+      soakHands: 0,
+      btHands: 1,
+      soakLegs: 0,
+      btLegs: 2,
+      soakFeet: 0,
+      btFeet: 1,
+    },
   },
   {
     name: 'Tactical Plate + Helmet (TL11)',
@@ -1962,14 +2081,39 @@ export const ARMOR_PRESETS: { name: string; input: ArmorInput }[] = [
 ];
 
 // Standard 1.80 m² adult human hit location surface areas (CORPS v1.0 pp. 64–65)
-const BODY_ZONES: { key: 'avHead' | 'avTorso' | 'avArms' | 'avHands' | 'avLegs' | 'avFeet'; label: string; frac: number }[] = [
-  { key: 'avHead', label: 'Head', frac: 0.08 },
-  { key: 'avTorso', label: 'Torso', frac: 0.36 },
-  { key: 'avArms', label: 'Arms', frac: 0.18 },
-  { key: 'avHands', label: 'Hands', frac: 0.05 },
-  { key: 'avLegs', label: 'Legs', frac: 0.27 },
-  { key: 'avFeet', label: 'Feet', frac: 0.06 },
+const BODY_ZONES: {
+  key: 'avHead' | 'avTorso' | 'avArms' | 'avHands' | 'avLegs' | 'avFeet';
+  soakKey: 'soakHead' | 'soakTorso' | 'soakArms' | 'soakHands' | 'soakLegs' | 'soakFeet';
+  btKey: 'btHead' | 'btTorso' | 'btArms' | 'btHands' | 'btLegs' | 'btFeet';
+  label: string;
+  frac: number;
+}[] = [
+  { key: 'avHead', soakKey: 'soakHead', btKey: 'btHead', label: 'Head', frac: 0.08 },
+  { key: 'avTorso', soakKey: 'soakTorso', btKey: 'btTorso', label: 'Torso', frac: 0.36 },
+  { key: 'avArms', soakKey: 'soakArms', btKey: 'btArms', label: 'Arms', frac: 0.18 },
+  { key: 'avHands', soakKey: 'soakHands', btKey: 'btHands', label: 'Hands', frac: 0.05 },
+  { key: 'avLegs', soakKey: 'soakLegs', btKey: 'btLegs', label: 'Legs', frac: 0.27 },
+  { key: 'avFeet', soakKey: 'soakFeet', btKey: 'btFeet', label: 'Feet', frac: 0.06 },
 ];
+
+function defaultSoakBtForAv(av: number, construction: ArmorConstruction): { soak: number; bt: number } {
+  const clean = Math.max(0, Math.round(av));
+  if (clean <= 0) return { soak: 0, bt: 0 };
+  if (construction === 'common_clothing') {
+    const soak = Math.floor(clean * 0.25);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  if (construction === 'soft' || construction === 'archaic_soft') {
+    const soak = Math.floor(clean * 0.45);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  if (construction === 'chain') {
+    const soak = Math.ceil(clean * 0.5);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  const soak = Math.max(1, Math.round(clean * 0.85));
+  return { soak, bt: Math.max(0, clean - soak) };
+}
 
 export function calcArmor(v: ArmorInput): CalcResult {
   const tl = Math.max(1, Math.min(19, Math.round(v.tl || 11)));
@@ -1977,13 +2121,16 @@ export function calcArmor(v: ArmorInput): CalcResult {
   const outdatedDisc = Math.max(0.1, 1 - 0.2 * Math.max(0, tl - effTl));
   const mat = MATERIAL_CLASSES.find((m) => m.id === v.material) || MATERIAL_CLASSES[2];
   const av10mm = vdsArmorAv10mm(effTl);
+  const isSplitMode = v.protectionMode === 'split';
+  const isClothing = v.construction === 'common_clothing';
+  const isWinter = Boolean(v.winterClothing);
 
   const warnings: string[] = [];
   const outliers: string[] = [];
   const rows: OutputRow[] = [];
 
   if (v.construction === 'soft' && effTl < 9) {
-    warnings.push('Flexible ballistic weaves (Kevlar / aramid) normally require TL 9+. Use Leather/Padded or Chainmail for earlier eras.');
+    warnings.push('Flexible ballistic weaves (Kevlar / aramid) normally require TL 9+. Use Leather/Padded, Clothing, or Chainmail for earlier eras.');
   }
   if (v.construction === 'chain' && effTl < 4) {
     warnings.push('Chainmail / linked metal armor normally requires TL 4+.');
@@ -2001,8 +2148,11 @@ export function calcArmor(v: ArmorInput): CalcResult {
   const consCostMult =
     v.construction === 'soft' ? 1.5 :
     v.construction === 'archaic_soft' ? 0.5 :
+    v.construction === 'common_clothing' ? 0.16 :
     v.construction === 'chain' ? 0.8 : 1.0;
-  const consMassMult = v.construction === 'archaic_soft' ? 0.7 : 1.0;
+  const consMassMult =
+    v.construction === 'common_clothing' ? 0.35 :
+    v.construction === 'archaic_soft' ? 0.7 : 1.0;
 
   const hardenedMult = v.hardened === 2 ? 4 : v.hardened === 1 ? 2 : 1;
   const specialType = v.specialArmor || 'none';
@@ -2017,14 +2167,23 @@ export function calcArmor(v: ArmorInput): CalcResult {
   // ── PANEL / SHIELD MODE ────────────────────────────────────────────────────
   if (v.mode === 'panel') {
     const areaM2 = Math.max(0.05, v.panelAreaM2 || 0.65);
-    const baseAv = Math.max(1, v.panelAv || 1);
+    const panelSoakRaw = Math.max(0, Math.round(v.panelSoak ?? 0));
+    const panelBtRaw = Math.max(0, Math.round(v.panelBt ?? 0));
+    const baseAv = isSplitMode
+      ? Math.max(0, panelSoakRaw + panelBtRaw)
+      : Math.max(1, v.panelAv || 1);
     const slope = Math.max(0, Math.min(80, v.slopeDeg || 0));
     const slopeMult = 1 / Math.cos((slope * Math.PI) / 180);
     const effAv = Math.round(baseAv * slopeMult);
+    const splitVals = isSplitMode
+      ? { soak: Math.round(panelSoakRaw * slopeMult), bt: Math.round(panelBtRaw * slopeMult) }
+      : defaultSoakBtForAv(effAv, v.construction);
     const effEnergyAv = Math.round(effAv * energyAvMult);
     const specialAv = specialType !== 'none' ? effAv * 3 : 0;
 
-    const units10mm = baseAv / Math.max(1, av10mm);
+    // Weight B.T.-only padding lighter than full ballistic soak plates
+    const structuralAv = isSplitMode ? panelSoakRaw + panelBtRaw * 0.55 : baseAv;
+    const units10mm = Math.max(0.05, structuralAv / Math.max(1, av10mm));
     const thickMm = units10mm * 10 * mat.thickMult;
     const losThickMm = thickMm * slopeMult;
     const massKg = units10mm * 50 * mat.massMult * consMassMult * areaM2 * sealMassMult * (v.transparentVisor ? 2 : 1);
@@ -2035,7 +2194,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
     rows.push(
       { type: 'section', label: 'Armor Plate / Shield Profile (VDS pp. 48–54)' },
-      { type: 'data', label: 'Effective Armor Value (AV)', value: `AV ${effAv}${slope > 0 ? ` (base ${baseAv} @ ${slope}° slope, ×${r(slopeMult, 2)})` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}${specialAv > 0 ? ` · ${specialType === 'ablative' ? 'Ablative vs Laser' : 'Special-Purpose'}: AV ${specialAv}` : ''}`, accent: true },
+      { type: 'data', label: 'Effective Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${slope > 0 ? ` @ ${slope}° slope (×${r(slopeMult, 2)})` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}${specialAv > 0 ? ` · ${specialType === 'ablative' ? 'Ablative vs Laser' : 'Special-Purpose'}: AV ${specialAv}` : ''}`, accent: true },
       { type: 'data', label: 'Plate Thickness (Actual / LOS)', value: `${r(thickMm, 2)} mm (${r(losThickMm, 2)} mm line-of-sight) · ${mat.id} (TL ${effTl})${v.transparentVisor ? ' · Transparent Armor (×2 mass/Cr)' : ''}`, accent: true },
       { type: 'data', label: 'Surface Area & Mass', value: `${r(areaM2, 2)} m² · ${r(massKg, 2)} kg (${r(massKg * 2.20462, 1)} lb) · ${r(arealKgM2, 1)} kg/m²`, accent: true },
       { type: 'data', label: 'Estimated Cost', value: `${Math.round(costCr).toLocaleString()} Cr` },
@@ -2049,7 +2208,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
     );
 
     return {
-      title: `Armor Plate / Shield · AV ${effAv} (${r(areaM2, 2)} m², TL${tl})`,
+      title: `Armor Plate / Shield · ${splitVals.soak}S/${splitVals.bt}BT (${r(areaM2, 2)} m², TL${tl})`,
       rows,
       warnings,
       outliers,
@@ -2061,6 +2220,8 @@ export function calcArmor(v: ArmorInput): CalcResult {
           areaM2: r(areaM2, 3),
           baseAv,
           effAv,
+          soak: splitVals.soak,
+          bt: splitVals.bt,
           effEnergyAv,
           thickMm: r(thickMm, 2),
           losThickMm: r(losThickMm, 2),
@@ -2072,7 +2233,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
     };
   }
 
-  // ── PERSONAL BODY ARMOR / BATTLESUIT MODE ──────────────────────────────────
+  // ── PERSONAL BODY ARMOR / CLOTHING / BATTLESUIT MODE ───────────────────────
   const heightM = Math.max(0.8, Math.min(3.5, v.wearerHeightM || 1.75));
   const bodyAreaM2 = 1.8 * Math.pow(heightM / 1.75, 2);
   const str = Math.max(1, Math.min(20, Math.round(v.wearerStr || 4)));
@@ -2083,15 +2244,33 @@ export function calcArmor(v: ArmorInput): CalcResult {
   let armorCostCr = 0;
   let maxThickMm = 0;
   let maxAv = 0;
-  const zoneDetails: { label: string; av: number; energyAv: number; thickMm: number; massKg: number; areaM2: number }[] = [];
+  let maxSoak = 0;
+  let maxBt = 0;
+  const zoneDetails: { label: string; av: number; soak: number; bt: number; energyAv: number; thickMm: number; massKg: number; areaM2: number }[] = [];
+  const zoneProtection: Record<string, { av: number; soak: number; bt: number }> = {};
 
   for (const z of BODY_ZONES) {
-    const av = Math.max(0, Math.round(v[z.key] || 0));
+    let soak = 0;
+    let bt = 0;
+    let av = 0;
+    if (isSplitMode) {
+      soak = Math.max(0, Math.round(Number(v[z.soakKey]) || 0));
+      bt = Math.max(0, Math.round(Number(v[z.btKey]) || 0));
+      av = soak + bt;
+    } else {
+      av = Math.max(0, Math.round(v[z.key] || 0));
+      const sp = defaultSoakBtForAv(av, v.construction);
+      soak = sp.soak;
+      bt = sp.bt;
+    }
+    zoneProtection[z.label.toLowerCase()] = { av, soak, bt };
     if (av <= 0) continue;
+
     const area = bodyAreaM2 * z.frac;
-    const units10mm = av / Math.max(1, av10mm);
+    // Pure B.T. padding uses softer, lighter bulk than ballistic soak plates
+    const structuralAv = isSplitMode ? soak + bt * 0.55 : av;
+    const units10mm = structuralAv / Math.max(1, av10mm);
     const thickMm = units10mm * 10 * mat.thickMult;
-    // Transparent visor applies ×2 mass/cost to 25% of head area (the faceplate)
     const visorMult = z.key === 'avHead' && v.transparentVisor ? 1.25 : 1.0;
     const mass = units10mm * 50 * mat.massMult * consMassMult * area * visorMult;
     const costUnits = Math.max(0.15, units10mm);
@@ -2103,9 +2282,13 @@ export function calcArmor(v: ArmorInput): CalcResult {
     armorCostCr += cost;
     if (thickMm > maxThickMm) maxThickMm = thickMm;
     if (av > maxAv) maxAv = av;
+    if (soak > maxSoak) maxSoak = soak;
+    if (bt > maxBt) maxBt = bt;
     zoneDetails.push({
       label: z.label,
       av,
+      soak,
+      bt,
       energyAv: Math.round(av * energyAvMult),
       thickMm: r(thickMm, 2),
       massKg: r(mass, 2),
@@ -2113,17 +2296,32 @@ export function calcArmor(v: ArmorInput): CalcResult {
     });
   }
 
-  if (coveredAreaM2 <= 0) {
-    warnings.push('No body locations have AV > 0. Set AV on Torso (or other locations) to size your personal armor.');
+  // Base textile shell mass & cost for Common Clothing & Insulated Winter Gear
+  const baseClothingMassKg = isClothing ? Math.max(0.75, 0.9 * (bodyAreaM2 / 1.8)) : 0;
+  const baseClothingCostCr = isClothing ? Math.round(45 * Math.max(0.5, tl / 10)) : 0;
+  const winterExtraMassKg = isWinter ? Math.max(0.8, 1.9 * Math.max(0.5, 11 / Math.max(5, tl)) * (bodyAreaM2 / 1.8)) : 0;
+  const winterExtraCostCr = isWinter ? Math.round(180 * Math.max(0.6, tl / 10)) : 0;
+  const autoThermalShiftC = isWinter
+    ? Math.round((4 * Math.max(1, tl)) / 2)
+    : isClothing
+      ? 2
+      : 0;
+  const thermalShiftC =
+    typeof v.thermalBonusC === 'number' && Number.isFinite(v.thermalBonusC) && v.thermalBonusC !== 0
+      ? v.thermalBonusC
+      : autoThermalShiftC;
+
+  if (coveredAreaM2 <= 0 && !isClothing && !isWinter) {
+    warnings.push('No body locations have protection > 0. Set AV (or Soak / B.T.) on Torso or other locations to size your armor.');
   }
 
   if (v.sealed && coveredFrac < 0.99) {
-    warnings.push('Sealed / NBC / Vacuum suits require full-body coverage (Head, Torso, Arms, Hands, Legs, and Feet all > 0 AV).');
+    warnings.push('Sealed / NBC / Vacuum suits require full-body coverage (Head, Torso, Arms, Hands, Legs, and Feet all > 0).');
   }
 
   // Sealing adds +10% to armor shell mass and ×2 to armor shell cost (VDS p. 60)
-  const sealedArmorMassKg = armorMassKg * sealMassMult;
-  const sealedArmorCostCr = armorCostCr * sealCostMult;
+  const sealedArmorMassKg = armorMassKg * sealMassMult + baseClothingMassKg + winterExtraMassKg;
+  const sealedArmorCostCr = armorCostCr * sealCostMult + baseClothingCostCr + winterExtraCostCr;
 
   // Tactical Helmet HUD / Comms / NVG Optics
   const hudMassKg = v.tacticalHud ? Math.max(0.25, 0.8 * (10 / tl)) : 0;
@@ -2163,25 +2361,28 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   const totalMassKg = sealedArmorMassKg + hudMassKg + climateMassKg + lsMassKg + exoMassKg + powerPackMassKg;
   const totalCostCr = sealedArmorCostCr + hudCostCr + climateCostCr + lsCostCr + exoCostCr + powerPackCostCr;
-  const arealKgM2 = coveredAreaM2 > 0 ? sealedArmorMassKg / coveredAreaM2 : 0;
+  const effCoveredArea = Math.max(coveredAreaM2, isClothing || isWinter ? bodyAreaM2 * 0.85 : 0);
+  const arealKgM2 = effCoveredArea > 0 ? sealedArmorMassKg / effCoveredArea : 0;
 
   // Donning / Doffing time (practical CORPS table reference)
-  const donSec = v.powered ? 180 : v.sealed ? 120 : v.construction === 'rigid' && coveredFrac >= 0.7 ? 90 : coveredFrac >= 0.5 ? 45 : 15;
+  const donSec = v.powered ? 180 : v.sealed ? 120 : v.construction === 'rigid' && coveredFrac >= 0.7 ? 90 : isWinter ? 60 : coveredFrac >= 0.5 ? 45 : 15;
   const donLabel = donSec >= 60 ? `${r(donSec / 60, 1)} min (${donSec} s)` : `${donSec} sec`;
 
-  // CORPS v1.0 pp. 64–66, 70 combat properties
+  const torsoZone = zoneProtection.torso || { av: 0, soak: 0, bt: 0 };
   const blastSoak =
-    coveredFrac >= 0.85 ? '×0.50 (Full-body suit, CORPS p. 70)' :
-    v.avTorso > 0 ? '×0.25 (Torso vest, CORPS p. 70)' : '×1.00 (No torso blast protection)';
+    coveredFrac >= 0.85 && maxAv >= 2 ? '×0.50 (Full-body suit, CORPS p. 70)' :
+    torsoZone.av >= 2 ? '×0.25 (Torso vest, CORPS p. 70)' : '×1.00 (No ballistic torso blast soak)';
 
   const weaknessNote =
+    v.construction === 'common_clothing' ? 'Common/Winter Clothing: Comfort & thermal insulation; ½ AV vs piercing/gunfire' :
     v.construction === 'soft' ? 'Soft weave: ½ AV vs blunt impact & stabbing/puncture (CORPS p. 65)' :
     v.construction === 'archaic_soft' ? 'Padded/Leather: ½ AV vs piercing & gunfire' :
     v.construction === 'chain' ? 'Chainmail: ½ AV vs blunt & gunfire' :
     'Rigid plate: Full AV vs ballistic, cutting, piercing & blunt';
 
   const concealLabel =
-    v.powered || v.sealed || coveredFrac > 0.65 || maxThickMm > 12 ? 'Not concealable (obvious armor / suit)' :
+    v.powered || v.sealed || coveredFrac > 0.65 && maxThickMm > 8 || maxThickMm > 12 ? 'Not concealable (obvious armor / suit)' :
+    v.construction === 'common_clothing' ? (isWinter ? 'Bulky winter outerwear (normal civilian appearance)' : 'Everyday civilian clothing (blends in)') :
     v.construction === 'soft' && maxThickMm <= 4 && coveredFrac <= 0.4 ? 'Concealable under normal shirt/clothing' :
     maxThickMm <= 8 && coveredFrac <= 0.45 ? 'Concealable under heavy jacket / coat' :
     'Visible tactical wear';
@@ -2189,7 +2390,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
   // Encumbrance penalty (unpowered mass vs CORPS STR carrying comfort threshold: ~STR * 3 kg free)
   const freeCarryKg = str * 3;
   const unpoweredPen = totalMassKg <= freeCarryKg ? 0 : Math.floor((totalMassKg - freeCarryKg) / Math.max(4, str * 2.5));
-  const bulkPen = !v.powered && v.construction === 'rigid' && maxThickMm > 12 && (v.avArms > 0 || v.avLegs > 0) ? 1 : 0;
+  const bulkPen = !v.powered && v.construction === 'rigid' && maxThickMm > 12 && (zoneProtection.arms.av > 0 || zoneProtection.legs.av > 0) ? 1 : 0;
   const aglPenalty = v.powered ? 0 : -(unpoweredPen + bulkPen);
 
   if (!v.powered && totalMassKg > str * 12) {
@@ -2198,26 +2399,34 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   for (const w of warnings) rows.push({ type: 'error', message: w });
 
-  const locStr = [
-    `H:${v.avHead}`,
-    `T:${v.avTorso}`,
-    `A:${v.avArms}`,
-    `Hn:${v.avHands}`,
-    `L:${v.avLegs}`,
-    `F:${v.avFeet}`,
-  ].join(' / ');
+  const locStr = BODY_ZONES.map((z) => {
+    const zp = zoneProtection[z.label.toLowerCase()];
+    const tag = z.label === 'Hands' ? 'Hn' : z.label[0];
+    return isSplitMode ? `${tag}:${zp.soak}S/${zp.bt}B` : `${tag}:${zp.av}`;
+  }).join(' / ');
+
+  const thermalNote =
+    isWinter
+      ? `Winter Insulated (+${thermalShiftC}°C cold shift at TL ${tl})`
+      : isClothing
+        ? `Civilian Clothing (+${thermalShiftC}°C ambient warmth)`
+        : thermalShiftC !== 0
+          ? `Custom Thermal Shift (${thermalShiftC > 0 ? '+' : ''}${thermalShiftC}°C)`
+          : 'Standard armor heat retention (scales with worn B.T.)';
 
   rows.push(
-    { type: 'section', label: 'Personal Armor Combat Profile (CORPS pp. 64–66, 70)' },
-    { type: 'data', label: 'Hit Location AV (H/T/A/Hn/L/F)', value: `${locStr}${v.hardened > 0 ? ` (×${energyAvMult} vs energy)` : ''}${specialType !== 'none' ? ` · ${specialType === 'ablative' ? 'Ablative ×3 vs laser' : 'Special-Purpose ×3'}` : ''}`, accent: true },
-    { type: 'data', label: 'Worn Mass & Coverage', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(coveredFrac * 100)}% body (${r(coveredAreaM2, 2)} m²)`, accent: true },
+    { type: 'section', label: 'Personal Armor & Clothing Combat Profile (CORPS pp. 64–66, 70, 83)' },
+    { type: 'data', label: isSplitMode ? 'Hit Location Soak/B.T. (H/T/A/Hn/L/F)' : 'Hit Location AV (H/T/A/Hn/L/F)', value: `${locStr}${v.hardened > 0 ? ` (×${energyAvMult} vs energy)` : ''}${specialType !== 'none' ? ` · ${specialType === 'ablative' ? 'Ablative ×3 vs laser' : 'Special-Purpose ×3'}` : ''}`, accent: true },
+    { type: 'data', label: 'Peak Torso / Max Protection', value: `Torso ${torsoZone.soak} Soak / ${torsoZone.bt} B.T. (AV ${torsoZone.av}) · Peak ${maxSoak}S / ${maxBt}BT`, accent: true },
+    { type: 'data', label: 'Thermal Insulation & Climate', value: `${thermalNote}${climLvl > 0 ? ` · Active Climate ±${climLvl * 20}°C` : ''}`, accent: isWinter || climLvl > 0 },
+    { type: 'data', label: 'Worn Mass & Coverage', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(Math.max(coveredFrac, isClothing || isWinter ? 0.85 : 0) * 100)}% body (${r(effCoveredArea, 2)} m²)`, accent: true },
     { type: 'data', label: 'Encumbrance & Mobility', value: v.powered ? `Powered (+${strBonus} STR → Eff. STR ${str + strBonus}, 0 encumbrance penalty)` : `${aglPenalty === 0 ? 'Unencumbered (0 penalty)' : `${aglPenalty} AGL/Movement penalty`} (STR ${str} wearer)`, accent: true },
     { type: 'data', label: 'Damage Type Interaction', value: weaknessNote },
     { type: 'data', label: 'Explosion Blast Soak & Donning Time', value: `${blastSoak} · Don/Doff ~${donLabel}` },
     { type: 'data', label: 'Concealability', value: concealLabel },
-    { type: 'section', label: 'Physical Plate, Materials & Cost (VDS pp. 48–54)' },
+    { type: 'section', label: 'Physical Plate, Textiles & Cost (VDS pp. 48–54)' },
     { type: 'data', label: 'Armor Material & Max Thickness', value: `${mat.id} (TL ${effTl}) · up to ${r(maxThickMm, 2)} mm thick · avg ${r(arealKgM2, 1)} kg/m²${v.transparentVisor ? ' · Transparent Visor' : ''}` },
-    { type: 'data', label: 'Armor Shell Mass & Cost', value: `${r(sealedArmorMassKg, 2)} kg · ${Math.round(sealedArmorCostCr).toLocaleString()} Cr${v.sealed ? ' (Sealed/NBC/Vacuum)' : ''}` },
+    { type: 'data', label: 'Armor / Clothing Shell Mass & Cost', value: `${r(sealedArmorMassKg, 2)} kg · ${Math.round(sealedArmorCostCr).toLocaleString()} Cr${v.sealed ? ' (Sealed/NBC/Vacuum)' : ''}` },
     { type: 'data', label: 'Total Suit Cost', value: `${Math.round(totalCostCr).toLocaleString()} Cr`, accent: true }
   );
 
@@ -2257,11 +2466,19 @@ export function calcArmor(v: ArmorInput): CalcResult {
   );
 
   if (maxAv >= 20 && v.powered) {
-    outliers.push(`Heavy powered infantry battlesuit (Torso AV ${v.avTorso}, +${strBonus} STR): Resists anti-materiel rifles and light autocannons.`);
+    outliers.push(`Heavy powered infantry battlesuit (Torso AV ${torsoZone.av}, +${strBonus} STR): Resists anti-materiel rifles and light autocannons.`);
   }
 
+  const titlePrefix = v.powered
+    ? 'Powered Battlesuit'
+    : isWinter
+      ? 'Winter Clothing / Gear'
+      : isClothing
+        ? 'Common Clothing'
+        : 'Personal Armor';
+
   return {
-    title: `${v.powered ? 'Powered Battlesuit' : 'Personal Armor'} · Torso AV ${v.avTorso} (${r(totalMassKg, 1)} kg, TL${tl})`,
+    title: `${titlePrefix} · Torso ${torsoZone.soak}S/${torsoZone.bt}BT (${r(totalMassKg, 1)} kg, TL${tl})`,
     rows,
     warnings,
     outliers,
@@ -2271,8 +2488,8 @@ export function calcArmor(v: ArmorInput): CalcResult {
       derived: {
         mode: 'personal',
         bodyAreaM2: r(bodyAreaM2, 2),
-        coveredAreaM2: r(coveredAreaM2, 2),
-        coveredPct: Math.round(coveredFrac * 100),
+        coveredAreaM2: r(effCoveredArea, 2),
+        coveredPct: Math.round(Math.max(coveredFrac, isClothing || isWinter ? 0.85 : 0) * 100),
         maxThickMm: r(maxThickMm, 2),
         arealKgM2: r(arealKgM2, 2),
         armorShellMassKg: r(sealedArmorMassKg, 2),
@@ -2282,8 +2499,18 @@ export function calcArmor(v: ArmorInput): CalcResult {
         totalMassKg: r(totalMassKg, 2),
         totalCostCr: Math.round(totalCostCr),
         maxAv,
+        maxSoak,
+        maxBt,
+        soak: torsoZone.soak,
+        bt: torsoZone.bt,
+        winterClothing: isWinter,
+        clothingLayer: isClothing || isWinter,
+        thermalShiftC,
+        climateLvl: climLvl,
+        sealed: Boolean(v.sealed),
         aglPenalty,
         zones: zoneDetails,
+        zoneProtection,
       },
     },
   };
