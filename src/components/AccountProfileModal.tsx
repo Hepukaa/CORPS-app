@@ -46,13 +46,13 @@ interface DiscordStatusResponse {
   connected: boolean;
   configured?: boolean;
   botConfigured?: boolean;
-  user?: {
+  discordUser?: {
     id: string;
     username: string;
-    globalName: string;
-    avatarUrl: string;
+    globalName: string | null;
+    avatarUrl: string | null;
   };
-  syncedCharacterCount?: number;
+  syncedCount?: number;
 }
 
 interface AccountProfileModalProps {
@@ -184,16 +184,16 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         const st = await refreshDiscordStatus();
-        if (st?.connected && st.user && user) {
+        if (st?.connected && st.discordUser && user) {
           await saveUserProfile(user.uid, {
             displayName: displayName || user.displayName || 'Player',
             avatarData,
             about,
-            discordId: st.user.id,
-            discordUsername: st.user.username,
+            discordId: st.discordUser.id,
+            discordUsername: st.discordUser.username,
           }).catch(() => {});
           await handleSyncCharactersToDiscord(true);
-          onNotify(`Connected Discord account @${st.user.username}!`);
+          onNotify(`Connected Discord account @${st.discordUser.username}!`);
         }
       }
     };
@@ -310,8 +310,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         displayName: myName,
         avatarData,
         about,
-        discordId: discordStatus?.user?.id || myProfile?.discordId || '',
-        discordUsername: discordStatus?.user?.username || myProfile?.discordUsername || '',
+        discordId: discordStatus?.discordUser?.id || myProfile?.discordId || '',
+        discordUsername: discordStatus?.discordUser?.username || myProfile?.discordUsername || '',
       });
       onNotify('Saved account profile & avatar!');
     } catch (err) {
@@ -387,24 +387,20 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     const out: Array<{
       id: string;
       name: string;
-      occupation: string;
-      folder: string;
-      formattedDiscord: string;
-      portraitData: string;
+      concept: string;
+      discordText: string;
+      photoDataUrl: string;
     }> = [];
-    const seenIds = new Set<string>();
     for (const rec of savedCharacters) {
       const ch = safeParseChar(rec.payloadJson);
       if (!ch) continue;
-      seenIds.add(rec.id);
       const derived = calcCharacter(ch);
       out.push({
         id: rec.id,
         name: ch.name || rec.name || 'Operative',
-        occupation: ch.occupation || rec.occupation || '',
-        folder: rec.folder || ch.folder || 'General',
-        formattedDiscord: formatCharacterDiscord(ch, derived, 'full_pretty'),
-        portraitData: getCharFirstImage(ch),
+        concept: ch.occupation || rec.occupation || '',
+        discordText: formatCharacterDiscord(ch, derived, 'full_pretty'),
+        photoDataUrl: getCharFirstImage(ch),
       });
     }
     if (activeCharacter && out.length === 0) {
@@ -412,10 +408,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       out.push({
         id: 'active',
         name: activeCharacter.name || 'Operative',
-        occupation: activeCharacter.occupation || '',
-        folder: activeCharacter.folder || 'General',
-        formattedDiscord: formatCharacterDiscord(activeCharacter, derived, 'full_pretty'),
-        portraitData: getCharFirstImage(activeCharacter),
+        concept: activeCharacter.occupation || '',
+        discordText: formatCharacterDiscord(activeCharacter, derived, 'full_pretty'),
+        photoDataUrl: getCharFirstImage(activeCharacter),
       });
     }
     return out;
@@ -432,14 +427,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ characters: chars }),
       });
-      const data = (await resp.json()) as { ok?: boolean; count?: number; error?: string };
+      const data = (await resp.json().catch(() => null)) as { syncedCount?: number; error?: string } | null;
       if (!resp.ok) {
-        if (!silent) setDiscordMsg(data.error || 'Failed to sync characters.');
+        if (!silent) setDiscordMsg(data?.error || `Failed to sync characters (HTTP ${resp.status}).`);
         return;
       }
       await refreshDiscordStatus();
       if (!silent) {
-        setDiscordMsg(`Synced ${data.count ?? chars.length} characters (with portraits) for /randomchar!`);
+        setDiscordMsg(`Synced ${data?.syncedCount ?? 0} characters for /randomchar.`);
       }
     } catch (err) {
       if (!silent) setDiscordMsg(err instanceof Error ? err.message : 'Sync failed.');
@@ -1128,17 +1123,17 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                           </div>
                         </div>
                       </div>
-                      {discordStatus?.connected && discordStatus.user ? (
+                      {discordStatus?.connected && discordStatus.discordUser ? (
                         <div className="flex items-center gap-2">
-                          {discordStatus.user.avatarUrl && (
+                          {discordStatus.discordUser.avatarUrl && (
                             <img
-                              src={discordStatus.user.avatarUrl}
-                              alt={discordStatus.user.username}
+                              src={discordStatus.discordUser.avatarUrl}
+                              alt={discordStatus.discordUser.username}
                               className="w-7 h-7 rounded-full border border-indigo-400"
                             />
                           )}
                           <span className="font-semibold text-indigo-300">
-                            @{discordStatus.user.username}
+                            @{discordStatus.discordUser.username}
                           </span>
                           <button
                             type="button"
@@ -1177,7 +1172,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         Sync Roster for /randomchar
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Synced characters: <strong>{discordStatus?.syncedCharacterCount ?? 0}</strong> · Roster ready:{' '}
+                        Synced characters: <strong>{discordStatus?.syncedCount ?? 0}</strong> · Roster ready:{' '}
                         <strong>{savedCharacters.length || (activeCharacter ? 1 : 0)}</strong>. Includes exact Discord sheet formatting and active portrait image.
                       </p>
                       <button
@@ -1243,7 +1238,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             return;
                           }
                           const pick = list[Math.floor(Math.random() * list.length)];
-                          setDiscordPreviewText(pick.formattedDiscord);
+                          setDiscordPreviewText(pick.discordText);
                         }}
                         className="px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
