@@ -7,6 +7,7 @@ import {
   evalAttackFormula,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface AttackFormulaModalProps {
   open: boolean;
@@ -90,7 +91,7 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"

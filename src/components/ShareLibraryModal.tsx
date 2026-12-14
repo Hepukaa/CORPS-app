@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   SavedBuild,
   SharedCollection,
@@ -129,9 +130,7 @@ export const ShareLibraryModal: React.FC<ShareLibraryModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4 overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropDismissProps(onClose)}
     >
       <div className="w-full max-w-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl my-auto max-h-[92vh] flex flex-col">
         {/* Header */}

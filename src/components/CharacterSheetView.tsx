@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Backpack,
   Calculator,
@@ -2542,7 +2543,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Export Character Sheet to Discord"
-          onClick={() => setDiscordOpen(false)}
+          {...backdropDismissProps(() => setDiscordOpen(false))}
         >
           <div
             className="w-full max-w-3xl max-h-[90vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
@@ -3332,10 +3333,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         {physLimits.legPush2LegKg.toLocaleString()} / {physLimits.legPush1LegKg.toLocaleString()} kg
                       </strong>
                     </div>
-                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Stand Horiz = 2×STR Apt, Run Horiz = Stand + MaxMove÷2, Stand Vert = Stand÷4">
-                      <span className="text-[var(--ink-muted)] font-sans">Jump (St H / Run H / Vert)</span>
+                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Stand Horiz = 2×STR Apt, Stand Vert = Stand Horiz ÷ 4">
+                      <span className="text-[var(--ink-muted)] font-sans">Jump, Stand (H / V)</span>
                       <strong className="text-[var(--ink-main)]">
-                        {physLimits.standingHorizJumpM} / {physLimits.runningHorizJumpM} / {physLimits.standingVertJumpM} m
+                        {physLimits.standingHorizJumpM} / {physLimits.standingVertJumpM} m
+                      </strong>
+                    </div>
+                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Run Horiz = Stand Horiz + MaxMove÷2, Run Vert = Run Horiz ÷ 4 (rounded to nearest 0.01 m)">
+                      <span className="text-[var(--ink-muted)] font-sans">Jump, Run (H / V)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.runningHorizJumpM} / {physLimits.runningVertJumpM} m
                       </strong>
                     </div>
                     <div className="flex justify-between gap-1.5" title="CORPS p. 92: min(100, STR² ÷ (2 × mass_kg))">

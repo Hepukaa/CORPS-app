@@ -6,6 +6,7 @@ import {
   TEMPLATE_GROUP_LABELS,
   TemplateGroup,
 } from '../data/templates';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface TemplatePickerModalProps {
   open: boolean;
@@ -55,9 +56,7 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="templates-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropDismissProps(onClose)}
     >
       <div className="w-full sm:max-w-4xl max-h-[92vh] sm:max-h-[86vh] flex flex-col bg-[var(--bg-surface)] text-[var(--ink-main)] border-2 border-[var(--border-strong)] shadow-2xl">
         {/* Header */}

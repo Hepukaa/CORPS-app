@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Cloud, FolderPlus, HardDrive, Image as ImageIcon, Trash2, Upload, X } from 'lucide-react';
 import { BuildCategory, BuildSummary, SavedBuild, compressImageFile, makeSafeId, sanitizeImageInput } from '../lib/storage';
 import { User } from '../lib/firebase';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface SaveBuildModalProps {
   open: boolean;
@@ -179,9 +180,7 @@ export const SaveBuildModal: React.FC<SaveBuildModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="save-build-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropDismissProps(onClose)}
     >
       <div className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-line)] bg-[var(--bg-well)]">

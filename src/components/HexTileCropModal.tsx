@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Crop, Image as ImageIcon, Upload, X } from 'lucide-react';
 import { HexTileOverlay, makeSafeId } from '../lib/storage';
 import { CompactNumInput } from './FormFields';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface HexTileCropModalProps {
   open: boolean;
@@ -221,7 +222,13 @@ export const HexTileCropModal: React.FC<HexTileCropModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3">
+    <div
+      className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Upload and Crop Map Tile Texture"
+      {...backdropDismissProps(onClose)}
+    >
       <div className="w-full max-w-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm text-[var(--ink-main)]">

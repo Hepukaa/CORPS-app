@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
@@ -43,7 +44,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            {...backdropDismissProps(() => setShowIOSGuide(false))}
+          >
             <div className="w-full max-w-sm border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-xl">
               <h3 className="text-sm font-bold text-[var(--ink-main)]">Install on iPhone / iPad</h3>
               <p className="mt-2 text-xs text-[var(--ink-muted)] leading-relaxed">

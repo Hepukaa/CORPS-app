@@ -3398,9 +3398,11 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   // standingHoriz = 2 * strApt m
   // runningHoriz = standingHoriz + (maxMove / 2) m
   // standingVert = standingHoriz / 4 m (4m horiz sacrificed per 1m up)
+  // runningVert = runningHoriz / 4 m (rounded to nearest 2 decimals, e.g. 8.5 / 4 = 2.125 -> 2.13)
   const standingHorizJumpM = r(2 * strApt, 2);
   const runningHorizJumpM = r(standingHorizJumpM + maxRunMs / 2, 2);
   const standingVertJumpM = r(standingHorizJumpM / 4, 2);
+  const runningVertJumpM = r(runningHorizJumpM / 4, 2);
 
   // CORPS Throwing (p. 92): min(100, (STR * STR) / (2 * mass_kg))
   const maxThrow1KgM = r(Math.min(100, (str * str) / 2), 1);
@@ -3461,6 +3463,7 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     standingHorizJumpM,
     runningHorizJumpM,
     standingVertJumpM,
+    runningVertJumpM,
     maxThrow1KgM,
     maxThrow5KgM,
     swimSkillLevel,

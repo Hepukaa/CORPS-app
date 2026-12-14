@@ -8,6 +8,7 @@ import {
   TraitStatModifier,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface TraitModifierModalProps {
   open: boolean;
@@ -98,7 +99,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Stat Modifiers for ${trait.name}`}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col max-h-[88vh]"

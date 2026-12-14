@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Award,
   Backpack,
@@ -2862,7 +2863,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Copy Party Export"
-          onClick={() => setExportModalOpen(false)}
+          {...backdropDismissProps(() => setExportModalOpen(false))}
         >
           <div
             className="w-full max-w-3xl max-h-[88vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"

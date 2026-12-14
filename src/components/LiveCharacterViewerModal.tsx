@@ -12,6 +12,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   CHAR_ATTR_KEYS,
   CorpsCharacter,
@@ -200,7 +201,7 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
       role="dialog"
       aria-modal="true"
       aria-label={`Live Character Sheet: ${ch.name}`}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-5xl max-h-[92vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"

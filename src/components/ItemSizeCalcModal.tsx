@@ -15,6 +15,7 @@ import {
   calcWeaponCorpsSize,
 } from '../engine/itemSizeMath';
 import { CompactNumInput } from './FormFields';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 type SizeCalcTab = 'gear' | 'container' | 'armor' | 'shield' | 'weapon';
 
@@ -188,7 +189,7 @@ export const ItemSizeCalcModal: React.FC<ItemSizeCalcModalProps> = ({
     <div
       data-keep-sidebar-open="true"
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3"
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-2xl max-h-[90vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"

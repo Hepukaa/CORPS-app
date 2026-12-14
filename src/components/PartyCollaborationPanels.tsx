@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   AlertTriangle,
   Backpack,
@@ -1763,7 +1764,7 @@ export const PartyCarryManagerModal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label={`Carry Teammate or Gear: ${target.snap.name}`}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-xl max-h-[86vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
@@ -2084,7 +2085,7 @@ export const PartyMedicalAidModal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label={`Medical / First Aid for ${target.snap.name}`}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -2464,7 +2465,7 @@ export const LeavePartySafeguardModal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label="Leave Party Safeguard"
-      onClick={onCancel}
+      {...backdropDismissProps(onCancel)}
     >
       <div
         className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"

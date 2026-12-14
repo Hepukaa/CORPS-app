@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Ban,
   Bot,
@@ -556,7 +557,13 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-2 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Account Profile, Friends and Discord"
+      {...backdropDismissProps(onClose)}
+    >
       <div className="w-full max-w-3xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2">

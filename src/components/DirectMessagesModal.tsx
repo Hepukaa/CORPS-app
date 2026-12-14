@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { MarkdownChatComposer, MarkdownMessage } from './MarkdownChat';
 import type { User } from 'firebase/auth';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   LocalE2EIdentity,
   decryptDirectMessage,
@@ -1505,7 +1506,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
         <div
           data-keep-sidebar-open="true"
           className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
-          onClick={() => setLightboxImg(null)}
+          {...backdropDismissProps(() => setLightboxImg(null))}
         >
           <div className="relative max-w-[92vw] max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
             <button
@@ -1540,7 +1541,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Messages, Party Chat, and Permission Requests"
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       {panelBody}
       {lightbox}

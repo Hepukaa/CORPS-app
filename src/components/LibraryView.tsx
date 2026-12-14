@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -1128,9 +1129,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setPreviewBuild(null);
-            }}
+            {...backdropDismissProps(() => setPreviewBuild(null))}
           >
             <div className="w-full max-w-md border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
               <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-line)] bg-[var(--bg-well)] shrink-0">

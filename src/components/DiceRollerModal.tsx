@@ -10,6 +10,7 @@ import {
 import { signed } from '../engine/weaponMath';
 import { makeSafeId } from '../lib/storage';
 import { CompactNumInput } from './FormFields';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 export interface DiceRollPresetRequest {
   label: string;
@@ -338,6 +339,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="CORPS & Polyhedral Dice Roller"
+      {...backdropDismissProps(onClose)}
     >
       <div className="w-full max-w-2xl max-h-[90vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-xl">
         {/* Header */}

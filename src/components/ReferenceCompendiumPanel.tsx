@@ -450,11 +450,12 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <div className="text-[11px] text-[var(--ink-muted)]">9 m/s − Exertion({derived.exertionPenalty}) − Enc/Lame</div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[11px] text-[var(--ink-muted)]">Jump (Stand H / Run H / Vert)</div>
-                <div className="font-bold text-sm text-[var(--ink-main)]">
-                  {limits.standingHorizJumpM}m / {limits.runningHorizJumpM}m / {limits.standingVertJumpM}m
+                <div className="text-[11px] text-[var(--ink-muted)]">Jump (H / V)</div>
+                <div className="font-bold text-xs text-[var(--ink-main)] leading-snug">
+                  <div>Stand: {limits.standingHorizJumpM}m H / {limits.standingVertJumpM}m V</div>
+                  <div>Run: {limits.runningHorizJumpM}m H / {limits.runningVertJumpM}m V</div>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)]">STR Apt ({limits.strApt}) ×2 · +MaxMove/2 · ÷4 Vert</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">STR Apt ({limits.strApt})×2 · +MaxMove/2 · Vert = H÷4</div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
                 <div className="text-[11px] text-[var(--ink-muted)]">Normal Carry (+2 / +0)</div>

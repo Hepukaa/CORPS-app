@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 import { lookupFieldTooltip, FieldTip } from '../data/fieldTooltips';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 interface HelpTooltipProps {
   label: string;
@@ -123,7 +124,7 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ label, tipKey, customT
       {tapOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/40 flex items-end justify-center p-3 pb-[calc(4.25rem+env(safe-area-inset-bottom,0px))] sm:hidden"
-          onClick={() => setTapOpen(false)}
+          {...backdropDismissProps(() => setTapOpen(false))}
         >
           <div
             role="dialog"

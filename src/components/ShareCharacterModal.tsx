@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   CharShareCollection,
   CharShareScope,
@@ -154,7 +155,7 @@ export const ShareCharacterModal: React.FC<ShareCharacterModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Share Characters & Folders Live"
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       <div
         className="w-full max-w-2xl max-h-[90vh] flex flex-col border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
