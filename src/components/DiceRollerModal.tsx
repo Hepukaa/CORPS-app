@@ -14,6 +14,7 @@ import { CompactNumInput } from './FormFields';
 export interface DiceRollPresetRequest {
   label: string;
   mode: 'corps_test' | 'vs_target' | 'flat';
+  skillKey?: string;
   level?: number;
   difficulty?: number;
   target?: number;
@@ -154,9 +155,20 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
       setCustomCorpsLabel(initialRequest.label);
       setCustomCorpsLevel(initialRequest.level ?? null);
       if (initialRequest.difficulty !== undefined) setDifficulty(initialRequest.difficulty);
-      const matched = skillOptions.find((o) =>
-        o.label.toLowerCase().startsWith(initialRequest.label.toLowerCase())
-      );
+      const norm = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/[↳/>]+/g, ' / ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const reqNorm = norm(initialRequest.label);
+      const matched =
+        (initialRequest.skillKey
+          ? skillOptions.find((o) => o.key === initialRequest.skillKey)
+          : undefined) ||
+        skillOptions.find((o) => norm(o.label.split(' — ')[0]) === reqNorm) ||
+        skillOptions.find((o) => norm(o.label).startsWith(reqNorm)) ||
+        skillOptions.find((o) => o.label.toLowerCase().startsWith(initialRequest.label.toLowerCase()));
       if (matched) {
         setSelectedSkillKey(matched.key);
         setCustomCorpsLevel(null);

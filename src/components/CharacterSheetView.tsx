@@ -8,11 +8,16 @@ import {
   ChevronsUpDown,
   Dices,
   Film,
+  FolderPlus,
+  GripVertical,
   Hand,
   Link2,
   Lock,
+  Pencil,
   Plus,
   Sliders,
+  Sparkles,
+  Trash2,
   Undo2,
   Unlink2,
   Unlock,
@@ -22,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  AspPoolSource,
   BODY_LIMB_KEYS,
   BODY_LIMB_SHORT_LABELS,
   AttackFormulaConfig,
@@ -35,6 +41,7 @@ import {
   CharCompanion,
   CharEquipmentItem,
   CharJournalEntry,
+  CharPowerEntry,
   CharSkill,
   CharSubSkill,
   ChargeSource,
@@ -131,6 +138,8 @@ import {
   DiceRollRecord,
   DiceRollerModal,
 } from './DiceRollerModal';
+import { ItemSizeCalcModal } from './ItemSizeCalcModal';
+import { PowerBuilderPanel } from './PowerBuilderPanel';
 import { AttackFormulaModal } from './AttackFormulaModal';
 import { TraitModifierModal } from './TraitModifierModal';
 
@@ -179,6 +188,7 @@ interface CharacterSheetViewProps {
   onSyncCharToCloud: (rec: SavedCharacterRecord) => Promise<void>;
   onLoadCharacter: (rec: SavedCharacterRecord) => void;
   onDeleteCharacter: (rec: SavedCharacterRecord) => Promise<void>;
+  onReassignCharactersFolder?: (fromFolder: string, toFolder: string) => Promise<void>;
   onNewCharacter: (tpl: CorpsCharacter) => void;
   onOpenForge: () => void;
   activePartyMembers?: SharedCharacterSnapshot[];
@@ -214,6 +224,7 @@ interface CharacterSheetViewProps {
 type CharSubTab =
   | 'sheet'
   | 'equipment'
+  | 'powers'
   | 'journal'
   | 'calculators'
   | 'bestiary'
@@ -224,6 +235,7 @@ const CHAR_SUBTAB_STORAGE_KEY = 'corps_char_subtab_v1';
 const VALID_CHAR_SUBTABS: CharSubTab[] = [
   'sheet',
   'equipment',
+  'powers',
   'journal',
   'calculators',
   'bestiary',
@@ -435,6 +447,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onSyncCharToCloud,
   onLoadCharacter,
   onDeleteCharacter,
+  onReassignCharactersFolder,
   onNewCharacter,
   onOpenForge,
   activePartyMembers,
@@ -510,14 +523,130 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     return map;
   }, [savedCharacters]);
 
+  const [customCharFolders, setCustomCharFolders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('corps_custom_char_folders_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => sanitizeCharFolder(x))
+            .filter((x) => x !== 'General');
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [newFolderDraft, setNewFolderDraft] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [editingPowerId, setEditingPowerId] = useState<string | null>(null);
+
+  const editingPowerEntry = useMemo(
+    () => (editingPowerId ? (character.powers || []).find((p) => p.id === editingPowerId) || null : null),
+    [editingPowerId, character.powers]
+  );
+
+  const handleSaveCharacterPower = (entry: CharPowerEntry, isEdit: boolean) => {
+    setCharacter((prev) => {
+      const list = prev.powers || [];
+      return {
+        ...prev,
+        powers: isEdit ? list.map((p) => (p.id === entry.id ? entry : p)) : [...list, entry],
+      };
+    });
+    setEditingPowerId(null);
+    onNotify?.(isEdit ? `Updated power "${entry.name}".` : `Added power "${entry.name}" (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`);
+  };
+
+  const handleDeleteCharacterPower = (id: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      powers: (prev.powers || []).filter((p) => p.id !== id),
+    }));
+    if (editingPowerId === id) setEditingPowerId(null);
+  };
+
+  const persistCustomFolders = (next: string[]) => {
+    const deduped = Array.from(
+      new Set(next.map((f) => sanitizeCharFolder(f)).filter((f) => f !== 'General'))
+    ).sort((a, b) => a.localeCompare(b));
+    setCustomCharFolders(deduped);
+    try {
+      localStorage.setItem('corps_custom_char_folders_v1', JSON.stringify(deduped));
+    } catch {
+      // ignore
+    }
+  };
+
   const existingCharFolders = useMemo(() => {
     const set = new Set<string>(['General']);
+    for (const f of customCharFolders) set.add(sanitizeCharFolder(f));
     if (character.folder?.trim()) set.add(sanitizeCharFolder(character.folder));
     for (const c of savedCharacters) {
       set.add(sanitizeCharFolder(c.folder));
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [savedCharacters, character.folder]);
+    return Array.from(set).sort((a, b) => (a === 'General' ? -1 : b === 'General' ? 1 : a.localeCompare(b)));
+  }, [savedCharacters, character.folder, customCharFolders]);
+
+  const handleCreateRosterFolder = () => {
+    const clean = sanitizeCharFolder(newFolderDraft);
+    if (!newFolderDraft.trim() || clean === 'General') {
+      setNewFolderDraft('');
+      return;
+    }
+    persistCustomFolders([...customCharFolders, clean]);
+    setNewFolderDraft('');
+    onNotify(`Created folder "${clean}".`);
+  };
+
+  const handleRenameRosterFolder = async (oldName: string, rawNewName: string) => {
+    const cleanOld = sanitizeCharFolder(oldName);
+    const cleanNew = sanitizeCharFolder(rawNewName);
+    setRenamingFolder(null);
+    setRenameFolderDraft('');
+    if (!rawNewName.trim() || cleanOld === 'General' || cleanOld === cleanNew) return;
+    persistCustomFolders([
+      ...customCharFolders.filter((f) => f !== cleanOld),
+      ...(cleanNew !== 'General' ? [cleanNew] : []),
+    ]);
+    if (onReassignCharactersFolder) {
+      await onReassignCharactersFolder(cleanOld, cleanNew);
+    }
+    if (rosterFolderFilter === cleanOld) setRosterFolderFilter(cleanNew);
+    onNotify(`Renamed folder "${cleanOld}" → "${cleanNew}".`);
+  };
+
+  const handleDeleteRosterFolder = async (folderName: string) => {
+    const clean = sanitizeCharFolder(folderName);
+    if (clean === 'General') return;
+    persistCustomFolders(customCharFolders.filter((f) => f !== clean));
+    if (onReassignCharactersFolder) {
+      await onReassignCharactersFolder(clean, 'General');
+    }
+    if (rosterFolderFilter === clean) setRosterFolderFilter('all');
+    onNotify(`Deleted folder "${clean}". Characters moved to General.`);
+  };
+
+  // Traits & Skills sorting + drag-and-drop reordering state
+  const [traitSort, setTraitSort] = useState<{ col: 'name' | 'ap' | 'sp'; dir: 'asc' | 'desc' } | null>(null);
+  const [dragTraitRowId, setDragTraitRowId] = useState<string | null>(null);
+  const [dragOverTraitRowId, setDragOverTraitRowId] = useState<string | null>(null);
+
+  const [skillSort, setSkillSort] = useState<{
+    col: 'name' | 'attr' | 'level' | 'diff' | 'sp' | 'misc' | 'exp';
+    dir: 'asc' | 'desc';
+  } | null>(null);
+  const [dragSkillItem, setDragSkillItem] = useState<
+    | null
+    | { level: 'primary'; id: string }
+    | { level: 'secondary'; parentId: string; id: string }
+    | { level: 'tertiary'; parentId: string; secId: string; id: string }
+  >(null);
+  const [dragOverSkillKey, setDragOverSkillKey] = useState<string | null>(null);
 
   const filteredRosterChars = useMemo(() => {
     if (rosterFolderFilter === 'all') return savedCharacters;
@@ -548,6 +677,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     setDicePreset({
       label: preset.label,
       mode: preset.mode,
+      skillKey: preset.skillKey,
       level: preset.level ?? preset.statValue,
       difficulty: preset.difficulty,
       target: preset.target,
@@ -637,6 +767,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [newItemDmgType, setNewItemDmgType] = useState<string>('');
   const [newItemImage, setNewItemImage] = useState<string>('');
   const [newItemEquipped, setNewItemEquipped] = useState<boolean>(true);
+  const [newItemSizeCalcOpen, setNewItemSizeCalcOpen] = useState<boolean>(false);
   const [itemImgError, setItemImgError] = useState<string>('');
   const itemFileRef = useRef<HTMLInputElement | null>(null);
   const [buildSearch, setBuildSearch] = useState('');
@@ -659,8 +790,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   // Unified CORPS RAW Field Calculators state (persisted across tab switches for the session)
   const [calcInputs, setCalcInputs] = useSessionState<FieldCalcInputs>(
     'corps_field_calc_inputs',
-    () => makeDefaultFieldCalcInputs()
+    () => ({
+      ...makeDefaultFieldCalcInputs(),
+      envWinterTl: Math.max(1, Math.min(19, Math.round(Number(character.campaignTl) || 10))),
+    })
   );
+
+  // Sync character Campaign TL into Field Calculators default TL whenever character.campaignTl changes
+  const prevCharCampaignTlRef = useRef<number>(
+    Math.max(1, Math.min(19, Math.round(Number(character.campaignTl) || 10)))
+  );
+  useEffect(() => {
+    const nextTl = Math.max(1, Math.min(19, Math.round(Number(character.campaignTl) || 10)));
+    if (prevCharCampaignTlRef.current !== nextTl) {
+      prevCharCampaignTlRef.current = nextTl;
+      setCalcInputs((prev) => ({ ...prev, envWinterTl: nextTl }));
+    }
+  }, [character.campaignTl, setCalcInputs]);
 
   // Multi-player equipment pool filter & party carry live weight integration
   const [equipPoolFilter, setEquipPoolFilter] = useState<string>('mine');
@@ -804,6 +950,152 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   const upd = <K extends keyof CorpsCharacter>(key: K, val: CorpsCharacter[K]) =>
     setCharacter((prev) => ({ ...prev, [key]: val }));
+
+  const sortTraitsBy = (col: 'name' | 'ap' | 'sp') => {
+    const nextDir: 'asc' | 'desc' =
+      traitSort && traitSort.col === col && traitSort.dir === 'asc' ? 'desc' : 'asc';
+    setTraitSort({ col, dir: nextDir });
+    const mul = nextDir === 'asc' ? 1 : -1;
+    setCharacter((prev) => ({
+      ...prev,
+      advDisads: [...prev.advDisads].sort((a, b) => {
+        if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+        if (col === 'ap') return ((Number(a.ap) || 0) - (Number(b.ap) || 0)) * mul;
+        return ((Number(a.sp) || 0) - (Number(b.sp) || 0)) * mul;
+      }),
+    }));
+  };
+
+  const reorderTraitRows = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setTraitSort(null);
+    setCharacter((prev) => {
+      const arr = [...prev.advDisads];
+      const fromIdx = arr.findIndex((x) => x.id === fromId);
+      const toIdx = arr.findIndex((x) => x.id === toId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const [moved] = arr.splice(fromIdx, 1);
+      arr.splice(toIdx, 0, moved);
+      return { ...prev, advDisads: arr };
+    });
+  };
+
+  const sortSkillsBy = (col: 'name' | 'attr' | 'level' | 'diff' | 'sp' | 'misc' | 'exp') => {
+    const nextDir: 'asc' | 'desc' =
+      skillSort && skillSort.col === col && skillSort.dir === 'asc' ? 'desc' : 'asc';
+    setSkillSort({ col, dir: nextDir });
+    const mul = nextDir === 'asc' ? 1 : -1;
+    const spMap = new Map<string, number>();
+    const secSpMap = new Map<string, number>();
+    const terSpMap = new Map<string, number>();
+    for (const sk of derived.skillsComputed) {
+      spMap.set(sk.id, sk.cost);
+      for (const sec of sk.secondaryComputed) {
+        secSpMap.set(`${sk.id}:${sec.id}`, sec.cost);
+        for (const ter of sec.tertiaryComputed) {
+          terSpMap.set(`${sk.id}:${sec.id}:${ter.id}`, ter.cost);
+        }
+      }
+    }
+    setCharacter((prev) => ({
+      ...prev,
+      skills: [...prev.skills]
+        .map((sk) => ({
+          ...sk,
+          secondary: [...(sk.secondary || [])]
+            .map((sec) => ({
+              ...sec,
+              tertiary: [...(sec.tertiary || [])].sort((a, b) => {
+                if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+                if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
+                if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
+                if (col === 'sp') {
+                  return ((terSpMap.get(`${sk.id}:${sec.id}:${a.id}`) ?? 0) - (terSpMap.get(`${sk.id}:${sec.id}:${b.id}`) ?? 0)) * mul;
+                }
+                if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
+                if (col === 'exp') return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
+                return 0;
+              }),
+            }))
+            .sort((a, b) => {
+              if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+              if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
+              if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
+              if (col === 'sp') {
+                return ((secSpMap.get(`${sk.id}:${a.id}`) ?? 0) - (secSpMap.get(`${sk.id}:${b.id}`) ?? 0)) * mul;
+              }
+              if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
+              if (col === 'exp') return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
+              return 0;
+            }),
+        }))
+        .sort((a, b) => {
+          if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+          if (col === 'attr') return (a.attr || '').localeCompare(b.attr || '') * mul;
+          if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
+          if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
+          if (col === 'sp') return ((spMap.get(a.id) ?? 0) - (spMap.get(b.id) ?? 0)) * mul;
+          if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
+          return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
+        }),
+    }));
+  };
+
+  const reorderPrimarySkill = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setSkillSort(null);
+    setCharacter((prev) => {
+      const arr = [...prev.skills];
+      const fi = arr.findIndex((x) => x.id === fromId);
+      const ti = arr.findIndex((x) => x.id === toId);
+      if (fi < 0 || ti < 0) return prev;
+      const [moved] = arr.splice(fi, 1);
+      arr.splice(ti, 0, moved);
+      return { ...prev, skills: arr };
+    });
+  };
+
+  const reorderSecondarySkill = (parentId: string, fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setSkillSort(null);
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) => {
+        if (sk.id !== parentId) return sk;
+        const arr = [...(sk.secondary || [])];
+        const fi = arr.findIndex((x) => x.id === fromId);
+        const ti = arr.findIndex((x) => x.id === toId);
+        if (fi < 0 || ti < 0) return sk;
+        const [moved] = arr.splice(fi, 1);
+        arr.splice(ti, 0, moved);
+        return { ...sk, secondary: arr };
+      }),
+    }));
+  };
+
+  const reorderTertiarySkill = (parentId: string, secId: string, fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setSkillSort(null);
+    setCharacter((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) => {
+        if (sk.id !== parentId) return sk;
+        return {
+          ...sk,
+          secondary: (sk.secondary || []).map((sec) => {
+            if (sec.id !== secId) return sec;
+            const arr = [...(sec.tertiary || [])];
+            const fi = arr.findIndex((x) => x.id === fromId);
+            const ti = arr.findIndex((x) => x.id === toId);
+            if (fi < 0 || ti < 0) return sec;
+            const [moved] = arr.splice(fi, 1);
+            arr.splice(ti, 0, moved);
+            return { ...sec, tertiary: arr };
+          }),
+        };
+      }),
+    }));
+  };
 
   const updAttr = (k: CharAttrKey, val: number) =>
     setCharacter((prev) => ({
@@ -1775,6 +2067,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             [
               ['sheet', 'Dossier Sheet'],
               ['equipment', `Equipment (${character.equipment.length})`],
+              ['powers', `Powers (${(character.powers || []).length})`],
               ['journal', `Journal (${(character.journal || []).length})`],
               ['calculators', 'Field Calcs'],
               ['bestiary', 'Bestiary'],
@@ -2452,7 +2745,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       />
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                      Age {signed(derived.ageBonusAp)} · Jnl {signed(derived.journalApDelta)} · Used {derived.attrApSpent + derived.advApSum}
+                      Age {signed(derived.ageBonusAp)} · Jnl {signed(derived.journalApDelta)} · Used {derived.attrApSpent + derived.advApSum + derived.powerApSum + derived.aspApSpent}
+                      {derived.aspApSpent > 0 ? ` (ASP ${derived.aspApSpent})` : ''}
                     </div>
                   </div>
                 );
@@ -2487,7 +2781,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       />
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                      Age {signed(derived.ageBonusSp)} · Jnl {signed(derived.journalSpDelta)} · Used {derived.skillCostSum + derived.skillMiscSum + derived.advSpSum}
+                      Age {signed(derived.ageBonusSp)} · Jnl {signed(derived.journalSpDelta)} · Used {derived.skillCostSum + derived.skillMiscSum + derived.advSpSum + derived.powerSpSum + derived.aspSpSpent}
+                      {derived.aspSpSpent > 0 ? ` (ASP ${derived.aspSpSpent})` : ''}
                     </div>
                   </div>
                 );
@@ -2495,6 +2790,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
               {(() => {
                 const aspMod = getTraitModHighlight('asp');
+                const aspSrc: AspPoolSource = derived.aspSource;
                 return (
                   <div
                     className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1"
@@ -2510,34 +2806,67 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         {derived.aspTotal}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 mt-0.5">
+                    <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                       <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
                       <BufferedNumInput
                         value={character.asp}
+                        min={0}
                         fallback={0}
                         locked={isLocked}
                         lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                        onChange={(v) => upd('asp', v)}
-                        className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
+                        onChange={(v) => upd('asp', Math.max(0, v))}
+                        className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
                       />
+                      {isLocked ? (
+                        <span className="text-[10px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]">
+                          {aspSrc === 'ap' ? 'From AP' : aspSrc === 'sp' ? 'From SP' : 'Free'}
+                        </span>
+                      ) : (
+                        <div className="inline-flex border border-[var(--border-line)] text-[10px]" title="Choose which point pool pays for Base ASP">
+                          {(
+                            [
+                              ['ap', 'AP'],
+                              ['sp', 'SP'],
+                              ['none', 'Free'],
+                            ] as const
+                          ).map(([srcKey, lbl]) => (
+                            <button
+                              key={srcKey}
+                              type="button"
+                              onClick={() => upd('aspSource', srcKey)}
+                              className={`px-1 py-0.5 font-semibold border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                                aspSrc === srcKey
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                  : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                      Journal {signed(derived.journalAspDelta)}
+                      Jnl {signed(derived.journalAspDelta)} · Pool {aspSrc === 'ap' ? '−AP' : aspSrc === 'sp' ? '−SP' : 'None'}
                     </div>
                   </div>
                 );
               })()}
             </div>
 
-            {/* Folder & Live Presence Privacy Strip */}
+            {/* Folder, Campaign TL & Live Presence Privacy Strip */}
             {!isSharedTab && (
               <div className="lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-line)] text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   {isLocked ? (
-                    <div className="flex items-center gap-3 text-[11px] text-[var(--ink-muted)]">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-muted)]">
                       <span>
                         <strong className="uppercase">Folder:</strong>{' '}
                         <span className="text-[var(--ink-main)] font-medium">{sanitizeCharFolder(character.folder)}</span>
+                      </span>
+                      <span>
+                        <strong className="uppercase">Campaign TL:</strong>{' '}
+                        <span className="text-[var(--ink-main)] font-mono-num font-bold">TL {Math.max(1, Math.min(19, Math.round(Number(character.campaignTl) || 10)))}</span>
                       </span>
                       <span>
                         <strong className="uppercase">Live Presence:</strong>{' '}
@@ -2552,23 +2881,37 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                   ) : (
                     <>
-                      <label className="flex items-center gap-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                      <label
+                        className="flex items-center gap-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1"
+                        title="Choose character folder (manage folders in the Roster tab)"
+                      >
                         <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">Folder</span>
-                        <input
-                          type="text"
-                          list="char-folder-list"
-                          maxLength={48}
-                          placeholder="General"
-                          value={character.folder ?? 'General'}
-                          onChange={(e) => upd('folder', e.target.value)}
-                          onBlur={(e) => upd('folder', sanitizeCharFolder(e.target.value))}
-                          className="w-36 sm:w-44 bg-transparent text-[var(--ink-main)] text-xs font-medium focus:outline-none"
-                        />
-                        <datalist id="char-folder-list">
+                        <select
+                          value={sanitizeCharFolder(character.folder)}
+                          onChange={(e) => upd('folder', sanitizeCharFolder(e.target.value))}
+                          className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] min-w-[110px]"
+                        >
                           {existingCharFolders.map((f) => (
-                            <option key={f} value={f} />
+                            <option key={f} value={f}>
+                              {f}
+                            </option>
                           ))}
-                        </datalist>
+                        </select>
+                      </label>
+
+                      <label
+                        className="flex items-center gap-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1"
+                        title="Campaign Tech Level attached to this character — sets default TL across Forge builders and Field Calculators"
+                      >
+                        <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)]">Campaign TL</span>
+                        <BufferedNumInput
+                          value={Math.max(1, Math.min(19, Math.round(Number(character.campaignTl) || 10)))}
+                          min={1}
+                          max={19}
+                          fallback={10}
+                          onChange={(v) => upd('campaignTl', Math.max(1, Math.min(19, Math.round(v) || 10)))}
+                          className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-center font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                        />
                       </label>
 
                       <label
@@ -2674,6 +3017,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           onClick={() =>
                             openQuickRoll({
                               mode: 'corps_test',
+                              skillKey: `attr:${k}`,
                               label: `${k} Attribute Test`,
                               statValue: effVal,
                               autoRoll: true,
@@ -2716,6 +3060,54 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </span>
                     </div>
                   ))}
+                </div>
+                {/* Individual CORPS Physical Measures (Lift / Push / Drag / Jump / Throw / Swim) */}
+                <div className="border-t border-[var(--border-strong)] bg-[var(--bg-well)]/70 px-2 py-1.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                    Physical Measures (STR {derived.effectiveAttrs.STR})
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono-num">
+                    <div className="flex justify-between gap-1" title="0.5 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">1-Hand Lift</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.oneHandLiftKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="1 × STR² kg (1 Enc unit)">
+                      <span className="text-[var(--ink-muted)]">2-Hand Lift</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.twoHandLiftKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="2 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">Overhead</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.overheadLiftKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="5 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">Dead Lift</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.deadLiftKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="2 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">Arm Push/Pull</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.armPullPushKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="4 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">Leg Push</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.legPushKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="6 × STR² kg">
+                      <span className="text-[var(--ink-muted)]">Ground Drag</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.dragGroundKg} kg</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="Standing / Running Long Jump">
+                      <span className="text-[var(--ink-muted)]">Jump S/R</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.standingJumpM}/{physLimits.runningJumpM} m</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="Max throw distance for 1 kg / 5 kg">
+                      <span className="text-[var(--ink-muted)]">Throw 1/5kg</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.maxThrow1KgM}/{physLimits.maxThrow5KgM} m</strong>
+                    </div>
+                    <div className="flex justify-between gap-1" title="Swim speed">
+                      <span className="text-[var(--ink-muted)]">Swim</span>
+                      <strong className="text-[var(--ink-main)]">{physLimits.swimMs} m/s</strong>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -2834,10 +3226,40 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-12 px-2 py-0.5 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)]">
-                  <span className={isLocked ? 'col-span-8' : 'col-span-5'}>Trait</span>
-                  <span className="col-span-2 text-right">AP</span>
-                  <span className="col-span-2 text-right">SP</span>
+                <div className="grid grid-cols-12 px-2 py-0.5 text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] select-none">
+                  <button
+                    type="button"
+                    onClick={() => sortTraitsBy('name')}
+                    className={`${isLocked ? 'col-span-8' : 'col-span-5'} text-left hover:text-[var(--accent)] cursor-pointer flex items-center gap-0.5`}
+                    title="Sort traits alphabetically"
+                  >
+                    <span>Trait</span>
+                    {traitSort?.col === 'name' && (
+                      <span className="text-[9px] text-[var(--accent)]">{traitSort.dir === 'asc' ? '▲' : '▼'}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sortTraitsBy('ap')}
+                    className="col-span-2 text-right hover:text-[var(--accent)] cursor-pointer flex items-center justify-end gap-0.5"
+                    title="Sort traits by AP"
+                  >
+                    <span>AP</span>
+                    {traitSort?.col === 'ap' && (
+                      <span className="text-[9px] text-[var(--accent)]">{traitSort.dir === 'asc' ? '▲' : '▼'}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sortTraitsBy('sp')}
+                    className="col-span-2 text-right hover:text-[var(--accent)] cursor-pointer flex items-center justify-end gap-0.5"
+                    title="Sort traits by SP"
+                  >
+                    <span>SP</span>
+                    {traitSort?.col === 'sp' && (
+                      <span className="text-[9px] text-[var(--accent)]">{traitSort.dir === 'asc' ? '▲' : '▼'}</span>
+                    )}
+                  </button>
                   {!isLocked && <span className="col-span-3 text-right">Note/Del</span>}
                 </div>
                 {character.advDisads.length === 0 ? (
@@ -2853,8 +3275,41 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       const noteOpen = Boolean(expandedTraitNotes[a.id]);
                       const mods = Array.isArray(a.modifiers) ? a.modifiers : [];
                       const tColor = a.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
+                      const isDropTarget = dragOverTraitRowId === a.id && dragTraitRowId && dragTraitRowId !== a.id;
                       return (
-                        <div key={a.id} className="px-1.5 py-1 space-y-1 text-[11px]">
+                        <div
+                          key={a.id}
+                          draggable={!isLocked}
+                          onDragStart={(e) => {
+                            if (isLocked) return;
+                            e.stopPropagation();
+                            setDragTraitRowId(a.id);
+                          }}
+                          onDragOver={(e) => {
+                            if (isLocked || !dragTraitRowId || dragTraitRowId === a.id) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragOverTraitRowId(a.id);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverTraitRowId === a.id) setDragOverTraitRowId(null);
+                          }}
+                          onDrop={(e) => {
+                            if (isLocked || !dragTraitRowId) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            reorderTraitRows(dragTraitRowId, a.id);
+                            setDragTraitRowId(null);
+                            setDragOverTraitRowId(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragTraitRowId(null);
+                            setDragOverTraitRowId(null);
+                          }}
+                          className={`px-1.5 py-1 space-y-1 text-[11px] ${
+                            isDropTarget ? 'border-t-2 border-t-[var(--accent)] bg-[var(--accent-soft)]/40' : ''
+                          }`}
+                        >
                           <div className="grid grid-cols-12 gap-1 items-center">
                             {isLocked ? (
                               <div className="col-span-8 min-w-0 font-medium text-[var(--ink-main)] flex items-center gap-1">
@@ -2868,13 +3323,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 <span className="truncate">{a.name || '—'}</span>
                               </div>
                             ) : (
-                              <input
-                                type="text"
-                                placeholder="Trait..."
-                                value={a.name}
-                                onChange={(e) => updAdvDisad(a.id, { name: e.target.value })}
-                                className="col-span-5 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 text-[var(--ink-main)] min-w-0"
-                              />
+                              <div className="col-span-5 flex items-center gap-0.5 min-w-0">
+                                <GripVertical className="w-3 h-3 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                <input
+                                  type="text"
+                                  placeholder="Trait..."
+                                  value={a.name}
+                                  onChange={(e) => updAdvDisad(a.id, { name: e.target.value })}
+                                  className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 text-[var(--ink-main)] min-w-0"
+                                />
+                              </div>
                             )}
                             <BufferedNumInput
                               value={a.ap}
@@ -2982,6 +3440,102 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="col-span-2 text-right font-mono-num">{derived.advSpSum}</span>
                   {!isLocked && <span className="col-span-3" />}
                 </div>
+              </div>
+
+              {/* CORPS Paranormal Powers Summary Card */}
+              <div className="border border-[var(--border-strong)] text-xs">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex items-center justify-between gap-2">
+                  <span className="font-bold italic inline-flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    Powers ({(character.powers || []).length})
+                  </span>
+                  {!isLocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPowerId(null);
+                        setSubTab('powers');
+                      }}
+                      className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                    >
+                      + Power Builder
+                    </button>
+                  )}
+                </div>
+                {(character.powers || []).length === 0 ? (
+                  <div className="p-2 text-[11px] text-[var(--ink-muted)] italic">
+                    No paranormal powers yet. Open the CORPS Power Builder to construct powers (Core pp. 95–98).
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-line)]">
+                    {(character.powers || []).map((pwr) => (
+                      <div key={pwr.id} className="px-2 py-1.5 space-y-0.5 hover:bg-[var(--bg-well)]/60">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openQuickRoll({
+                                  mode: 'corps_test',
+                                  label: `Power: ${pwr.name} (POW ${pwr.powerLevel})`,
+                                  level: pwr.powerLevel,
+                                  difficulty: pwr.difficulty || 4,
+                                  skillKey: 'attr:POW',
+                                })
+                              }
+                              title={`Roll ${pwr.name} (Eff. POW ${pwr.powerLevel}, Diff ${pwr.difficulty || 4})`}
+                              className="p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
+                            >
+                              <Dices className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="font-semibold text-[var(--ink-main)] truncate">{pwr.name}</span>
+                            <span className="text-[10px] px-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num shrink-0">
+                              {pwr.category} · POW {pwr.powerLevel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px]">
+                            <span className="text-[var(--accent)] font-bold">
+                              {pwr.apCost > 0 ? `${pwr.apCost}AP/` : ''}{pwr.spCost}SP
+                            </span>
+                            {!isLocked && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPowerId(pwr.id);
+                                    setSubTab('powers');
+                                  }}
+                                  title="Edit power in Power Builder"
+                                  className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  <Pencil className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCharacterPower(pwr.id)}
+                                  title="Remove power"
+                                  className="px-1 text-[var(--danger)] font-bold cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-[var(--ink-muted)] leading-snug pl-5">
+                          <span className="text-[var(--ink-main)]">{pwr.baseEffect}</span> · {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel}
+                          {pwr.exertionCost > 0 ? ` · ${pwr.exertionCost} Exert` : ' · Constant'}
+                        </div>
+                      </div>
+                    ))}
+                    <div className="bg-[var(--bg-well)] px-2 py-1 flex items-center justify-between text-[11px] font-bold">
+                      <span>Total Powers Cost</span>
+                      <span className="font-mono-num">
+                        {derived.powerApSum} AP · {derived.powerSpSum} SP
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Wealth (CORPS p.28 + Funding Deductions) */}
@@ -4611,14 +5165,96 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         <col className={isLocked ? 'w-[30px]' : 'w-[68px]'} />
                       </colgroup>
                       <thead>
-                        <tr className="text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] bg-[var(--bg-surface)]">
-                          <th className="text-left font-normal px-1.5 py-1">Skill / Sub-skill</th>
-                          <th className="text-center font-normal px-0.5 py-1">Attr</th>
-                          <th className="text-center font-normal px-0.5 py-1">Lv</th>
-                          <th className="text-center font-normal px-0.5 py-1" title="Difficulty modifier (+1 harder, -1/-2 easier)">Diff</th>
-                          <th className="text-center font-normal px-0.5 py-1">SP</th>
-                          <th className="text-center font-normal px-0.5 py-1" title="Extra SP spent — counts against Remaining SP">Msc</th>
-                          <th className="text-center font-normal px-0.5 py-1">Exp</th>
+                        <tr className="text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] bg-[var(--bg-surface)] select-none">
+                          <th className="text-left font-normal px-1.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('name')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="Sort by Skill / Sub-skill name"
+                            >
+                              <span>Skill / Sub-skill</span>
+                              {skillSort?.col === 'name' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('attr')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="Sort by Attribute"
+                            >
+                              <span>Attr</span>
+                              {skillSort?.col === 'attr' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('level')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="Sort by Skill Level"
+                            >
+                              <span>Lv</span>
+                              {skillSort?.col === 'level' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1" title="Difficulty modifier (+1 harder, -1/-2 easier)">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('diff')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                            >
+                              <span>Diff</span>
+                              {skillSort?.col === 'diff' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('sp')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="Sort by SP Cost"
+                            >
+                              <span>SP</span>
+                              {skillSort?.col === 'sp' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1" title="Extra SP spent — counts against Remaining SP">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('misc')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                            >
+                              <span>Msc</span>
+                              {skillSort?.col === 'misc' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
+                          <th className="text-center font-normal px-0.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => sortSkillsBy('exp')}
+                              className="hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="Sort by Experience"
+                            >
+                              <span>Exp</span>
+                              {skillSort?.col === 'exp' && (
+                                <span className="text-[9px] text-[var(--accent)]">{skillSort.dir === 'asc' ? '▲' : '▼'}</span>
+                              )}
+                            </button>
+                          </th>
                           <th className="text-right font-normal px-1 py-1">{isLocked ? 'Roll' : 'Roll / Act'}</th>
                         </tr>
                       </thead>
@@ -4626,12 +5262,51 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         {derived.skillsComputed.map((sk) => {
                           const primaryCollapsed = Boolean(collapsedPrimaries[sk.id]);
                           const hasSecondary = sk.secondaryComputed.length > 0;
+                          const priKey = `p:${sk.id}`;
+                          const isPriDrop =
+                            dragOverSkillKey === priKey &&
+                            dragSkillItem?.level === 'primary' &&
+                            dragSkillItem.id !== sk.id;
                           return (
                           <React.Fragment key={sk.id}>
                             {/* Primary Skill Row (Brightest surface tier) */}
-                            <tr className="bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/40">
+                            <tr
+                              draggable={!isLocked}
+                              onDragStart={(e) => {
+                                if (isLocked) return;
+                                e.stopPropagation();
+                                setDragSkillItem({ level: 'primary', id: sk.id });
+                              }}
+                              onDragOver={(e) => {
+                                if (isLocked || dragSkillItem?.level !== 'primary' || dragSkillItem.id === sk.id) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setDragOverSkillKey(priKey);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverSkillKey === priKey) setDragOverSkillKey(null);
+                              }}
+                              onDrop={(e) => {
+                                if (isLocked || dragSkillItem?.level !== 'primary') return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                reorderPrimarySkill(dragSkillItem.id, sk.id);
+                                setDragSkillItem(null);
+                                setDragOverSkillKey(null);
+                              }}
+                              onDragEnd={() => {
+                                setDragSkillItem(null);
+                                setDragOverSkillKey(null);
+                              }}
+                              className={`bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/40 ${
+                                isPriDrop ? 'border-t-2 border-t-[var(--accent)]' : ''
+                              }`}
+                            >
                               <td className="px-1.5 py-1 align-middle">
                                 <div className="flex items-center gap-1 min-w-0">
+                                  {!isLocked && (
+                                    <GripVertical className="w-3 h-3 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                  )}
                                   {hasSecondary && (
                                     <button
                                       type="button"
@@ -4807,6 +5482,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     onClick={() =>
                                       openQuickRoll({
                                         mode: 'corps_test',
+                                        skillKey: `sk:${sk.id}`,
                                         label: sk.name || 'Primary Skill',
                                         statValue: sk.level,
                                         autoRoll: true,
@@ -4849,11 +5525,57 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               const secKey = `${sk.id}:${sec.id}`;
                               const secCollapsed = Boolean(collapsedSecondaries[secKey]);
                               const hasTertiary = sec.tertiaryComputed.length > 0;
+                              const secDropKey = `s:${secKey}`;
+                              const isSecDrop =
+                                dragOverSkillKey === secDropKey &&
+                                dragSkillItem?.level === 'secondary' &&
+                                dragSkillItem.parentId === sk.id &&
+                                dragSkillItem.id !== sec.id;
                               return (
                               <React.Fragment key={sec.id}>
-                                <tr className="bg-[var(--bg-canvas)]">
+                                <tr
+                                  draggable={!isLocked}
+                                  onDragStart={(e) => {
+                                    if (isLocked) return;
+                                    e.stopPropagation();
+                                    setDragSkillItem({ level: 'secondary', parentId: sk.id, id: sec.id });
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (
+                                      isLocked ||
+                                      dragSkillItem?.level !== 'secondary' ||
+                                      dragSkillItem.parentId !== sk.id ||
+                                      dragSkillItem.id === sec.id
+                                    )
+                                      return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setDragOverSkillKey(secDropKey);
+                                  }}
+                                  onDragLeave={() => {
+                                    if (dragOverSkillKey === secDropKey) setDragOverSkillKey(null);
+                                  }}
+                                  onDrop={(e) => {
+                                    if (isLocked || dragSkillItem?.level !== 'secondary' || dragSkillItem.parentId !== sk.id) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    reorderSecondarySkill(sk.id, dragSkillItem.id, sec.id);
+                                    setDragSkillItem(null);
+                                    setDragOverSkillKey(null);
+                                  }}
+                                  onDragEnd={() => {
+                                    setDragSkillItem(null);
+                                    setDragOverSkillKey(null);
+                                  }}
+                                  className={`bg-[var(--bg-canvas)] ${
+                                    isSecDrop ? 'border-t-2 border-t-[var(--accent)]' : ''
+                                  }`}
+                                >
                                   <td className="pl-3.5 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--accent-sec)]">
                                     <div className="flex items-center gap-1 min-w-0">
+                                      {!isLocked && (
+                                        <GripVertical className="w-2.5 h-2.5 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                      )}
                                       {hasTertiary ? (
                                         <button
                                           type="button"
@@ -4975,6 +5697,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         onClick={() =>
                                           openQuickRoll({
                                             mode: 'corps_test',
+                                            skillKey: `sec:${sk.id}:${sec.id}`,
                                             label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'}`,
                                             statValue: sk.level + sec.level,
                                             autoRoll: true,
@@ -5011,10 +5734,66 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   </td>
                                 </tr>
 
-                                {!secCollapsed && sec.tertiaryComputed.map((ter) => (
-                                  <tr key={ter.id} className="bg-[var(--bg-well)]">
+                                {!secCollapsed && sec.tertiaryComputed.map((ter) => {
+                                  const terDropKey = `t:${sk.id}:${sec.id}:${ter.id}`;
+                                  const isTerDrop =
+                                    dragOverSkillKey === terDropKey &&
+                                    dragSkillItem?.level === 'tertiary' &&
+                                    dragSkillItem.parentId === sk.id &&
+                                    dragSkillItem.secId === sec.id &&
+                                    dragSkillItem.id !== ter.id;
+                                  return (
+                                  <tr
+                                    key={ter.id}
+                                    draggable={!isLocked}
+                                    onDragStart={(e) => {
+                                      if (isLocked) return;
+                                      e.stopPropagation();
+                                      setDragSkillItem({ level: 'tertiary', parentId: sk.id, secId: sec.id, id: ter.id });
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (
+                                        isLocked ||
+                                        dragSkillItem?.level !== 'tertiary' ||
+                                        dragSkillItem.parentId !== sk.id ||
+                                        dragSkillItem.secId !== sec.id ||
+                                        dragSkillItem.id === ter.id
+                                      )
+                                        return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setDragOverSkillKey(terDropKey);
+                                    }}
+                                    onDragLeave={() => {
+                                      if (dragOverSkillKey === terDropKey) setDragOverSkillKey(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      if (
+                                        isLocked ||
+                                        dragSkillItem?.level !== 'tertiary' ||
+                                        dragSkillItem.parentId !== sk.id ||
+                                        dragSkillItem.secId !== sec.id
+                                      )
+                                        return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      reorderTertiarySkill(sk.id, sec.id, dragSkillItem.id, ter.id);
+                                      setDragSkillItem(null);
+                                      setDragOverSkillKey(null);
+                                    }}
+                                    onDragEnd={() => {
+                                      setDragSkillItem(null);
+                                      setDragOverSkillKey(null);
+                                    }}
+                                    className={`bg-[var(--bg-well)] ${
+                                      isTerDrop ? 'border-t-2 border-t-[var(--accent)]' : ''
+                                    }`}
+                                  >
                                     <td className="pl-6 pr-1.5 py-0.5 align-middle border-l-2 border-l-[var(--border-strong)]">
                                       <div className="flex items-center gap-1 min-w-0">
+                                        {!isLocked && (
+                                          <GripVertical className="w-2.5 h-2.5 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                        )}
                                         <span className="text-[var(--ink-muted)] shrink-0">↳↳</span>
                                         {isLocked ? (
                                           <span className="text-[var(--ink-main)] truncate">{ter.name || '—'}</span>
@@ -5111,6 +5890,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           onClick={() =>
                                             openQuickRoll({
                                               mode: 'corps_test',
+                                              skillKey: `ter:${sk.id}:${sec.id}:${ter.id}`,
                                               label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'} / ${ter.name || 'Tertiary'}`,
                                               statValue: sk.level + sec.level + ter.level,
                                               autoRoll: true,
@@ -5135,7 +5915,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       </div>
                                     </td>
                                   </tr>
-                                ))}
+                                  );
+                                })}
                               </React.Fragment>
                             );
                             })}
@@ -5729,8 +6510,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <BufferedNumInput value={newItemMass} min={0} allowFloat fallback={0} onChange={setNewItemMass} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
                     </label>
                     <label>
-                      <span className="text-[11px] text-[var(--ink-muted)]">Size</span>
-                      <BufferedNumInput value={newItemSize} fallback={0} onChange={setNewItemSize} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      <span className="text-[11px] text-[var(--ink-muted)] flex items-center justify-between gap-1">
+                        <span>Size</span>
+                        <button
+                          type="button"
+                          onClick={() => setNewItemSizeCalcOpen(true)}
+                          className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                          title="Open CORPS Item Size Calculator"
+                        >
+                          <Calculator className="w-2.5 h-2.5" /> Calc
+                        </button>
+                      </span>
+                      <BufferedNumInput value={newItemSize} min={0} fallback={0} onChange={setNewItemSize} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
                     </label>
                     <label>
                       <span className="text-[11px] text-[var(--ink-muted)]">Upfront Cost (Cr)</span>
@@ -6212,6 +7003,115 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
+      {/* ── SUB-TAB: CORPS PARANORMAL POWER BUILDER ── */}
+      {subTab === 'powers' && (
+        <div className="space-y-4">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5">
+            <PowerBuilderPanel
+              characterPow={derived.effectiveAttrs.POW}
+              editingEntry={editingPowerEntry}
+              onSaveToCharacter={isLocked ? undefined : handleSaveCharacterPower}
+              onCancel={editingPowerEntry ? () => setEditingPowerId(null) : undefined}
+              onNotify={onNotify}
+            />
+          </div>
+
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+              <h3 className="font-bold text-sm text-[var(--ink-main)] flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-[var(--accent)]" />
+                Active Character Powers ({(character.powers || []).length})
+              </h3>
+              <div className="text-xs font-mono-num text-[var(--ink-muted)]">
+                Total Spent: <strong className="text-[var(--ink-main)]">{derived.powerApSum} AP</strong> ·{' '}
+                <strong className="text-[var(--accent)]">{derived.powerSpSum} SP</strong>{' '}
+                (Remaining: {derived.remainingAp} AP / {derived.remainingSp} SP)
+              </div>
+            </div>
+
+            {(character.powers || []).length === 0 ? (
+              <div className="text-xs text-[var(--ink-muted)] italic py-3">
+                No powers assigned to {character.name || 'this character'} yet. Configure a power above and click “Add Power to Character”.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {(character.powers || []).map((pwr) => (
+                  <div
+                    key={pwr.id}
+                    className={`border p-2.5 space-y-1.5 text-xs ${
+                      editingPowerId === pwr.id
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-line)] bg-[var(--bg-well)]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm text-[var(--ink-main)] truncate">{pwr.name}</div>
+                        <div className="text-[11px] text-[var(--accent)] font-mono-num">
+                          {pwr.category} · Eff. POW {pwr.powerLevel} · Diff {pwr.difficulty || 4} ·{' '}
+                          {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openQuickRoll({
+                              mode: 'corps_test',
+                              label: `Power: ${pwr.name} (POW ${pwr.powerLevel})`,
+                              level: pwr.powerLevel,
+                              difficulty: pwr.difficulty || 4,
+                              skillKey: 'attr:POW',
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Dices className="w-3 h-3" /> Roll
+                        </button>
+                        {!isLocked && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPowerId(pwr.id)}
+                              className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCharacterPower(pwr.id)}
+                              className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-main)]">
+                      <strong>Effect:</strong> {pwr.baseEffect}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
+                      {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel} · {pwr.activationLabel}
+                    </div>
+                    {pwr.limitationsText && pwr.limitationsText !== 'None' && (
+                      <div className="text-[11px] text-[var(--ink-muted)]">
+                        <strong>Limitations:</strong> {pwr.limitationsText}
+                      </div>
+                    )}
+                    {pwr.notes && (
+                      <div className="text-[11px] text-[var(--ink-muted)] italic border-t border-[var(--border-line)] pt-1">
+                        {pwr.notes}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── SUB-TAB 4: CORPS RAW FIELD RULES CALCULATORS ── */}
       {subTab === 'calculators' && (
         <FieldCalculatorsPanel
@@ -6290,7 +7190,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </button>
             </div>
 
-            {existingCharFolders.length > 0 && savedCharacters.length > 0 && (
+            {/* Roster Folders Filter & Add / Edit / Delete Bar */}
+            <div className="space-y-2 border border-[var(--border-line)] bg-[var(--bg-well)] p-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Folders ({existingCharFolders.length})
+                </span>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleCreateRosterFolder();
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    type="text"
+                    maxLength={48}
+                    placeholder="New folder name..."
+                    value={newFolderDraft}
+                    onChange={(e) => setNewFolderDraft(e.target.value)}
+                    className="w-36 sm:w-44 px-2 py-1 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                </form>
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <button
                   type="button"
@@ -6307,24 +7236,88 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   const count = savedCharacters.filter(
                     (c) => sanitizeCharFolder(c.folder) === folder
                   ).length;
-                  if (count === 0) return null;
+                  const isRenaming = renamingFolder === folder;
                   return (
-                    <button
+                    <div
                       key={folder}
-                      type="button"
-                      onClick={() => setRosterFolderFilter(folder)}
-                      className={`px-2 py-1 border cursor-pointer ${
+                      className={`inline-flex items-center border ${
                         rosterFolderFilter === folder
                           ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
                       }`}
                     >
-                      {folder} ({count})
-                    </button>
+                      {isRenaming ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleRenameRosterFolder(folder, renameFolderDraft);
+                          }}
+                          className="inline-flex items-center gap-1 px-1 py-0.5 bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={48}
+                            value={renameFolderDraft}
+                            onChange={(e) => setRenameFolderDraft(e.target.value)}
+                            className="w-28 px-1 py-0.5 text-[11px] border border-[var(--accent)] bg-[var(--bg-canvas)] focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingFolder(null);
+                              setRenameFolderDraft('');
+                            }}
+                            className="px-1 py-0.5 text-[10px] text-[var(--ink-muted)] cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setRosterFolderFilter(folder)}
+                            className="px-2 py-1 cursor-pointer"
+                          >
+                            {folder} ({count})
+                          </button>
+                          {folder !== 'General' && (
+                            <div className="inline-flex items-center border-l border-[var(--border-line)]/60 pr-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingFolder(folder);
+                                  setRenameFolderDraft(folder);
+                                }}
+                                title={`Rename folder "${folder}"`}
+                                className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteRosterFolder(folder)}
+                                title={`Delete folder "${folder}" (characters move to General)`}
+                                className="p-1 opacity-75 hover:opacity-100 hover:text-[var(--danger)] cursor-pointer"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   );
                 })}
               </div>
-            )}
+            </div>
 
             {filteredRosterChars.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)] py-6 text-center">
@@ -6442,6 +7435,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       )}
 
       {/* ── CORPS DICE & TEST ROLLER MODAL ── */}
+      <ItemSizeCalcModal
+        open={newItemSizeCalcOpen}
+        onClose={() => setNewItemSizeCalcOpen(false)}
+        initialMassKg={newItemMass}
+        itemLabel={newItemName.trim() || 'New Custom Item'}
+        onApplySize={(res) => {
+          setNewItemSize(res.size);
+        }}
+      />
+
       <DiceRollerModal
         open={diceModalOpen}
         onClose={() => setDiceModalOpen(false)}
@@ -6616,6 +7619,8 @@ const EquipmentItemCard: React.FC<{
   onUpdate: (patch: Partial<CharEquipmentItem>) => void;
   onRemove: () => void;
 }> = ({ item, allItems, allBuilds, onDragStart, onDragEnd, onSetReadiness, onUpdate, onRemove }) => {
+  const [editingStats, setEditingStats] = useState(false);
+  const [sizeCalcOpen, setSizeCalcOpen] = useState(false);
   const soakVal = item.soak !== undefined ? item.soak : item.av;
   const btVal = item.bt ?? 0;
   const resolvedImage =
@@ -6855,6 +7860,23 @@ const EquipmentItemCard: React.FC<{
           </select>
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingStats((v) => !v);
+            }}
+            title="Edit this character's item Size & statistics (does not modify Forge or pre-made items)"
+            className={`inline-flex items-center gap-1 px-2 py-1 min-h-[30px] text-[10.5px] font-semibold border cursor-pointer ${
+              editingStats
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
+            }`}
+          >
+            <Pencil className="w-3 h-3" />
+            <span>Stats</span>
+          </button>
+          <button
+            type="button"
             onClick={onRemove}
             aria-label={`Remove ${item.name}`}
             title="Remove item"
@@ -6864,6 +7886,246 @@ const EquipmentItemCard: React.FC<{
           </button>
         </div>
       </div>
+
+      {/* Per-Character Isolated Item Stats & Size Editor */}
+      {editingStats && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="border border-[var(--accent)] bg-[var(--bg-surface)] p-2.5 space-y-2 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-[var(--border-line)]">
+            <span className="font-bold text-[var(--accent)]">
+              Edit Character Item Stats &amp; Size
+            </span>
+            <span className="text-[10px] text-[var(--ink-muted)]">
+              Changes apply ONLY to this character&apos;s copy (Forge &amp; Core items remain untouched)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <label className="col-span-2 space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Item Name</span>
+              <input
+                type="text"
+                value={item.name}
+                onChange={(e) => onUpdate({ name: e.target.value })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-semibold"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)] flex items-center justify-between gap-1">
+                <span>Size</span>
+                <button
+                  type="button"
+                  onClick={() => setSizeCalcOpen(true)}
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                  title="Calculate CORPS Size"
+                >
+                  <Calculator className="w-2.5 h-2.5" /> Calc
+                </button>
+              </span>
+              <BufferedNumInput
+                value={item.size}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdate({ size: Math.max(0, v) })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Mass (kg)</span>
+              <BufferedNumInput
+                value={item.massKg}
+                min={0}
+                allowFloat
+                fallback={0}
+                onChange={(v) => onUpdate({ massKg: Math.max(0, v) })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">DV Summary</span>
+              <input
+                type="text"
+                value={item.dvSummary || ''}
+                placeholder="e.g. DV 6 or 5/2"
+                onChange={(e) => onUpdate({ dvSummary: e.target.value })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Range Mod (RM)</span>
+              <BufferedNumInput
+                value={item.rm ?? 0}
+                fallback={0}
+                onChange={(v) => onUpdate({ rm: v === 0 ? undefined : v })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">CORPS Init Mod</span>
+              <BufferedNumInput
+                value={item.initMod}
+                fallback={0}
+                onChange={(v) => onUpdate({ initMod: v })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">ROF</span>
+              <input
+                type="text"
+                value={item.rof || ''}
+                placeholder="e.g. 3/10"
+                onChange={(e) => onUpdate({ rof: e.target.value })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Clip / Mag</span>
+              <input
+                type="text"
+                value={item.clip || ''}
+                placeholder="e.g. 15"
+                onChange={(e) => onUpdate({ clip: e.target.value })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Item / Shield AV</span>
+              <BufferedNumInput
+                value={item.weaponAv ?? 0}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdate({ weaponAv: v > 0 ? v : undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Melee Length</span>
+              <BufferedNumInput
+                value={item.meleeLength ?? 0}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdate({ meleeLength: v > 0 ? v : undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Hands / Type</span>
+              <input
+                type="text"
+                value={item.meleeHands || ''}
+                placeholder="e.g. 1H / 2H"
+                onChange={(e) => onUpdate({ meleeHands: e.target.value || undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Melee Skill Mod</span>
+              <BufferedNumInput
+                value={item.meleeSkillMod ?? 0}
+                fallback={0}
+                onChange={(v) => onUpdate({ meleeSkillMod: v !== 0 ? v : undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Damage Type</span>
+              <input
+                type="text"
+                value={item.damageType || ''}
+                placeholder="e.g. Ballistic, Slash"
+                onChange={(e) => onUpdate({ damageType: e.target.value || undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Cost (Cr)</span>
+              <BufferedNumInput
+                value={item.costCr}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdate({ costCr: Math.max(0, v) })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Upkeep (Cr/mo)</span>
+              <BufferedNumInput
+                value={item.monthlyCostCr ?? 0}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdate({ monthlyCostCr: v > 0 ? v : undefined })}
+                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-[var(--border-line)]">
+            <label className="inline-flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(item.hardened)}
+                onChange={(e) => onUpdate({ hardened: e.target.checked })}
+                className="accent-[var(--accent)]"
+              />
+              <span>Hardened Armor (H)</span>
+            </label>
+            <label className="inline-flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(item.isShield)}
+                onChange={(e) => onUpdate({ isShield: e.target.checked })}
+                className="accent-[var(--accent)]"
+              />
+              <span>Shield</span>
+            </label>
+            {item.isShield && (
+              <label className="inline-flex items-center gap-1">
+                <span className="text-[var(--ink-muted)]">Block/Parry Bonus:</span>
+                <BufferedNumInput
+                  value={item.shieldBlockBonus ?? 0}
+                  min={0}
+                  fallback={0}
+                  onChange={(v) => onUpdate({ shieldBlockBonus: v })}
+                  className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ItemSizeCalcModal
+        open={sizeCalcOpen}
+        onClose={() => setSizeCalcOpen(false)}
+        initialTab={
+          item.isContainer
+            ? 'container'
+            : item.isShield
+              ? 'shield'
+              : item.dvSummary
+                ? 'weapon'
+                : soakVal > 0 || btVal > 0 || item.clothingLayer || item.winterClothing
+                  ? 'armor'
+                  : 'gear'
+        }
+        initialMassKg={item.massKg}
+        itemLabel={item.name}
+        onApplySize={(res) => {
+          onUpdate({
+            size: res.size,
+            ...(item.isContainer && res.internalCapacitySize !== undefined
+              ? { containerCapacitySize: res.internalCapacitySize }
+              : {}),
+          });
+        }}
+      />
 
       {/* Container / Backpack & Placement Row */}
       <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2.5 text-[11px]">

@@ -1478,264 +1478,261 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           return (
                             <div
                               key={snap.id}
-                              className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5"
+                              className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-2 min-w-0"
                             >
-                              <div className="flex flex-wrap items-start justify-between gap-2.5">
-                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                  <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
-                                    {portrait ? (
-                                      <img
-                                        src={portrait}
-                                        alt={snap.name}
-                                        className="w-full h-full object-contain bg-[var(--bg-well)]"
-                                      />
-                                    ) : (
-                                      <Users className="w-4 h-4 text-[var(--ink-muted)]" />
-                                    )}
+                              {/* Row 1: Portrait + Name + Owner/Occupation + Presence */}
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <div className="w-11 h-11 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
+                                  {portrait ? (
+                                    <img
+                                      src={portrait}
+                                      alt={snap.name}
+                                      className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                    />
+                                  ) : (
+                                    <Users className="w-4 h-4 text-[var(--ink-muted)]" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                                    <span className="font-bold text-sm text-[var(--ink-main)] break-words">
+                                      {snap.name}
+                                    </span>
+                                    <PresenceStatusBadge
+                                      charId={snap.id}
+                                      ownerId={snap.ownerId}
+                                      privacy={snap.presencePrivacy}
+                                      presence={partyPresence}
+                                      nowMs={nowTick}
+                                    />
                                   </div>
-                                  <div className="min-w-0 space-y-1 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="font-bold text-[var(--ink-main)] truncate">
-                                        {snap.name}
-                                      </span>
-                                      <span className="text-[11px] text-[var(--ink-muted)] truncate">
-                                        {snap.occupation || 'Operative'} · {snap.ownerName}
-                                      </span>
-                                    </div>
-
-                                    {/* Instant Combat Vitals, Impairment & Damage Indicators */}
-                                    <div className="font-mono-num text-[10px] text-[var(--ink-main)] flex flex-wrap gap-1.5">
-                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-                                        HLT <strong>{d.currentHlt}</strong>/{ch.attrs.HLT}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 border ${
-                                          dmg.totalNl > 0 || dmg.totalLt > 0
-                                            ? 'border-[var(--danger)]/60 bg-[var(--danger)]/10 text-[var(--danger)] font-bold'
-                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
-                                        }`}
-                                      >
-                                        Dmg NL {dmg.totalNl} / LT {dmg.totalLt}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 border ${
-                                          dmg.maxImp > 0 || dmg.wholeImp > 0
-                                            ? 'border-[var(--warn)]/70 bg-[var(--warn)]/12 text-[var(--warn)] font-bold'
-                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
-                                        }`}
-                                      >
-                                        Imp {dmg.wholeImp > 0 ? `Body -${dmg.wholeImp}` : dmg.maxImp > 0 ? `Max -${dmg.maxImp}` : '0'}
-                                      </span>
-                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-                                        Exert {ch.exertionUsed}
-                                        {d.exertionPenalty > 0 ? ` (-${d.exertionPenalty})` : ''}
-                                      </span>
-                                      <span className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-                                        Load {d.carriedMassKg} kg
-                                        {d.encumbrancePenalty !== 0 ? ` (${d.encumbrancePenalty})` : ''}
-                                      </span>
-                                      {dmg.activeBleeders > 0 && (
-                                        <span className="px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--danger)] text-white font-bold">
-                                          {dmg.activeBleeders} Bleed!
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    {/* Live Presence & Active Carry Badges */}
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <PresenceStatusBadge
-                                        charId={snap.id}
-                                        ownerId={snap.ownerId}
-                                        privacy={snap.presencePrivacy}
-                                        presence={partyPresence}
-                                        nowMs={nowTick}
-                                      />
-                                      {carryAdj.carryingRecords.map((cr) => (
-                                        <span
-                                          key={cr.id}
-                                          className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        >
-                                          Carrying {cr.targetCharName}
-                                          {cr.carryBody ? ' (Body' : ' ('}
-                                          {cr.carryBody && cr.itemIds.length > 0 ? ' + ' : ''}
-                                          {cr.itemIds.length > 0 ? `${cr.itemIds.length} gear` : ''}
-                                          {`, +${cr.totalCarriedMassKg} kg)`}
-                                        </span>
-                                      ))}
-                                      {carryAdj.carriedByRecords.map((cr) => (
-                                        <span
-                                          key={cr.id}
-                                          className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--warn)]/60 bg-[var(--warn)]/12 text-[var(--warn)]"
-                                        >
-                                          {cr.carryBody ? 'Carried' : `${cr.itemIds.length} gear carried`} by{' '}
-                                          {cr.carrierCharName}
-                                        </span>
-                                      ))}
-                                    </div>
+                                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                                    {snap.occupation || 'Operative'} · {snap.ownerName}
                                   </div>
                                 </div>
+                              </div>
 
-                                {/* Action Buttons */}
-                                <div className="flex flex-wrap sm:flex-col gap-1 shrink-0">
-                                  <div className="flex flex-wrap gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedSheetIds((prev) => ({
-                                          ...prev,
-                                          [snap.id]: !prev[snap.id],
-                                        }))
-                                      }
-                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                                    >
-                                      {isExpanded ? (
-                                        <ChevronUp className="w-3 h-3" />
-                                      ) : (
-                                        <ChevronDown className="w-3 h-3" />
-                                      )}
-                                      <span>{isExpanded ? 'Hide Sheet' : 'Simple Sheet'}</span>
-                                    </button>
-                                    {(onOpenInLiveTab || (isOwn && onOpenOwnCharacter)) && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (isOwn && onOpenOwnCharacter) {
-                                            onOpenOwnCharacter(snap.id, ch);
-                                          } else if (onOpenInLiveTab) {
-                                            onOpenInLiveTab('party', partyMeta.id, snap, partyPresence);
-                                          }
-                                        }}
-                                        title={
-                                          isOwn
-                                            ? 'Open your own character in an editable Character Sheet Tab'
-                                            : 'Open this operative as a live-updating read-only Character Tab'
-                                        }
-                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
-                                      >
-                                        <FolderOpen className="w-3 h-3" /> {isOwn ? 'Edit Tab' : 'Tab'}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setViewingSource('party');
-                                        setViewingCharId(snap.id);
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer"
-                                    >
-                                      <Eye className="w-3 h-3" /> Full
-                                    </button>
-                                  </div>
-
-                                  <div className="flex flex-wrap gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedNotesIds((prev) => ({
-                                          ...prev,
-                                          [snap.id]: !prev[snap.id],
-                                        }))
-                                      }
-                                      className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] border cursor-pointer ${
-                                        isNotesOpen || charNotesCount > 0
-                                          ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                                      }`}
-                                    >
-                                      <StickyNote className="w-3 h-3" />
-                                      <span>Notes{charNotesCount > 0 ? ` (${charNotesCount})` : ''}</span>
-                                    </button>
-                                    {!isOwn && user && onOpenDmWithUser && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenDmWithUser(snap.ownerId, snap.ownerName)}
-                                        title="Send an end-to-end encrypted direct message"
-                                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                                      >
-                                        <MessageSquare className="w-3 h-3 text-[var(--accent)]" /> DM
-                                      </button>
-                                    )}
-                                    {!isOwn && myCarrierMember && carryAllowed && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setCarryTargetCharId(snap.id)}
-                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
-                                          myCarryOfTarget
-                                            ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]'
-                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
-                                        }`}
-                                      >
-                                        <Hand className="w-3 h-3" />
-                                        <span>
-                                          {myCarryOfTarget
-                                            ? 'Carrying…'
-                                            : carryPolicy === 'ask'
-                                              ? 'Ask Carry'
-                                              : 'Carry / Gear'}
-                                        </span>
-                                      </button>
-                                    )}
-                                    {!isOwn && myCarrierMember && medicalAllowed && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setMedicalTargetCharId(snap.id)}
-                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
-                                          dmg.activeBleeders > 0
-                                            ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
-                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--danger)]'
-                                        }`}
-                                      >
-                                        <HeartPulse className="w-3 h-3" />
-                                        <span>{medicalPolicy === 'ask' ? 'Ask First Aid' : 'First Aid'}</span>
-                                      </button>
-                                    )}
-                                    {isOwn && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setExpandedPolicyIds((prev) => ({
-                                            ...prev,
-                                            [snap.id]: !prev[snap.id],
-                                          }))
-                                        }
-                                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] border cursor-pointer ${
-                                          carryAdj.carriedByRecords.length > 0
-                                            ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)] font-semibold'
-                                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                                        }`}
-                                      >
-                                        <Shield className="w-3 h-3" />
-                                        <span>
-                                          Permissions
-                                          {carryAdj.carriedByRecords.length > 0
-                                            ? ` (${carryAdj.carriedByRecords.length})`
-                                            : ''}
-                                        </span>
-                                      </button>
-                                    )}
-                                    {canUnlink && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (isOwn) {
-                                            setLeavePrompt({
-                                              mode: 'unlink_char',
-                                              charId: snap.id,
-                                              charName: snap.name,
-                                            });
-                                          } else {
-                                            void unlinkCharacterFromParty(partyMeta.id, snap.id).then(
-                                              () => onNotify(`Unlinked "${snap.name}" from Party.`)
-                                            );
-                                          }
-                                        }}
-                                        className="px-2 py-1 text-[10px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
-                                      >
-                                        Unlink
-                                      </button>
-                                    )}
-                                  </div>
+                              {/* Row 2: Character Info & Vitals Rows */}
+                              <div className="space-y-1.5 min-w-0">
+                                <div className="font-mono-num text-[10.5px] text-[var(--ink-main)] flex flex-wrap gap-1.5">
+                                  <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                    HLT <strong>{d.currentHlt}</strong>/{ch.attrs.HLT}
+                                  </span>
+                                  <span
+                                    className={`whitespace-nowrap px-1.5 py-0.5 border ${
+                                      dmg.totalNl > 0 || dmg.totalLt > 0
+                                        ? 'border-[var(--danger)]/60 bg-[var(--danger)]/10 text-[var(--danger)] font-bold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    Dmg NL {dmg.totalNl} / LT {dmg.totalLt}
+                                  </span>
+                                  <span
+                                    className={`whitespace-nowrap px-1.5 py-0.5 border ${
+                                      dmg.maxImp > 0 || dmg.wholeImp > 0
+                                        ? 'border-[var(--warn)]/70 bg-[var(--warn)]/12 text-[var(--warn)] font-bold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    Imp {dmg.wholeImp > 0 ? `Body -${dmg.wholeImp}` : dmg.maxImp > 0 ? `Max -${dmg.maxImp}` : '0'}
+                                  </span>
+                                  <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                    Exert {ch.exertionUsed}
+                                    {d.exertionPenalty > 0 ? ` (-${d.exertionPenalty})` : ''}
+                                  </span>
+                                  <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                    Load {d.carriedMassKg} kg
+                                    {d.encumbrancePenalty !== 0 ? ` (${d.encumbrancePenalty})` : ''}
+                                  </span>
+                                  {dmg.activeBleeders > 0 && (
+                                    <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--danger)] text-white font-bold">
+                                      {dmg.activeBleeders} Bleed!
+                                    </span>
+                                  )}
                                 </div>
+
+                                {(carryAdj.carryingRecords.length > 0 || carryAdj.carriedByRecords.length > 0) && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {carryAdj.carryingRecords.map((cr) => (
+                                      <span
+                                        key={cr.id}
+                                        className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                      >
+                                        Carrying {cr.targetCharName}
+                                        {cr.carryBody ? ' (Body' : ' ('}
+                                        {cr.carryBody && cr.itemIds.length > 0 ? ' + ' : ''}
+                                        {cr.itemIds.length > 0 ? `${cr.itemIds.length} gear` : ''}
+                                        {`, +${cr.totalCarriedMassKg} kg)`}
+                                      </span>
+                                    ))}
+                                    {carryAdj.carriedByRecords.map((cr) => (
+                                      <span
+                                        key={cr.id}
+                                        className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--warn)]/60 bg-[var(--warn)]/12 text-[var(--warn)]"
+                                      >
+                                        {cr.carryBody ? 'Carried' : `${cr.itemIds.length} gear carried`} by{' '}
+                                        {cr.carrierCharName}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Row 3: Sheet Options Underneath */}
+                              <div className="pt-2 border-t border-[var(--border-line)] flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSheetIds((prev) => ({
+                                      ...prev,
+                                      [snap.id]: !prev[snap.id],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                  <span>{isExpanded ? 'Hide Sheet' : 'Simple Sheet'}</span>
+                                </button>
+                                {(onOpenInLiveTab || (isOwn && onOpenOwnCharacter)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isOwn && onOpenOwnCharacter) {
+                                        onOpenOwnCharacter(snap.id, ch);
+                                      } else if (onOpenInLiveTab) {
+                                        onOpenInLiveTab('party', partyMeta.id, snap, partyPresence);
+                                      }
+                                    }}
+                                    title={
+                                      isOwn
+                                        ? 'Open your own character in an editable Character Sheet Tab'
+                                        : 'Open this operative as a live-updating read-only Character Tab'
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+                                  >
+                                    <FolderOpen className="w-3 h-3" /> {isOwn ? 'Edit Tab' : 'Tab'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setViewingSource('party');
+                                    setViewingCharId(snap.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer whitespace-nowrap"
+                                >
+                                  <Eye className="w-3 h-3" /> Full
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedNotesIds((prev) => ({
+                                      ...prev,
+                                      [snap.id]: !prev[snap.id],
+                                    }))
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border cursor-pointer whitespace-nowrap ${
+                                    isNotesOpen || charNotesCount > 0
+                                      ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                  }`}
+                                >
+                                  <StickyNote className="w-3 h-3" />
+                                  <span>Notes{charNotesCount > 0 ? ` (${charNotesCount})` : ''}</span>
+                                </button>
+                                {!isOwn && user && onOpenDmWithUser && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenDmWithUser(snap.ownerId, snap.ownerName)}
+                                    title="Send an end-to-end encrypted direct message"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                                  >
+                                    <MessageSquare className="w-3 h-3 text-[var(--accent)]" /> DM
+                                  </button>
+                                )}
+                                {!isOwn && myCarrierMember && carryAllowed && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCarryTargetCharId(snap.id)}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-semibold border cursor-pointer whitespace-nowrap ${
+                                      myCarryOfTarget
+                                        ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)]'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                    }`}
+                                  >
+                                    <Hand className="w-3 h-3" />
+                                    <span>
+                                      {myCarryOfTarget
+                                        ? 'Carrying…'
+                                        : carryPolicy === 'ask'
+                                          ? 'Ask Carry'
+                                          : 'Carry / Gear'}
+                                    </span>
+                                  </button>
+                                )}
+                                {!isOwn && myCarrierMember && medicalAllowed && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMedicalTargetCharId(snap.id)}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-semibold border cursor-pointer whitespace-nowrap ${
+                                      dmg.activeBleeders > 0
+                                        ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)]'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--danger)]'
+                                    }`}
+                                  >
+                                    <HeartPulse className="w-3 h-3" />
+                                    <span>{medicalPolicy === 'ask' ? 'Ask First Aid' : 'First Aid'}</span>
+                                  </button>
+                                )}
+                                {isOwn && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPolicyIds((prev) => ({
+                                        ...prev,
+                                        [snap.id]: !prev[snap.id],
+                                      }))
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border cursor-pointer whitespace-nowrap ${
+                                      carryAdj.carriedByRecords.length > 0
+                                        ? 'border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--warn)] font-semibold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                    }`}
+                                  >
+                                    <Shield className="w-3 h-3" />
+                                    <span>
+                                      Permissions
+                                      {carryAdj.carriedByRecords.length > 0
+                                        ? ` (${carryAdj.carriedByRecords.length})`
+                                        : ''}
+                                    </span>
+                                  </button>
+                                )}
+                                {canUnlink && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isOwn) {
+                                        setLeavePrompt({
+                                          mode: 'unlink_char',
+                                          charId: snap.id,
+                                          charName: snap.name,
+                                        });
+                                      } else {
+                                        void unlinkCharacterFromParty(partyMeta.id, snap.id).then(
+                                          () => onNotify(`Unlinked "${snap.name}" from Party.`)
+                                        );
+                                      }
+                                    }}
+                                    className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer whitespace-nowrap"
+                                  >
+                                    Unlink
+                                  </button>
+                                )}
                               </div>
 
                               {/* Inline Simplified Character Sheet Preview */}

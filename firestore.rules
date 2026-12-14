@@ -507,7 +507,6 @@ service cloud.firestore {
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
       isValidId(data.senderId) &&
-      data.senderId == request.auth.uid &&
       data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
       data.text is string && data.text.size() <= 2000 &&
       data.imageData is string && data.imageData.size() <= 120000 &&
@@ -1600,6 +1599,7 @@ service cloud.firestore {
           && isValidShareCode(partyCode)
           && isValidDocId(msgId)
           && isValidPartyChatMessage(incoming(), partyCode, msgId)
+          && incoming().senderId == request.auth.uid
           && (!('deleted' in incoming()) || incoming().deleted == false)
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
@@ -1607,7 +1607,10 @@ service cloud.firestore {
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(msgId)
-          && existing().senderId == request.auth.uid
+          && (
+            existing().senderId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          )
           && (!('deleted' in existing()) || existing().deleted == false)
           && incoming().deleted == true
           && incoming().deletedAt == request.time

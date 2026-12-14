@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Bell,
@@ -9,6 +9,8 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Pin,
+  PinOff,
   Play,
   Radio,
   Square,
@@ -107,6 +109,25 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   onSignIn,
 }) => {
   const [wideDrawer, setWideDrawer] = useState(false);
+  const [sticky, setSticky] = useState(false);
+  const sidebarContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || sticky) return;
+    const handleOutsideMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (sidebarContainerRef.current?.contains(target)) return;
+      if (target.closest('[data-keep-sidebar-open="true"]')) return;
+      if (wideDrawer) {
+        setWideDrawer(false);
+      } else {
+        onClose();
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideMouseDown);
+    return () => document.removeEventListener('mousedown', handleOutsideMouseDown);
+  }, [open, sticky, wideDrawer, onClose]);
 
   const showPartyTab = showPartyQuickTab || Boolean(campaignPanelNode);
   const effectivePanel: SidebarPanelId =
@@ -168,8 +189,36 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   const resolvedCampaignNode =
     typeof campaignPanelNode === 'function' ? campaignPanelNode(wideDrawer) : campaignPanelNode;
 
+  const drawerControls = (
+    <>
+      <button
+        type="button"
+        onClick={() => setSticky((v) => !v)}
+        title={sticky ? 'Sticky ON — click to allow outside clicks to collapse sidebar' : 'Pin sidebar (Sticky) so outside clicks do not collapse it'}
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border cursor-pointer ${
+          sticky
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
+        }`}
+      >
+        {sticky ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+        <span>{sticky ? 'Sticky' : 'Pin'}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setWideDrawer((v) => !v)}
+        title={wideDrawer ? 'Switch to Compact sidebar width' : 'Switch to Wide sidebar width'}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+      >
+        {wideDrawer ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+        <span>{wideDrawer ? 'Compact' : 'Wide'}</span>
+      </button>
+    </>
+  );
+
   return (
     <div
+      ref={sidebarContainerRef}
       style={{ top: `${Math.max(0, topOffsetPx)}px` }}
       className="fixed right-0 bottom-0 z-30 flex items-stretch pointer-events-none"
       aria-label="Workbench Comms and Party Sidebar"
@@ -239,15 +288,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setWideDrawer((v) => !v)}
-                    title={wideDrawer ? 'Standard sidebar width' : 'Expand sidebar width'}
-                    className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-                  >
-                    {wideDrawer ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
-                    {wideDrawer ? 'Compact' : 'Wide'}
-                  </button>
+                  {drawerControls}
                   {onOpenFullCampaignTab && (
                     <button
                       type="button"
@@ -440,6 +481,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                 }}
                 activePartyCode={activePartyCode}
                 activePartyName={activePartyMeta?.name}
+                activePartyOwnerId={activePartyMeta?.ownerId || null}
                 availableParties={availableParties}
                 onSelectPartyCode={onSelectPartyCode}
                 blockedUids={blockedUids}
@@ -451,6 +493,19 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                 onApproveActionRequest={onApproveActionRequest}
                 onDeclineActionRequest={onDeclineActionRequest}
                 onUndoActionRequest={onUndoActionRequest}
+                headerExtraControls={
+                  <>
+                    {drawerControls}
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label="Collapse sidebar"
+                      className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </>
+                }
                 onNotify={onNotify}
                 onClose={onClose}
                 onSignIn={onSignIn}

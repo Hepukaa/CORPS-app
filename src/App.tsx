@@ -22,6 +22,8 @@ import {
   Trash2,
   EyeOff,
   Radio,
+  Calculator,
+  Sparkles,
   Menu,
   User as UserIcon,
 } from 'lucide-react';
@@ -169,6 +171,8 @@ import {
 import { BugAttachmentPanel } from './components/BugAttachmentPanel';
 import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
 import { TemplatePickerModal } from './components/TemplatePickerModal';
+import { ItemSizeCalcModal } from './components/ItemSizeCalcModal';
+import { PowerBuilderPanel } from './components/PowerBuilderPanel';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
 import { ShareCharacterModal } from './components/ShareCharacterModal';
 import { ElectronAuthHandoff, ElectronAuthWaitModal } from './components/ElectronAuthHandoff';
@@ -505,6 +509,8 @@ function WorkbenchApp() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardInitialTemplate, setWizardInitialTemplate] = useState<BuildTemplate | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [forgeSizeCalcOpen, setForgeSizeCalcOpen] = useState(false);
+  const [forgePowerBuilderOpen, setForgePowerBuilderOpen] = useState(false);
 
   // Firebase Auth + Local & Cloud Library + Characters + Live Campaign Shares + Parties State
   const [user, setUser] = useState<User | null>(null);
@@ -804,6 +810,32 @@ function WorkbenchApp() {
     setToast(msg);
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   };
+
+  const prevCampaignTlRef = useRef<number | null>(null);
+  const activeCharCampaignTl = useMemo(() => {
+    const raw = Number(activeCharTab?.character?.campaignTl);
+    if (!Number.isFinite(raw) || raw < 1) return 10;
+    return Math.max(1, Math.min(19, Math.round(raw)));
+  }, [activeCharTab?.character?.campaignTl]);
+
+  useEffect(() => {
+    if (prevCampaignTlRef.current === activeCharCampaignTl) return;
+    prevCampaignTlRef.current = activeCharCampaignTl;
+    const tl = activeCharCampaignTl;
+    setConv((p) => ({ ...p, tl }));
+    setEn((p) => ({ ...p, tl }));
+    setMel((p) => ({ ...p, tl }));
+    setSpc((p) => ({ ...p, tl }));
+    setRev((p) => ({ ...p, tl }));
+    setVeh((p) => ({ ...p, tl }));
+    setArm((p) => ({ ...p, tl }));
+    setVw((p) => ({ ...p, tl }));
+    setCrf((p) => ({ ...p, tl }));
+    setPp((p) => ({ ...p, tl }));
+    setTrn((p) => ({ ...p, tl }));
+    setAi((p) => ({ ...p, tl }));
+    setBld((p) => ({ ...p, tl }));
+  }, [activeCharCampaignTl]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -2997,6 +3029,53 @@ function WorkbenchApp() {
     showToast(`Deleted "${rec.name}".`);
   };
 
+  const handleReassignCharactersFolder = async (fromFolder: string, toFolder: string) => {
+    const cleanFrom = sanitizeCharFolder(fromFolder);
+    const cleanTo = sanitizeCharFolder(toFolder);
+    if (cleanFrom === cleanTo) return;
+    const targets = allChars.filter((c) => sanitizeCharFolder(c.folder) === cleanFrom);
+    let movedCount = 0;
+    for (const rec of targets) {
+      let nextPayloadJson = rec.payloadJson;
+      try {
+        const parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+        parsed.folder = cleanTo;
+        nextPayloadJson = JSON.stringify(parsed);
+      } catch {
+        // keep original payloadJson if unparseable
+      }
+      const updatedRec: SavedCharacterRecord = {
+        ...rec,
+        folder: cleanTo,
+        payloadJson: nextPayloadJson,
+        updatedAtMs: Date.now(),
+      };
+      if (rec.storage === 'cloud' && user) {
+        try {
+          const saved = await saveCloudCharacter(user.uid, updatedRec, true);
+          setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+          movedCount += 1;
+        } catch (err) {
+          console.error('Failed to update cloud character folder:', err);
+        }
+      } else if (rec.storage === 'local') {
+        const nextLocal = upsertLocalCharacter(updatedRec);
+        setLocalChars(nextLocal);
+        movedCount += 1;
+      }
+    }
+    setCharTabs((prev) =>
+      prev.map((t) =>
+        t.kind === 'own' && sanitizeCharFolder(t.character.folder) === cleanFrom
+          ? { ...t, character: { ...t.character, folder: cleanTo } }
+          : t
+      )
+    );
+    if (movedCount > 0) {
+      showToast(`Moved ${movedCount} character${movedCount === 1 ? '' : 's'} to "${cleanTo}".`);
+    }
+  };
+
   const handleNewCharacter = (tpl: CorpsCharacter) => {
     suppressEditMarkRef.current = true;
     lastCharEditAtRef.current = 0;
@@ -3813,6 +3892,7 @@ function WorkbenchApp() {
             onSyncCharToCloud={handleSyncLocalCharToCloud}
             onLoadCharacter={handleLoadCharacter}
             onDeleteCharacter={handleDeleteCharacter}
+            onReassignCharactersFolder={handleReassignCharactersFolder}
             onNewCharacter={handleNewCharacter}
             onOpenForge={() => {
               setWorkspaceMode('forge');
@@ -4115,6 +4195,24 @@ function WorkbenchApp() {
             >
               <Layers className="w-3.5 h-3.5 text-[var(--accent)]" />
               Templates
+            </button>
+            <button
+              type="button"
+              onClick={() => setForgeSizeCalcOpen(true)}
+              title="Open CORPS Item Size Calculator (Gear, Containers, Armor/Clothing, Shields, 3G3 Weapons)"
+              className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+            >
+              <Calculator className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Size Calc
+            </button>
+            <button
+              type="button"
+              onClick={() => setForgePowerBuilderOpen(true)}
+              title="Open CORPS Paranormal Power Builder (Core pp. 95–98)"
+              className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Powers
             </button>
             {tab !== 'library' && (
               <>
@@ -4548,6 +4646,45 @@ function WorkbenchApp() {
           setWizardOpen(true);
         }}
       />
+
+      {/* Forge Quick CORPS Item Size Calculator Modal */}
+      <ItemSizeCalcModal
+        open={forgeSizeCalcOpen}
+        onClose={() => setForgeSizeCalcOpen(false)}
+        initialTab={tab === 'systems' && sysSub === 'armor' ? 'armor' : tab !== 'vehicle' && tab !== 'systems' ? 'weapon' : 'gear'}
+        itemLabel="Forge Item Size Check"
+      />
+
+      {/* Forge Quick CORPS Paranormal Power Builder Modal */}
+      {forgePowerBuilderOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-2 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setForgePowerBuilderOpen(false);
+          }}
+        >
+          <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto bg-[var(--bg-canvas)] border-2 border-[var(--border-strong)] shadow-2xl p-4">
+            <PowerBuilderPanel
+              characterPow={character.attrs.POW}
+              isModal
+              onCancel={() => setForgePowerBuilderOpen(false)}
+              onNotify={showToast}
+              onSaveToCharacter={
+                activeCharTab.kind === 'own' && !activeCharTab.locked
+                  ? (entry) => {
+                      setCharacter((prev) => ({
+                        ...prev,
+                        powers: [...(prev.powers || []), entry],
+                      }));
+                      showToast(`Added "${entry.name}" to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`);
+                      setForgePowerBuilderOpen(false);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        </div>
+      )}
 
       {/* Live Campaign Folder / Library Sharing Modal */}
       <ShareLibraryModal

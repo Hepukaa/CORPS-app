@@ -760,7 +760,7 @@ export function calcContainerContentsMassKg(containerId: string, allItems: CharE
   return r(sumChildren(containerId), 2);
 }
 
-/** Sum CORPS Size units occupied by all items packed inside a backpack / container (including nested containers). */
+/** Sum CORPS Size units occupied by all items packed inside a backpack / container (including nested containers). Size 0 items count as 0.2 Size each. */
 export function calcContainerContentsSize(containerId: string, allItems: CharEquipmentItem[]): number {
   const visited = new Set<string>([containerId]);
   const sumChildren = (parentId: string): number => {
@@ -768,7 +768,8 @@ export function calcContainerContentsSize(containerId: string, allItems: CharEqu
     for (const item of allItems) {
       if (item.containerId !== parentId || visited.has(item.id)) continue;
       visited.add(item.id);
-      total += Math.max(0, Number(item.size) || 0);
+      const sz = Number(item.size) || 0;
+      total += sz <= 0 ? 0.2 : sz;
       if (item.isContainer) {
         total += sumChildren(item.id);
       }
@@ -964,12 +965,34 @@ export interface CharJournalEntry {
 }
 
 export type PresencePrivacy = 'public' | 'viewing_only' | 'hidden';
+export type AspPoolSource = 'ap' | 'sp' | 'none';
+
+export interface CharPowerEntry {
+  id: string;
+  name: string;
+  category: string;
+  powerLevel: number;
+  baseEffect: string;
+  rangeLabel: string;
+  areaLabel: string;
+  durationLabel: string;
+  activationLabel: string;
+  limitationsText: string;
+  apCost: number;
+  spCost: number;
+  exertionCost: number;
+  difficulty: number;
+  summary: string;
+  notes?: string;
+  payloadJson?: string;
+}
 
 export interface CorpsCharacter {
   id: string;
   name: string;
   occupation: string;
   folder?: string;
+  campaignTl?: number;
   presencePrivacy?: PresencePrivacy;
   background: string;
   heightCm: number;
@@ -983,6 +1006,7 @@ export interface CorpsCharacter {
   baseAp: number;
   baseSp: number;
   asp: number;
+  aspSource?: AspPoolSource;
   attrs: Record<CharAttrKey, number>;
   attrCostMods?: Partial<Record<CharAttrKey, TraitCostModValue>>;
   dodgeLvl: number;
@@ -997,6 +1021,7 @@ export interface CorpsCharacter {
   exertionUsed: number;
   injuries: string[];
   advDisads: CharAdvDisad[];
+  powers?: CharPowerEntry[];
   skills: CharSkill[];
   journal: CharJournalEntry[];
   notes: string;
@@ -1158,6 +1183,7 @@ export function makeDefaultCharacter(): CorpsCharacter {
     name: '',
     occupation: '',
     folder: 'General',
+    campaignTl: 10,
     presencePrivacy: 'public',
     background: '',
     heightCm: 175,
@@ -1171,6 +1197,7 @@ export function makeDefaultCharacter(): CorpsCharacter {
     baseAp: 150,
     baseSp: 100,
     asp: 0,
+    aspSource: 'ap',
     attrs: {
       STR: 4,
       AGL: 4,
@@ -1206,6 +1233,7 @@ export function makeDefaultCharacter(): CorpsCharacter {
     exertionUsed: 0,
     injuries: [],
     advDisads: [],
+    powers: [],
     skills: [],
     journal: [],
     notes: '',
@@ -1402,6 +1430,11 @@ export interface CharDerived {
   ageBonusSp: number;
   advApSum: number;
   advSpSum: number;
+  powerApSum: number;
+  powerSpSum: number;
+  aspSource: AspPoolSource;
+  aspApSpent: number;
+  aspSpSpent: number;
   journalApDelta: number;
   journalSpDelta: number;
   journalAspDelta: number;
@@ -1565,13 +1598,23 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   const advApSum = (ch.advDisads || []).reduce((s, a) => s + (Number(a.ap) || 0), 0);
   const advSpSum = (ch.advDisads || []).reduce((s, a) => s + (Number(a.sp) || 0), 0);
+  const powerApSum = (ch.powers || []).reduce((s, p) => s + (Number(p.apCost) || 0), 0);
+  const powerSpSum = (ch.powers || []).reduce((s, p) => s + (Number(p.spCost) || 0), 0);
+
+  const aspBase = Math.max(0, Number(ch.asp) || 0);
+  const aspSource: AspPoolSource =
+    ch.aspSource === 'ap' || ch.aspSource === 'sp' || ch.aspSource === 'none'
+      ? ch.aspSource
+      : 'none';
+  const aspApSpent = aspSource === 'ap' ? aspBase : 0;
+  const aspSpSpent = aspSource === 'sp' ? aspBase : 0;
 
   const baseAp = Number.isFinite(Number(ch.baseAp)) ? Number(ch.baseAp) : 150;
   const baseSp = Number.isFinite(Number(ch.baseSp)) ? Number(ch.baseSp) : 100;
 
-  // Positive AP trait costs AP, negative AP trait grants AP
+  // Positive AP trait / power / ASP-from-AP costs AP, negative AP trait grants AP
   const totalApBudget = baseAp + ageBonusAp + journalApDelta + Math.round(getMod('apBudget'));
-  const remainingAp = totalApBudget - attrApSpent - advApSum;
+  const remainingAp = totalApBudget - attrApSpent - advApSum - powerApSum - aspApSpent;
 
   const skillWarnings: string[] = [];
 
@@ -1691,9 +1734,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     0
   );
 
-  // Misc SP (e.g., Familiarity 2 SP or specialty adjustments) counts toward SP spent!
+  // Misc SP, Powers SP, and ASP-from-SP count toward SP spent!
   const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + Math.round(getMod('spBudget'));
-  const remainingSp = totalSpBudget - advSpSum - skillCostSum - skillMiscSum;
+  const remainingSp = totalSpBudget - advSpSum - powerSpSum - aspSpSpent - skillCostSum - skillMiscSum;
   const aspTotal = (Number(ch.asp) || 0) + journalAspDelta + Math.round(getMod('asp'));
 
   // Height, Size Level (exact CORPS p. 26) & Weight (optional detach from STR)
@@ -2013,6 +2056,11 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     ageBonusSp,
     advApSum,
     advSpSum,
+    powerApSum,
+    powerSpSum,
+    aspSource,
+    aspApSpent,
+    aspSpSpent,
     journalApDelta,
     journalSpDelta,
     journalAspDelta,
@@ -2781,27 +2829,43 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   );
   const jogMs = Math.max(1, Math.round(maxRunMs * 0.5));
   const walkMs = Math.max(1, Math.round(maxRunMs * 0.25));
+  const swimMs = Math.max(0.5, r(maxRunMs * 0.2, 1));
   const standingJumpM = Math.max(1, strApt);
   const runningJumpM = Math.max(2, strApt * 2);
+  const standingHighJumpM = r(Math.max(0.3, strApt * 0.35), 2);
   const maxThrow1KgM = r((str * str) / 2, 1);
   const maxThrow5KgM = r((str * str) / 10, 1);
+  const encUnitKg = Math.round(str * str);
+  const oneHandLiftKg = r(str * str * 0.5, 1);
+  const twoHandLiftKg = r(str * str, 1);
+  const overheadLiftKg = r(str * str * 2, 1);
+  const deadLiftKg = r(str * str * 5, 1);
   const armPullPushKg = Math.round(str * str * 2);
   const legPushKg = Math.round(str * str * 4);
+  const dragGroundKg = Math.round(str * str * 6);
   const sleepHours = Math.max(1, 12 - hlt);
   return {
     maxRunMs,
     maxRunKph: r(maxRunMs * 3.6, 1),
     jogMs,
     walkMs,
+    swimMs,
     sizeMoveMod,
     customMoveBonus,
     traitMoveBonus,
     standingJumpM,
     runningJumpM,
+    standingHighJumpM,
     maxThrow1KgM,
     maxThrow5KgM,
+    encUnitKg,
+    oneHandLiftKg,
+    twoHandLiftKg,
+    overheadLiftKg,
+    deadLiftKg,
     armPullPushKg,
     legPushKg,
+    dragGroundKg,
     dailyFoodKg: 1.5,
     dailyWaterL: 2.5,
     sleepHours,

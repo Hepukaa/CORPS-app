@@ -40,6 +40,9 @@ import {
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 import { useSessionState } from '../utils/useSessionState';
+import { Calculator } from 'lucide-react';
+import { calcConcealmentSizeCheck } from '../engine/itemSizeMath';
+import { ItemSizeCalcModal } from './ItemSizeCalcModal';
 
 interface ReferenceCompendiumPanelProps {
   mode: 'bestiary' | 'reference';
@@ -68,6 +71,11 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
   const [concealAttireIdx, setConcealAttireIdx] = useSessionState<number>('corps_ref_conceal_attire', 7);
   const [concealItemSize, setConcealItemSize] = useSessionState<number>('corps_ref_conceal_size', 3);
   const [concealRangeM, setConcealRangeM] = useSessionState<number>('corps_ref_conceal_range', 2);
+  const [concealPlasticFirearm, setConcealPlasticFirearm] = useSessionState<boolean>('corps_ref_conceal_plastic', false);
+  const [concealRigidItem, setConcealRigidItem] = useSessionState<boolean>('corps_ref_conceal_rigid', false);
+  const [concealRigidLenCm, setConcealRigidLenCm] = useSessionState<number>('corps_ref_conceal_rigid_len', 25);
+  const [concealGarmentMaxCm, setConcealGarmentMaxCm] = useSessionState<number>('corps_ref_conceal_garment_max', 40);
+  const [sizeCalcOpen, setSizeCalcOpen] = useState(false);
   const [spotDistM, setSpotDistM] = useSessionState<number>('corps_ref_spot_dist', 16);
   const [spotCondMod, setSpotCondMod] = useSessionState<number>('corps_ref_spot_cond', 0);
   const [spotOutOfCombat, setSpotOutOfCombat] = useSessionState<boolean>('corps_ref_spot_ooc', false);
@@ -156,6 +164,13 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
   const concealRangeBand = concealRangeM <= 0 ? 0 : Math.ceil(Math.sqrt(concealRangeM));
   const concealRangeDiff = Math.floor((concealRangeBand + 2) / 2);
   const spotConcealedDiff = concealRangeDiff + concealSurplus;
+  const concealSizeCheck = calcConcealmentSizeCheck({
+    size: concealItemSize,
+    isPlasticFirearm: concealPlasticFirearm,
+    isRigidItem: concealRigidItem,
+    itemLengthCm: concealRigidLenCm,
+    maxGarmentDimCm: concealGarmentMaxCm,
+  });
 
   const spotRangeBand = spotDistM <= 0 ? 0 : Math.ceil(Math.sqrt(spotDistM));
   const spotBaseDiff = Math.floor((spotRangeBand + 2) / 2);
@@ -682,9 +697,19 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
       {refSection === 'conceal_spot' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
-            <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
-              Concealing Items Mini-Calculator (CORPS pp. 89–90)
-            </h3>
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+              <h3 className="font-bold text-sm text-[var(--ink-main)]">
+                Concealing Items Mini-Calculator (CORPS pp. 89–90)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSizeCalcOpen(true)}
+                className="px-2 py-0.5 text-[11px] font-medium bg-[var(--bg-well)] hover:bg-[var(--accent-soft)] border border-[var(--border-strong)] text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+                title="Open CORPS Item Size Calculator to compute Size and apply here"
+              >
+                <Calculator className="w-3 h-3" /> Size Calc
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <label className="sm:col-span-1">
                 <span className="text-[11px] text-[var(--ink-muted)]">Clothing / Concealment Attire</span>
@@ -706,7 +731,7 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                   ariaLabel="Carried item size for concealment check"
                   value={concealItemSize}
                   min={0}
-                  max={20}
+                  max={50}
                   onChange={setConcealItemSize}
                   className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
                 />
@@ -723,6 +748,53 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 />
               </label>
             </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--ink-main)]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={concealPlasticFirearm}
+                  onChange={(e) => setConcealPlasticFirearm(e.target.checked)}
+                />
+                <span>Plastic-framed firearm (×0.5 Metal Detector Size)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={concealRigidItem}
+                  onChange={(e) => setConcealRigidItem(e.target.checked)}
+                />
+                <span>Rigid item length check</span>
+              </label>
+            </div>
+
+            {concealRigidItem && (
+              <div className="grid grid-cols-2 gap-2">
+                <label>
+                  <span className="text-[11px] text-[var(--ink-muted)]">Rigid Item Length (cm)</span>
+                  <CompactNumInput
+                    ariaLabel="Rigid item length in centimeters"
+                    value={concealRigidLenCm}
+                    min={0}
+                    max={500}
+                    onChange={setConcealRigidLenCm}
+                    className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+                <label>
+                  <span className="text-[11px] text-[var(--ink-muted)]">Garment / Bag Max Dim (cm)</span>
+                  <CompactNumInput
+                    ariaLabel="Garment or container maximum concealable dimension in centimeters"
+                    value={concealGarmentMaxCm}
+                    min={0}
+                    max={500}
+                    onChange={setConcealGarmentMaxCm}
+                    className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+              </div>
+            )}
+
             <div className="p-2.5 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num text-xs space-y-1">
               {concealExcess > 0 ? (
                 <div className="text-[var(--danger)] font-bold">
@@ -733,8 +805,34 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                   Observer AWR Spot Difficulty: <strong className="text-[var(--accent)]">Diff {spotConcealedDiff}</strong> (Range Diff {concealRangeDiff} + Surplus {concealSurplus})
                 </div>
               )}
+              <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[var(--ink-main)]">
+                <span>
+                  Visual Size: <strong>{concealSizeCheck.visualSize}</strong>
+                </span>
+                <span>
+                  Metal Detector Size: <strong className="text-[var(--accent)]">{concealSizeCheck.metalDetectorSize}</strong>
+                  {concealPlasticFirearm ? ' (⌊Size × 0.5⌋)' : ''}
+                </span>
+                <span>
+                  Packed Size: <strong>{concealSizeCheck.packedSizeContribution}</strong>
+                  {concealSizeCheck.visualSize === 0 ? ' (5 Size 0 items = 1 Size)' : ''}
+                </span>
+              </div>
+              {concealSizeCheck.rigidExceedsLimit && (
+                <div className="text-[var(--danger)] font-sans text-[11px] font-semibold">
+                  ⚠ {concealSizeCheck.warningText}
+                </div>
+              )}
               <div className="text-[11px] text-[var(--ink-muted)] font-sans">{selAttire.note}</div>
             </div>
+            <ItemSizeCalcModal
+              open={sizeCalcOpen}
+              onClose={() => setSizeCalcOpen(false)}
+              itemLabel="Concealment Check Item"
+              onApplySize={(res) => {
+                setConcealItemSize(res.size);
+              }}
+            />
 
             <div className="pt-1 border-t border-[var(--border-line)] space-y-2">
               <h4 className="font-bold text-xs text-[var(--ink-main)]">Weapon Fear Check (CORPS Exp pp. 29–30)</h4>

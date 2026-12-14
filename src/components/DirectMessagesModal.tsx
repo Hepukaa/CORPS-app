@@ -68,6 +68,7 @@ interface DirectMessagesModalProps {
   onTabChange?: (tab: CommsTab) => void;
   activePartyCode?: string | null;
   activePartyName?: string;
+  activePartyOwnerId?: string | null;
   availableParties?: { code: string; name: string }[];
   onSelectPartyCode?: (code: string) => void;
   blockedUids?: string[];
@@ -79,6 +80,7 @@ interface DirectMessagesModalProps {
   onApproveActionRequest?: (req: PartyActionRequest) => Promise<void>;
   onDeclineActionRequest?: (req: PartyActionRequest) => Promise<void>;
   onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  headerExtraControls?: React.ReactNode;
   onNotify?: (msg: string) => void;
   onClose: () => void;
   onSignIn: () => Promise<void>;
@@ -170,6 +172,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   onTabChange,
   activePartyCode,
   activePartyName,
+  activePartyOwnerId,
   availableParties = [],
   onSelectPartyCode,
   blockedUids = [],
@@ -181,11 +184,13 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   onApproveActionRequest,
   onDeclineActionRequest,
   onUndoActionRequest,
+  headerExtraControls,
   onNotify,
   onClose,
   onSignIn,
 }) => {
   const myUid = user?.uid || '';
+  const isPartyOwner = Boolean(myUid && activePartyOwnerId && activePartyOwnerId === myUid);
   const myName = user?.displayName || user?.email?.split('@')[0] || 'Player';
   const blockedSet = useMemo(() => new Set(blockedUids), [blockedUids]);
 
@@ -630,12 +635,12 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={handleToggleMute}
               title={muted ? 'Unmute message notification ping' : 'Mute message notification ping'}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] border cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-1.5 py-1 text-[11px] border cursor-pointer ${
                 muted
                   ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
                   : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
@@ -644,6 +649,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
               {muted ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
               {!embedded && <span className="hidden sm:inline">{muted ? 'Ping Muted' : 'Ping On'}</span>}
             </button>
+            {headerExtraControls}
             {!embedded && (
               <button
                 type="button"
@@ -1105,12 +1111,12 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                 <strong>{mine ? 'You' : m.senderName}</strong>
                                 {timeLabel && <span>· {timeLabel}</span>}
                               </span>
-                              {mine && !isDeleted && (
+                              {(mine || isPartyOwner) && !isDeleted && (
                                 <button
                                   type="button"
                                   onClick={() => void handleDeletePartyMsg(m.id)}
                                   className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                                  title="Delete message"
+                                  title={mine ? 'Delete message' : 'Delete message (Party Owner)'}
                                 >
                                   <Trash2 className="w-3 h-3" />
                                 </button>
@@ -1497,6 +1503,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
 
   const lightbox = lightboxImg ? (
         <div
+          data-keep-sidebar-open="true"
           className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
           onClick={() => setLightboxImg(null)}
         >
