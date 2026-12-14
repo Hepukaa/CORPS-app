@@ -2900,7 +2900,19 @@ export function savedBuildToEquipment(
         if (Number.isFinite(Number(d.throwRm))) rm = Number(d.throwRm);
         else rm = undefined;
         if (Number.isFinite(Number(d.throwMaxM))) rmM = Number(d.throwMaxM);
-        if (Number.isFinite(Number(d.totalCorpsDv1H))) {
+        if (Number.isFinite(Number(d.sb))) {
+          const fmtSigned = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+          const sb1 = Math.round(Number(d.sb));
+          const sb2 = Number.isFinite(Number(d.sb2H)) ? Math.round(Number(d.sb2H)) : sb1;
+          const isOneHCapable = Boolean(d.oneH);
+          const using2H = Boolean(d.using2HBonus);
+          if (isOneHCapable && !using2H && sb2 !== sb1) {
+            dvSummary = `DV ${fmtSigned(sb1)}/${fmtSigned(sb2)}`;
+          } else {
+            const effSb = using2H ? sb2 : sb1;
+            dvSummary = `DV ${fmtSigned(effSb)}`;
+          }
+        } else if (Number.isFinite(Number(d.totalCorpsDv1H))) {
           const dv1 = Math.round(Number(d.totalCorpsDv1H));
           const dv2 = Number.isFinite(Number(d.totalCorpsDv2H)) ? Math.round(Number(d.totalCorpsDv2H)) : dv1;
           dvSummary = dv2 !== dv1 ? `${dv1}/${dv2}DV` : `${dv1}DV`;

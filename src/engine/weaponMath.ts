@@ -1664,7 +1664,9 @@ export interface MeleeInput {
   wood: boolean;
   str?: number; // User CORPS STR for total melee DV & throw range
   thrown?: boolean; // Balanced for throwing
-  parry?: boolean; // Defensive guard / parrying design
+  parry?: boolean; // Optional custom / Defensive Guard (+1 Parry)
+  useTwoHanded?: boolean; // Apply 3G3 p. 67 ×1.5 DV & +1 3G3 Init when using a 1H-capable weapon 2H
+  allHaftAv?: boolean; // 3G3 pp. 67, 79, 82: All-haft / improvised ×0.25 AV (defaults on for K=5)
 }
 
 export const DEFAULT_MELEE: MeleeInput = {
@@ -1681,7 +1683,15 @@ export const DEFAULT_MELEE: MeleeInput = {
   str: 4,
   thrown: false,
   parry: false,
+  useTwoHanded: false,
+  allHaftAv: false,
 };
+
+function meleeConvSummary(dv: number): string {
+  const ms = Math.round(dv / 4 - 1);
+  const avgStrDv = Math.max(0, 1 + ms);
+  return `TimeLords ${r(dv, 0)} · CORPS ${signed(ms)} (DV ${avgStrDv} @ avg STR) · GURPS avg ${r(0.26 * Math.pow(dv, 1.12), 1)} · Hero avg ${r(8.37 * log10(Math.max(1, dv)) - 6.5, 1)} · MasterBook ${r(8.3 * Math.pow(dv, 0.25), 0)} · Trav. pen ${Math.max(0, Math.floor(Math.pow(dv, 0.43) - 1))} · TNE ${tneDmg(dv)}`;
+}
 
 export function calcMelee(v: MeleeInput): CalcResult {
   const K = [3, 5, 7, 8, 9];
@@ -1696,39 +1706,75 @@ export function calcMelee(v: MeleeInput): CalcResult {
   const monoBonus = v.en === 3 ? 6 : v.en === 4 ? 9 : 0;
   const d1 = dvCalc(kv) + monoBonus;
   const d2 = v.k2 >= 0 ? dvCalc(K[v.k2]) + monoBonus : null;
-  const av = Math.max(2, Math.ceil((v.m / Math.max(0.3, v.len / 100)) * 3 * sq(v.tl)));
+
+  // 3G3 pp. 67, 79, 82: Full AV vs All-haft / Improvised (×0.25, min 2 in 3G3; ceil(base_cAv * 0.25) in CORPS)
+  const isAllHaftAv = v.allHaftAv !== undefined ? Boolean(v.allHaftAv) : v.k1 === 1;
+  const baseAv = Math.max(2, Math.ceil((v.m / Math.max(0.3, v.len / 100)) * 3 * sq(v.tl)));
+  const av = isAllHaftAv ? Math.max(2, Math.ceil(baseAv * 0.25)) : baseAv;
   const bp = v.m * 5;
   const im = [20, 20, 10, 20, 20][v.k1] || 20;
   const I = v.m * loc * im;
   const ib = initOf(I);
   const ini = ib - v.conc;
-  const lim = [8, 8, 12, 10, 8][v.k1] || 8;
+
+  // 3G3 p. 67 1H thresholds: <8 unbalanced (K9) / lash (K3), <10 balanced (K8) / improvised (K5), <12 thrusting (K7)
+  const lim = [8, 10, 12, 10, 8][v.k1] || 8;
   const oneH = mx < lim;
+  const using2HBonus = oneH && Boolean(v.useTwoHanded);
+
   const iaM = v.qual === 0 ? 0 : v.qual === 1 ? 1 : 2;
   const tlM = v.tld >= 0 ? Math.pow(v.tld + 1, 2) : 1 / Math.pow(Math.abs(v.tld) + 1, 2);
   const mx2 = Math.max(d1, d2 || 0);
   const enM = v.en === 4 ? 10 : v.en === 3 ? 8 : v.en > 0 ? 4 : 1;
   const cost = mx2 * mx2 * tlM * enM * (v.qual === 2 ? 4 : 1) * (v.parry ? 1.25 : 1) * (v.thrown ? 1.15 : 1);
   const bk = bulk(v.m * 1000, v.len, v.tl, [5, 4, 3, 2]);
-  const sb = Math.round(mx2 / 4 - 1);
-  const sb2H = Math.round((d1 * 1.5) / 4 - 1);
+
+  // CORPS p. 45 / 3G3 p. 82: Melee DV adds weapon modifier to Punch/STR base damage floor((STR + 2) / 4)
   const userStr = Math.max(1, Math.round(v.str ?? 4));
+  const basePunchDv = Math.floor((userStr + 2) / 4);
+  const sb = Math.round(mx2 / 4 - 1);
+  // 3G3 p. 67: Only 1H-capable weapons gain ×1.5 DV and +1 3G3 Init when wielded two-handed
+  const sb2H = oneH ? Math.round((mx2 * 1.5) / 4 - 1) : sb;
   const minStr = Math.max(1, Math.ceil(Math.sqrt(mx)));
-  const totalCorpsDv1H = Math.max(1, userStr + sb);
-  const totalCorpsDv2H = Math.max(1, userStr + sb2H);
+  const totalCorpsDv1H = Math.max(0, basePunchDv + sb);
+  const totalCorpsDv2H = oneH ? Math.max(0, basePunchDv + sb2H) : totalCorpsDv1H;
+  const activeSb = using2HBonus ? sb2H : sb;
+  const activeTotalCorpsDv = using2HBonus ? totalCorpsDv2H : totalCorpsDv1H;
+  const activeD1 = using2HBonus ? Math.round(d1 * 1.5) : d1;
+  const activeD2 = d2 !== null ? (using2HBonus ? Math.round(d2 * 1.5) : d2) : null;
+
   const cSize = csize(bk.sz, bk.L, v.m / bk.L) + (v.wood ? 2 : 0);
-  const cAv = Math.ceil((av * 2) / 3);
+  const baseCAv = Math.ceil((baseAv * 2) / 3);
+  const cAv = isAllHaftAv ? Math.max(1, Math.ceil(baseCAv * 0.25)) : baseCAv;
   const cLen = v.len <= 15 ? 1 : v.len <= 25 ? 2 : v.len <= 50 ? 3 : v.len <= 100 ? 4 : v.len <= 200 ? 5 : 6;
-  const cIni = ini >= 0 ? Math.floor(ini / 2) : Math.ceil(ini / 2);
-  const avStr =
-    v.k1 === 4
-      ? `${Math.ceil(cAv * 1.5)}/${Math.ceil(cAv * 0.5)} (head/haft)`
+  const effIni = using2HBonus ? ini + 1 : ini;
+  const cIni = effIni >= 0 ? Math.floor(effIni / 2) : Math.ceil(effIni / 2);
+
+  const av3g3Str = isAllHaftAv
+    ? `${av} (all-haft / improvised ×0.25 of ${baseAv}, min 2)`
+    : v.k1 === 4
+      ? `${av} (head ×1.5 / haft ×0.5)`
       : v.qual === 0
-        ? `${Math.ceil(cAv * 1.5)}/${Math.ceil(cAv * 0.25)} (tool)`
-        : `${cAv}`;
+        ? `${av} (tool: head ×1.5 / haft ×0.25)`
+        : `${av} (full reinforced blade/body)`;
+
+  const avStr = isAllHaftAv
+    ? `${cAv} (all-haft / improvised ×0.25 of ${baseCAv})`
+    : v.k1 === 4
+      ? `${Math.ceil(baseCAv * 1.5)}/${Math.ceil(baseCAv * 0.5)} (head/haft)`
+      : v.qual === 0
+        ? `${Math.ceil(baseCAv * 1.5)}/${Math.ceil(baseCAv * 0.25)} (tool head/haft)`
+        : `${cAv} (full reinforced blade/body)`;
 
   const throwMaxM = v.thrown ? Math.max(3, Math.round((userStr * 5) / Math.pow(Math.max(0.2, v.m), 0.6))) : 0;
   const throwRm = v.thrown ? (v.m <= 0.5 ? 1 : 0) + (v.qual === 2 ? 1 : 0) : 0;
+
+  const fmtModOp = (n: number) => (n >= 0 ? `+ ${n}` : `− ${Math.abs(n)}`);
+  const corpsDvDisplay = !oneH
+    ? `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb)} = DV ${totalCorpsDv1H}`
+    : using2HBonus
+      ? `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb2H)} = DV ${totalCorpsDv2H} (2H active; 1H: ${signed(sb)} = DV ${totalCorpsDv1H})`
+      : `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb)} = DV ${totalCorpsDv1H} (1H) / ${signed(sb2H)} = DV ${totalCorpsDv2H} (2H)`;
 
   if (v.en === 3 && v.tl < 13) rows.push({ type: 'error', message: 'Monofilament / molecular blades normally require TL 13+.' });
   if (v.en === 4 && v.tl < 14) rows.push({ type: 'error', message: 'Thermal / plasma blades normally require TL 14+.' });
@@ -1738,18 +1784,43 @@ export function calcMelee(v: MeleeInput): CalcResult {
 
   rows.push(
     { type: 'section', label: '3G3 Melee Stats' },
-    { type: 'data', label: 'Damage Value (primary)', value: `${d1} → ${convSummary(d1)}` }
+    {
+      type: 'data',
+      label: 'Damage Value (primary)',
+      value: using2HBonus
+        ? `${activeD1} (1H: ${d1} ×1.5) → ${meleeConvSummary(activeD1)}`
+        : `${d1} → ${meleeConvSummary(d1)}`,
+    }
   );
-  if (d2 !== null) {
-    rows.push({ type: 'data', label: 'Damage Value (secondary)', value: `${d2} → ${convSummary(d2)}` });
+  if (d2 !== null && activeD2 !== null) {
+    rows.push({
+      type: 'data',
+      label: 'Damage Value (secondary)',
+      value: using2HBonus
+        ? `${activeD2} (1H: ${d2} ×1.5) → ${meleeConvSummary(activeD2)}`
+        : `${d2} → ${meleeConvSummary(d2)}`,
+    });
   }
   rows.push(
-    { type: 'data', label: 'Hands & Min STR', value: `${oneH ? 'One-handed (×1.5 DV & +1 Init if 2H)' : 'Two-handed'} · Est. Min STR ${minStr}` },
-    { type: 'data', label: 'Inherent Accuracy', value: `+${iaM}${v.parry ? ' · Defensive Guard (+1 Parry)' : ''}` },
-    { type: 'data', label: '3G3 Armor Value', value: `${av}${v.k1 === 4 ? ' (head ×1.5 / haft ×.5)' : ''}` },
+    {
+      type: 'data',
+      label: 'Hands & Min STR',
+      value: `${
+        oneH
+          ? using2HBonus
+            ? 'One-handed — Used 2H (×1.5 DV & +1 3G3 Init active)'
+            : 'One-handed (×1.5 DV & +1 3G3 Init if used 2H)'
+          : 'Two-handed required (base DV is 2H; no extra ×1.5 bonus)'
+      } · Est. Min STR ${minStr}`,
+    },
+    { type: 'data', label: 'Inherent Accuracy', value: `+${iaM}${v.parry ? ' · Optional Defensive Guard (+1 Parry)' : ''}` },
+    { type: 'data', label: '3G3 Armor Value', value: av3g3Str },
     { type: 'data', label: '3G3 Body Points', value: `${r(bp, 1)}` },
-    { type: 'data', label: '3G3 Initiative', value: signed(ini) },
-    { type: 'data', label: 'Cost', value: `${r(cost, 0)} Cr` }
+    {
+      type: 'data',
+      label: '3G3 Initiative',
+      value: using2HBonus ? `${signed(effIni)} (base ${signed(ini)} + 1 for 2H)` : signed(effIni),
+    }
   );
   if (v.en === 1) {
     rows.push({ type: 'data', label: 'Energy-enhanced: Stun', value: 'Separate 1.0 cm stun beam DV by battery charge (non-lethal)' });
@@ -1801,11 +1872,21 @@ export function calcMelee(v: MeleeInput): CalcResult {
     {
       type: 'data',
       label: `CORPS DV (at STR ${userStr})`,
-      value: `STR ${signed(sb)} = DV ${totalCorpsDv1H}${oneH ? ` (2H: STR ${signed(sb2H)} = DV ${totalCorpsDv2H})` : ''}`,
+      value: corpsDvDisplay,
       accent: true,
     },
-    { type: 'data', label: 'Skill Modifier (IA − 1)', value: `${signed(iaM - 1)}${v.parry ? ' (+1 Parry/Defense)' : ''}`, accent: true },
-    { type: 'data', label: 'CORPS Initiative', value: signed(cIni), accent: true },
+    {
+      type: 'data',
+      label: 'Skill Modifier (IA − 1)',
+      value: `${signed(iaM - 1)}${v.parry ? ' (+1 optional Defensive Guard bonus; std CORPS Parry = Skill − |Init|, min −1)' : ''}`,
+      accent: true,
+    },
+    {
+      type: 'data',
+      label: 'CORPS Initiative',
+      value: `${signed(cIni)}${using2HBonus ? ' (2H grip)' : ''}`,
+      accent: true,
+    },
     { type: 'data', label: 'Reach / Length class', value: `${r(v.len / 100, 2)} m (Length ${cLen})` },
     { type: 'data', label: 'CORPS Size', value: `${cSize}${v.wood ? ' (wood +2)' : ''}` },
     { type: 'data', label: 'CORPS Armor Value', value: avStr },
@@ -1824,19 +1905,19 @@ export function calcMelee(v: MeleeInput): CalcResult {
 
   const meleeOutliers: string[] = [];
   if (v.m > 12) meleeOutliers.push(`Very heavy melee weapon (${r(v.m, 1)} kg): Exceeds typical human combat weapon mass (typically 0.5–4 kg).`);
-  if (mx2 >= 30) meleeOutliers.push(`High melee DV (3G3 ${mx2}, CORPS STR${signed(sb)}): Superhuman / powered-armor melee weapon class.`);
+  if (mx2 >= 30) meleeOutliers.push(`High melee DV (3G3 ${mx2}, CORPS Base${signed(sb)}): Superhuman / powered-armor melee weapon class.`);
   if (v.len > 400) meleeOutliers.push(`Extreme reach (${r(v.len / 100, 1)} m): Pike / lance / giant-scale weapon length.`);
 
   return {
     title: `Melee · ${KO_OPTS[v.k1][1]} (TL${v.tl})`,
     hud: {
-      dv3: `${mx2}`,
-      dvc: `STR ${signed(sb)} (${totalCorpsDv1H})`,
+      dv3: `${using2HBonus ? Math.round(mx2 * 1.5) : mx2}`,
+      dvc: `${signed(activeSb)} (DV ${activeTotalCorpsDv})`,
       rc: `Len ${cLen}`,
-      rm: `${oneH ? '1H' : '2H'} · Skill ${signed(iaM - 1)}`,
+      rm: `${!oneH ? '2H' : using2HBonus ? '1H→2H' : '1H'} · Skill ${signed(iaM - 1)}`,
       mass: `${r(v.m, 2)} kg`,
       sz: `CORPS Size ${cSize}`,
-      ini: `${signed(ini)} / ${signed(cIni)}`,
+      ini: `${signed(effIni)} / ${signed(cIni)}`,
       rof: v.thrown ? `Melee / Thrown ${throwMaxM}m` : 'Melee',
       cost: `${r(cost, 0)} Cr`,
       visual: {
@@ -1857,18 +1938,27 @@ export function calcMelee(v: MeleeInput): CalcResult {
       derived: {
         d1,
         d2,
+        basePunchDv,
         sb,
         sb2H,
+        activeSb,
         totalCorpsDv1H,
         totalCorpsDv2H,
+        activeTotalCorpsDv,
+        oneH,
+        using2HBonus,
+        isAllHaftAv,
+        baseAv,
         av,
+        baseCAv,
         cAv,
         bp,
         ini,
+        effIni,
         cIni,
         cSize,
         cLen,
-        meleeHands: oneH ? '1H' : '2H',
+        meleeHands: !oneH ? '2H' : using2HBonus ? '2H (1H-capable)' : '1H',
         meleeSkillMod: iaM - 1,
         damageType:
           v.en === 4

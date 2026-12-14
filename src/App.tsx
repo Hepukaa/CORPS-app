@@ -3759,6 +3759,7 @@ function WorkbenchApp() {
             {/* Top-Right Hamburger Button (toggles collapsible Right Sidebar to remembered panel) */}
             <button
               type="button"
+              data-keep-sidebar-open="true"
               onClick={() => {
                 if (sidebarOpen) {
                   setSidebarOpen(false);
@@ -5430,13 +5431,30 @@ const MeleeForm: React.FC<{
   const upd = <K extends keyof MeleeInput>(k: K, val: MeleeInput[K]) =>
     setV((prev) => ({ ...prev, [k]: val }));
 
+  const lim = [8, 10, 12, 10, 8][v.k1] || 8;
+  const loc = Math.max(0.5, (v.len || 0) / 15);
+  const canUseOneHanded = (v.m || 0) * loc < lim;
+  const isAllHaftChecked = v.allHaftAv !== undefined ? Boolean(v.allHaftAv) : v.k1 === 1;
+
   return (
     <div>
       <GroupHeader title="Dimensions & Attack Profile" />
       <NumField label="Tech Level" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
       <NumField label="Overall length (cm)" value={v.len} onChange={(x) => upd('len', x)} min={5} />
       <NumField label="Mass (kg)" value={v.m} onChange={(x) => upd('m', x)} step={0.1} min={0.1} />
-      <SelField label="Primary attack" value={v.k1} options={KO_OPTS} onChange={(x) => upd('k1', +x)} />
+      <SelField
+        label="Primary attack"
+        value={v.k1}
+        options={KO_OPTS}
+        onChange={(x) => {
+          const nextK1 = +x;
+          setV((prev) => ({
+            ...prev,
+            k1: nextK1,
+            allHaftAv: nextK1 === 1 ? true : prev.k1 === 1 ? false : prev.allHaftAv,
+          }));
+        }}
+      />
       <SelField
         label="Secondary attack"
         value={v.k2}
@@ -5478,8 +5496,20 @@ const MeleeForm: React.FC<{
         ]}
         onChange={(x) => upd('en', +x)}
       />
+      {canUseOneHanded && (
+        <CheckField
+          label="Wield 1H weapon two-handed (×1.5 3G3 DV, +1 3G3 Init)"
+          checked={Boolean(v.useTwoHanded)}
+          onChange={(x) => upd('useTwoHanded', x)}
+        />
+      )}
+      <CheckField
+        label="All-haft / Improvised AV (×0.25, 3G3 pp. 67/79/82)"
+        checked={isAllHaftChecked}
+        onChange={(x) => upd('allHaftAv', x)}
+      />
       <CheckField label="Balanced for throwing" checked={Boolean(v.thrown)} onChange={(x) => upd('thrown', x)} />
-      <CheckField label="Defensive parry guard (+1)" checked={Boolean(v.parry)} onChange={(x) => upd('parry', x)} />
+      <CheckField label="Optional Defensive Guard (+1 Parry)" checked={Boolean(v.parry)} onChange={(x) => upd('parry', x)} />
       <CheckField label="Mostly wood (+2 CORPS Size)" checked={v.wood} onChange={(x) => upd('wood', x)} />
     </div>
   );

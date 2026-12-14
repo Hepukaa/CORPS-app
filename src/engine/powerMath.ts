@@ -398,11 +398,23 @@ export const LIMITED_USES_OPTIONS: Array<{ id: LimitedUsesOption; label: string;
   { id: '1', label: '1 use (−5 SP)', discount: 5 },
 ];
 
+export interface CustomPowerEnhancement {
+  id: string;
+  label: string;
+  /** Positive SP cost added (0..100) */
+  spAddition: number;
+  /** Optional custom value / mechanical effect (e.g. "+2 DV", "AP ½ AV", "×2 Range") */
+  valueText?: string;
+  note?: string;
+}
+
 export interface CustomPowerLimitation {
   id: string;
   label: string;
-  /** Signed SP adjustment or positive reduction (stored as spReduction > 0 = -SP; allow negative for custom +SP if needed, default positive reduction) */
+  /** Positive SP reduction (e.g. 2 = −2 SP); legacy negative values still supported */
   spReduction: number;
+  /** Optional custom value / mechanical note */
+  valueText?: string;
   note?: string;
 }
 
@@ -452,7 +464,8 @@ export interface PowerModifierBlock {
   limitedUses: LimitedUsesOption;   // 0 to -5 SP
   rechargeable: boolean;            // 1 hr per SP per charge
 
-  // Custom Limitations (multiple entries supported)
+  // Custom Enhancements (+SP) & Limitations (−SP)
+  customEnhancements: CustomPowerEnhancement[];
   customLimitations: CustomPowerLimitation[];
 }
 
@@ -496,6 +509,7 @@ export const DEFAULT_MODIFIER_BLOCK: PowerModifierBlock = {
   limitedUses: 'unlimited',
   rechargeable: false,
 
+  customEnhancements: [],
   customLimitations: [],
 };
 
@@ -522,7 +536,9 @@ export interface PowerMultipleEntry {
   label: string;
   type: PowerMultipleType;
   dependencyMode: PowerMultipleDependencyMode;
-  /** Factor: ×2-based (1.05..2.0, default 2.0) for power/area/target; ×4-based (1.05..4.0, default 4.0) for time */
+  /** Number of multiples stacked in this entry (1 = +1× Base → 2× Total; 3 = +3× Base → 4× Total) */
+  count: number;
+  /** Per-step factor: ×2-based (1.05..2.0, default 2.0) for power/area/target; ×4-based (1.05..4.0, default 4.0) for time */
   factor: number;
   areaMode?: PowerAreaMode;
   areaCustomNote?: string;
@@ -551,6 +567,7 @@ export function createDefaultMultiple(
     label: labelMap[type],
     type,
     dependencyMode: 'stacked',
+    count: 1,
     factor: defaultFactor,
     areaMode: type === 'area' ? 'radius' : undefined,
     areaCustomNote: '',
@@ -567,6 +584,7 @@ export function cloneModifierBlock(m: PowerModifierBlock): PowerModifierBlock {
     ...m,
     causesSpecialEffects: [...(m.causesSpecialEffects || [])],
     preventsSpecialEffects: [...(m.preventsSpecialEffects || [])],
+    customEnhancements: (m.customEnhancements || []).map((c) => ({ ...c })),
     customLimitations: (m.customLimitations || []).map((c) => ({ ...c })),
   };
 }
@@ -908,13 +926,26 @@ function normalizeSixCategories(raw: Partial<SixCategories> | undefined, legacy?
 
 function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): PowerModifierBlock {
   if (!raw || typeof raw !== 'object') return cloneModifierBlock(DEFAULT_MODIFIER_BLOCK);
+  const customEnhancements: CustomPowerEnhancement[] = Array.isArray(raw.customEnhancements)
+    ? raw.customEnhancements
+        .filter((c) => c && typeof c === 'object')
+        .map((c, idx) => ({
+          id: typeof c.id === 'string' && c.id ? c.id : `cenh_${idx}_${Date.now().toString(36)}`,
+          label: typeof c.label === 'string' ? c.label : '',
+          spAddition: Math.max(-30, Math.min(100, Math.round(Number(c.spAddition) || 0))),
+          valueText: typeof c.valueText === 'string' ? c.valueText : undefined,
+          note: typeof c.note === 'string' ? c.note : undefined,
+        }))
+    : [];
+
   const customLimitations: CustomPowerLimitation[] = Array.isArray(raw.customLimitations)
     ? raw.customLimitations
         .filter((c) => c && typeof c === 'object')
         .map((c, idx) => ({
           id: typeof c.id === 'string' && c.id ? c.id : `clim_${idx}_${Date.now().toString(36)}`,
           label: typeof c.label === 'string' ? c.label : '',
-          spReduction: Math.max(-20, Math.min(30, Math.round(Number(c.spReduction) || 0))),
+          spReduction: Math.max(-30, Math.min(100, Math.round(Number(c.spReduction) || 0))),
+          valueText: typeof c.valueText === 'string' ? c.valueText : undefined,
           note: typeof c.note === 'string' ? c.note : undefined,
         }))
     : [];
@@ -932,6 +963,7 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
     preventsSpecialEffects: Array.isArray(raw.preventsSpecialEffects)
       ? raw.preventsSpecialEffects.filter((s): s is string => typeof s === 'string')
       : [],
+    customEnhancements,
     customLimitations,
   };
 }
@@ -1024,11 +1056,13 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
             : 'power';
         const maxF = mType === 'time' ? 4.0 : 2.0;
         const factor = Math.max(1.05, Math.min(maxF, Number(m.factor) || maxF));
+        const count = Math.max(1, Math.min(10, Math.round(Number(m.count) || 1)));
         return {
           id: typeof m.id === 'string' && m.id ? m.id : `mult_${i}_${Date.now().toString(36)}`,
           label: typeof m.label === 'string' && m.label.trim() ? m.label : `${mType[0].toUpperCase()}${mType.slice(1)} Multiple #${i + 1}`,
           type: mType,
           dependencyMode: m.dependencyMode === 'independent' ? 'independent' : 'stacked',
+          count,
           factor,
           areaMode: m.areaMode || (mType === 'area' ? 'radius' : undefined),
           areaCustomNote: typeof m.areaCustomNote === 'string' ? m.areaCustomNote : '',
@@ -1323,12 +1357,26 @@ export function evaluatePowerBlock(
     });
   }
 
-  // Custom Limitations
-  for (const clim of mods.customLimitations) {
-    const val = Math.round(Number(clim.spReduction) || 0);
-    if (val !== 0 || clim.label.trim()) {
+  // Custom Enhancements (+SP)
+  for (const cenh of mods.customEnhancements || []) {
+    const val = Math.round(Number(cenh.spAddition) || 0);
+    const valSuffix = cenh.valueText?.trim() ? ` [${cenh.valueText.trim()}]` : '';
+    if (val !== 0 || cenh.label.trim() || valSuffix) {
       modifierLines.push({
-        label: clim.label.trim() || 'Custom Limitation',
+        label: `${cenh.label.trim() || 'Custom Enhancement'}${valSuffix}`,
+        delta: val,
+        note: cenh.note?.trim() || undefined,
+      });
+    }
+  }
+
+  // Custom Limitations (−SP)
+  for (const clim of mods.customLimitations || []) {
+    const val = Math.round(Number(clim.spReduction) || 0);
+    const valSuffix = clim.valueText?.trim() ? ` [${clim.valueText.trim()}]` : '';
+    if (val !== 0 || clim.label.trim() || valSuffix) {
+      modifierLines.push({
+        label: `${clim.label.trim() || 'Custom Limitation'}${valSuffix}`,
         delta: -val,
         note: clim.note?.trim() || undefined,
       });
@@ -1344,11 +1392,12 @@ export function evaluatePowerBlock(
 
   let rawBuiltSp = baseCategorySp + positiveModSp - negativeModSp;
   let omniCapApplied = false;
-  if (mods.omniPower && isBasePower && rawBuiltSp > 30) {
-    // CORPS Basic p. 98: Omni-power (+10) final cost capped at 30 SP (limits reduce from 40 before cap -> rawBuiltSp already includes limits, capped at 30)
+  if (mods.omniPower && rawBuiltSp > 30) {
+    // CORPS Basic p. 98: Omni-power (+10) final cost capped at 30 SP (applies consistently to base and inheriting multiples)
     rawBuiltSp = 30;
     omniCapApplied = true;
   }
+  void isBasePower;
 
   return {
     effectiveCategories,
@@ -1369,7 +1418,14 @@ export interface EvaluatedMultipleResult {
   effectiveCategories: SixCategories;
   effectiveModifiers: PowerModifierBlock;
   blockEval: EvaluatedBlockCost;
+  /** Number of multiples in this entry (1 = +1× base, 3 = +3× base) */
+  count: number;
+  /** Total effect multiplier for this entry (e.g. 2^count for power/area/target, 4^count for time) */
+  totalEffectFactor: number;
+  /** Equivalent multiple units (e.g. 1, 2, 3, or 0.5 for a ×1.5 fractional multiple) */
+  multipleUnits: number;
   fullStepBuiltSp: number;
+  singleUnitFinalSp: number;
   isFractional: boolean;
   fractionalRawSp: number;
   finalMultipleSp: number;
@@ -1396,6 +1452,8 @@ export interface PowerBuilderResult {
   baseFinalSp: number;
   baseMinFloorApplied: boolean;
   multiplesEval: EvaluatedMultipleResult[];
+  /** Sum of multiple units across all entries (1 = 2× Base, 3 = 4× Base) */
+  totalMultipleUnits: number;
   multiplesTotalSp: number;
   totalSpBeforeCampaign: number;
   finalSpCost: number;
@@ -1575,7 +1633,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const baseFinalSp = baseCostCalc.finalSp;
   const baseMinFloorApplied = baseCostCalc.minFloorApplied;
 
-  // 2. Multiples
+  // 2. Multiples (CORPS Basic pp. 106–108: each multiple adds +1× Base Cost; 1× = 2× Base, 3× = 4× Base)
   const multiplesEval: EvaluatedMultipleResult[] = input.multiples.map((m) => {
     const effCats = m.inheritCategories ? baseEval.effectiveCategories : m.categories;
     const effMods = m.inheritModifiers ? input.modifiers : m.modifiers;
@@ -1585,58 +1643,82 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
       warnings.push(`"${m.label}": Power Multiples are disallowed when "Aptitude Only (−3 SP)" is checked (Basic p. 98).`);
     }
 
+    const count = Math.max(1, Math.min(10, Math.round(Number(m.count) || 1)));
     const fullStep = m.type === 'time' ? 4.0 : 2.0;
     const factor = Math.max(1.05, Math.min(fullStep, Number(m.factor) || fullStep));
     const isFractional = factor < fullStep - 0.0001;
+    const totalEffectFactor = Math.pow(fullStep, count - 1) * factor;
 
-    // Fractional Multiple scaling
-    let fractionalRawSp: number;
-    if (!isFractional) {
-      fractionalRawSp = blockEval.rawBuiltSp;
-    } else if (m.type === 'time') {
-      const ratio =
-        input.timeFractionalFormula === 'log4'
-          ? Math.log(factor) / Math.log(4)
-          : (factor - 1.0) / 3.0;
-      fractionalRawSp = roundHalfUp(blockEval.rawBuiltSp * ratio);
-    } else {
-      fractionalRawSp = roundHalfUp(blockEval.rawBuiltSp * (factor - 1.0));
-    }
-
-    const enforce5SpFloor = !(isFractional && input.allowFractionalBelow5Sp);
-    const multCalc = applyMinAndCampaign(
-      fractionalRawSp,
+    // Single full multiple unit cost (= exact 1× Base Cost when inheriting categories & modifiers)
+    const unitCalc = applyMinAndCampaign(
+      blockEval.rawBuiltSp,
       input.campaignCostMultiplier,
       input.minCostOrder,
-      enforce5SpFloor
+      true
     );
+    const singleUnitFinalSp = unitCalc.finalSp;
 
+    let fracRatio = 1.0;
+    let fractionalRawSp = blockEval.rawBuiltSp;
+    let finalMultipleSp: number;
+    let minFloorApplied = unitCalc.minFloorApplied;
+
+    if (!isFractional) {
+      // Exact CORPS rule: N full multiples add N × (1× sub-power cost) -> Base + N×Base = (N+1)×Base
+      finalMultipleSp = count * singleUnitFinalSp;
+    } else {
+      fracRatio =
+        m.type === 'time'
+          ? input.timeFractionalFormula === 'log4'
+            ? Math.log(factor) / Math.log(4)
+            : (factor - 1.0) / 3.0
+          : factor - 1.0;
+      fractionalRawSp = roundHalfUp(blockEval.rawBuiltSp * fracRatio);
+      const enforce5SpFloor = !input.allowFractionalBelow5Sp;
+      const fracCalc = applyMinAndCampaign(
+        fractionalRawSp,
+        input.campaignCostMultiplier,
+        input.minCostOrder,
+        enforce5SpFloor
+      );
+      finalMultipleSp = (count - 1) * singleUnitFinalSp + fracCalc.finalSp;
+      minFloorApplied = (count > 1 && unitCalc.minFloorApplied) || fracCalc.minFloorApplied;
+    }
+
+    const multipleUnits = isFractional ? count - 1 + fracRatio : count;
     const contextDiffs = describeCategoryDiffs(baseEval.effectiveCategories, effCats, effMods, input.modifiers);
     if (m.conditionNote?.trim()) contextDiffs.push(m.conditionNote.trim());
 
     return {
-      entry: { ...m, factor },
+      entry: { ...m, count, factor },
       effectiveCategories: effCats,
       effectiveModifiers: effMods,
       blockEval,
+      count,
+      totalEffectFactor,
+      multipleUnits,
       fullStepBuiltSp: blockEval.rawBuiltSp,
+      singleUnitFinalSp,
       isFractional,
       fractionalRawSp,
-      finalMultipleSp: multCalc.finalSp,
-      minFloorApplied: multCalc.minFloorApplied,
+      finalMultipleSp,
+      minFloorApplied,
       contextDiffs,
       disallowedByAptitudeOnly,
     };
   });
 
+  const totalMultipleUnits = multiplesEval.reduce((s, m) => s + m.multipleUnits, 0);
   const multiplesTotalSp = multiplesEval.reduce((s, m) => s + m.finalMultipleSp, 0);
   const finalSpCost = baseFinalSp + multiplesTotalSp;
   const totalSpBeforeCampaign =
     Math.max(5, baseEval.rawBuiltSp) +
-    multiplesEval.reduce(
-      (s, m) => s + (!(m.isFractional && input.allowFractionalBelow5Sp) ? Math.max(5, m.fractionalRawSp) : Math.max(1, m.fractionalRawSp)),
-      0
-    );
+    multiplesEval.reduce((s, m) => {
+      const fullUnitPre = Math.max(5, m.fullStepBuiltSp);
+      if (!m.isFractional) return s + m.count * fullUnitPre;
+      const fracPre = !input.allowFractionalBelow5Sp ? Math.max(5, m.fractionalRawSp) : Math.max(1, m.fractionalRawSp);
+      return s + (m.count - 1) * fullUnitPre + fracPre;
+    }, 0);
 
   // Attribute Source AP Cost
   // Item / Cyber-Battery POW (p. 112): POW² AP
@@ -1670,15 +1752,15 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const makeState = (label: string, activeMults: EvaluatedMultipleResult[], contextDiffs: string): CharPowerConditionalState => {
     const powerFactor = activeMults
       .filter((m) => m.entry.type === 'power' && !m.disallowedByAptitudeOnly)
-      .reduce((acc, m) => acc * m.entry.factor, 1);
+      .reduce((acc, m) => acc * m.totalEffectFactor, 1);
     const areaMults = activeMults.filter((m) => m.entry.type === 'area');
-    const areaFactor = areaMults.reduce((acc, m) => acc * m.entry.factor, 1);
+    const areaFactor = areaMults.reduce((acc, m) => acc * m.totalEffectFactor, 1);
     const timeMults = activeMults.filter((m) => m.entry.type === 'time');
-    const timeFactor = timeMults.reduce((acc, m) => acc * m.entry.factor, 1);
-    const fullTimeCount = timeMults.filter((m) => !m.isFractional).length;
+    const timeFactor = timeMults.reduce((acc, m) => acc * m.totalEffectFactor, 1);
+    const fullTimeCount = timeMults.reduce((acc, m) => acc + (m.isFractional ? m.count - 1 : m.count), 0);
     const targetFactor = activeMults
       .filter((m) => m.entry.type === 'target')
-      .reduce((acc, m) => acc * m.entry.factor, 1);
+      .reduce((acc, m) => acc * m.totalEffectFactor, 1);
 
     const effPow = roundHalfUp(basePow * powerFactor);
     const durLabel = formatDurationFromProduct(timeFactor, fullTimeCount);
@@ -1784,7 +1866,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const maxState = conditionalStates[conditionalStates.length - 1];
   const allPowerFactor = multiplesEval
     .filter((m) => m.entry.type === 'power' && !m.disallowedByAptitudeOnly)
-    .reduce((acc, m) => acc * m.entry.factor, 1);
+    .reduce((acc, m) => acc * m.totalEffectFactor, 1);
   const maxEffectivePow = roundHalfUp(basePow * allPowerFactor);
 
   // Target & area & duration summary across all attached multiples
@@ -1792,16 +1874,16 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const allTimeMults = multiplesEval.filter((m) => m.entry.type === 'time');
   const allTargetMults = multiplesEval.filter((m) => m.entry.type === 'target');
   const areaLabel = formatAreaFromProduct(
-    allAreaMults.reduce((a, m) => a * m.entry.factor, 1),
+    allAreaMults.reduce((a, m) => a * m.totalEffectFactor, 1),
     allAreaMults.map((m) => m.entry.areaMode || 'radius'),
     allAreaMults.map((m) => m.entry.areaCustomNote || '').filter(Boolean)
   );
   const durationLabel = formatDurationFromProduct(
-    allTimeMults.reduce((a, m) => a * m.entry.factor, 1),
-    allTimeMults.filter((m) => !m.isFractional).length
+    allTimeMults.reduce((a, m) => a * m.totalEffectFactor, 1),
+    allTimeMults.reduce((a, m) => a + (m.isFractional ? m.count - 1 : m.count), 0)
   );
   const targetsLabel = formatTargetsFromProduct(
-    allTargetMults.reduce((a, m) => a * m.entry.factor, 1),
+    allTargetMults.reduce((a, m) => a * m.totalEffectFactor, 1),
     input.powerType
   );
 
@@ -1861,6 +1943,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     baseFinalSp,
     baseMinFloorApplied,
     multiplesEval,
+    totalMultipleUnits,
     multiplesTotalSp,
     totalSpBeforeCampaign,
     finalSpCost,

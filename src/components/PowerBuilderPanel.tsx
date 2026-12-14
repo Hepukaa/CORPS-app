@@ -24,6 +24,7 @@ import {
   CastingRollDiff,
   ConcTimeOption,
   CorpsPowerType,
+  CustomPowerEnhancement,
   CustomPowerLimitation,
   DEFAULT_POWER_INPUT,
   DelayedReleaseOption,
@@ -180,14 +181,27 @@ const ModifierBlockEditor: React.FC<{
 
   const concDef = CONC_TIME_OPTIONS.find((c) => c.id === mods.concTime) || CONC_TIME_OPTIONS[0];
 
+  const addCustomEnhancement = () => {
+    const item: CustomPowerEnhancement = {
+      id: `cenh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      label: '',
+      spAddition: 2,
+      valueText: '',
+    };
+    patch({ customEnhancements: [...(mods.customEnhancements || []), item] });
+  };
+
   const addCustomLimitation = () => {
     const item: CustomPowerLimitation = {
       id: `clim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       label: '',
-      spReduction: 1,
+      spReduction: 2,
+      valueText: '',
     };
-    patch({ customLimitations: [...mods.customLimitations, item] });
+    patch({ customLimitations: [...(mods.customLimitations || []), item] });
   };
+
+  const customModCount = (mods.customEnhancements?.length || 0) + (mods.customLimitations?.length || 0);
 
   return (
     <div className="space-y-2">
@@ -198,7 +212,7 @@ const ModifierBlockEditor: React.FC<{
             ['prep', 'Threshold, Prep & Rolls'],
             ['general', 'General Modifiers'],
             ['focus', 'Focus & Object'],
-            ['custom', `Custom (${mods.customLimitations.length})`],
+            ['custom', `Custom Enh. / Limits (${customModCount})`],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -844,76 +858,186 @@ const ModifierBlockEditor: React.FC<{
         </div>
       )}
 
-      {/* TAB 4: Multiple Custom Limitations */}
+      {/* TAB 4: Custom Enhancements (+SP) & Custom Limitations (−SP) */}
       {subTab === 'custom' && (
-        <div className="space-y-2 text-[11px]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--ink-muted)]">
-              Add custom GM-approved limitations (−SP) or custom modifiers (use negative reduction for +SP).
-            </span>
-            <button
-              type="button"
-              onClick={addCustomLimitation}
-              className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <Plus className="w-3 h-3" /> Add Custom
-            </button>
-          </div>
-          {mods.customLimitations.length === 0 ? (
-            <div className="p-2.5 border border-dashed border-[var(--border-line)] text-[var(--ink-muted)] italic text-center">
-              No custom limitations added yet.
+        <div className="space-y-3 text-[11px]">
+          {/* Custom Enhancements (+SP) */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-bold text-[var(--accent)] block">Custom Enhancements (+SP)</span>
+                <span className="text-[10px] text-[var(--ink-muted)]">
+                  Add custom GM-approved enhancements with any custom effect/value and +SP cost.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={addCustomEnhancement}
+                className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3 h-3" /> Add Enhancement
+              </button>
             </div>
-          ) : (
-            <div className="space-y-1.5">
-              {mods.customLimitations.map((clim, idx) => (
-                <div
-                  key={clim.id}
-                  className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
-                >
-                  <input
-                    type="text"
-                    value={clim.label}
-                    onChange={(e) =>
-                      patch({
-                        customLimitations: mods.customLimitations.map((c) =>
-                          c.id === clim.id ? { ...c, label: e.target.value } : c
-                        ),
-                      })
-                    }
-                    placeholder={`Custom limitation #${idx + 1}…`}
-                    className="col-span-7 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                  />
-                  <div className="col-span-4 flex items-center gap-1">
-                    <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
-                    <CompactNumInput
-                      ariaLabel={`Custom limitation ${idx + 1} SP discount`}
-                      value={clim.spReduction}
-                      min={-20}
-                      max={30}
-                      onChange={(v) =>
+            {(mods.customEnhancements || []).length === 0 ? (
+              <div className="p-2 border border-dashed border-[var(--border-line)] text-[var(--ink-muted)] italic text-center">
+                No custom enhancements added yet.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {(mods.customEnhancements || []).map((cenh, idx) => (
+                  <div
+                    key={cenh.id}
+                    className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                  >
+                    <input
+                      type="text"
+                      value={cenh.label}
+                      onChange={(e) =>
                         patch({
-                          customLimitations: mods.customLimitations.map((c) =>
-                            c.id === clim.id ? { ...c, spReduction: v } : c
+                          customEnhancements: (mods.customEnhancements || []).map((c) =>
+                            c.id === cenh.id ? { ...c, label: e.target.value } : c
                           ),
                         })
                       }
-                      className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                      placeholder={`Enhancement #${idx + 1} (e.g. Armor Piercing)…`}
+                      className="col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                     />
+                    <input
+                      type="text"
+                      value={cenh.valueText || ''}
+                      onChange={(e) =>
+                        patch({
+                          customEnhancements: (mods.customEnhancements || []).map((c) =>
+                            c.id === cenh.id ? { ...c, valueText: e.target.value } : c
+                          ),
+                        })
+                      }
+                      placeholder="Custom value (e.g. ½ AV, +2 DV)…"
+                      className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    />
+                    <div className="col-span-3 flex items-center gap-1">
+                      <span className="text-[10px] text-[var(--accent)] font-mono-num font-bold shrink-0">+SP</span>
+                      <CompactNumInput
+                        ariaLabel={`Custom enhancement ${idx + 1} SP cost`}
+                        value={cenh.spAddition}
+                        min={-30}
+                        max={100}
+                        onChange={(v) =>
+                          patch({
+                            customEnhancements: (mods.customEnhancements || []).map((c) =>
+                              c.id === cenh.id ? { ...c, spAddition: v } : c
+                            ),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patch({
+                          customEnhancements: (mods.customEnhancements || []).filter((c) => c.id !== cenh.id),
+                        })
+                      }
+                      className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      title="Remove custom enhancement"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({ customLimitations: mods.customLimitations.filter((c) => c.id !== clim.id) })
-                    }
-                    className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                    title="Remove custom limitation"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Custom Limitations (−SP) */}
+          <div className="space-y-1.5 pt-2 border-t border-[var(--border-line)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-bold text-[var(--ok)] block">Custom Limitations (−SP)</span>
+                <span className="text-[10px] text-[var(--ink-muted)]">
+                  Add custom GM-approved limitations with optional value/condition and −SP discount.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={addCustomLimitation}
+                className="px-2 py-1 text-[11px] font-semibold border border-[var(--ok)] bg-[var(--bg-well)] text-[var(--ok)] hover:bg-[var(--ok)] hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3 h-3" /> Add Limitation
+              </button>
             </div>
-          )}
+            {(mods.customLimitations || []).length === 0 ? (
+              <div className="p-2 border border-dashed border-[var(--border-line)] text-[var(--ink-muted)] italic text-center">
+                No custom limitations added yet.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {(mods.customLimitations || []).map((clim, idx) => (
+                  <div
+                    key={clim.id}
+                    className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                  >
+                    <input
+                      type="text"
+                      value={clim.label}
+                      onChange={(e) =>
+                        patch({
+                          customLimitations: (mods.customLimitations || []).map((c) =>
+                            c.id === clim.id ? { ...c, label: e.target.value } : c
+                          ),
+                        })
+                      }
+                      placeholder={`Limitation #${idx + 1} (e.g. Only at Night)…`}
+                      className="col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={clim.valueText || ''}
+                      onChange={(e) =>
+                        patch({
+                          customLimitations: (mods.customLimitations || []).map((c) =>
+                            c.id === clim.id ? { ...c, valueText: e.target.value } : c
+                          ),
+                        })
+                      }
+                      placeholder="Custom value / condition…"
+                      className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    />
+                    <div className="col-span-3 flex items-center gap-1">
+                      <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
+                      <CompactNumInput
+                        ariaLabel={`Custom limitation ${idx + 1} SP discount`}
+                        value={clim.spReduction}
+                        min={-30}
+                        max={100}
+                        onChange={(v) =>
+                          patch({
+                            customLimitations: (mods.customLimitations || []).map((c) =>
+                              c.id === clim.id ? { ...c, spReduction: v } : c
+                            ),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patch({
+                          customLimitations: (mods.customLimitations || []).filter((c) => c.id !== clim.id),
+                        })
+                      }
+                      className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      title="Remove custom limitation"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -1365,10 +1489,10 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                 <Layers className="w-4 h-4 text-[var(--accent)]" />
                 <div>
                   <span className="font-bold text-xs uppercase tracking-wide block">
-                    4. Multiples Builder (Basic pp. 106–108 · Independent Contexts &amp; Fractional Scaling)
+                    4. Multiples Builder (CORPS pp. 106–108 · Each Multiple Adds +1× Base Cost)
                   </span>
                   <span className="text-[10.5px] text-[var(--ink-muted)]">
-                    Each Multiple is its own sub-power (inherits Base Categories &amp; Modifiers by default, or override e.g. Non-Ranged Touch for ×2 close-up!)
+                    1× multiple = 2× Base Cost · 2× multiples = 3× Base Cost · 3× multiples = 4× Base Cost (override Categories/Modifiers per multiple for conditional boosts!)
                   </span>
                 </div>
               </div>
@@ -1394,10 +1518,10 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  ['power', '+ Power Multiple (×2)', 'Doubles Effective POW (or fractional ×1.25–×1.75)'],
-                  ['area', '+ Area Multiple (×2)', 'Doubles radius/hexes, Surround→Fill, or Explosion'],
-                  ['time', '+ Time Multiple (×4)', '1=4s, 2=15s (perm if cum.), 3=1m, 4=5m, 5=20m, 6=1h…'],
-                  ['target', '+ Target Multiple (×2)', 'Doubles targets (or Teleport mass/planar steps)'],
+                  ['power', '+ Power Multiple (×2)', 'Doubles Effective POW per multiple (+1× Base Cost each)'],
+                  ['area', '+ Area Multiple (×2)', 'Doubles radius/hexes, Surround→Fill, or Explosion (+1× Base Cost each)'],
+                  ['time', '+ Time Multiple (×4)', '1=4s, 2=15s (perm if cum.), 3=1m, 4=5m, 5=20m, 6=1h… (+1× Base Cost each)'],
+                  ['target', '+ Target Multiple (×2)', 'Doubles targets or Teleport mass/planar steps (+1× Base Cost each)'],
                 ] as const
               ).map(([mType, label, tip]) => (
                 <button
@@ -1414,7 +1538,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
 
             {result.multiplesEval.length === 0 ? (
               <div className="p-3 border border-dashed border-[var(--border-line)] text-[11px] text-[var(--ink-muted)] text-center">
-                No Multiples attached. Click any button above to build stacked, conditional (e.g. Touch-only ×2 Power), or fractional (×1.25 / ×1.5 / ×1.75) Multiples.
+                No Multiples attached (1× Base Cost). Click any button above to add Multiples — each multiple adds +1× Base Cost (1× = 2× Base, 3× = 4× Base).
               </div>
             ) : (
               <div className="space-y-2">
@@ -1453,8 +1577,11 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                             onChange={(e) => updateMultiple(m.id, { label: e.target.value })}
                             className="px-1.5 py-0.5 text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-line)] min-w-[120px] flex-1 max-w-[240px]"
                           />
-                          <span className="font-mono-num text-[11px] font-bold text-[var(--ink-main)] shrink-0">
-                            ×{Number(m.factor.toFixed(2))}
+                          <span
+                            className="font-mono-num text-[11px] font-bold text-[var(--ink-main)] shrink-0"
+                            title={`${me.multipleUnits} multiple(s) → ×${Number(me.totalEffectFactor.toFixed(2))} total effect`}
+                          >
+                            {Number(me.multipleUnits.toFixed(2))}× Mult (×{Number(me.totalEffectFactor.toFixed(2))})
                           </span>
                           {me.contextDiffs.length > 0 && (
                             <span className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-well)] border border-[var(--accent)]/50 text-[var(--accent)] truncate max-w-[200px]">
@@ -1464,10 +1591,15 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
-                            {me.finalMultipleSp} SP
+                            +{me.finalMultipleSp} SP
+                            {me.count > 1 && !me.isFractional && (
+                              <span className="text-[10px] text-[var(--ink-muted)] font-normal ml-1">
+                                ({me.count} × {me.singleUnitFinalSp})
+                              </span>
+                            )}
                             {me.isFractional && (
                               <span className="text-[10px] text-[var(--ink-muted)] font-normal ml-1">
-                                (full {me.fullStepBuiltSp})
+                                (unit {me.singleUnitFinalSp})
                               </span>
                             )}
                           </span>
@@ -1484,11 +1616,46 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
 
                       {isOpen && (
                         <div className="p-2.5 space-y-2.5 text-[11px]">
-                          {/* Row 1: Factor Presets, Dependency Mode, Area Mode, Condition Note */}
+                          {/* Row 1: Multiples Count (1x..10x), Per-Step Factor, Dependency Mode, Area Mode */}
                           <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
-                            <div className="md:col-span-5 space-y-1">
+                            <div className="md:col-span-3 space-y-1">
                               <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
-                                Factor ({isTime ? '×4 Full Step' : '×2 Full Step'} · Fractional Allowed)
+                                Multiples Qty (+1× Base ea.)
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[1, 2, 3, 4].map((q) => (
+                                  <button
+                                    key={q}
+                                    type="button"
+                                    onClick={() => updateMultiple(m.id, { count: q })}
+                                    className={`px-1.5 py-0.5 text-[10.5px] font-mono-num border cursor-pointer ${
+                                      me.count === q
+                                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                    }`}
+                                  >
+                                    {q}×
+                                  </button>
+                                ))}
+                                <CompactNumInput
+                                  ariaLabel="Custom multiples count"
+                                  min={1}
+                                  max={10}
+                                  fallback={1}
+                                  value={me.count}
+                                  onChange={(v) =>
+                                    updateMultiple(m.id, {
+                                      count: Math.max(1, Math.min(10, Math.round(v || 1))),
+                                    })
+                                  }
+                                  className="w-11 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="md:col-span-4 space-y-1">
+                              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
+                                Step Factor ({isTime ? '×4 Full' : '×2 Full'} · Frac OK)
                               </span>
                               <div className="flex flex-wrap items-center gap-1">
                                 {factorPresets.map((fp) => (
@@ -1517,14 +1684,14 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                                       factor: Math.max(1.05, Math.min(isTime ? 4 : 2, v || (isTime ? 4 : 2))),
                                     })
                                   }
-                                  className="w-14 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                                  className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
                                 />
                               </div>
                             </div>
 
-                            <label className="md:col-span-3">
+                            <label className="md:col-span-2">
                               <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
-                                Dependency Mode
+                                Mode
                               </span>
                               <select
                                 value={m.dependencyMode}
@@ -1535,13 +1702,13 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                                 }
                                 className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                               >
-                                <option value="stacked">Stacked (RAW ordered chain)</option>
-                                <option value="independent">Independent Conditional</option>
+                                <option value="stacked">Stacked</option>
+                                <option value="independent">Independent</option>
                               </select>
                             </label>
 
                             {m.type === 'area' ? (
-                              <label className="md:col-span-4">
+                              <label className="md:col-span-3">
                                 <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
                                   Area Pattern
                                 </span>
@@ -1559,7 +1726,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                                 </select>
                               </label>
                             ) : (
-                              <label className="md:col-span-4">
+                              <label className="md:col-span-3">
                                 <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
                                   Condition Label (optional)
                                 </span>
@@ -1835,12 +2002,20 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               {result.multiplesEval.map((me) => (
                 <div key={me.entry.id} className="flex justify-between font-mono-num text-[10.5px]">
                   <span className="font-sans text-[var(--ink-muted)] truncate pr-2">
-                    {me.entry.label} (×{Number(me.entry.factor.toFixed(2))}
+                    {me.entry.label} ({Number(me.multipleUnits.toFixed(2))}× Mult → ×{Number(me.totalEffectFactor.toFixed(2))}
                     {me.minFloorApplied ? ', min 5' : ''})
                   </span>
                   <span className="shrink-0">+{me.finalMultipleSp} SP</span>
                 </div>
               ))}
+              {result.totalMultipleUnits > 0 && (
+                <div className="flex justify-between font-mono-num text-[10px] text-[var(--accent)] bg-[var(--bg-well)] px-1.5 py-0.5 border border-[var(--border-line)]">
+                  <span className="font-sans">CORPS Multiple Scale</span>
+                  <span>
+                    1 + {Number(result.totalMultipleUnits.toFixed(2))} = {Number((1 + result.totalMultipleUnits).toFixed(2))}× Base
+                  </span>
+                </div>
+              )}
               {Math.abs(result.campaignCostMultiplier - 1) > 0.001 && (
                 <div className="text-[10px] text-[var(--accent)] font-mono-num">
                   Campaign Multiplier ×{result.campaignCostMultiplier} applied ({input.minCostOrder === 'before_multiplier' ? 'after 5 SP floor' : 'before 5 SP floor'}).
