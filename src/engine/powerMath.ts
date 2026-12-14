@@ -454,8 +454,10 @@ export interface PowerModifierBlock {
   weaknessRoll: WeaknessRollOption; // 0, -1, -3, -5 SP
   weaknessNote: string;
   immutable: boolean;               // -5 SP
-  similarPowerSp: number;           // 0..5 (-1 to -5 SP inside school/element; 2x penalty outside)
+  similarPowerSp: number;           // 0..5 (-1 to -5 SP inside school/element)
   similarPowerSphere: string;
+  similarSchoolPenaltySp: number;   // 0..5 (+1 to +5 SP reverse penalty for powers outside school/element)
+  similarSchoolPenaltySphere: string;
 
   // Focus / Object Modifiers (pp. 96, 99–101)
   inObject: boolean;                // +0 SP; Enchant Diff, Item AV bonus, 25 hrs / 1,000 Cr per SP
@@ -502,6 +504,8 @@ export const DEFAULT_MODIFIER_BLOCK: PowerModifierBlock = {
   immutable: false,
   similarPowerSp: 0,
   similarPowerSphere: '',
+  similarSchoolPenaltySp: 0,
+  similarSchoolPenaltySphere: '',
 
   inObject: false,
   bulkyOver5kg: false,
@@ -957,6 +961,10 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
     combatRollExtraRm: Math.max(0, Math.min(20, Math.round(Number(raw.combatRollExtraRm) || 0))),
     limitedEffectSp: Math.max(0, Math.min(5, Math.round(Number(raw.limitedEffectSp) || 0))),
     similarPowerSp: Math.max(0, Math.min(5, Math.round(Number(raw.similarPowerSp) || 0))),
+    similarSchoolPenaltySp: Math.max(
+      0,
+      Math.min(5, Math.round(Number(raw.similarSchoolPenaltySp) || 0))
+    ),
     causesSpecialEffects: Array.isArray(raw.causesSpecialEffects)
       ? raw.causesSpecialEffects.filter((s): s is string => typeof s === 'string')
       : [],
@@ -1322,9 +1330,17 @@ export function evaluatePowerBlock(
   if (mods.similarPowerSp > 0) {
     const sp = Math.min(5, Math.max(1, Math.round(mods.similarPowerSp)));
     modifierLines.push({
-      label: `Similar Power (${mods.similarPowerSphere.trim() || 'Chosen School/Element'})`,
+      label: `Similar Power School Bonus (${mods.similarPowerSphere.trim() || 'Chosen School/Element'})`,
       delta: -sp,
-      note: '2× penalty outside chosen sphere',
+      note: 'Discount for powers fitting chosen school/element',
+    });
+  }
+  if (mods.similarSchoolPenaltySp > 0) {
+    const sp = Math.min(5, Math.max(1, Math.round(mods.similarSchoolPenaltySp)));
+    modifierLines.push({
+      label: `Similar School Penalty (${mods.similarSchoolPenaltySphere.trim() || mods.similarPowerSphere.trim() || 'Outside Chosen School/Element'})`,
+      delta: sp,
+      note: 'Penalty for powers that do not fit chosen school/element',
     });
   }
 
@@ -1461,6 +1477,9 @@ export interface PowerBuilderResult {
   campaignCostMultiplier: number;
   religiousMagicDiff: number | null;
   objectEnchantment: ObjectEnchantmentStats;
+  sourcePow: number;
+  aptitudeOnly: boolean;
+  aptitudePow: number;
   basePow: number;
   maxEffectivePow: number;
   effectivePow: number;
@@ -1518,6 +1537,9 @@ function formatEffectForPower(
   const apNote = input.modifiers.causesSpecialEffects.some((s) => /armor[- ]?piercing|\bap\b/i.test(s))
     ? ' (AP)'
     : '';
+  const levelTag = input.modifiers.aptitudeOnly
+    ? `${input.attrSource === 'hlt' ? 'HLT' : 'POW'} Apt`
+    : 'Eff. POW';
   switch (input.powerType) {
     case 'blast':
       return `DV ${effPow} ${dmgMode}${apNote}`;
@@ -1536,17 +1558,17 @@ function formatEffectForPower(
     case 'block':
       return `Negate powers/effects up to ${effPow}`;
     case 'dominate':
-      return `Dominate (Eff. POW ${effPow} vs WIL/POW)`;
+      return `Dominate (${levelTag} ${effPow} vs WIL/POW)`;
     case 'telepathy':
-      return `Telepathy (Eff. POW ${effPow})`;
+      return `Telepathy (${levelTag} ${effPow})`;
     case 'teleport':
-      return `Teleport (Eff. POW ${effPow}, AWR vs Range Diff)`;
+      return `Teleport (${levelTag} ${effPow}, AWR vs Range Diff)`;
     case 'clairsentience':
-      return `Clairsentience (Eff. POW ${effPow}, AWR vs Range Diff)`;
+      return `Clairsentience (${levelTag} ${effPow}, AWR vs Range Diff)`;
     case 'detect':
-      return `Detect (Eff. POW ${effPow}, AWR vs Range Diff)`;
+      return `Detect (${levelTag} ${effPow}, AWR vs Range Diff)`;
     case 'precognition':
-      return `Precognition (Eff. POW ${effPow})`;
+      return `Precognition (${levelTag} ${effPow})`;
     case 'protect':
       return `Protect Rating ${effPow}`;
     case 'create':
@@ -1554,11 +1576,11 @@ function formatEffectForPower(
     case 'shapeshift':
       return `Shapeshift (±${Math.ceil(effPow / 2)} Size / form)`;
     case 'alter_probability':
-      return `Alter Probability (Eff. POW ${effPow})`;
+      return `Alter Probability (${levelTag} ${effPow})`;
     case 'thermokinesis':
       return `Thermokinesis (Thermal DV ${effPow} ${dmgMode})`;
     default:
-      return `${input.customPowerLabel?.trim() || 'Custom Power'} (Eff. POW ${effPow})`;
+      return `${input.customPowerLabel?.trim() || 'Custom Power'} (${levelTag} ${effPow})`;
   }
 }
 
@@ -1617,7 +1639,11 @@ function applyMinAndCampaign(
 export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult {
   const input = normalizePowerInput(rawInput);
   const typeDef = CORPS_POWER_TYPES.find((t) => t.id === input.powerType) || CORPS_POWER_TYPES[0];
-  const basePow = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 5)));
+  const sourcePow = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 5)));
+  const aptitudeOnly = Boolean(input.modifiers.aptitudeOnly);
+  // CORPS p. 6 / p. 98: Aptitude = round_half_up(Attr / 4); Aptitude-Only powers only operate at Aptitude level
+  const aptitudePow = roundHalfUp(sourcePow / 4);
+  const basePow = aptitudeOnly ? aptitudePow : sourcePow;
   const warnings: string[] = [];
 
   // 1. Base Power
@@ -1721,8 +1747,8 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     }, 0);
 
   // Attribute Source AP Cost
-  // Item / Cyber-Battery POW (p. 112): POW² AP
-  const finalApCost = input.attrSource === 'item_pow' ? basePow * basePow : 0;
+  // Item / Cyber-Battery POW (p. 112): POW² AP (based on item's full POW rating)
+  const finalApCost = input.attrSource === 'item_pow' ? sourcePow * sourcePow : 0;
 
   // Religious Magic Difficulty (Expansion p. 23): round_half_up(sqrt((AP + SP) / 2))
   const religiousMagicDiff = input.showReligiousDifficulty
@@ -1892,9 +1918,11 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
 
   const drainRuleText = baseEval.effectiveCategories.constant
     ? 'Constant — No POW/HLT drain'
-    : `Drains ${attrLabel}: Apt task vs ${attrLabel} used each second or lose 1 pt (no roll ≤ Apt)${
-        !baseEval.effectiveCategories.conscious ? '; Auto won’t KO/kill via drain' : ''
-      }`;
+    : aptitudeOnly
+      ? `Aptitude Only (${attrLabel} Apt ${aptitudePow}) — At or below Aptitude, no ${attrLabel} drain roll required`
+      : `Drains ${attrLabel}: Apt task vs ${attrLabel} used each second or lose 1 pt (no roll ≤ Apt)${
+          !baseEval.effectiveCategories.conscious ? '; Auto won’t KO/kill via drain' : ''
+        }`;
 
   const exertionCost = baseEval.effectiveCategories.constant ? 0 : 1;
 
@@ -1951,6 +1979,9 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     campaignCostMultiplier: input.campaignCostMultiplier,
     religiousMagicDiff,
     objectEnchantment,
+    sourcePow,
+    aptitudeOnly,
+    aptitudePow,
     basePow,
     maxEffectivePow,
     effectivePow: maxEffectivePow,
@@ -2005,6 +2036,28 @@ export function powerToCharEntry(
     sourceBuildId: sourceMeta?.sourceBuildId,
     sourceBuildName: sourceMeta?.sourceBuildName,
   };
+}
+
+/**
+ * Ensures saved CharPowerEntry items with `aptitudeOnly` enabled always display
+ * only the Aptitude level for their power effect, even for entries saved prior
+ * to the Aptitude-Only effect cap fix.
+ */
+export function resolveCharPowerEntry(pwr: CharPowerEntry): CharPowerEntry {
+  if (!pwr.payloadJson) return pwr;
+  try {
+    const parsed = normalizePowerInput(JSON.parse(pwr.payloadJson) as Partial<PowerBuilderInput>);
+    if (!parsed.modifiers.aptitudeOnly) return pwr;
+    const calc = calcCorpsPower(parsed);
+    return {
+      ...pwr,
+      powerLevel: calc.effectivePow,
+      baseEffect: calc.effectSummary,
+      conditionalStates: calc.conditionalStates,
+    };
+  } catch {
+    return pwr;
+  }
 }
 
 export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput | null {

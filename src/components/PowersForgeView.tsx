@@ -120,7 +120,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       notes: (input.notes || '').trim().slice(0, 500),
       tl: 1,
       summary: {
-        primaryStat: `${result.typeDef.shortLabel} · POW ${result.effectivePow}`,
+        primaryStat: `${result.typeDef.shortLabel} · ${result.aptitudeOnly ? `${result.attrLabel} Apt` : result.attrLabel} ${result.effectivePow}`,
         secondaryStat: `${result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}${result.finalSpCost} SP · Diff ${result.difficulty}`,
         massKg: 0,
         costCr: 0,
@@ -336,7 +336,8 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] font-mono-num text-[var(--accent)]">
-                          {calc.typeDef.shortLabel} · Eff. POW {calc.effectivePow} · Diff {calc.difficulty} ·{' '}
+                          {calc.typeDef.shortLabel} ·{' '}
+                          {calc.aptitudeOnly ? `${calc.attrLabel} Apt ${calc.effectivePow}` : `Eff. ${calc.attrLabel} ${calc.effectivePow}`} · Diff {calc.difficulty} ·{' '}
                           {calc.finalApCost > 0 ? `${calc.finalApCost} AP / ` : ''}
                           {calc.finalSpCost} SP
                         </div>

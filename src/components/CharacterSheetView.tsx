@@ -85,6 +85,7 @@ import {
   calcCorpsPower,
   normalizePowerInput,
   powerToCharEntry,
+  resolveCharPowerEntry,
 } from '../engine/powerMath';
 import { useSessionState } from '../utils/useSessionState';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
@@ -3740,8 +3741,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-line)]">
-                    {(character.powers || []).map((pwr) => {
-                      const attrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                    {(character.powers || []).map((rawPwr) => {
+                      const pwr = resolveCharPowerEntry(rawPwr);
+                      const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
+                      const baseAttrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                      const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
                       const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
                       return (
                       <div key={pwr.id} className="px-2 py-1.5 space-y-1 hover:bg-[var(--bg-well)]/60">
@@ -7579,8 +7583,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {(character.powers || []).map((pwr) => {
-                  const attrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                {(character.powers || []).map((rawPwr) => {
+                  const pwr = resolveCharPowerEntry(rawPwr);
+                  const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
+                  const baseAttrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                  const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
                   const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
                   return (
                   <div
@@ -7606,7 +7613,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                         <div className="text-[11px] text-[var(--accent)] font-mono-num flex flex-wrap items-center gap-x-1.5">
                           <span>
-                            {pwr.category} · Eff. {attrTag} {pwr.powerLevel} · Diff {pwr.difficulty || 4} ·{' '}
+                            {pwr.category} · {isAptOnly ? `${attrTag} ${pwr.powerLevel}` : `Eff. ${attrTag} ${pwr.powerLevel}`} · Diff {pwr.difficulty || 4} ·{' '}
                             {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
                           </span>
                           {pwr.religiousMagicDiff ? (
@@ -7791,7 +7798,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             </span>
                           </div>
                           <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
-                            {calc.typeDef.shortLabel} · Eff. POW {calc.effectivePow} · {b.folder || 'Powers'}
+                            {calc.typeDef.shortLabel} ·{' '}
+                            {calc.aptitudeOnly ? `${calc.attrLabel} Apt ${calc.effectivePow}` : `Eff. ${calc.attrLabel} ${calc.effectivePow}`} · {b.folder || 'Powers'}
                           </div>
                           <div className="text-[11px] text-[var(--ink-main)]">{calc.effectSummary}</div>
                         </div>

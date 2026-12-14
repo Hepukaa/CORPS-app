@@ -631,14 +631,20 @@ const ModifierBlockEditor: React.FC<{
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold">Similar Power School Bonus (0 to −5 SP)</span>
                 <select
-                  aria-label="Similar power discount"
+                  aria-label="Similar power school bonus"
                   value={mods.similarPowerSp}
-                  onChange={(e) => patch({ similarPowerSp: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    patch({
+                      similarPowerSp: next,
+                      ...(next > 0 ? { similarSchoolPenaltySp: 0 } : {}),
+                    });
+                  }}
                   className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] font-mono-num"
                 >
                   {[0, 1, 2, 3, 4, 5].map((n) => (
                     <option key={n} value={n}>
-                      {n === 0 ? 'None (0 SP)' : `−${n} SP (2× outside)`}
+                      {n === 0 ? 'None (0 SP)' : `−${n} SP`}
                     </option>
                   ))}
                 </select>
@@ -648,7 +654,45 @@ const ModifierBlockEditor: React.FC<{
                   type="text"
                   value={mods.similarPowerSphere}
                   onChange={(e) => patch({ similarPowerSphere: e.target.value })}
-                  placeholder="School / Element (e.g. Fire, Healing — 2× penalty outside)…"
+                  placeholder="School / Element (e.g. Fire, Healing)…"
+                  className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+              )}
+            </div>
+
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1 md:col-span-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold">Similar School Penalty (0 to +5 SP)</span>
+                  <span className="ml-1.5 text-[10px] text-[var(--ink-muted)]">
+                    Reverse of School Bonus for powers that do not fit
+                  </span>
+                </div>
+                <select
+                  aria-label="Similar school penalty"
+                  value={mods.similarSchoolPenaltySp}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    patch({
+                      similarSchoolPenaltySp: next,
+                      ...(next > 0 ? { similarPowerSp: 0 } : {}),
+                    });
+                  }}
+                  className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] font-mono-num"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? 'None (0 SP)' : `+${n} SP`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mods.similarSchoolPenaltySp > 0 && (
+                <input
+                  type="text"
+                  value={mods.similarSchoolPenaltySphere}
+                  onChange={(e) => patch({ similarSchoolPenaltySphere: e.target.value })}
+                  placeholder="School / Element this power falls outside of (e.g. Non-Fire, Outside Healing)…"
                   className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                 />
               )}
@@ -1855,11 +1899,12 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             <div className="grid grid-cols-3 gap-1.5 font-mono-num text-center">
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
                 <div className="text-[9.5px] uppercase text-[var(--ink-muted)] font-sans">
-                  {result.attrLabel}
+                  {result.aptitudeOnly ? `${result.attrLabel} Apt` : result.attrLabel}
                 </div>
                 <div className="text-base font-bold text-[var(--ink-main)]">
-                  {result.basePow}
-                  {result.maxEffectivePow !== result.basePow ? `→${result.maxEffectivePow}` : ''}
+                  {result.aptitudeOnly
+                    ? result.effectivePow
+                    : `${result.basePow}${result.maxEffectivePow !== result.basePow ? `→${result.maxEffectivePow}` : ''}`}
                 </div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
@@ -1941,7 +1986,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-semibold text-[var(--ink-main)]">{st.label}</span>
                       <span className="font-mono-num text-[10px] text-[var(--accent)] font-bold shrink-0">
-                        Eff {st.effectivePow}
+                        {result.aptitudeOnly ? `Apt ${st.effectivePow}` : `Eff ${st.effectivePow}`}
                       </span>
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--ink-main)]">
