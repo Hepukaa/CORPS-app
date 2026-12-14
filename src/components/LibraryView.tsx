@@ -80,6 +80,7 @@ type SmartTypeFilter =
   | 'vehicle'
   | 'melee'
   | 'explosives'
+  | 'power'
   | 'ai'
   | 'systems_other';
 
@@ -92,6 +93,7 @@ const SMART_FILTER_OPTS: { key: SmartTypeFilter; label: string }[] = [
   { key: 'vehicle', label: 'Vehicles' },
   { key: 'melee', label: 'Melee' },
   { key: 'explosives', label: 'Explosives' },
+  { key: 'power', label: 'Powers' },
   { key: 'ai', label: 'AI & Computers' },
   { key: 'systems_other', label: 'Buildings / Power / Other' },
 ];
@@ -104,6 +106,7 @@ const CAT_LABELS: Record<BuildCategory, string> = {
   vehicle: 'Vehicle VDS',
   reverse: 'Reverse',
   systems: 'Systems',
+  power: 'CORPS Power',
 };
 
 const SUBTAB_LABELS: Record<string, string> = {
@@ -188,6 +191,7 @@ function matchesSmartFilter(b: SavedBuild, f: SmartTypeFilter): boolean {
   if (f === 'vehicle') return b.category === 'vehicle' || (b.category === 'systems' && b.subTab === 'train');
   if (f === 'melee') return b.category === 'melee';
   if (f === 'explosives') return b.category === 'systems' && b.subTab === 'explosion';
+  if (f === 'power') return b.category === 'power';
   if (f === 'ai') return b.category === 'systems' && b.subTab === 'ai_comp';
   if (f === 'systems_other') {
     return (

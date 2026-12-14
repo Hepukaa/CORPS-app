@@ -27,7 +27,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems"],
+          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems", "power"],
           "description": "Primary calculator tab category."
         },
         "subTab": {
@@ -270,7 +270,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems"],
+          "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems", "power"],
           "description": "Primary calculator tab category."
         },
         "subTab": {
@@ -1671,6 +1671,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "participants", "partyCode", "partyName", "fromUid", "fromName", "toUid", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "PartyParticipant": {
+      "title": "PartyParticipant",
+      "description": "A user tracked inside a Party (even without linking a character), storing their public display name and profile picture.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "avatarData": { "type": "string", "maxLength": 220000 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "uid", "displayName", "avatarData", "role", "joinedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1725,6 +1741,10 @@
     "/parties/{partyCode}/members/{charId}": {
       "schema": { "$ref": "#/entities/PartyMember" },
       "description": "Live-synced character dossiers linked to a Party."
+    },
+    "/parties/{partyCode}/participants/{uid}": {
+      "schema": { "$ref": "#/entities/PartyParticipant" },
+      "description": "Users tracked inside a Party (with or without linked characters), displaying their name and profile picture."
     },
     "/parties/{partyCode}/stash/{itemId}": {
       "schema": { "$ref": "#/entities/PartyStashItem" },

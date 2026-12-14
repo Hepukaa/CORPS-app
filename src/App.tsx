@@ -172,7 +172,7 @@ import { BugAttachmentPanel } from './components/BugAttachmentPanel';
 import { BuildWizard, WizardCompletePayload } from './components/BuildWizard';
 import { TemplatePickerModal } from './components/TemplatePickerModal';
 import { ItemSizeCalcModal } from './components/ItemSizeCalcModal';
-import { PowerBuilderPanel } from './components/PowerBuilderPanel';
+import { PowersForgeView } from './components/PowersForgeView';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
 import { ShareCharacterModal } from './components/ShareCharacterModal';
 import { ElectronAuthHandoff, ElectronAuthWaitModal } from './components/ElectronAuthHandoff';
@@ -300,6 +300,7 @@ import {
   upsertLocalNpcEncounter,
   upsertLocalSkillTree,
   upsertPartyCarry,
+  upsertPartyParticipant,
   upsertPartyPresence,
   upsertPartySkillTree,
 } from './lib/storage';
@@ -443,7 +444,7 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'hexmap' | 'campaign'>(() =>
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'powers' | 'hexmap' | 'campaign'>(() =>
     initialPartyCode || initialCharShareCode ? 'campaign' : initialShareCode ? 'forge' : 'start'
   );
   const [tab, setTab] = useState<TabKey>(() => {
@@ -510,7 +511,7 @@ function WorkbenchApp() {
   const [wizardInitialTemplate, setWizardInitialTemplate] = useState<BuildTemplate | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [forgeSizeCalcOpen, setForgeSizeCalcOpen] = useState(false);
-  const [forgePowerBuilderOpen, setForgePowerBuilderOpen] = useState(false);
+  const [loadedPowerBuild, setLoadedPowerBuild] = useState<SavedBuild | null>(null);
 
   // Firebase Auth + Local & Cloud Library + Characters + Live Campaign Shares + Parties State
   const [user, setUser] = useState<User | null>(null);
@@ -2700,6 +2701,12 @@ function WorkbenchApp() {
 
   const handleLoadBuild = (b: SavedBuild) => {
     const p = b.payload || {};
+    if (b.category === 'power') {
+      setLoadedPowerBuild(b);
+      setWorkspaceMode('powers');
+      showToast(`Loaded power "${b.name}" into Powers Forge.`);
+      return;
+    }
     if (b.category === 'conventional') setConv(mergeTypedPayload(DEFAULT_CONV, p));
     else if (b.category === 'energy') setEn(mergeTypedPayload(DEFAULT_ENERGY, p));
     else if (b.category === 'melee') setMel(mergeTypedPayload(DEFAULT_MELEE, p));
@@ -3569,13 +3576,14 @@ function WorkbenchApp() {
               3G3 &amp; CORPS Workbench
             </button>
 
-            {/* 5-Way Top-Level Workspace Switcher */}
+            {/* 6-Way Top-Level Workspace Switcher */}
             <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
                   ['start', 'Start'],
                   ['character', 'Character Sheet'],
                   ['forge', 'Item & Vehicle Forge'],
+                  ['powers', 'Powers Forge'],
                   ['hexmap', 'Hex Map'],
                   ['campaign', 'Campaign / GM'],
                 ] as const
@@ -3898,6 +3906,7 @@ function WorkbenchApp() {
               setWorkspaceMode('forge');
               setWizardOpen(false);
             }}
+            onOpenPowersForge={() => setWorkspaceMode('powers')}
             activePartyMembers={activePartyMembers}
             activePartyCarries={activePartyCarries}
             onOpenDmWithUser={handleOpenDmWithUser}
@@ -3951,9 +3960,32 @@ function WorkbenchApp() {
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
           />
+        ) : workspaceMode === 'powers' ? (
+          <PowersForgeView
+            powerBuilds={allBuilds.filter((b) => b.category === 'power')}
+            loadedPowerBuild={loadedPowerBuild}
+            onSelectLoadedPowerBuild={setLoadedPowerBuild}
+            user={user}
+            activeCharacterName={character.name || undefined}
+            activeCharacterPow={character.attrs.POW}
+            canAddToActiveCharacter={activeCharTab.kind === 'own' && !activeCharTab.locked}
+            onSavePowerBuild={handleSaveBuild}
+            onDeletePowerBuild={handleDeleteBuild}
+            onAddPowerToActiveCharacter={(entry) => {
+              setCharacter((prev) => ({
+                ...prev,
+                powers: [...(prev.powers || []), entry],
+              }));
+              showToast(
+                `Added "${entry.name}" as a local copy to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
+              );
+            }}
+            onNotify={showToast}
+          />
         ) : workspaceMode === 'campaign' ? (
           <CampaignGmView
             user={user}
+            myProfile={myProfile}
             activeCharacter={character}
             activeCharRecordId={activeCharRecordId}
             savedCharacters={allChars}
@@ -4207,12 +4239,12 @@ function WorkbenchApp() {
             </button>
             <button
               type="button"
-              onClick={() => setForgePowerBuilderOpen(true)}
-              title="Open CORPS Paranormal Power Builder (Core pp. 95–98)"
+              onClick={() => setWorkspaceMode('powers')}
+              title="Open Powers Forge & Powers Library (Core pp. 95–98)"
               className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
             >
               <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-              Powers
+              Powers Forge
             </button>
             {tab !== 'library' && (
               <>
@@ -4655,37 +4687,6 @@ function WorkbenchApp() {
         itemLabel="Forge Item Size Check"
       />
 
-      {/* Forge Quick CORPS Paranormal Power Builder Modal */}
-      {forgePowerBuilderOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-2 sm:p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setForgePowerBuilderOpen(false);
-          }}
-        >
-          <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto bg-[var(--bg-canvas)] border-2 border-[var(--border-strong)] shadow-2xl p-4">
-            <PowerBuilderPanel
-              characterPow={character.attrs.POW}
-              isModal
-              onCancel={() => setForgePowerBuilderOpen(false)}
-              onNotify={showToast}
-              onSaveToCharacter={
-                activeCharTab.kind === 'own' && !activeCharTab.locked
-                  ? (entry) => {
-                      setCharacter((prev) => ({
-                        ...prev,
-                        powers: [...(prev.powers || []), entry],
-                      }));
-                      showToast(`Added "${entry.name}" to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`);
-                      setForgePowerBuilderOpen(false);
-                    }
-                  : undefined
-              }
-            />
-          </div>
-        </div>
-      )}
-
       {/* Live Campaign Folder / Library Sharing Modal */}
       <ShareLibraryModal
         open={shareModalOpen}
@@ -4754,6 +4755,13 @@ function WorkbenchApp() {
             code: partyCode,
             title: partyName || partyCode,
           });
+          if (user) {
+            await upsertPartyParticipant(partyCode, {
+              uid: user.uid,
+              displayName: myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Player',
+              avatarData: myProfile?.avatarData || user.photoURL || '',
+            }).catch(() => {});
+          }
           setActivePartyCode(partyCode);
           showToast(`Joined party "${partyName || partyCode}"!`);
         }}
@@ -4763,6 +4771,7 @@ function WorkbenchApp() {
                 <CampaignGmView
                   compactSidebar={!isWideDrawer}
               user={user}
+              myProfile={myProfile}
               activeCharacter={character}
               activeCharRecordId={activeCharRecordId}
               savedCharacters={allChars}
@@ -4927,6 +4936,13 @@ function WorkbenchApp() {
             code: partyCode,
             title: partyName || partyCode,
           });
+          if (user) {
+            await upsertPartyParticipant(partyCode, {
+              uid: user.uid,
+              displayName: myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Player',
+              avatarData: myProfile?.avatarData || user.photoURL || '',
+            }).catch(() => {});
+          }
           setActivePartyCode(partyCode);
           showToast(`Joined party "${partyName || partyCode}"!`);
         }}

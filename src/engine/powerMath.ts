@@ -236,23 +236,120 @@ export const CORPS_POWER_CATEGORIES: PowerCategoryChoice[] = [
   },
 ];
 
+export type PowerLimitationGroup =
+  | 'Activation & Prep Time'
+  | 'Concentration & Gestures'
+  | 'Limited Uses / Charges'
+  | 'Focus & Device'
+  | 'Target, Material & Conditions'
+  | 'Range, Area & Effect'
+  | 'Drain, Backlash & Control';
+
+export const POWER_LIMITATION_GROUPS: PowerLimitationGroup[] = [
+  'Activation & Prep Time',
+  'Concentration & Gestures',
+  'Limited Uses / Charges',
+  'Focus & Device',
+  'Target, Material & Conditions',
+  'Range, Area & Effect',
+  'Drain, Backlash & Control',
+];
+
 export interface PowerLimitationDef {
   id: string;
+  group: PowerLimitationGroup;
   label: string;
   spReduction: number;
   note: string;
+  extraExertion?: number;
+  extraDifficulty?: number;
 }
 
+export interface CustomPowerLimitation {
+  id: string;
+  label: string;
+  spReduction: number;
+  note?: string;
+}
+
+/**
+ * Full CORPS 2nd Edition Core Book Limitations (pp. 96–98)
+ * Every tiered/list value from the core book tables is selectable individually.
+ */
 export const CORPS_POWER_LIMITATIONS: PowerLimitationDef[] = [
-  { id: 'gesture', label: 'Gesture / Incantation', spReduction: 2, note: 'Must speak or move hands freely to activate.' },
-  { id: 'concentration', label: 'Requires Concentration', spReduction: 3, note: 'Taking damage or splitting attention breaks effect.' },
-  { id: 'breakable_focus', label: 'Breakable / Accessible Focus', spReduction: 3, note: 'Focus item can be disarmed, damaged, or stolen.' },
-  { id: 'heavy_drain', label: 'Heavy Exertion / Drain', spReduction: 3, note: '+2 extra Exertion per activation.' },
-  { id: 'limited_uses', label: 'Limited Uses / Charges', spReduction: 4, note: 'Restricted activations per day or recharge cycle.' },
-  { id: 'specific_target', label: 'Specific Target / Material Only', spReduction: 4, note: 'Only affects a narrow class (e.g., metal, fire, living minds).' },
-  { id: 'ritual_prep', label: 'Preparation / Ritual Time', spReduction: 3, note: 'Requires extra turns or minutes of prep before triggering.' },
-  { id: 'side_effect', label: 'Side Effect / Backlash', spReduction: 3, note: 'Failed rolls or overuse inflict NL backlash or unwanted side effect.' },
-  { id: 'reduced_range', label: 'Short / Reduced Range', spReduction: 2, note: 'Halves effective range or caps at +2 Range Diff.' },
+  // Activation & Prep Time
+  { id: 'prep_1_phase', group: 'Activation & Prep Time', label: 'Extra Time: 1 Phase', spReduction: 1, note: 'Requires 1 full combat phase of preparation before activation.' },
+  { id: 'prep_1_turn', group: 'Activation & Prep Time', label: 'Extra Time: 1 Turn (5 sec)', spReduction: 2, note: 'Requires 1 full turn (5 seconds) to charge or invoke.' },
+  { id: 'prep_1_min', group: 'Activation & Prep Time', label: 'Extra Time: 1 Minute', spReduction: 3, note: 'Requires 1 full minute of uninterrupted preparation.' },
+  { id: 'prep_10_min', group: 'Activation & Prep Time', label: 'Extra Time: 10 Minutes', spReduction: 4, note: 'Requires 10 minutes of setup or ritual preparation.' },
+  { id: 'prep_1_hour', group: 'Activation & Prep Time', label: 'Extra Time: 1 Hour', spReduction: 5, note: 'Requires 1 hour of dedicated ritual/preparation.' },
+  { id: 'prep_1_day', group: 'Activation & Prep Time', label: 'Extra Time: 1 Day', spReduction: 6, note: 'Requires a full day of preparation before triggering.' },
+  { id: 'ritual_prep', group: 'Activation & Prep Time', label: 'Complex Ritual / Multi-Step Prep', spReduction: 3, note: 'Requires specific sequence, circle, or multi-step invocation.' },
+
+  // Concentration & Gestures
+  { id: 'gesture_only', group: 'Concentration & Gestures', label: 'Gestures Required', spReduction: 1, note: 'Must move hands/arms freely to activate.' },
+  { id: 'incantation_only', group: 'Concentration & Gestures', label: 'Incantation / Speech Required', spReduction: 1, note: 'Must speak audibly and clearly to activate.' },
+  { id: 'gesture', group: 'Concentration & Gestures', label: 'Gestures & Incantation Required', spReduction: 2, note: 'Must both speak aloud and gesture freely to activate.' },
+  { id: 'stationary', group: 'Concentration & Gestures', label: 'Must Remain Stationary', spReduction: 2, note: 'Cannot move while activating or maintaining the power.' },
+  { id: 'concentration', group: 'Concentration & Gestures', label: 'Requires Concentration', spReduction: 3, note: 'Taking damage or splitting attention interrupts or ends the effect.' },
+  { id: 'full_concentration', group: 'Concentration & Gestures', label: 'Deep / Unbroken Concentration', spReduction: 4, note: 'User is effectively helpless to take other actions while maintaining.' },
+
+  // Limited Uses / Charges
+  { id: 'uses_16_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 16 / Day', spReduction: 1, note: 'Maximum 16 activations per 24-hour cycle.' },
+  { id: 'uses_8_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 8 / Day', spReduction: 2, note: 'Maximum 8 activations per 24-hour cycle.' },
+  { id: 'uses_4_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 4 / Day', spReduction: 3, note: 'Maximum 4 activations per 24-hour cycle.' },
+  { id: 'limited_uses', group: 'Limited Uses / Charges', label: 'Limited Uses: 2 / Day', spReduction: 4, note: 'Maximum 2 activations per 24-hour cycle.' },
+  { id: 'uses_1_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Day', spReduction: 5, note: 'Usable only once per day.' },
+  { id: 'uses_1_week', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Week', spReduction: 6, note: 'Usable only once per week.' },
+  { id: 'uses_1_month', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Month', spReduction: 7, note: 'Usable only once per month.' },
+  { id: 'uses_single', group: 'Limited Uses / Charges', label: 'Single Use / Expendable', spReduction: 8, note: 'One-shot power or single-charge artifact; permanently expended on use.' },
+
+  // Focus & Device
+  { id: 'focus_inaccessible', group: 'Focus & Device', label: 'Focus: Inaccessible / Hard-to-Take', spReduction: 1, note: 'Worn/implanted or concealed focus; takes time or restraint to remove.' },
+  { id: 'focus_accessible', group: 'Focus & Device', label: 'Focus: Accessible / Disarmable', spReduction: 2, note: 'Held or exposed item that can be grabbed or disarmed in combat.' },
+  { id: 'focus_bulky', group: 'Focus & Device', label: 'Focus: Bulky / Obvious', spReduction: 2, note: 'Heavy, conspicuous, or two-handed device that cannot be easily hidden.' },
+  { id: 'focus_consumable', group: 'Focus & Device', label: 'Focus: Consumable Material Component', spReduction: 2, note: 'Consumes a physical reagent, fuel, or charge on each activation.' },
+  { id: 'breakable_focus', group: 'Focus & Device', label: 'Focus: Breakable / Fragile', spReduction: 3, note: 'Focus item has low AV/durability and stops working if damaged.' },
+  { id: 'focus_unique', group: 'Focus & Device', label: 'Focus: Unique / Irreplaceable', spReduction: 3, note: 'Cannot be trivially replaced if lost or destroyed.' },
+  { id: 'focus_immobile', group: 'Focus & Device', label: 'Focus: Immobile / Fixed Location', spReduction: 4, note: 'Power only works at a fixed shrine, lab, or heavy stationary rig.' },
+
+  // Target, Material & Conditions
+  { id: 'target_common', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Common', spReduction: 1, note: 'Affects only a broad common class (e.g., solids, electronics, firearms).' },
+  { id: 'target_uncommon', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Uncommon', spReduction: 2, note: 'Affects only a specific subset (e.g., ferrous metal, fire, canines).' },
+  { id: 'specific_target', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Rare', spReduction: 4, note: 'Affects only a narrow/rare class (e.g., silver, ghosts, one bloodline).' },
+  { id: 'target_very_rare', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Very Rare / Single', spReduction: 6, note: 'Affects only a single rare substance, entity, or exact target type.' },
+  { id: 'target_living_only', group: 'Target, Material & Conditions', label: 'Living Targets Only', spReduction: 2, note: 'Cannot affect machines, undead, constructs, or inanimate matter.' },
+  { id: 'target_inanimate_only', group: 'Target, Material & Conditions', label: 'Inanimate Objects Only', spReduction: 2, note: 'Cannot directly target living creatures or biological tissue.' },
+  { id: 'cond_common', group: 'Target, Material & Conditions', label: 'Condition / Environment: Common', spReduction: 2, note: 'Works only under a common condition (e.g., daylight, outdoors, dry air).' },
+  { id: 'cond_uncommon', group: 'Target, Material & Conditions', label: 'Condition / Environment: Uncommon', spReduction: 3, note: 'Works only under an uncommon condition (e.g., total darkness, rain).' },
+  { id: 'cond_rare', group: 'Target, Material & Conditions', label: 'Condition / Environment: Rare', spReduction: 4, note: 'Works only under a rare condition (e.g., full moon, submerged in water).' },
+  { id: 'cond_very_rare', group: 'Target, Material & Conditions', label: 'Condition / Environment: Very Rare', spReduction: 6, note: 'Works only under an extreme or scarce condition (e.g., eclipse, consecrated ground).' },
+
+  // Range, Area & Effect
+  { id: 'reduced_range_half', group: 'Range, Area & Effect', label: 'Reduced Range: Half Range', spReduction: 1, note: 'Halves effective range (+1 Range Diff penalty).' },
+  { id: 'reduced_range', group: 'Range, Area & Effect', label: 'Reduced Range: Short / Close Only', spReduction: 2, note: 'Capped at close/short range (max ~10 m or +2 Range Diff).' },
+  { id: 'los_glass_blocked', group: 'Range, Area & Effect', label: 'Blocked by Glass / Transparent Barriers', spReduction: 1, note: 'Cannot pass through glass, force screens, or sealed windows despite LOS.' },
+  { id: 'skin_contact', group: 'Range, Area & Effect', label: 'Skin-to-Skin Contact Required', spReduction: 2, note: 'Must make bare skin contact; clothing or armor blocks activation.' },
+  { id: 'no_knockback', group: 'Range, Area & Effect', label: 'No Knockback / Physical Impulse', spReduction: 1, note: 'Deals energy/internal effect without physical push or knockback.' },
+  { id: 'nonlethal_only', group: 'Range, Area & Effect', label: 'Non-Lethal Effect Only', spReduction: 2, note: 'Power can never inflict Lethal damage.' },
+  { id: 'gradual_onset', group: 'Range, Area & Effect', label: 'Gradual / Delayed Onset', spReduction: 2, note: 'Effect builds up over turns/minutes rather than taking effect immediately.' },
+  { id: 'reduced_effect_half', group: 'Range, Area & Effect', label: 'Reduced Effect / Half Potency', spReduction: 3, note: 'Output potency or damage is halved compared to full Effective POW.' },
+
+  // Drain, Backlash & Control
+  { id: 'extra_exert_1', group: 'Drain, Backlash & Control', label: 'Extra Exertion (+1 Exert)', spReduction: 1, note: 'Costs +1 additional Exertion per activation.', extraExertion: 1 },
+  { id: 'heavy_drain', group: 'Drain, Backlash & Control', label: 'Heavy Exertion (+2 Exert)', spReduction: 3, note: 'Costs +2 additional Exertion per activation.', extraExertion: 2 },
+  { id: 'extreme_exert_4', group: 'Drain, Backlash & Control', label: 'Extreme Exertion (+4 Exert)', spReduction: 5, note: 'Costs +4 additional Exertion per activation.', extraExertion: 4 },
+  { id: 'attr_drain_temp', group: 'Drain, Backlash & Control', label: 'Temporary Attribute Drain', spReduction: 3, note: 'Temporarily drains HLT, WIL, or POW until user rests.' },
+  { id: 'side_effect_minor', group: 'Drain, Backlash & Control', label: 'Side Effect: Minor Backlash', spReduction: 2, note: 'Minor sensory disruption, nosebleed, or 1–2 NL backlash on failure.' },
+  { id: 'side_effect', group: 'Drain, Backlash & Control', label: 'Side Effect: Moderate Backlash', spReduction: 3, note: 'Failed rolls or overuse inflict moderate NL backlash or hazard.' },
+  { id: 'side_effect_major', group: 'Drain, Backlash & Control', label: 'Side Effect: Major Backlash', spReduction: 4, note: 'Significant injury, environmental backlash, or loss of control on failure.' },
+  { id: 'side_effect_severe', group: 'Drain, Backlash & Control', label: 'Side Effect: Severe / Lethal Backlash', spReduction: 6, note: 'Severe lethal backlash or catastrophic feedback when roll fails.' },
+  { id: 'activation_pen_1', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +1 Diff', spReduction: 1, note: 'Adds +1 Difficulty to every activation roll.', extraDifficulty: 1 },
+  { id: 'activation_pen_2', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +2 Diff', spReduction: 2, note: 'Adds +2 Difficulty to every activation roll.', extraDifficulty: 2 },
+  { id: 'activation_pen_3', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +3 Diff', spReduction: 3, note: 'Adds +3 Difficulty to every activation roll.', extraDifficulty: 3 },
+  { id: 'linked_power', group: 'Drain, Backlash & Control', label: 'Linked to Another Power', spReduction: 2, note: 'Can only be activated simultaneously with another specific power.' },
+  { id: 'always_on', group: 'Drain, Backlash & Control', label: 'Always On / Cannot Shut Off', spReduction: 3, note: 'Power stays continuously active and cannot be voluntarily suppressed.' },
+  { id: 'uncontrollable', group: 'Drain, Backlash & Control', label: 'Uncontrollable / GM-Triggered', spReduction: 4, note: 'Activates under stress or GM discretion rather than reliable player control.' },
 ];
 
 export interface PowerEnhancementDef {
@@ -290,8 +387,11 @@ export interface PowerBuilderInput {
   // Modifiers
   enhancements: string[];
   limitations: string[];
-  customLimitationLabel: string;
-  customLimitationSp: number;
+  /** Multiple custom limitations supported */
+  customLimitations: CustomPowerLimitation[];
+  /** Legacy single custom limitation fields (migrated automatically on load) */
+  customLimitationLabel?: string;
+  customLimitationSp?: number;
   // Damage / effect options
   damageMode: 'lethal' | 'nonlethal';
   baseDifficulty: number;
@@ -315,12 +415,52 @@ export const DEFAULT_POWER_INPUT: PowerBuilderInput = {
   rangeMultiple: 0,
   enhancements: [],
   limitations: [],
-  customLimitationLabel: '',
-  customLimitationSp: 0,
+  customLimitations: [],
   damageMode: 'lethal',
   baseDifficulty: 4,
   notes: '',
 };
+
+export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | undefined): PowerBuilderInput {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_POWER_INPUT, enhancements: [], limitations: [], customLimitations: [] };
+  }
+  let customLimitations: CustomPowerLimitation[] = Array.isArray(raw.customLimitations)
+    ? raw.customLimitations
+        .filter((c) => c && typeof c === 'object')
+        .map((c, idx) => ({
+          id: typeof c.id === 'string' && c.id ? c.id : `clim_${idx}_${Date.now().toString(36)}`,
+          label: typeof c.label === 'string' ? c.label : '',
+          spReduction: Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
+          note: typeof c.note === 'string' ? c.note : undefined,
+        }))
+    : [];
+
+  // Migrate legacy single custom limitation if present and customLimitations is empty
+  if (
+    customLimitations.length === 0 &&
+    ((typeof raw.customLimitationLabel === 'string' && raw.customLimitationLabel.trim().length > 0) ||
+      (typeof raw.customLimitationSp === 'number' && raw.customLimitationSp > 0))
+  ) {
+    customLimitations = [
+      {
+        id: 'clim_legacy',
+        label: raw.customLimitationLabel?.trim() || 'Custom Limitation',
+        spReduction: Math.max(0, Math.min(20, Math.round(Number(raw.customLimitationSp) || 0))),
+      },
+    ];
+  }
+
+  return {
+    ...DEFAULT_POWER_INPUT,
+    ...raw,
+    enhancements: Array.isArray(raw.enhancements) ? raw.enhancements.filter((x): x is string => typeof x === 'string') : [],
+    limitations: Array.isArray(raw.limitations) ? raw.limitations.filter((x): x is string => typeof x === 'string') : [],
+    customLimitations,
+    customLimitationLabel: undefined,
+    customLimitationSp: undefined,
+  };
+}
 
 export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInput }> = [
   {
@@ -338,6 +478,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       inherent: true,
       areaMultiple: 1,
       limitations: ['gesture'],
+      customLimitations: [],
       notes: 'Fiery bolt detonating in a 2m radius; targets hit may ignite.',
     },
   },
@@ -356,6 +497,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       inherent: true,
       timeMultiple: 1,
       limitations: ['concentration'],
+      customLimitations: [],
       notes: 'Invisible psychokinetic force; remote STR equal to Effective POW.',
     },
   },
@@ -373,6 +515,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       conscious: true,
       inherent: true,
       timeMultiple: 2,
+      customLimitations: [],
       notes: 'Visible shimmering barrier around self granting paranormal AV.',
     },
   },
@@ -391,6 +534,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       inherent: true,
       timeMultiple: 2,
       limitations: ['gesture', 'heavy_drain'],
+      customLimitations: [],
       notes: 'Accelerates natural healing or restores HLT / reduces shock by touch.',
     },
   },
@@ -409,6 +553,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       inherent: true,
       timeMultiple: 1,
       limitations: ['concentration'],
+      customLimitations: [],
       notes: 'Subtle mental compulsion; opposed against target WIL.',
     },
   },
@@ -426,6 +571,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       conscious: true,
       inherent: true,
       rangeMultiple: 1,
+      customLimitations: [],
       notes: 'Instant line-of-sight translocation with audible air snap.',
     },
   },
@@ -443,6 +589,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       conscious: false,
       inherent: true,
       limitations: ['specific_target'],
+      customLimitations: [],
       notes: 'Automatically absorbs incoming energy damage up to POW into stored reserve.',
     },
   },
@@ -462,6 +609,7 @@ export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInpu
       inherent: false,
       enhancements: ['nonlethal_toggle'],
       limitations: ['breakable_focus'],
+      customLimitations: [],
       notes: 'Implanted POW-5 cyber-battery (25 AP) powering wrist arc projector.',
     },
   },
@@ -510,7 +658,8 @@ export interface PowerBuilderResult {
   minFloorApplied: boolean;
 }
 
-export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
+export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult {
+  const input = normalizePowerInput(rawInput);
   const typeDef = CORPS_POWER_TYPES.find((t) => t.id === input.powerType) || CORPS_POWER_TYPES[0];
   const powLevel = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 1)));
   const areaMultiple = Math.max(0, Math.min(6, Math.round(Number(input.areaMultiple) || 0)));
@@ -560,7 +709,13 @@ export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
   const enhancementsSp = activeEnhancements.reduce((s, e) => s + e.spAdd, 0);
 
   const activeLimitations = CORPS_POWER_LIMITATIONS.filter((l) => input.limitations.includes(l.id));
-  const customLimSp = Math.max(0, Math.min(15, Math.round(Number(input.customLimitationSp) || 0)));
+  const activeCustomLims = input.customLimitations.filter(
+    (c) => (c.spReduction || 0) > 0 || (c.label && c.label.trim().length > 0)
+  );
+  const customLimSp = activeCustomLims.reduce(
+    (sum, c) => sum + Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
+    0
+  );
   const limitationsSp = activeLimitations.reduce((s, l) => s + l.spReduction, 0) + customLimSp;
 
   const rawSpCost = baseCategorySp + multiplesSp + enhancementsSp - limitationsSp;
@@ -580,48 +735,70 @@ export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
   }
 
   const effectivePow = powLevel + powerMultiple * 2;
-  const hasHeavyDrain = input.limitations.includes('heavy_drain');
-  const exertionCost = input.constant ? 0 : Math.max(1, Math.ceil(effectivePow / 2)) + (hasHeavyDrain ? 2 : 0);
+  const extraExertFromLims = activeLimitations.reduce((s, l) => s + (l.extraExertion || 0), 0);
+  const exertionCost = input.constant
+    ? extraExertFromLims
+    : Math.max(1, Math.ceil(effectivePow / 2)) + extraExertFromLims;
+
+  const extraDiffFromLims = activeLimitations.reduce((s, l) => s + (l.extraDifficulty || 0), 0);
 
   const rangeLabel = !input.ranged
     ? input.others
-      ? 'Touch'
+      ? input.limitations.includes('skin_contact')
+        ? 'Skin-to-Skin Touch'
+        : 'Touch'
       : 'Self'
     : rangeMultiple > 0
       ? `LOS (−${rangeMultiple} Range Diff)`
       : input.limitations.includes('reduced_range')
-        ? 'Short LOS (½ range)'
-        : 'Line of Sight (CORPS Range Diff)';
+        ? 'Short LOS (Close Range Only)'
+        : input.limitations.includes('reduced_range_half')
+          ? 'Half LOS (+1 Range Diff)'
+          : 'Line of Sight (CORPS Range Diff)';
 
   const areaLabel = AREA_MULTIPLE_LABELS[areaMultiple] || `2^${areaMultiple} m radius`;
   const durationLabel = TIME_MULTIPLE_LABELS[timeMultiple] || 'Instant';
-  const activationLabel = `${input.conscious ? 'Conscious' : 'Automatic'} · ${input.constant ? 'Constant' : `Drain (${exertionCost} Exert)`} · ${input.inherent ? 'Inherent' : 'Focused'}`;
+  const activationLabel = `${input.conscious ? 'Conscious' : 'Automatic'} · ${
+    input.constant && exertionCost === 0 ? 'Constant' : `Drain (${exertionCost} Exert)`
+  } · ${input.inherent ? 'Inherent' : 'Focused'}`;
+
+  const halfPotencyNote = input.limitations.includes('reduced_effect_half') ? ' (½ Potency)' : '';
 
   let effectSummary = '';
   switch (input.powerType) {
-    case 'blast':
-      effectSummary = `DV ${effectivePow} ${input.damageMode === 'lethal' ? 'Lethal' : 'Non-Lethal'}${input.enhancements.includes('armor_piercing') ? ' (AP ×0.5 AV)' : ''}`;
+    case 'blast': {
+      const modeLabel = input.limitations.includes('nonlethal_only')
+        ? 'Non-Lethal'
+        : input.damageMode === 'lethal'
+          ? 'Lethal'
+          : 'Non-Lethal';
+      effectSummary = `DV ${effectivePow} ${modeLabel}${input.enhancements.includes('armor_piercing') ? ' (AP ×0.5 AV)' : ''}${halfPotencyNote}`;
       break;
+    }
     case 'armor':
-      effectSummary = `Paranormal AV ${effectivePow}${input.limitations.includes('specific_target') ? ` (AV ${effectivePow * 2} vs specific)` : ''}`;
+      effectSummary = `Paranormal AV ${effectivePow}${
+        input.limitations.includes('specific_target') || input.limitations.includes('target_uncommon')
+          ? ` (AV ${effectivePow * 2} vs limited)`
+          : ''
+      }${halfPotencyNote}`;
       break;
     case 'telekinesis':
-      effectSummary = `Remote STR ${effectivePow} (Lift ${effectivePow * effectivePow} kg)`;
+      effectSummary = `Remote STR ${effectivePow} (Lift ${effectivePow * effectivePow} kg)${halfPotencyNote}`;
       break;
     case 'add':
-      effectSummary = `+${effectivePow} Attribute/Stat boost${timeMultiple > 0 ? ' / Accelerated Healing' : ''}`;
+      effectSummary = `+${effectivePow} Attribute/Stat boost${timeMultiple > 0 ? ' / Accelerated Healing' : ''}${halfPotencyNote}`;
       break;
     case 'subtract':
-      effectSummary = `−${effectivePow} Target Attribute/Stat penalty`;
+      effectSummary = `−${effectivePow} Target Attribute/Stat penalty${halfPotencyNote}`;
       break;
     case 'absorb':
-      effectSummary = `Absorb up to ${effectivePow} DV into temporary POW`;
+      effectSummary = `Absorb up to ${effectivePow} DV into temporary POW${halfPotencyNote}`;
       break;
     case 'block':
-      effectSummary = `Negate effects up to Power/DV ${effectivePow}`;
+      effectSummary = `Negate effects up to Power/DV ${effectivePow}${halfPotencyNote}`;
       break;
     case 'dominate':
-      effectSummary = `Mental Control / Illusion (POW ${effectivePow} vs Target WIL)`;
+      effectSummary = `Mental Control / Illusion (POW ${effectivePow} vs Target WIL)${halfPotencyNote}`;
       break;
     case 'teleport': {
       const safeJumpM = Math.pow(2, Math.min(14, effectivePow + rangeMultiple));
@@ -646,8 +823,8 @@ export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
   }
 
   const limParts = activeLimitations.map((l) => `${l.label} (−${l.spReduction})`);
-  if (customLimSp > 0) {
-    limParts.push(`${input.customLimitationLabel.trim() || 'Custom Limitation'} (−${customLimSp})`);
+  for (const c of activeCustomLims) {
+    limParts.push(`${c.label.trim() || 'Custom Limitation'} (−${Math.max(0, Math.round(Number(c.spReduction) || 0))})`);
   }
   const limitationsSummary = limParts.length > 0 ? limParts.join(', ') : 'None';
   const enhancementsSummary =
@@ -655,7 +832,7 @@ export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
       ? activeEnhancements.map((e) => `${e.label} (+${e.spAdd})`).join(', ')
       : 'None';
 
-  const difficulty = Math.max(1, Math.min(20, Math.round(Number(input.baseDifficulty) || 4)));
+  const difficulty = Math.max(1, Math.min(25, Math.round(Number(input.baseDifficulty) || 4) + extraDiffFromLims));
 
   return {
     typeDef,
@@ -682,10 +859,12 @@ export function calcCorpsPower(input: PowerBuilderInput): PowerBuilderResult {
 }
 
 export function powerToCharEntry(
-  input: PowerBuilderInput,
+  rawInput: PowerBuilderInput,
   result: PowerBuilderResult,
-  existingId?: string
+  existingId?: string,
+  sourceMeta?: { sourceBuildId?: string; sourceBuildName?: string }
 ): CharPowerEntry {
+  const input = normalizePowerInput(rawInput);
   return {
     id: existingId || `pwr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name: input.name.trim() || result.typeDef.shortLabel,
@@ -704,6 +883,8 @@ export function powerToCharEntry(
     summary: `${result.typeDef.shortLabel} · ${result.effectSummary} · ${result.rangeLabel} · ${result.areaLabel} · ${result.durationLabel}`,
     notes: input.notes.trim() || undefined,
     payloadJson: JSON.stringify(input),
+    sourceBuildId: sourceMeta?.sourceBuildId,
+    sourceBuildName: sourceMeta?.sourceBuildName,
   };
 }
 
@@ -712,15 +893,11 @@ export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput 
   try {
     const parsed = JSON.parse(entry.payloadJson);
     if (parsed && typeof parsed === 'object') {
-      return {
-        ...DEFAULT_POWER_INPUT,
-        ...parsed,
-        enhancements: Array.isArray(parsed.enhancements) ? parsed.enhancements : [],
-        limitations: Array.isArray(parsed.limitations) ? parsed.limitations : [],
-      };
+      return normalizePowerInput(parsed);
     }
   } catch {
     // ignore malformed payload
   }
   return null;
 }
+

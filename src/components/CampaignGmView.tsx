@@ -43,6 +43,7 @@ import {
   SavedCharacterRecord,
   SavedSubscription,
   SharedCharacterSnapshot,
+  UserProfileRecord,
   deletePartyActivityLog,
   makeSafeId,
   updatePartyActivityLog,
@@ -69,6 +70,7 @@ function loadSavedCampaignSubTab(): CampaignSubTab {
 
 interface CampaignGmViewProps {
   user: User | null;
+  myProfile?: UserProfileRecord | null;
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
   savedCharacters: SavedCharacterRecord[];
@@ -157,6 +159,7 @@ function makeBlankTree(): CustomSkillTree {
 
 export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   user,
+  myProfile,
   activeCharacter,
   activeCharRecordId,
   savedCharacters,
@@ -543,6 +546,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
         <PartyAndSharesPanel
           compactSidebar={compactSidebar}
           user={user}
+          myProfile={myProfile}
           activeCharacter={activeCharacter}
           activeCharRecordId={activeCharRecordId}
           savedCharacters={savedCharacters}

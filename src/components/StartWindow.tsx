@@ -6,7 +6,7 @@ import { useAppUpdater } from '../hooks/useAppUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface StartWindowProps {
-  onSelectWorkspace: (mode: 'character' | 'forge' | 'campaign') => void;
+  onSelectWorkspace: (mode: 'character' | 'forge' | 'powers' | 'campaign') => void;
   onOpenLibrary: () => void;
   onLoadCharacter: (rec: SavedCharacterRecord) => void;
   onLoadBuild: (build: SavedBuild) => void;
@@ -324,6 +324,13 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => onSelectWorkspace('powers')}
+                className="px-3 py-2 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+              >
+                Powers Forge
+              </button>
+              <button
+                type="button"
                 onClick={onOpenLibrary}
                 className="px-3 py-2 text-xs font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
               >
@@ -454,15 +461,17 @@ export const StartWindow: React.FC<StartWindowProps> = ({
                   const buildImgKey = `build:${b.id}:${b.imageData || ''}`;
                   const buildImg = b.imageData && !brokenPhotoKeys[buildImgKey] ? b.imageData : null;
                   const catAbbr =
-                    b.category === 'vehicle'
-                      ? 'VEH'
-                      : b.category === 'melee'
-                        ? 'MEL'
-                        : b.category === 'energy'
-                          ? 'ENG'
-                          : b.category === 'systems'
-                            ? (b.subTab || 'SYS').slice(0, 3).toUpperCase()
-                            : 'GUN';
+                    b.category === 'power'
+                      ? 'PWR'
+                      : b.category === 'vehicle'
+                        ? 'VEH'
+                        : b.category === 'melee'
+                          ? 'MEL'
+                          : b.category === 'energy'
+                            ? 'ENG'
+                            : b.category === 'systems'
+                              ? (b.subTab || 'SYS').slice(0, 3).toUpperCase()
+                              : 'GUN';
                   return (
                     <button
                       key={b.id}

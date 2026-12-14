@@ -49,12 +49,14 @@ import {
   PartyCarryRecord,
   PartyCharacterNote,
   PartyCollection,
+  PartyParticipant,
   PartySplitPurchase,
   PartyStashItem,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
   SharedCharacterSnapshot,
+  UserProfileRecord,
   addPartyStashItem,
   buildCharShareUrl,
   buildPartyUrl,
@@ -63,6 +65,7 @@ import {
   createParty,
   deleteParty,
   deletePartyStashItem,
+  leavePartyParticipant,
   linkCharacterToParty,
   makeSafeId,
   normalizeCharShareCode,
@@ -75,9 +78,11 @@ import {
   subscribeToPartyActionRequests,
   subscribeToPartyCarries,
   subscribeToPartyNotes,
+  subscribeToPartyParticipants,
   subscribeToPartySplitPurchases,
   unlinkCharacterFromParty,
   updatePartyCredits,
+  upsertPartyParticipant,
 } from '../lib/storage';
 import {
   PARTY_EXPORT_OPTS,
@@ -110,6 +115,7 @@ import {
 interface PartyAndSharesPanelProps {
   compactSidebar?: boolean;
   user: User | null;
+  myProfile?: UserProfileRecord | null;
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
   savedCharacters: SavedCharacterRecord[];
@@ -395,6 +401,7 @@ function evaluateCharacterForSkillQuery(
 
 export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   user,
+  myProfile,
   activeCharacter,
   activeCharRecordId,
   savedCharacters,
@@ -425,7 +432,12 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onNotify,
   compactSidebar = false,
 }) => {
-  const displayName = user?.displayName || user?.email?.split('@')[0] || 'Player';
+  const displayName =
+    myProfile?.displayName?.trim() ||
+    user?.displayName?.trim() ||
+    user?.email?.split('@')[0] ||
+    'Player';
+  const myAvatarData = myProfile?.avatarData || user?.photoURL || '';
   const cloudChars = useMemo(
     () => savedCharacters.filter((c) => c.storage === 'cloud'),
     [savedCharacters]
@@ -433,6 +445,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
 
   // Join / Create controls
   const [joinInput, setJoinInput] = useState('');
+  const [joinPartyBusy, setJoinPartyBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newPartyName, setNewPartyName] = useState('');
   const [newPartyDesc, setNewPartyDesc] = useState('');
@@ -441,6 +454,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
 
   // Live Party subscription state
   const [partyMeta, setPartyMeta] = useState<PartyCollection | null>(null);
+  const [partyParticipants, setPartyParticipants] = useState<PartyParticipant[]>([]);
   const [partyMembers, setPartyMembers] = useState<SharedCharacterSnapshot[]>([]);
   const [partyStash, setPartyStash] = useState<PartyStashItem[]>([]);
   const [partyPresence, setPartyPresence] = useState<LivePresenceEntry[]>([]);
@@ -511,10 +525,11 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Subscribe to Active Party (meta, members, stash, presence, carries, split purchases, notes, requests)
+  // Subscribe to Active Party (meta, participants, members, stash, presence, carries, split purchases, notes, requests)
   useEffect(() => {
     if (!activePartyCode) {
       setPartyMeta(null);
+      setPartyParticipants([]);
       setPartyMembers([]);
       setPartyStash([]);
       setPartyPresence([]);
@@ -534,6 +549,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       (pres) => setPartyPresence(pres),
       (err) => setPartyError(err)
     );
+    const unsubParticipants = subscribeToPartyParticipants(activePartyCode, (p) =>
+      setPartyParticipants(p)
+    );
     const unsubCarries = subscribeToPartyCarries(activePartyCode, (c) => setPartyCarries(c));
     const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (s) =>
       setPartySplitPurchases(s)
@@ -546,12 +564,83 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     );
     return () => {
       unsubMain();
+      unsubParticipants();
       unsubCarries();
       unsubSplits();
       unsubNotes();
       unsubReqs();
     };
   }, [activePartyCode, user?.uid]);
+
+  // Keep current user's name & profile picture synced in participants/{uid} if they are in the party (or own it)
+  const myParticipantRecord = useMemo(
+    () => (user ? partyParticipants.find((p) => p.uid === user.uid) || null : null),
+    [partyParticipants, user]
+  );
+
+  useEffect(() => {
+    if (!user || !partyMeta) return;
+    const isOwner = partyMeta.ownerId === user.uid;
+    const hasLinkedChar = partyMembers.some((m) => m.ownerId === user.uid);
+    const shouldBeTracked = Boolean(myParticipantRecord || isOwner || hasLinkedChar);
+    if (!shouldBeTracked) return;
+    if (
+      myParticipantRecord &&
+      myParticipantRecord.displayName === displayName &&
+      myParticipantRecord.avatarData === myAvatarData
+    ) {
+      return;
+    }
+    void upsertPartyParticipant(partyMeta.id, {
+      uid: user.uid,
+      displayName,
+      avatarData: myAvatarData,
+    }).catch(() => {});
+  }, [user, partyMeta, partyMembers, myParticipantRecord, displayName, myAvatarData]);
+
+  // Merged view of tracked Party Users (participants + any legacy linked-character owners not yet in participants)
+  const trackedUsers = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        uid: string;
+        displayName: string;
+        avatarData: string;
+        role: 'owner' | 'member';
+        isExplicitParticipant: boolean;
+        linkedChars: SharedCharacterSnapshot[];
+      }
+    >();
+    for (const p of partyParticipants) {
+      map.set(p.uid, {
+        uid: p.uid,
+        displayName: p.displayName,
+        avatarData: p.avatarData,
+        role: partyMeta && p.uid === partyMeta.ownerId ? 'owner' : p.role,
+        isExplicitParticipant: true,
+        linkedChars: [],
+      });
+    }
+    for (const m of partyMembers) {
+      const existing = map.get(m.ownerId);
+      if (existing) {
+        existing.linkedChars.push(m);
+      } else {
+        map.set(m.ownerId, {
+          uid: m.ownerId,
+          displayName: m.ownerName || 'Player',
+          avatarData: '',
+          role: partyMeta && m.ownerId === partyMeta.ownerId ? 'owner' : 'member',
+          isExplicitParticipant: false,
+          linkedChars: [m],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [partyParticipants, partyMembers, partyMeta]);
 
   // Subscribe to Active Character Share
   useEffect(() => {
@@ -746,8 +835,42 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     setJoinInput('');
     try {
       await onSaveSubscription({ kind: 'party', code, title: code, ownerName: '' });
+      if (user) {
+        await upsertPartyParticipant(code, {
+          uid: user.uid,
+          displayName,
+          avatarData: myAvatarData,
+        });
+      }
     } catch {
       // ignore invalid format error here — subscriber shows error
+    }
+  };
+
+  const handleJoinPartyWithoutCharacter = async () => {
+    if (!partyMeta) return;
+    if (!user) {
+      await onSignIn();
+      return;
+    }
+    setJoinPartyBusy(true);
+    try {
+      await upsertPartyParticipant(partyMeta.id, {
+        uid: user.uid,
+        displayName,
+        avatarData: myAvatarData,
+      });
+      await onSaveSubscription({
+        kind: 'party',
+        code: partyMeta.id,
+        title: partyMeta.name,
+        ownerName: partyMeta.ownerName,
+      });
+      onNotify(`Joined "${partyMeta.name}" as ${displayName}! You can link a character anytime later.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not join Party.');
+    } finally {
+      setJoinPartyBusy(false);
     }
   };
 
@@ -763,6 +886,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
         name: newPartyName.trim() || 'Campaign Party',
         description: newPartyDesc.trim(),
         initialCreditsCr: Number(newPartyCredits) || 0,
+        ownerAvatarData: myAvatarData,
       });
       onPartyCreated(created);
       await onSaveSubscription({
@@ -798,6 +922,11 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     }
     setLinkBusy(true);
     try {
+      await upsertPartyParticipant(partyMeta.id, {
+        uid: user.uid,
+        displayName,
+        avatarData: myAvatarData,
+      }).catch(() => {});
       await linkCharacterToParty(user.uid, displayName, partyMeta.id, rec);
       await onSaveSubscription({
         kind: 'party',
@@ -1261,7 +1390,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      Host: {partyMeta.ownerName} · {partyMembers.length} Operative
+                      Host: {partyMeta.ownerName} · {trackedUsers.length} User
+                      {trackedUsers.length === 1 ? '' : 's'} · {partyMembers.length} Operative
                       {partyMembers.length === 1 ? '' : 's'} · Pool:{' '}
                       <strong className="font-mono-num text-[var(--ink-main)]">
                         {partyMeta.partyCreditsCr.toLocaleString()} Cr
@@ -1273,6 +1403,18 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {(!user || !myParticipantRecord) && (
+                      <button
+                        type="button"
+                        disabled={joinPartyBusy}
+                        onClick={() => void handleJoinPartyWithoutCharacter()}
+                        title="Join this Party group with your user profile (no character linking required)"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <UserPlus className="w-3 h-3" />
+                        <span>{joinPartyBusy ? 'Joining…' : 'Join Party'}</span>
+                      </button>
+                    )}
                     {onOpenPartyChat && user && (
                       <button
                         type="button"
@@ -1399,6 +1541,161 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                 {/* TAB 1: PARTY ROSTER */}
                 {partyTab === 'roster' && (
                   <div className="space-y-3">
+                    {/* Tracked Party Users / Members (Name, Profile Picture, Presence — Works With or Without Characters!) */}
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[var(--border-line)]">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-main)]">
+                          <Users className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          <span>Party Members ({trackedUsers.length})</span>
+                        </div>
+                        {user ? (
+                          myParticipantRecord ? (
+                            <span className="text-[10px] font-mono-num text-[var(--ok)]">
+                              ✓ Joined as {displayName}
+                              {partyMembers.some((m) => m.ownerId === user.uid) ? '' : ' (No character linked)'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={joinPartyBusy}
+                              onClick={() => void handleJoinPartyWithoutCharacter()}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              <span>{joinPartyBusy ? 'Joining…' : 'Join Party (No Character Needed)'}</span>
+                            </button>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void onSignIn()}
+                            className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                          >
+                            Sign in to Join Party
+                          </button>
+                        )}
+                      </div>
+
+                      {trackedUsers.length === 0 ? (
+                        <p className="text-[11px] text-[var(--ink-muted)] italic py-1">
+                          No users have joined this Party yet. Click &ldquo;Join Party&rdquo; above to appear in the group even without linking a character.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {trackedUsers.map((u) => {
+                            const isMe = Boolean(user && user.uid === u.uid);
+                            const canKick = Boolean(
+                              user &&
+                                user.uid === partyMeta.ownerId &&
+                                u.uid !== partyMeta.ownerId &&
+                                u.isExplicitParticipant
+                            );
+                            const pres = partyPresence.find(
+                              (p) => p.uid === u.uid && nowTick - p.updatedAtMs < 65_000
+                            );
+                            const initials = u.displayName
+                              .trim()
+                              .split(/\s+/)
+                              .map((w) => w[0])
+                              .join('')
+                              .slice(0, 2)
+                              .toUpperCase() || '?';
+                            return (
+                              <div
+                                key={u.uid}
+                                className="flex items-center justify-between gap-2 p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] min-w-0"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className="relative w-9 h-9 shrink-0 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center overflow-hidden">
+                                    {u.avatarData ? (
+                                      <img
+                                        src={u.avatarData}
+                                        alt={u.displayName}
+                                        className="w-full h-full object-cover"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      <span className="text-[11px] font-mono-num font-bold text-[var(--ink-muted)]">
+                                        {initials}
+                                      </span>
+                                    )}
+                                    <span
+                                      title={
+                                        pres
+                                          ? pres.state === 'idle'
+                                            ? 'Idle'
+                                            : pres.state === 'editing'
+                                              ? 'Editing Sheet'
+                                              : pres.state === 'viewing'
+                                                ? 'Viewing Sheet'
+                                                : 'Online'
+                                          : 'Offline'
+                                      }
+                                      className={`absolute bottom-0.5 right-0.5 w-2.5 h-2.5 rounded-full border border-[var(--bg-surface)] ${
+                                        !pres
+                                          ? 'bg-zinc-400'
+                                          : pres.state === 'idle'
+                                            ? 'bg-amber-500'
+                                            : 'bg-emerald-500'
+                                      }`}
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <span className="font-semibold text-xs text-[var(--ink-main)] truncate">
+                                        {u.displayName}
+                                      </span>
+                                      {u.role === 'owner' && (
+                                        <span className="text-[9px] font-mono-num uppercase px-1 py-0.25 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--accent)] shrink-0">
+                                          Host
+                                        </span>
+                                      )}
+                                      {isMe && (
+                                        <span className="text-[9px] font-mono-num text-[var(--ink-muted)] shrink-0">
+                                          (You)
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                                      {u.linkedChars.length > 0
+                                        ? `Char: ${u.linkedChars.map((c) => c.name).join(', ')}`
+                                        : 'No character linked'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {!isMe && user && onOpenDmWithUser && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenDmWithUser(u.uid, u.displayName)}
+                                      title={`Direct message ${u.displayName}`}
+                                      className="p-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--accent)] cursor-pointer"
+                                    >
+                                      <MessageSquare className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  {canKick && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void leavePartyParticipant(partyMeta.id, u.uid).then(() =>
+                                          onNotify(`Removed ${u.displayName} from Party members.`)
+                                        )
+                                      }
+                                      title={`Remove ${u.displayName} from Party`}
+                                      className="p-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                     {/* Link Cloud Character Bar */}
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 flex flex-wrap items-center justify-between gap-2">
                       {user ? (
@@ -1443,7 +1740,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
 
                     {parsedPartyMembers.length === 0 ? (
                       <p className="text-center text-[var(--ink-muted)] py-6 border border-dashed border-[var(--border-line)]">
-                        No characters linked to this Party yet. Link a Cloud character above to collaborate live!
+                        No characters linked to this Party yet. You can still stay in the Party above without a character, or link a Cloud character anytime!
                       </p>
                     ) : (
                       <div className="grid grid-cols-1 gap-2.5">
@@ -2624,6 +2921,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                 for (const m of myLinked) {
                   await unlinkCharacterFromParty(partyMeta.id, m.id).catch(() => {});
                 }
+                await leavePartyParticipant(partyMeta.id, user.uid).catch(() => {});
                 const sub = subscriptions.find(
                   (s) => s.kind === 'party' && s.code === partyMeta.id
                 );

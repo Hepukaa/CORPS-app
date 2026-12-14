@@ -112,13 +112,13 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
           {allowLabelEdit && (
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
-                Stat / Attack Name
+                Attack Display Name (cosmetic rename — leaves underlying stat/item intact)
               </label>
               <input
                 type="text"
                 value={cfg.label || ''}
                 onChange={(e) => setCfg({ ...cfg, label: e.target.value })}
-                placeholder="e.g., Bite, Tail Slam, Psi Bolt"
+                placeholder="Optional display name (e.g., Right Hook, Katana Slash, Psi Bolt)"
                 maxLength={60}
                 className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />

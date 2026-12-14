@@ -63,6 +63,7 @@ import {
   calcItemAmmoMassKg,
   calcItemTotalMassKg,
   calcPhysicalLimits,
+  computeItemTotalDv,
   evalAttackFormula,
   formatLimbCoverageLabel,
   formatWeaponDvStat,
@@ -75,6 +76,12 @@ import {
   scaleBodyForSizeChange,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
+import {
+  PowerBuilderInput,
+  calcCorpsPower,
+  normalizePowerInput,
+  powerToCharEntry,
+} from '../engine/powerMath';
 import { useSessionState } from '../utils/useSessionState';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
@@ -191,6 +198,7 @@ interface CharacterSheetViewProps {
   onReassignCharactersFolder?: (fromFolder: string, toFolder: string) => Promise<void>;
   onNewCharacter: (tpl: CorpsCharacter) => void;
   onOpenForge: () => void;
+  onOpenPowersForge?: () => void;
   activePartyMembers?: SharedCharacterSnapshot[];
   activePartyCarries?: PartyCarryRecord[];
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
@@ -450,6 +458,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onReassignCharactersFolder,
   onNewCharacter,
   onOpenForge,
+  onOpenPowersForge,
   activePartyMembers,
   activePartyCarries,
   onOpenDmWithUser,
@@ -497,7 +506,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   // Formula calculator & Trait modifier modals + Skill collapse state
   const [formulaModalTarget, setFormulaModalTarget] = useState<
-    null | { kind: 'punch' } | { kind: 'kick' } | { kind: 'custom'; idx: number }
+    | null
+    | { kind: 'punch' }
+    | { kind: 'kick' }
+    | { kind: 'custom'; idx: number }
+    | { kind: 'item'; itemId: string }
   >(null);
   const [traitModModalId, setTraitModModalId] = useState<string | null>(null);
   const [collapsedPrimaries, setCollapsedPrimaries] = useState<Record<string, boolean>>({});
@@ -544,6 +557,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [renameFolderDraft, setRenameFolderDraft] = useState('');
   const [editingPowerId, setEditingPowerId] = useState<string | null>(null);
+  const [creatingLocalPower, setCreatingLocalPower] = useState(false);
+  const [powerLibSearch, setPowerLibSearch] = useState('');
+
+  const libraryPowerBuilds = useMemo(
+    () => allBuilds.filter((b) => b.category === 'power'),
+    [allBuilds]
+  );
+
+  const filteredLibraryPowers = useMemo(() => {
+    const q = powerLibSearch.trim().toLowerCase();
+    if (!q) return libraryPowerBuilds;
+    return libraryPowerBuilds.filter((b) =>
+      `${b.name} ${b.folder} ${b.subTab} ${b.notes} ${b.summary.primaryStat} ${b.summary.dvSummary}`.toLowerCase().includes(q)
+    );
+  }, [libraryPowerBuilds, powerLibSearch]);
 
   const editingPowerEntry = useMemo(
     () => (editingPowerId ? (character.powers || []).find((p) => p.id === editingPowerId) || null : null),
@@ -559,7 +587,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       };
     });
     setEditingPowerId(null);
-    onNotify?.(isEdit ? `Updated power "${entry.name}".` : `Added power "${entry.name}" (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`);
+    setCreatingLocalPower(false);
+    onNotify?.(
+      isEdit
+        ? `Updated local variant "${entry.name}" (Powers Library unchanged).`
+        : `Added local power "${entry.name}" (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
+    );
+  };
+
+  const handleAddLibraryPowerCopy = (b: SavedBuild) => {
+    const parsed = normalizePowerInput((b.payload || {}) as Partial<PowerBuilderInput>);
+    if (!parsed.name.trim()) parsed.name = b.name;
+    const calc = calcCorpsPower(parsed);
+    const entry = powerToCharEntry(parsed, calc, undefined, {
+      sourceBuildId: b.id,
+      sourceBuildName: b.name,
+    });
+    setCharacter((prev) => ({
+      ...prev,
+      powers: [...(prev.powers || []), entry],
+    }));
+    onNotify?.(`Added "${entry.name}" from Powers Library to ${character.name || 'character'} (editable locally).`);
   };
 
   const handleDeleteCharacterPower = (id: string) => {
@@ -2790,7 +2838,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
               {(() => {
                 const aspMod = getTraitModHighlight('asp');
-                const aspSrc: AspPoolSource = derived.aspSource;
+                const setSplitAsp = (patch: { aspFromAp?: number; aspFromSp?: number; aspFree?: number }) => {
+                  setCharacter((prev) => {
+                    const hasSplit =
+                      prev.aspFromAp !== undefined || prev.aspFromSp !== undefined || prev.aspFree !== undefined;
+                    const legacyVal = Math.max(0, Number(prev.asp) || 0);
+                    const legacySrc = prev.aspSource === 'ap' || prev.aspSource === 'sp' ? prev.aspSource : 'none';
+                    const curAp = hasSplit ? Math.max(0, Number(prev.aspFromAp) || 0) : legacySrc === 'ap' ? legacyVal : 0;
+                    const curSp = hasSplit ? Math.max(0, Number(prev.aspFromSp) || 0) : legacySrc === 'sp' ? legacyVal : 0;
+                    const curFree = hasSplit ? Math.max(0, Number(prev.aspFree) || 0) : legacySrc === 'none' ? legacyVal : 0;
+                    const nextAp = Math.max(0, patch.aspFromAp ?? curAp);
+                    const nextSp = Math.max(0, patch.aspFromSp ?? curSp);
+                    const nextFree = Math.max(0, patch.aspFree ?? curFree);
+                    return {
+                      ...prev,
+                      aspFromAp: nextAp,
+                      aspFromSp: nextSp,
+                      aspFree: nextFree,
+                      asp: nextAp + nextSp + nextFree,
+                    };
+                  });
+                };
                 return (
                   <div
                     className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-1"
@@ -2806,48 +2874,46 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         {derived.aspTotal}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                      <span className="text-[11px] text-[var(--ink-muted)]">Base:</span>
-                      <BufferedNumInput
-                        value={character.asp}
-                        min={0}
-                        fallback={0}
-                        locked={isLocked}
-                        lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                        onChange={(v) => upd('asp', Math.max(0, v))}
-                        className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[var(--ink-main)]"
-                      />
-                      {isLocked ? (
-                        <span className="text-[10px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]">
-                          {aspSrc === 'ap' ? 'From AP' : aspSrc === 'sp' ? 'From SP' : 'Free'}
-                        </span>
-                      ) : (
-                        <div className="inline-flex border border-[var(--border-line)] text-[10px]" title="Choose which point pool pays for Base ASP">
-                          {(
-                            [
-                              ['ap', 'AP'],
-                              ['sp', 'SP'],
-                              ['none', 'Free'],
-                            ] as const
-                          ).map(([srcKey, lbl]) => (
-                            <button
-                              key={srcKey}
-                              type="button"
-                              onClick={() => upd('aspSource', srcKey)}
-                              className={`px-1 py-0.5 font-semibold border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
-                                aspSrc === srcKey
-                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                                  : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                    <div className="grid grid-cols-3 gap-1 mt-0.5">
+                      <label className="flex flex-col" title="ASP bought from Attribute Points (deducts from AP)">
+                        <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">AP</span>
+                        <BufferedNumInput
+                          value={derived.aspFromAp}
+                          min={0}
+                          fallback={0}
+                          locked={isLocked}
+                          lockedClassName="font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                          onChange={(v) => setSplitAsp({ aspFromAp: Math.max(0, v) })}
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                        />
+                      </label>
+                      <label className="flex flex-col" title="ASP bought from Skill Points (deducts from SP)">
+                        <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">SP</span>
+                        <BufferedNumInput
+                          value={derived.aspFromSp}
+                          min={0}
+                          fallback={0}
+                          locked={isLocked}
+                          lockedClassName="font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                          onChange={(v) => setSplitAsp({ aspFromSp: Math.max(0, v) })}
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                        />
+                      </label>
+                      <label className="flex flex-col" title="Free / bonus ASP (deducts from neither pool)">
+                        <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">Free</span>
+                        <BufferedNumInput
+                          value={derived.aspFree}
+                          min={0}
+                          fallback={0}
+                          locked={isLocked}
+                          lockedClassName="font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                          onChange={(v) => setSplitAsp({ aspFree: Math.max(0, v) })}
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 text-right font-mono-num font-bold text-[11px] text-[var(--ink-main)]"
+                        />
+                      </label>
                     </div>
-                    <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
-                      Jnl {signed(derived.journalAspDelta)} · Pool {aspSrc === 'ap' ? '−AP' : aspSrc === 'sp' ? '−SP' : 'None'}
+                    <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)] mt-0.5 leading-tight">
+                      Jnl {signed(derived.journalAspDelta)} · −AP {derived.aspApSpent} · −SP {derived.aspSpSpent}
                     </div>
                   </div>
                 );
@@ -3061,51 +3127,63 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                   ))}
                 </div>
-                {/* Individual CORPS Physical Measures (Lift / Push / Drag / Jump / Throw / Swim) */}
+                {/* Strict CORPS 2nd Edition Physical Measures (pp. 5, 41, 83, 92–93) */}
                 <div className="border-t border-[var(--border-strong)] bg-[var(--bg-well)]/70 px-2 py-1.5 space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                    Physical Measures (STR {derived.effectiveAttrs.STR})
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                    <span>Physical Measures (STR {derived.effectiveAttrs.STR} · Apt {physLimits.strApt})</span>
+                    <span className="font-mono-num">MaxCap {physLimits.maxCapKg.toLocaleString()} kg</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono-num">
-                    <div className="flex justify-between gap-1" title="0.5 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">1-Hand Lift</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.oneHandLiftKg} kg</strong>
+                  <div className="space-y-0.5 text-[10.5px] font-mono-num">
+                    <div className="flex justify-between gap-1.5" title="Normal Full Carry (+2 enc.) = STR² | Unencumbered (+0) = round(STR² × 0.25)">
+                      <span className="text-[var(--ink-muted)] font-sans">Carry (+2 / +0)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.fullLoadKg.toLocaleString()} / {physLimits.unencumberedKg.toLocaleString()} kg
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="1 × STR² kg (1 Enc unit)">
-                      <span className="text-[var(--ink-muted)]">2-Hand Lift</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.twoHandLiftKg} kg</strong>
+                    <div className="flex justify-between gap-1.5" title="CORPS p. 92: Hold / Pull / Deadlift — 2-Arm = 5×STR², 1-Arm = maxCap ÷ 2">
+                      <span className="text-[var(--ink-muted)] font-sans">Hold/Pull/Deadlift (2H/1H)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.holdPullDeadlift2ArmKg.toLocaleString()} / {physLimits.holdPullDeadlift1ArmKg.toLocaleString()} kg
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="2 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">Overhead</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.overheadLiftKg} kg</strong>
+                    <div className="flex justify-between gap-1.5" title="CORPS p. 92: Arm Push / Press — 2-Arm = maxCap ÷ 2, 1-Arm = maxCap ÷ 4">
+                      <span className="text-[var(--ink-muted)] font-sans">Arm Push/Press (2H/1H)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.armPushPress2ArmKg.toLocaleString()} / {physLimits.armPushPress1ArmKg.toLocaleString()} kg
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="5 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">Dead Lift</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.deadLiftKg} kg</strong>
+                    <div className="flex justify-between gap-1.5" title="CORPS p. 92: Braced Leg Push — 2-Leg = maxCap × 4, 1-Leg = maxCap × 2">
+                      <span className="text-[var(--ink-muted)] font-sans">Leg Push, Braced (2L/1L)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.legPush2LegKg.toLocaleString()} / {physLimits.legPush1LegKg.toLocaleString()} kg
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="2 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">Arm Push/Pull</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.armPullPushKg} kg</strong>
+                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Stand Horiz = 2×STR Apt, Run Horiz = Stand + MaxMove÷2, Stand Vert = Stand÷4">
+                      <span className="text-[var(--ink-muted)] font-sans">Jump (St H / Run H / Vert)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.standingHorizJumpM} / {physLimits.runningHorizJumpM} / {physLimits.standingVertJumpM} m
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="4 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">Leg Push</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.legPushKg} kg</strong>
+                    <div className="flex justify-between gap-1.5" title="CORPS p. 92: min(100, STR² ÷ (2 × mass_kg))">
+                      <span className="text-[var(--ink-muted)] font-sans">Throw (1kg / 5kg)</span>
+                      <strong className="text-[var(--ink-main)]">
+                        {physLimits.maxThrow1KgM} / {physLimits.maxThrow5KgM} m
+                      </strong>
                     </div>
-                    <div className="flex justify-between gap-1" title="6 × STR² kg">
-                      <span className="text-[var(--ink-muted)]">Ground Drag</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.dragGroundKg} kg</strong>
-                    </div>
-                    <div className="flex justify-between gap-1" title="Standing / Running Long Jump">
-                      <span className="text-[var(--ink-muted)]">Jump S/R</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.standingJumpM}/{physLimits.runningJumpM} m</strong>
-                    </div>
-                    <div className="flex justify-between gap-1" title="Max throw distance for 1 kg / 5 kg">
-                      <span className="text-[var(--ink-muted)]">Throw 1/5kg</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.maxThrow1KgM}/{physLimits.maxThrow5KgM} m</strong>
-                    </div>
-                    <div className="flex justify-between gap-1" title="Swim speed">
-                      <span className="text-[var(--ink-muted)]">Swim</span>
-                      <strong className="text-[var(--ink-main)]">{physLimits.swimMs} m/s</strong>
+                    <div
+                      className="pt-0.5 border-t border-[var(--border-line)] text-[10px] leading-snug"
+                      title={`CORPS pp. 41, 93: Swimming 1 m/s = Diff 3 vs ${physLimits.swimSkillSource}. Exertion Pool = sum(1..HLT ${derived.effectiveAttrs.HLT}) = ${physLimits.exertionPool}.`}
+                    >
+                      <div className="flex justify-between gap-1.5">
+                        <span className="text-[var(--ink-muted)] font-sans">Swim (1 m/s = Diff 3)</span>
+                        <strong className={physLimits.swimAutoSuccess ? 'text-[var(--ok)]' : 'text-[var(--ink-main)]'}>
+                          {physLimits.swimStatusLabel}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between gap-1 text-[9.5px] text-[var(--ink-muted)]">
+                        <span className="truncate font-sans">{physLimits.swimSkillSource}</span>
+                        <span className="shrink-0">Exert Pool {physLimits.exertionPool}</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -3450,21 +3528,34 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     Powers ({(character.powers || []).length})
                   </span>
                   {!isLocked && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPowerId(null);
-                        setSubTab('powers');
-                      }}
-                      className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
-                    >
-                      + Power Builder
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPowerId(null);
+                          setCreatingLocalPower(false);
+                          setSubTab('powers');
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                      >
+                        + Library / Manage
+                      </button>
+                      {onOpenPowersForge && (
+                        <button
+                          type="button"
+                          onClick={onOpenPowersForge}
+                          className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                          title="Open Powers Forge top tab"
+                        >
+                          Forge ↗
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
                 {(character.powers || []).length === 0 ? (
                   <div className="p-2 text-[11px] text-[var(--ink-muted)] italic">
-                    No paranormal powers yet. Open the CORPS Power Builder to construct powers (Core pp. 95–98).
+                    No paranormal powers yet. Add from the Powers Library or construct powers in the Powers Forge.
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-line)]">
@@ -3492,6 +3583,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             <span className="text-[10px] px-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num shrink-0">
                               {pwr.category} · POW {pwr.powerLevel}
                             </span>
+                            {pwr.sourceBuildId && (
+                              <span
+                                className="text-[9px] px-1 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 shrink-0"
+                                title={`Copied from Powers Library "${pwr.sourceBuildName || pwr.name}". Local edits only affect this character.`}
+                              >
+                                Local
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px]">
                             <span className="text-[var(--accent)] font-bold">
@@ -3503,9 +3602,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   type="button"
                                   onClick={() => {
                                     setEditingPowerId(pwr.id);
+                                    setCreatingLocalPower(false);
                                     setSubTab('powers');
                                   }}
-                                  title="Edit power in Power Builder"
+                                  title="Edit local character variant (does not change Powers Library)"
                                   className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
                                 >
                                   <Pencil className="w-2.5 h-2.5" />
@@ -4450,19 +4550,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
                             title={
                               punchMod
-                                ? `${punchMod.title} · Formula: ${derived.punchFormulaText}`
-                                : `Formula: ${derived.punchFormulaText}`
+                                ? `${punchMod.title} · Punch Formula: ${derived.punchFormulaText}`
+                                : `Punch Formula: ${derived.punchFormulaText}`
                             }
                           >
                             <div className="flex items-center gap-1 min-w-0">
-                              <span className="truncate">Punch Dmg</span>
+                              <span className="truncate">
+                                {character.punchDisplayName?.trim() || character.punchFormula?.label?.trim() || 'Punch Dmg'}
+                              </span>
                               {!isLocked && (
                                 <button
                                   type="button"
                                   onClick={() => setFormulaModalTarget({ kind: 'punch' })}
-                                  title="Customize Punch damage formula"
+                                  title="Customize Punch damage formula & display name"
                                   className={`p-0.5 border cursor-pointer shrink-0 ${
-                                    character.punchFormula
+                                    character.punchFormula || character.punchDisplayName
                                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                       : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
                                   }`}
@@ -4497,19 +4599,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
                             title={
                               kickMod
-                                ? `${kickMod.title} · Formula: ${derived.kickFormulaText}`
-                                : `Formula: ${derived.kickFormulaText}`
+                                ? `${kickMod.title} · Kick Formula: ${derived.kickFormulaText}`
+                                : `Kick Formula: ${derived.kickFormulaText}`
                             }
                           >
                             <div className="flex items-center gap-1 min-w-0">
-                              <span className="truncate">Kick Dmg</span>
+                              <span className="truncate">
+                                {character.kickDisplayName?.trim() || character.kickFormula?.label?.trim() || 'Kick Dmg'}
+                              </span>
                               {!isLocked && (
                                 <button
                                   type="button"
                                   onClick={() => setFormulaModalTarget({ kind: 'kick' })}
-                                  title="Customize Kick damage formula"
+                                  title="Customize Kick damage formula & display name"
                                   className={`p-0.5 border cursor-pointer shrink-0 ${
-                                    character.kickFormula
+                                    character.kickFormula || character.kickDisplayName
                                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                       : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
                                   }`}
@@ -4609,18 +4713,22 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                       </>
                     )}
-                    {/* Auto-populated Drawn Weapons DV (supports dual X/Y DV) & Drawn Shields */}
+                    {/* Auto-populated Drawn Weapons Total DV (customizable formula + cosmetic rename) & Drawn Shields */}
                     {(() => {
                       const drawnCombatGear = character.equipment.filter((it) => {
                         if (isItemEffectivelyStowed(it, character.equipment) || it.containerId) return false;
                         if (resolveItemReadiness(it) !== 'drawn') return false;
-                        return Boolean(it.dvSummary?.trim() || it.isShield);
+                        return Boolean(it.dvSummary?.trim() || it.dvFormula || it.isShield);
                       });
                       if (drawnCombatGear.length === 0) return null;
                       return (
                         <div className="bg-[var(--bg-well)]/60 divide-y divide-[var(--border-line)]">
                           {drawnCombatGear.map((it) => {
-                            const dvLabel = formatWeaponDvStat(it.dvSummary);
+                            const itemDv = computeItemTotalDv(it, derived);
+                            const displayName =
+                              it.attackDisplayName?.trim() ||
+                              it.dvFormula?.label?.trim() ||
+                              it.name;
                             const shieldTag =
                               it.isShield && it.shieldBlockBonus
                                 ? `+${it.shieldBlockBonus} Blk${it.weaponAv ? ` · AV ${it.weaponAv}` : ''}`
@@ -4628,10 +4736,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             return (
                               <div
                                 key={it.id}
-                                className="px-2 py-0.5 flex items-center justify-between gap-1.5 text-[11px]"
+                                className="px-2 py-0.5 flex items-center justify-between gap-1 text-[11px]"
                                 title={[
                                   it.name,
-                                  dvLabel,
+                                  itemDv.formulaText,
                                   it.rm !== undefined ? `RM ${it.rm}` : '',
                                   it.initMod !== 0 ? `Init ${signed(it.initMod)}` : '',
                                   shieldTag,
@@ -4639,11 +4747,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   .filter(Boolean)
                                   .join(' · ')}
                               >
-                                <span className="truncate font-medium text-[var(--ink-main)]">
-                                  {it.name}
-                                </span>
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span className="truncate font-medium text-[var(--ink-main)]">
+                                    {displayName}
+                                  </span>
+                                  {!isLocked && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setFormulaModalTarget({ kind: 'item', itemId: it.id })}
+                                      title="Customize item Total DV formula & display name"
+                                      className={`p-0.5 border cursor-pointer shrink-0 ${
+                                        itemDv.isCustomFormula || it.attackDisplayName
+                                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                                      }`}
+                                    >
+                                      <Calculator className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </div>
                                 <span className="font-mono-num font-bold text-[var(--accent)] shrink-0">
-                                  {[dvLabel, shieldTag].filter(Boolean).join(' · ')}
+                                  {[itemDv.totalText, shieldTag].filter(Boolean).join(' · ')}
                                 </span>
                               </div>
                             );
@@ -4657,13 +4781,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         ? evalAttackFormula(customFormula, derived.effectiveAttrs)
                         : null;
                       if (isLocked && !val.trim() && !customFormula) return null;
+                      const displayLabel = customFormula?.label?.trim() || val || 'Custom';
                       return (
                         <div key={idx} className="px-2 py-0.5 flex items-center gap-1">
                           <span className="text-[var(--ink-muted)] font-mono-num">#</span>
                           {isLocked ? (
                             <div className="flex-1 flex items-center justify-between gap-1 min-w-0 text-[11px]">
-                              <span className="text-[var(--ink-main)] min-w-0 break-words">
-                                {val || customFormula?.label || 'Custom'}
+                              <span
+                                className="text-[var(--ink-main)] min-w-0 break-words"
+                                title={val && customFormula?.label && customFormula.label !== val ? `Base stat: ${val}` : undefined}
+                              >
+                                {displayLabel}
                               </span>
                               {evaluated && (
                                 <span
@@ -5628,26 +5756,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         <span className="text-[9.5px] text-[var(--ink-muted)] ml-0.5">(+{sec.level})</span>
                                       </div>
                                     ) : (
-                                      <div
-                                        className="flex items-center justify-center gap-0.5"
-                                        title={`Total ${sec.totalLevel} = ${sk.name || 'Primary'} (${sk.level}) + Secondary (${sec.level}). Max +${sec.maxAllowed}`}
-                                      >
-                                        <span className="font-mono-num font-bold text-[11px] text-[var(--accent-sec)] shrink-0">
-                                          {sec.totalLevel}
-                                        </span>
-                                        <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">(+</span>
-                                        <BufferedNumInput
-                                          value={sec.level}
-                                          min={0}
-                                          fallback={0}
-                                          onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
-                                          className={`w-8 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                            sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                          }`}
-                                          title={`Additive Secondary level (max +${sec.maxAllowed}; Total = ${sec.totalLevel})`}
-                                        />
-                                        <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">)</span>
-                                      </div>
+                                      <BufferedNumInput
+                                        value={sec.level}
+                                        min={0}
+                                        fallback={0}
+                                        onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
+                                        className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                          sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                        }`}
+                                        title={`Secondary level (max +${sec.maxAllowed}; Locked total = ${sec.totalLevel})`}
+                                      />
                                     )}
                                   </td>
                                   <td className="px-0.5 py-0.5 text-center align-middle">
@@ -5821,26 +5939,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           <span className="text-[9.5px] text-[var(--ink-muted)] ml-0.5">(+{ter.level})</span>
                                         </div>
                                       ) : (
-                                        <div
-                                          className="flex items-center justify-center gap-0.5"
-                                          title={`Total ${ter.totalLevel} = ${sk.level} + ${sec.level} + ${ter.level}. Max +${ter.maxAllowed}`}
-                                        >
-                                          <span className="font-mono-num font-bold text-[11px] text-[var(--ink-main)] shrink-0">
-                                            {ter.totalLevel}
-                                          </span>
-                                          <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">(+</span>
-                                          <BufferedNumInput
-                                            value={ter.level}
-                                            min={0}
-                                            fallback={0}
-                                            onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
-                                            className={`w-8 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                              ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                            }`}
-                                            title={`Additive Tertiary level (max +${ter.maxAllowed}; Total = ${ter.totalLevel})`}
-                                          />
-                                          <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">)</span>
-                                        </div>
+                                        <BufferedNumInput
+                                          value={ter.level}
+                                          min={0}
+                                          fallback={0}
+                                          onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
+                                          className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                            ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                          }`}
+                                          title={`Tertiary level (max +${ter.maxAllowed}; Locked total = ${ter.totalLevel})`}
+                                        />
                                       )}
                                     </td>
                                     <td className="px-0.5 py-0.5 text-center align-middle">
@@ -7003,35 +7111,53 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
-      {/* ── SUB-TAB: CORPS PARANORMAL POWER BUILDER ── */}
+      {/* ── SUB-TAB: CHARACTER POWERS, LIBRARY PICKER & LOCAL VARIANT EDITOR ── */}
       {subTab === 'powers' && (
         <div className="space-y-4">
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5">
-            <PowerBuilderPanel
-              characterPow={derived.effectiveAttrs.POW}
-              editingEntry={editingPowerEntry}
-              onSaveToCharacter={isLocked ? undefined : handleSaveCharacterPower}
-              onCancel={editingPowerEntry ? () => setEditingPowerId(null) : undefined}
-              onNotify={onNotify}
-            />
-          </div>
-
+          {/* Active Character Powers */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
-              <h3 className="font-bold text-sm text-[var(--ink-main)] flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[var(--accent)]" />
-                Active Character Powers ({(character.powers || []).length})
-              </h3>
-              <div className="text-xs font-mono-num text-[var(--ink-muted)]">
-                Total Spent: <strong className="text-[var(--ink-main)]">{derived.powerApSum} AP</strong> ·{' '}
-                <strong className="text-[var(--accent)]">{derived.powerSpSum} SP</strong>{' '}
-                (Remaining: {derived.remainingAp} AP / {derived.remainingSp} SP)
+                <h3 className="font-bold text-sm text-[var(--ink-main)]">
+                  Assigned Character Powers ({(character.powers || []).length})
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-mono-num text-[var(--ink-muted)]">
+                  Total Spent: <strong className="text-[var(--ink-main)]">{derived.powerApSum} AP</strong> ·{' '}
+                  <strong className="text-[var(--accent)]">{derived.powerSpSum} SP</strong>{' '}
+                  (Remaining: {derived.remainingAp} AP / {derived.remainingSp} SP)
+                </span>
+                {!isLocked && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPowerId(null);
+                        setCreatingLocalPower((v) => !v);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
+                    >
+                      {creatingLocalPower ? 'Hide Local Builder' : '+ Custom Local Power'}
+                    </button>
+                    {onOpenPowersForge && (
+                      <button
+                        type="button"
+                        onClick={onOpenPowersForge}
+                        className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                      >
+                        Open Powers Forge ↗
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </div>
 
             {(character.powers || []).length === 0 ? (
               <div className="text-xs text-[var(--ink-muted)] italic py-3">
-                No powers assigned to {character.name || 'this character'} yet. Configure a power above and click “Add Power to Character”.
+                No powers assigned to {character.name || 'this character'} yet. Add any saved power from the Powers Library below, or open Powers Forge to design new powers.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -7046,7 +7172,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-sm text-[var(--ink-main)] truncate">{pwr.name}</div>
+                        <div className="font-bold text-sm text-[var(--ink-main)] truncate flex items-center gap-1.5">
+                          <span className="truncate">{pwr.name}</span>
+                          {pwr.sourceBuildId && (
+                            <span
+                              className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--accent)]/40 text-[var(--accent)] font-normal shrink-0"
+                              title={`Local copy of library power "${pwr.sourceBuildName || pwr.name}". Edits stay on this character.`}
+                            >
+                              Local Variant
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-[var(--accent)] font-mono-num">
                           {pwr.category} · Eff. POW {pwr.powerLevel} · Diff {pwr.difficulty || 4} ·{' '}
                           {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
@@ -7072,10 +7208,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => setEditingPowerId(pwr.id)}
+                              onClick={() => {
+                                setCreatingLocalPower(false);
+                                setEditingPowerId(pwr.id);
+                              }}
+                              title="Edit local character variant without changing the Powers Library"
                               className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
                             >
-                              Edit
+                              Edit Variant
                             </button>
                             <button
                               type="button"
@@ -7109,6 +7249,102 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Local Variant Editor (only shown when editing an assigned power or creating a local-only power) */}
+          {!isLocked && (editingPowerEntry || creatingLocalPower) && (
+            <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3.5">
+              <PowerBuilderPanel
+                characterPow={derived.effectiveAttrs.POW}
+                editingEntry={editingPowerEntry}
+                localVariantBanner={
+                  editingPowerEntry
+                    ? `Editing Local Variant for ${character.name || 'this character'} — Changes saved here only apply to this character sheet and will NOT alter the core power in your Powers Library.`
+                    : `Creating a Local-Only Power for ${character.name || 'this character'} — To build reusable powers saved to your Library, use the Powers Forge top tab.`
+                }
+                onSaveToCharacter={handleSaveCharacterPower}
+                onCancel={() => {
+                  setEditingPowerId(null);
+                  setCreatingLocalPower(false);
+                }}
+                onNotify={onNotify}
+              />
+            </div>
+          )}
+
+          {/* Add From Powers Library */}
+          {!isLocked && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+                <div>
+                  <h3 className="font-bold text-sm text-[var(--ink-main)]">
+                    Add from Powers Library ({libraryPowerBuilds.length})
+                  </h3>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    Adding a power copies it onto this character so you can customize a local variant without affecting the core library power.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={powerLibSearch}
+                    onChange={(e) => setPowerLibSearch(e.target.value)}
+                    placeholder="Filter Powers Library..."
+                    className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] w-48"
+                  />
+                  {onOpenPowersForge && (
+                    <button
+                      type="button"
+                      onClick={onOpenPowersForge}
+                      className="px-2.5 py-1 text-xs border border-[var(--border-strong)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                    >
+                      Powers Forge ↗
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredLibraryPowers.length === 0 ? (
+                <div className="p-4 text-center text-xs text-[var(--ink-muted)] border border-dashed border-[var(--border-line)]">
+                  {libraryPowerBuilds.length === 0
+                    ? 'No saved powers in your Powers Library yet. Open the Powers Forge tab at the top to design and save reusable powers.'
+                    : 'No library powers match that search.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {filteredLibraryPowers.map((b) => {
+                    const parsed = normalizePowerInput((b.payload || {}) as Partial<PowerBuilderInput>);
+                    const calc = calcCorpsPower(parsed);
+                    return (
+                      <div
+                        key={`${b.storage}-${b.id}`}
+                        className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-col justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-[var(--ink-main)] truncate">{b.name}</span>
+                            <span className="text-[10px] font-mono-num text-[var(--accent)] shrink-0">
+                              {calc.finalApCost > 0 ? `${calc.finalApCost}AP/` : ''}{calc.finalSpCost}SP
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                            {calc.typeDef.shortLabel} · Eff. POW {calc.effectivePow} · {b.folder || 'Powers'}
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-main)]">{calc.effectSummary}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleAddLibraryPowerCopy(b)}
+                          className="w-full py-1 px-2 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" /> Add Local Copy to Sheet
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -7490,40 +7726,70 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         };
         const isPunch = formulaModalTarget.kind === 'punch';
         const isKick = formulaModalTarget.kind === 'kick';
+        const isItem = formulaModalTarget.kind === 'item';
         const customIdx = formulaModalTarget.kind === 'custom' ? formulaModalTarget.idx : -1;
+        const targetItem = isItem
+          ? character.equipment.find((it) => it.id === formulaModalTarget.itemId) || null
+          : null;
+        if (isItem && !targetItem) return null;
+        const itemDvInfo = targetItem ? computeItemTotalDv(targetItem, derived) : null;
+
         const initialCfg: AttackFormulaConfig = isPunch
-          ? character.punchFormula || defaultPunch
+          ? {
+              ...(character.punchFormula || defaultPunch),
+              label: character.punchDisplayName ?? character.punchFormula?.label ?? 'Punch Dmg',
+            }
           : isKick
-            ? character.kickFormula || defaultKick
-            : character.customStatFormulas?.[customIdx] || {
-                label: character.customStats[customIdx] || 'Custom Attack',
-                baseMode: 'attr',
-                attr: 'STR',
-                flatBase: 0,
-                preAdd: 0,
-                op: 'divide',
-                factor: 4,
-                roundMode: 'nearest',
-                postAdd: 0,
-                unit: 'DV',
-              };
+            ? {
+                ...(character.kickFormula || defaultKick),
+                label: character.kickDisplayName ?? character.kickFormula?.label ?? 'Kick Dmg',
+              }
+            : isItem && targetItem && itemDvInfo
+              ? {
+                  ...(targetItem.dvFormula || itemDvInfo.defaultFormula),
+                  label: targetItem.attackDisplayName ?? targetItem.dvFormula?.label ?? targetItem.name,
+                }
+              : character.customStatFormulas?.[customIdx] || {
+                  label: character.customStats[customIdx] || 'Custom Attack',
+                  baseMode: 'attr',
+                  attr: 'STR',
+                  flatBase: 0,
+                  preAdd: 0,
+                  op: 'divide',
+                  factor: 4,
+                  roundMode: 'nearest',
+                  postAdd: 0,
+                  unit: 'DV',
+                };
         return (
           <AttackFormulaModal
             open
             title={
               isPunch
-                ? 'Customize Punch Damage Formula'
+                ? 'Customize Punch Damage Formula & Name'
                 : isKick
-                  ? 'Customize Kick Damage Formula'
-                  : `Formula Calculator — ${character.customStats[customIdx] || `Custom Stat #${customIdx + 1}`}`
+                  ? 'Customize Kick Damage Formula & Name'
+                  : isItem && targetItem
+                    ? `Customize Total DV — ${targetItem.name}`
+                    : `Formula Calculator — ${character.customStats[customIdx] || `Custom Stat #${customIdx + 1}`}`
             }
             subtitle={
               isPunch || isKick
-                ? 'Replaces the default CORPS unarmed formula while keeping Martial Arts skill bonus.'
-                : 'Live-calculated stat/attack value displayed beside this Custom Stat row.'
+                ? 'Customize unarmed formula and optional cosmetic display name while keeping Martial Arts bonus.'
+                : isItem && targetItem
+                  ? `Customize total DV damage & display name for ${targetItem.name} (leaves item stats & Forge untouched).`
+                  : 'Live-calculated stat/attack value & cosmetic display name for this Custom Stat row.'
             }
             initialConfig={initialCfg}
-            defaultConfig={isPunch ? defaultPunch : isKick ? defaultKick : undefined}
+            defaultConfig={
+              isPunch
+                ? defaultPunch
+                : isKick
+                  ? defaultKick
+                  : isItem && itemDvInfo
+                    ? itemDvInfo.defaultFormula
+                    : undefined
+            }
             attrs={derived.effectiveAttrs}
             autoPreBonus={
               isPunch ? derived.punchSkillEffective : isKick ? derived.kickSkillEffective : 0
@@ -7531,12 +7797,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             autoPreBonusLabel={
               isPunch ? 'Martial Arts / Punch' : isKick ? 'Martial Arts / Kick' : undefined
             }
-            allowLabelEdit={formulaModalTarget.kind === 'custom'}
+            allowLabelEdit={true}
             onSave={(cfg) => {
               if (isPunch) {
-                upd('punchFormula', cfg);
+                const cleanName = cfg.label?.trim();
+                setCharacter((prev) => ({
+                  ...prev,
+                  punchFormula: cfg,
+                  punchDisplayName: cleanName && cleanName !== 'Punch Dmg' ? cleanName : undefined,
+                }));
               } else if (isKick) {
-                upd('kickFormula', cfg);
+                const cleanName = cfg.label?.trim();
+                setCharacter((prev) => ({
+                  ...prev,
+                  kickFormula: cfg,
+                  kickDisplayName: cleanName && cleanName !== 'Kick Dmg' ? cleanName : undefined,
+                }));
+              } else if (isItem && targetItem) {
+                const cleanName = cfg.label?.trim();
+                setCharacter((prev) => ({
+                  ...prev,
+                  equipment: prev.equipment.map((it) =>
+                    it.id === targetItem.id
+                      ? {
+                          ...it,
+                          dvFormula: cfg,
+                          attackDisplayName: cleanName && cleanName !== it.name ? cleanName : undefined,
+                        }
+                      : it
+                  ),
+                }));
               } else if (customIdx >= 0) {
                 setCharacter((prev) => {
                   const nextStats = [...prev.customStats];
@@ -7560,26 +7850,46 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             onResetToDefault={
               isPunch
                 ? () => {
-                    upd('punchFormula', undefined);
+                    setCharacter((prev) => ({
+                      ...prev,
+                      punchFormula: undefined,
+                      punchDisplayName: undefined,
+                    }));
                     setFormulaModalTarget(null);
                   }
                 : isKick
                   ? () => {
-                      upd('kickFormula', undefined);
+                      setCharacter((prev) => ({
+                        ...prev,
+                        kickFormula: undefined,
+                        kickDisplayName: undefined,
+                      }));
                       setFormulaModalTarget(null);
                     }
-                  : customIdx >= 0
+                  : isItem && targetItem
                     ? () => {
-                        setCharacter((prev) => {
-                          const nextFormulas: (AttackFormulaConfig | null)[] = Array.isArray(prev.customStatFormulas)
-                            ? [...prev.customStatFormulas]
-                            : prev.customStats.map(() => null);
-                          if (customIdx < nextFormulas.length) nextFormulas[customIdx] = null;
-                          return { ...prev, customStatFormulas: nextFormulas };
-                        });
+                        setCharacter((prev) => ({
+                          ...prev,
+                          equipment: prev.equipment.map((it) =>
+                            it.id === targetItem.id
+                              ? { ...it, dvFormula: undefined, attackDisplayName: undefined }
+                              : it
+                          ),
+                        }));
                         setFormulaModalTarget(null);
                       }
-                    : undefined
+                    : customIdx >= 0
+                      ? () => {
+                          setCharacter((prev) => {
+                            const nextFormulas: (AttackFormulaConfig | null)[] = Array.isArray(prev.customStatFormulas)
+                              ? [...prev.customStatFormulas]
+                              : prev.customStats.map(() => null);
+                            if (customIdx < nextFormulas.length) nextFormulas[customIdx] = null;
+                            return { ...prev, customStatFormulas: nextFormulas };
+                          });
+                          setFormulaModalTarget(null);
+                        }
+                      : undefined
             }
             onClose={() => setFormulaModalTarget(null)}
           />

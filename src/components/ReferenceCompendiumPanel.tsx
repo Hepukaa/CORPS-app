@@ -450,23 +450,47 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <div className="text-[11px] text-[var(--ink-muted)]">9 m/s − Exertion({derived.exertionPenalty}) − Enc/Lame</div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[11px] text-[var(--ink-muted)]">Standing / Running Jump</div>
-                <div className="font-bold text-sm text-[var(--ink-main)]">{limits.standingJumpM}m / {limits.runningJumpM}m</div>
-                <div className="text-[11px] text-[var(--ink-muted)]">STR Apt ({derived.attrApt.STR}) ×1 / ×2</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">Jump (Stand H / Run H / Vert)</div>
+                <div className="font-bold text-sm text-[var(--ink-main)]">
+                  {limits.standingHorizJumpM}m / {limits.runningHorizJumpM}m / {limits.standingVertJumpM}m
+                </div>
+                <div className="text-[11px] text-[var(--ink-muted)]">STR Apt ({limits.strApt}) ×2 · +MaxMove/2 · ÷4 Vert</div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[11px] text-[var(--ink-muted)]">Max Throw (STR² / 2·kg)</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">Normal Carry (+2 / +0)</div>
+                <div className="font-bold text-sm text-[var(--ink-main)]">
+                  {limits.fullLoadKg} kg / {limits.unencumberedKg} kg
+                </div>
+                <div className="text-[11px] text-[var(--ink-muted)]">Max Cap (+10 enc.): {limits.maxCapKg} kg (5×STR²)</div>
+              </div>
+              <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
+                <div className="text-[11px] text-[var(--ink-muted)]">Max Throw (min(100, STR²/2m))</div>
                 <div className="font-bold text-sm text-[var(--ink-main)]">{limits.maxThrow1KgM}m (1kg) · {limits.maxThrow5KgM}m (5kg)</div>
-                <div className="text-[11px] text-[var(--ink-muted)]">STR {character.attrs.STR} (STR² = {character.attrs.STR * character.attrs.STR})</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">STR {derived.effectiveAttrs.STR} (STR² = {limits.fullLoadKg})</div>
               </div>
-              <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[11px] text-[var(--ink-muted)]">Push / Pull Capacity</div>
-                <div className="font-bold text-sm text-[var(--ink-main)]">Arm {limits.armPullPushKg} kg · Leg {limits.legPushKg} kg</div>
-                <div className="text-[11px] text-[var(--ink-muted)]">2× STR² arms · 4× STR² legs</div>
+              <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Hold/Pull/Deadlift (2H / 1H)</div>
+                  <div className="font-bold text-[var(--ink-main)]">{limits.holdPullDeadlift2ArmKg.toLocaleString()} / {limits.holdPullDeadlift1ArmKg.toLocaleString()} kg</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Arm Push/Press (2H / 1H)</div>
+                  <div className="font-bold text-[var(--ink-main)]">{limits.armPushPress2ArmKg.toLocaleString()} / {limits.armPushPress1ArmKg.toLocaleString()} kg</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Leg Push, Braced (2L / 1L)</div>
+                  <div className="font-bold text-[var(--ink-main)]">{limits.legPush2LegKg.toLocaleString()} / {limits.legPush1LegKg.toLocaleString()} kg</div>
+                </div>
+              </div>
+              <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] col-span-2 flex flex-wrap justify-between gap-2">
+                <span>
+                  Swim: <strong>1 m/s = Diff 3 vs {limits.swimSkillSource}</strong> ({limits.swimStatusLabel})
+                </span>
+                <span>Exertion Pool: <strong className="text-[var(--accent)]">{limits.exertionPool}</strong> (Σ1..HLT {derived.effectiveAttrs.HLT})</span>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] col-span-2 flex flex-wrap justify-between gap-2">
                 <span>Daily Needs: <strong>{limits.dailyFoodKg} kg food</strong> · <strong>{limits.dailyWaterL} L water</strong></span>
-                <span>Required Sleep: <strong className="text-[var(--accent)]">{limits.sleepHours} hrs/night</strong> (12 − HLT {character.attrs.HLT})</span>
+                <span>Required Sleep: <strong className="text-[var(--accent)]">{limits.sleepHours} hrs/night</strong> (12 − HLT {derived.effectiveAttrs.HLT})</span>
               </div>
             </div>
 

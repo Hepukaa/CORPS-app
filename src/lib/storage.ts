@@ -23,7 +23,8 @@ export type BuildCategory =
   | 'special'
   | 'vehicle'
   | 'reverse'
-  | 'systems';
+  | 'systems'
+  | 'power';
 
 export interface BuildSummary {
   primaryStat: string;
@@ -170,6 +171,7 @@ const VALID_CATEGORIES = new Set<BuildCategory>([
   'vehicle',
   'reverse',
   'systems',
+  'power',
 ]);
 
 function sanitizeCategory(cat: unknown): BuildCategory {
@@ -2183,10 +2185,114 @@ export async function listMyParties(uid: string): Promise<PartyCollection[]> {
   }
 }
 
+export interface PartyParticipant {
+  id: string;
+  partyId: string;
+  uid: string;
+  displayName: string;
+  avatarData: string;
+  role: 'owner' | 'member';
+  joinedAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function upsertPartyParticipant(
+  rawPartyCode: string,
+  opts: { uid: string; displayName: string; avatarData?: string }
+): Promise<void> {
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!auth.currentUser || auth.currentUser.uid !== opts.uid || !SHARE_CODE_REGEX.test(partyCode)) {
+    return;
+  }
+  const cleanName = clampStr(opts.displayName || 'Player', 64) || 'Player';
+  const cleanAvatar = typeof opts.avatarData === 'string' ? opts.avatarData.slice(0, 220000) : '';
+  const ref = doc(db, 'parties', partyCode, 'participants', opts.uid);
+  const path = `parties/${partyCode}/participants/${opts.uid}`;
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        displayName: cleanName,
+        avatarData: cleanAvatar,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const partySnap = await getDoc(doc(db, 'parties', partyCode));
+      if (!partySnap.exists()) return;
+      const ownerId = String(partySnap.data()?.ownerId || '');
+      const role: 'owner' | 'member' = ownerId === opts.uid ? 'owner' : 'member';
+      await setDoc(ref, {
+        id: opts.uid,
+        partyId: partyCode,
+        uid: opts.uid,
+        displayName: cleanName,
+        avatarData: cleanAvatar,
+        role,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function leavePartyParticipant(
+  rawPartyCode: string,
+  targetUid: string
+): Promise<void> {
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!auth.currentUser || !SHARE_CODE_REGEX.test(partyCode) || !ID_REGEX.test(targetUid)) return;
+  const path = `parties/${partyCode}/participants/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'participants', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyParticipants(
+  rawPartyCode: string,
+  onParticipants: (participants: PartyParticipant[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onParticipants([]);
+    return () => {};
+  }
+  return onSnapshot(
+    query(collection(db, 'parties', partyCode, 'participants'), where('partyId', '==', partyCode), limit(60)),
+    (snap) => {
+      const list: PartyParticipant[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          partyId: String(data.partyId || partyCode),
+          uid: String(data.uid || d.id),
+          displayName: String(data.displayName || 'Player'),
+          avatarData: typeof data.avatarData === 'string' ? data.avatarData : '',
+          role: data.role === 'owner' ? 'owner' : 'member',
+          joinedAtMs: tsToMs(data.joinedAt),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      });
+      list.sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
+        return a.displayName.localeCompare(b.displayName);
+      });
+      onParticipants(list);
+    },
+    (err) => {
+      console.warn('Party participants snapshot error:', err);
+      onParticipants([]);
+    }
+  );
+}
+
 export async function createParty(
   uid: string,
   ownerName: string,
-  opts: { name: string; description: string; initialCreditsCr?: number }
+  opts: { name: string; description: string; initialCreditsCr?: number; ownerAvatarData?: string }
 ): Promise<PartyCollection> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
     throw new Error('Sign in with Google first to create a Party.');
@@ -2213,6 +2319,12 @@ export async function createParty(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    // Track host immediately as a party participant (no character required)
+    await upsertPartyParticipant(partyCode, {
+      uid,
+      displayName: cleanOwnerName,
+      avatarData: opts.ownerAvatarData || '',
+    }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -2304,6 +2416,12 @@ export async function updatePartyMeta(
 export async function deleteParty(uid: string, partyCode: string): Promise<void> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
   try {
+    const participantsSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'participants'), where('partyId', '==', partyCode), limit(60))
+    );
+    for (const d of participantsSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'participants', d.id)).catch(() => {});
+    }
     const membersSnap = await getDocs(
       query(collection(db, 'parties', partyCode, 'members'), where('partyId', '==', partyCode), limit(60))
     );

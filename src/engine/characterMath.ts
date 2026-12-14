@@ -701,6 +701,9 @@ export interface CharEquipmentItem {
   thermalShiftC?: number;
   climateLvl?: number;
   sealedSuit?: boolean;
+  /** Optional per-item customizable DV formula & cosmetic attack display name in Stats box */
+  dvFormula?: AttackFormulaConfig;
+  attackDisplayName?: string;
   /** Compact Forge build metadata so teammates who carry & copy this custom item can also copy the Forge design */
   sourceBuildSnapshot?: {
     name: string;
@@ -985,6 +988,9 @@ export interface CharPowerEntry {
   summary: string;
   notes?: string;
   payloadJson?: string;
+  /** Optional ID of the Powers Forge library entry this power was copied from (edits stay local to the character) */
+  sourceBuildId?: string;
+  sourceBuildName?: string;
 }
 
 export interface CorpsCharacter {
@@ -1007,6 +1013,9 @@ export interface CorpsCharacter {
   baseSp: number;
   asp: number;
   aspSource?: AspPoolSource;
+  aspFromAp?: number;
+  aspFromSp?: number;
+  aspFree?: number;
   attrs: Record<CharAttrKey, number>;
   attrCostMods?: Partial<Record<CharAttrKey, TraitCostModValue>>;
   dodgeLvl: number;
@@ -1015,6 +1024,8 @@ export interface CorpsCharacter {
   martialKickBonus: number;
   punchFormula?: AttackFormulaConfig;
   kickFormula?: AttackFormulaConfig;
+  punchDisplayName?: string;
+  kickDisplayName?: string;
   customStats: string[];
   customStatFormulas?: (AttackFormulaConfig | null)[];
   hitLocs: Record<HitLocKey, HitLocationDamage>;
@@ -1198,6 +1209,9 @@ export function makeDefaultCharacter(): CorpsCharacter {
     baseSp: 100,
     asp: 0,
     aspSource: 'ap',
+    aspFromAp: 0,
+    aspFromSp: 0,
+    aspFree: 0,
     attrs: {
       STR: 4,
       AGL: 4,
@@ -1433,6 +1447,9 @@ export interface CharDerived {
   powerApSum: number;
   powerSpSum: number;
   aspSource: AspPoolSource;
+  aspFromAp: number;
+  aspFromSp: number;
+  aspFree: number;
   aspApSpent: number;
   aspSpSpent: number;
   journalApDelta: number;
@@ -1601,13 +1618,31 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const powerApSum = (ch.powers || []).reduce((s, p) => s + (Number(p.apCost) || 0), 0);
   const powerSpSum = (ch.powers || []).reduce((s, p) => s + (Number(p.spCost) || 0), 0);
 
-  const aspBase = Math.max(0, Number(ch.asp) || 0);
+  const hasSplitAsp =
+    ch.aspFromAp !== undefined || ch.aspFromSp !== undefined || ch.aspFree !== undefined;
+  const legacyAsp = Math.max(0, Number(ch.asp) || 0);
   const aspSource: AspPoolSource =
     ch.aspSource === 'ap' || ch.aspSource === 'sp' || ch.aspSource === 'none'
       ? ch.aspSource
       : 'none';
-  const aspApSpent = aspSource === 'ap' ? aspBase : 0;
-  const aspSpSpent = aspSource === 'sp' ? aspBase : 0;
+  const aspFromAp = hasSplitAsp
+    ? Math.max(0, Number(ch.aspFromAp) || 0)
+    : aspSource === 'ap'
+      ? legacyAsp
+      : 0;
+  const aspFromSp = hasSplitAsp
+    ? Math.max(0, Number(ch.aspFromSp) || 0)
+    : aspSource === 'sp'
+      ? legacyAsp
+      : 0;
+  const aspFree = hasSplitAsp
+    ? Math.max(0, Number(ch.aspFree) || 0)
+    : aspSource === 'none'
+      ? legacyAsp
+      : 0;
+  const aspApSpent = aspFromAp;
+  const aspSpSpent = aspFromSp;
+  const aspBaseTotal = aspFromAp + aspFromSp + aspFree;
 
   const baseAp = Number.isFinite(Number(ch.baseAp)) ? Number(ch.baseAp) : 150;
   const baseSp = Number.isFinite(Number(ch.baseSp)) ? Number(ch.baseSp) : 100;
@@ -1737,7 +1772,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   // Misc SP, Powers SP, and ASP-from-SP count toward SP spent!
   const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + Math.round(getMod('spBudget'));
   const remainingSp = totalSpBudget - advSpSum - powerSpSum - aspSpSpent - skillCostSum - skillMiscSum;
-  const aspTotal = (Number(ch.asp) || 0) + journalAspDelta + Math.round(getMod('asp'));
+  const aspTotal = aspBaseTotal + journalAspDelta + Math.round(getMod('asp'));
 
   // Height, Size Level (exact CORPS p. 26) & Weight (optional detach from STR)
   const str = Math.max(1, effectiveAttrs.STR || 1);
@@ -2059,6 +2094,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     powerApSum,
     powerSpSum,
     aspSource,
+    aspFromAp,
+    aspFromSp,
+    aspFree,
     aspApSpent,
     aspSpSpent,
     journalApDelta,
@@ -2811,11 +2849,123 @@ export function getCharacterSkillOptions(ch: CorpsCharacter, derived: CharDerive
   return out;
 }
 
-/** CORPS p. 5 & p. 93–94 Auto-Computed Character Physical Limits */
+/**
+ * Compute Total DV Damage for a drawn weapon / combat item in the Stats box.
+ * - If item.dvFormula is configured, evaluates the user's custom formula.
+ * - For melee bonus notation (e.g. "+2", "+3/+2", "+0/+0", "STR+2"), computes the TOTAL DV
+ *   using CORPS base melee damage (round(STR/2) + weapon bonus, or Punch + bonus for unarmed gear).
+ * - For fixed-DV weapons (firearms, energy, explosives), displays their total DV directly.
+ */
+export function computeItemTotalDv(
+  item: CharEquipmentItem,
+  derived: CharDerived
+): {
+  totalText: string;
+  formulaText: string;
+  defaultFormula: AttackFormulaConfig;
+  isCustomFormula: boolean;
+} {
+  const str = derived.effectiveAttrs?.STR ?? 4;
+  const baseMelee = Math.round(str / 2);
+  const raw = (item.dvSummary || '').trim();
+
+  // Detect melee bonus notation like "+2", "+3/+2", "+0", "+1/+0", "STR+2", "STR+2/STR+1"
+  const meleeDualMatch = raw.match(/^(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)\s*\/\s*(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i);
+  const meleeSingleMatch = !meleeDualMatch
+    ? raw.match(/^(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i)
+    : null;
+
+  let defaultFormula: AttackFormulaConfig;
+  let computedTotalText: string;
+  let computedFormulaText: string;
+
+  if (meleeDualMatch) {
+    const b1 = Number(meleeDualMatch[1].replace(/\s+/g, '')) || 0;
+    const b2 = Number(meleeDualMatch[2].replace(/\s+/g, '')) || 0;
+    const t1 = Math.max(0, baseMelee + b1);
+    const t2 = Math.max(0, baseMelee + b2);
+    computedTotalText = t1 === t2 ? `${t1} DV` : `${t1}/${t2} DV`;
+    computedFormulaText = `STR(${str}) ÷ 2 [${baseMelee}] + Weapon (${b1 >= 0 ? `+${b1}` : b1}/${b2 >= 0 ? `+${b2}` : b2}) = ${computedTotalText}`;
+    defaultFormula = {
+      label: item.attackDisplayName || item.name,
+      baseMode: 'attr',
+      attr: 'STR',
+      flatBase: 0,
+      preAdd: 0,
+      op: 'divide',
+      factor: 2,
+      roundMode: 'nearest',
+      postAdd: b1,
+      unit: 'DV',
+    };
+  } else if (meleeSingleMatch) {
+    const b1 = Number(meleeSingleMatch[1].replace(/\s+/g, '')) || 0;
+    const t1 = Math.max(0, baseMelee + b1);
+    computedTotalText = `${t1} DV`;
+    computedFormulaText = `STR(${str}) ÷ 2 [${baseMelee}] + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1} DV`;
+    defaultFormula = {
+      label: item.attackDisplayName || item.name,
+      baseMode: 'attr',
+      attr: 'STR',
+      flatBase: 0,
+      preAdd: 0,
+      op: 'divide',
+      factor: 2,
+      roundMode: 'nearest',
+      postAdd: b1,
+      unit: 'DV',
+    };
+  } else {
+    const baseNum = parseBaseDvFromSummary(raw);
+    const formatted = formatWeaponDvStat(raw);
+    computedTotalText = formatted || (baseNum > 0 ? `${baseNum} DV` : '');
+    computedFormulaText = raw ? `Weapon base: ${raw}` : 'Flat 0 DV';
+    defaultFormula = {
+      label: item.attackDisplayName || item.name,
+      baseMode: 'flat',
+      attr: 'STR',
+      flatBase: baseNum,
+      preAdd: 0,
+      op: 'none',
+      factor: 1,
+      roundMode: 'nearest',
+      postAdd: 0,
+      unit: 'DV',
+    };
+  }
+
+  if (item.dvFormula) {
+    const ev = evalAttackFormula(item.dvFormula, derived.effectiveAttrs);
+    const unitStr = item.dvFormula.unit ? ` ${item.dvFormula.unit}` : '';
+    return {
+      totalText: `${ev.total}${unitStr}`,
+      formulaText: ev.formulaText,
+      defaultFormula,
+      isCustomFormula: true,
+    };
+  }
+
+  return {
+    totalText: computedTotalText,
+    formulaText: computedFormulaText,
+    defaultFormula,
+    isCustomFormula: false,
+  };
+}
+
+/**
+ * CORPS 2nd Edition Physical Measures (pp. 5, 41, 83, 92–93)
+ * Strictly derived from:
+ * - strApt = floor((STR + 2) / 4)   (CORPS round-half-up: STR 9 -> 2)
+ * - fullLoad = STR * STR            (Normal Full Carrying Capacity, +2 enc.)
+ * - maxCap = 5 * (STR * STR)        (Maximum Carrying Capacity, +10 enc.)
+ */
 export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const str = Math.max(1, Math.round(Number(derived.effectiveAttrs?.STR ?? ch.attrs.STR) || 4));
   const hlt = Math.max(1, Math.round(Number(derived.effectiveAttrs?.HLT ?? ch.attrs.HLT) || 4));
-  const strApt = derived.attrApt.STR;
+  const strApt = Math.floor((str + 2) / 4);
+  const hltApt = Math.floor((hlt + 2) / 4);
+
   const lamePenalty = (ch.advDisads || [])
     .filter((a) => /lame/i.test(a.name))
     .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
@@ -2823,49 +2973,104 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const sizeMoveMod = derived.sizeMoveMod ?? calcSizeEffects(derived.sizeLevel ?? ch.sizeLevel ?? 0).moveMod;
   const customMoveBonus = Math.round(Number(ch.moveBonus) || 0);
   const traitMoveBonus = Math.round(derived.traitMods?.movement?.total ?? 0);
+
+  // Max movement (base 9 m/s adjusted for Size, custom bonus, trait mods, Exertion, Encumbrance, Lame)
   const maxRunMs = Math.max(
     1,
     9 + sizeMoveMod + customMoveBonus + traitMoveBonus - derived.exertionPenalty - encSpeedDrop - lamePenalty
   );
   const jogMs = Math.max(1, Math.round(maxRunMs * 0.5));
   const walkMs = Math.max(1, Math.round(maxRunMs * 0.25));
-  const swimMs = Math.max(0.5, r(maxRunMs * 0.2, 1));
-  const standingJumpM = Math.max(1, strApt);
-  const runningJumpM = Math.max(2, strApt * 2);
-  const standingHighJumpM = r(Math.max(0.3, strApt * 0.35), 2);
-  const maxThrow1KgM = r((str * str) / 2, 1);
-  const maxThrow5KgM = r((str * str) / 10, 1);
-  const encUnitKg = Math.round(str * str);
-  const oneHandLiftKg = r(str * str * 0.5, 1);
-  const twoHandLiftKg = r(str * str, 1);
-  const overheadLiftKg = r(str * str * 2, 1);
-  const deadLiftKg = r(str * str * 5, 1);
-  const armPullPushKg = Math.round(str * str * 2);
-  const legPushKg = Math.round(str * str * 4);
-  const dragGroundKg = Math.round(str * str * 6);
+
+  // CORPS Carrying & Lift/Push Capacities (pp. 83, 92–93)
+  const fullLoadKg = str * str;
+  const unencumberedKg = Math.round(fullLoadKg * 0.25);
+  const maxCapKg = 5 * fullLoadKg;
+
+  // Hold / Pull / Deadlift: 2-Arm = maxCap, 1-Arm = maxCap / 2
+  const holdPullDeadlift2ArmKg = r(maxCapKg, 2);
+  const holdPullDeadlift1ArmKg = r(maxCapKg / 2, 2);
+  // Arm Push / Press: 2-Arm = maxCap / 2, 1-Arm = maxCap / 4
+  const armPushPress2ArmKg = r(maxCapKg / 2, 2);
+  const armPushPress1ArmKg = r(maxCapKg / 4, 2);
+  // Leg Push, Braced: 2-Leg = maxCap * 4, 1-Leg = maxCap * 2
+  const legPush2LegKg = r(maxCapKg * 4, 2);
+  const legPush1LegKg = r(maxCapKg * 2, 2);
+
+  // CORPS Jumping (p. 92–93):
+  // standingHoriz = 2 * strApt m
+  // runningHoriz = standingHoriz + (maxMove / 2) m
+  // standingVert = standingHoriz / 4 m (4m horiz sacrificed per 1m up)
+  const standingHorizJumpM = r(2 * strApt, 2);
+  const runningHorizJumpM = r(standingHorizJumpM + maxRunMs / 2, 2);
+  const standingVertJumpM = r(standingHorizJumpM / 4, 2);
+
+  // CORPS Throwing (p. 92): min(100, (STR * STR) / (2 * mass_kg))
+  const maxThrow1KgM = r(Math.min(100, (str * str) / 2), 1);
+  const maxThrow5KgM = r(Math.min(100, (str * str) / 10), 1);
+
+  // CORPS Swimming Task Readout (p. 41, 93): 1 m/s = Diff 3 vs Swimming (HLT)
+  let swimSkillLevel = hltApt;
+  let swimSkillSource = `HLT Apt (${hltApt})`;
+  for (const sk of derived.skillsComputed || []) {
+    if (/swim/i.test(sk.name)) {
+      if (sk.level > swimSkillLevel) {
+        swimSkillLevel = sk.level;
+        swimSkillSource = `${sk.name} (${sk.level})`;
+      }
+    }
+    for (const sec of sk.secondaryComputed || []) {
+      if (/swim/i.test(sec.name) && sec.totalLevel > swimSkillLevel) {
+        swimSkillLevel = sec.totalLevel;
+        swimSkillSource = `${sec.name} (${sec.totalLevel})`;
+      }
+      for (const ter of sec.tertiaryComputed || []) {
+        if (/swim/i.test(ter.name) && ter.totalLevel > swimSkillLevel) {
+          swimSkillLevel = ter.totalLevel;
+          swimSkillSource = `${ter.name} (${ter.totalLevel})`;
+        }
+      }
+    }
+  }
+  const swimCheck = corpsRollTarget(swimSkillLevel, 3);
+  const swimAutoSuccess = swimCheck.diffDelta >= 0;
+  const swimStatusLabel = swimAutoSuccess
+    ? 'Auto-Success'
+    : swimCheck.target !== null && swimCheck.target > 0
+      ? `Roll ≤${swimCheck.target}/10`
+      : 'Impossible';
+  const exertionPool = Math.round((hlt * (hlt + 1)) / 2);
+
   const sleepHours = Math.max(1, 12 - hlt);
   return {
+    strApt,
+    hltApt,
     maxRunMs,
     maxRunKph: r(maxRunMs * 3.6, 1),
     jogMs,
     walkMs,
-    swimMs,
     sizeMoveMod,
     customMoveBonus,
     traitMoveBonus,
-    standingJumpM,
-    runningJumpM,
-    standingHighJumpM,
+    fullLoadKg,
+    unencumberedKg,
+    maxCapKg,
+    holdPullDeadlift2ArmKg,
+    holdPullDeadlift1ArmKg,
+    armPushPress2ArmKg,
+    armPushPress1ArmKg,
+    legPush2LegKg,
+    legPush1LegKg,
+    standingHorizJumpM,
+    runningHorizJumpM,
+    standingVertJumpM,
     maxThrow1KgM,
     maxThrow5KgM,
-    encUnitKg,
-    oneHandLiftKg,
-    twoHandLiftKg,
-    overheadLiftKg,
-    deadLiftKg,
-    armPullPushKg,
-    legPushKg,
-    dragGroundKg,
+    swimSkillLevel,
+    swimSkillSource,
+    swimAutoSuccess,
+    swimStatusLabel,
+    exertionPool,
     dailyFoodKg: 1.5,
     dailyWaterL: 2.5,
     sleepHours,

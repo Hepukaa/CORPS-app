@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Sparkles, Check, RotateCcw, Plus, Copy, X } from 'lucide-react';
+import { Sparkles, Check, RotateCcw, Plus, Copy, X, Search, Trash2, Save, Cloud, HardDrive } from 'lucide-react';
 import {
   AREA_MULTIPLE_LABELS,
   CORPS_POWER_CATEGORIES,
@@ -8,12 +8,17 @@ import {
   CORPS_POWER_PRESETS,
   CORPS_POWER_TYPES,
   CorpsPowerType,
+  CustomPowerLimitation,
   DEFAULT_POWER_INPUT,
+  POWER_LIMITATION_GROUPS,
   PowerBuilderInput,
+  PowerBuilderResult,
   PowerFundingMode,
+  PowerLimitationGroup,
   TIME_MULTIPLE_LABELS,
   calcCorpsPower,
   charEntryToPowerInput,
+  normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
 import { CharPowerEntry } from '../engine/characterMath';
@@ -22,10 +27,27 @@ import { CompactNumInput } from './FormFields';
 interface PowerBuilderPanelProps {
   /** Character's current POW attribute (used as default POW rating) */
   characterPow?: number;
-  /** Optional existing entry being edited */
+  /** Optional existing entry being edited (local character variant) */
   editingEntry?: CharPowerEntry | null;
+  /** Optional loaded power input from Powers Library */
+  loadedLibraryInput?: { key: string; input: PowerBuilderInput; buildId?: string; buildName?: string } | null;
   /** Called when user clicks Add/Save Power to Character */
   onSaveToCharacter?: (entry: CharPowerEntry, isEdit: boolean) => void;
+  /** Optional label for the character save button */
+  saveToCharacterLabel?: string;
+  /** Called when user saves power to Powers Library (Powers Forge mode) */
+  onSaveToLibrary?: (
+    input: PowerBuilderInput,
+    result: PowerBuilderResult,
+    mode: 'new' | 'update',
+    storageTarget: 'local' | 'cloud'
+  ) => void;
+  /** Whether a library power is currently loaded for update */
+  editingLibraryBuildName?: string | null;
+  /** Whether cloud save is available */
+  isCloudSignedIn?: boolean;
+  /** Optional banner message when editing a local character variant */
+  localVariantBanner?: string;
   /** Optional cancel callback (e.g. when inside a modal or edit mode) */
   onCancel?: () => void;
   /** Optional toast notification callback */
@@ -37,7 +59,13 @@ interface PowerBuilderPanelProps {
 export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   characterPow,
   editingEntry,
+  loadedLibraryInput,
   onSaveToCharacter,
+  saveToCharacterLabel,
+  onSaveToLibrary,
+  editingLibraryBuildName,
+  isCloudSignedIn = false,
+  localVariantBanner,
   onCancel,
   onNotify,
   isModal = false,
@@ -46,28 +74,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     if (editingEntry) {
       const parsed = charEntryToPowerInput(editingEntry);
       if (parsed) return parsed;
-      return {
-        ...DEFAULT_POWER_INPUT,
-        name: editingEntry.name,
-        powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 6),
-        baseDifficulty: editingEntry.difficulty || 4,
-        notes: editingEntry.notes || '',
-      };
-    }
-    return {
-      ...DEFAULT_POWER_INPUT,
-      powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
-    };
-  });
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!editingEntry) return;
-    const parsed = charEntryToPowerInput(editingEntry);
-    if (parsed) {
-      setInput(parsed);
-    } else {
-      setInput({
+      return normalizePowerInput({
         ...DEFAULT_POWER_INPUT,
         name: editingEntry.name,
         powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 6),
@@ -75,7 +82,40 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
         notes: editingEntry.notes || '',
       });
     }
+    if (loadedLibraryInput) {
+      return normalizePowerInput(loadedLibraryInput.input);
+    }
+    return normalizePowerInput({
+      ...DEFAULT_POWER_INPUT,
+      powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
+    });
+  });
+  const [copied, setCopied] = useState(false);
+  const [limSearch, setLimSearch] = useState('');
+  const [limGroupFilter, setLimGroupFilter] = useState<'ALL' | 'SELECTED' | PowerLimitationGroup>('ALL');
+
+  useEffect(() => {
+    if (!editingEntry) return;
+    const parsed = charEntryToPowerInput(editingEntry);
+    if (parsed) {
+      setInput(parsed);
+    } else {
+      setInput(
+        normalizePowerInput({
+          ...DEFAULT_POWER_INPUT,
+          name: editingEntry.name,
+          powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 6),
+          baseDifficulty: editingEntry.difficulty || 4,
+          notes: editingEntry.notes || '',
+        })
+      );
+    }
   }, [editingEntry, characterPow]);
+
+  useEffect(() => {
+    if (!loadedLibraryInput) return;
+    setInput(normalizePowerInput(loadedLibraryInput.input));
+  }, [loadedLibraryInput]);
 
   const result = useMemo(() => calcCorpsPower(input), [input]);
 
@@ -117,9 +157,60 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     });
   };
 
+  const addCustomLimitation = () => {
+    const newItem: CustomPowerLimitation = {
+      id: `clim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      label: '',
+      spReduction: 1,
+    };
+    setInput((prev) => ({
+      ...prev,
+      customLimitations: [...prev.customLimitations, newItem],
+    }));
+  };
+
+  const updateCustomLimitation = (id: string, patch: Partial<CustomPowerLimitation>) => {
+    setInput((prev) => ({
+      ...prev,
+      customLimitations: prev.customLimitations.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    }));
+  };
+
+  const removeCustomLimitation = (id: string) => {
+    setInput((prev) => ({
+      ...prev,
+      customLimitations: prev.customLimitations.filter((c) => c.id !== id),
+    }));
+  };
+
+  const filteredLimitationsByGroup = useMemo(() => {
+    const q = limSearch.trim().toLowerCase();
+    const groups = POWER_LIMITATION_GROUPS.filter(
+      (g) => limGroupFilter === 'ALL' || limGroupFilter === 'SELECTED' || limGroupFilter === g
+    );
+    return groups
+      .map((group) => {
+        const items = CORPS_POWER_LIMITATIONS.filter((l) => {
+          if (l.group !== group) return false;
+          if (limGroupFilter === 'SELECTED' && !input.limitations.includes(l.id)) return false;
+          if (!q) return true;
+          return (
+            l.label.toLowerCase().includes(q) ||
+            l.note.toLowerCase().includes(q) ||
+            l.group.toLowerCase().includes(q)
+          );
+        });
+        return { group, items };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [limSearch, limGroupFilter, input.limitations]);
+
   const handleApplyToCharacter = () => {
     if (!onSaveToCharacter) return;
-    const entry = powerToCharEntry(input, result, editingEntry?.id);
+    const entry = powerToCharEntry(input, result, editingEntry?.id, {
+      sourceBuildId: editingEntry?.sourceBuildId || loadedLibraryInput?.buildId,
+      sourceBuildName: editingEntry?.sourceBuildName || loadedLibraryInput?.buildName,
+    });
     onSaveToCharacter(entry, Boolean(editingEntry));
   };
 
@@ -144,13 +235,24 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
 
   return (
     <div className="space-y-3 text-xs text-[var(--ink-main)]">
+      {/* Optional Local Character Variant Notice */}
+      {localVariantBanner && (
+        <div className="px-3 py-2 border border-[var(--accent)] bg-[var(--accent-soft)] text-[11px] text-[var(--ink-main)] font-medium">
+          {localVariantBanner}
+        </div>
+      )}
+
       {/* Header & Presets Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
           <div className="min-w-0">
             <h3 className="font-bold text-sm text-[var(--ink-main)] truncate">
-              {editingEntry ? `Edit CORPS Power — ${editingEntry.name}` : 'CORPS Paranormal Power Builder (Core pp. 95–98)'}
+              {editingEntry
+                ? `Edit Local Power Variant — ${editingEntry.name}`
+                : editingLibraryBuildName
+                  ? `Powers Forge — Editing "${editingLibraryBuildName}"`
+                  : 'CORPS Paranormal Powers Forge (Core pp. 95–98)'}
             </h3>
             <p className="text-[11px] text-[var(--ink-muted)]">
               6 mandatory categories (5 SP / 2 SP each → 12–30 SP base) + Multiples − Limitations (min 5 SP).
@@ -165,10 +267,15 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               const idx = Number(e.target.value);
               if (!Number.isNaN(idx) && CORPS_POWER_PRESETS[idx]) {
                 const p = CORPS_POWER_PRESETS[idx].input;
-                setInput({
-                  ...p,
-                  powLevel: characterPow && characterPow > 0 && p.fundingMode === 'character_pow' ? characterPow : p.powLevel,
-                });
+                setInput(
+                  normalizePowerInput({
+                    ...p,
+                    powLevel:
+                      characterPow && characterPow > 0 && p.fundingMode === 'character_pow'
+                        ? characterPow
+                        : p.powLevel,
+                  })
+                );
               }
             }}
             className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
@@ -183,10 +290,12 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
           <button
             type="button"
             onClick={() =>
-              setInput({
-                ...DEFAULT_POWER_INPUT,
-                powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
-              })
+              setInput(
+                normalizePowerInput({
+                  ...DEFAULT_POWER_INPUT,
+                  powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
+                })
+              )
             }
             className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
             title="Reset Power Builder to defaults"
@@ -238,7 +347,12 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                     setInput((prev) => ({
                       ...prev,
                       powerType: nextType,
-                      fundingMode: nextType === 'divine_miracle' ? 'divine_skill' : prev.fundingMode === 'divine_skill' ? 'character_pow' : prev.fundingMode,
+                      fundingMode:
+                        nextType === 'divine_miracle'
+                          ? 'divine_skill'
+                          : prev.fundingMode === 'divine_skill'
+                            ? 'character_pow'
+                            : prev.fundingMode,
                     }));
                   }}
                   className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
@@ -443,98 +557,186 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             </div>
           </div>
 
-          {/* Enhancements & Limitations */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
-              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-                <span className="font-bold text-xs uppercase text-[var(--ink-main)]">Enhancements</span>
-                <span className="font-mono-num text-xs font-bold text-[var(--accent)]">+{result.enhancementsSp} SP</span>
-              </div>
-              <div className="space-y-1.5">
-                {CORPS_POWER_ENHANCEMENTS.map((enh) => {
-                  const active = input.enhancements.includes(enh.id);
-                  return (
-                    <label
-                      key={enh.id}
-                      className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
-                        active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-line)] bg-[var(--bg-well)]'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleArrayItem('enhancements', enh.id)}
-                        className="mt-0.5"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
-                          <span>{enh.label}</span>
-                          <span className="font-mono-num text-[var(--accent)]">+{enh.spAdd} SP</span>
-                        </div>
-                        <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{enh.note}</div>
+          {/* Enhancements */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
+              <span className="font-bold text-xs uppercase text-[var(--ink-main)]">Enhancements</span>
+              <span className="font-mono-num text-xs font-bold text-[var(--accent)]">+{result.enhancementsSp} SP</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+              {CORPS_POWER_ENHANCEMENTS.map((enh) => {
+                const active = input.enhancements.includes(enh.id);
+                return (
+                  <label
+                    key={enh.id}
+                    className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-line)] bg-[var(--bg-well)]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={() => toggleArrayItem('enhancements', enh.id)}
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
+                        <span>{enh.label}</span>
+                        <span className="font-mono-num text-[var(--accent)]">+{enh.spAdd} SP</span>
                       </div>
-                    </label>
-                  );
-                })}
+                      <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{enh.note}</div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Full CORPS 2nd Ed Core Book Limitations + Multiple Custom Limitations */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+              <div>
+                <span className="font-bold text-xs uppercase text-[var(--ink-main)]">
+                  CORPS Core Book Limitations (pp. 96–98 · Min 5 SP Floor)
+                </span>
+                <span className="ml-2 text-[10px] text-[var(--ink-muted)] font-mono-num">
+                  {input.limitations.length} core + {input.customLimitations.length} custom selected
+                </span>
               </div>
+              <span className="font-mono-num text-xs font-bold text-[var(--ok)]">−{result.limitationsSp} SP</span>
             </div>
 
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
-              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-                <span className="font-bold text-xs uppercase text-[var(--ink-main)]">Limitations (Min 5 SP Floor)</span>
-                <span className="font-mono-num text-xs font-bold text-[var(--ok)]">−{result.limitationsSp} SP</span>
-              </div>
-              <div className="space-y-1 max-h-[250px] overflow-y-auto pr-1">
-                {CORPS_POWER_LIMITATIONS.map((lim) => {
-                  const active = input.limitations.includes(lim.id);
-                  return (
-                    <label
-                      key={lim.id}
-                      className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
-                        active
-                          ? 'border-[var(--ok)] bg-[var(--bg-canvas)]'
-                          : 'border-[var(--border-line)] bg-[var(--bg-well)]'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleArrayItem('limitations', lim.id)}
-                        className="mt-0.5"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
-                          <span>{lim.label}</span>
-                          <span className="font-mono-num text-[var(--ok)]">−{lim.spReduction} SP</span>
-                        </div>
-                        <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{lim.note}</div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="grid grid-cols-12 gap-1.5 pt-1 border-t border-[var(--border-line)]">
+            {/* Search & Group Filter */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  value={input.customLimitationLabel}
-                  onChange={(e) => setField('customLimitationLabel', e.target.value)}
-                  placeholder="Custom limitation label..."
-                  className="col-span-8 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                  value={limSearch}
+                  onChange={(e) => setLimSearch(e.target.value)}
+                  placeholder="Filter limitations (e.g. 1/day, focus, exertion, time, backlash)..."
+                  className="w-full pl-7 pr-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
                 />
-                <div className="col-span-4 flex items-center gap-1">
-                  <span className="text-[10px] text-[var(--ink-muted)]">−SP</span>
-                  <CompactNumInput
-                    ariaLabel="Custom limitation SP reduction"
-                    value={input.customLimitationSp}
-                    min={0}
-                    max={15}
-                    onChange={(v) => setField('customLimitationSp', v)}
-                    className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                  />
-                </div>
               </div>
+              <select
+                aria-label="Filter limitation category"
+                value={limGroupFilter}
+                onChange={(e) => setLimGroupFilter(e.target.value as 'ALL' | 'SELECTED' | PowerLimitationGroup)}
+                className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)] cursor-pointer"
+              >
+                <option value="ALL">All Categories ({CORPS_POWER_LIMITATIONS.length})</option>
+                <option value="SELECTED">Selected Only ({input.limitations.length})</option>
+                {POWER_LIMITATION_GROUPS.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Grouped Core Book Limitations */}
+            <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+              {filteredLimitationsByGroup.length === 0 ? (
+                <div className="p-3 text-center text-[11px] text-[var(--ink-muted)] border border-dashed border-[var(--border-line)]">
+                  No limitations match that filter.
+                </div>
+              ) : (
+                filteredLimitationsByGroup.map(({ group, items }) => (
+                  <div key={group} className="space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)] px-1 sticky top-0 bg-[var(--bg-surface)] py-0.5 z-10 border-b border-[var(--border-line)]">
+                      {group}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
+                      {items.map((lim) => {
+                        const active = input.limitations.includes(lim.id);
+                        return (
+                          <label
+                            key={lim.id}
+                            className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
+                              active
+                                ? 'border-[var(--ok)] bg-[var(--bg-canvas)]'
+                                : 'border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--border-strong)]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={active}
+                              onChange={() => toggleArrayItem('limitations', lim.id)}
+                              className="mt-0.5 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
+                                <span className="truncate">{lim.label}</span>
+                                <span className="font-mono-num text-[var(--ok)] shrink-0">−{lim.spReduction} SP</span>
+                              </div>
+                              <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{lim.note}</div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Multiple Custom Limitations Section */}
+            <div className="pt-2 border-t border-[var(--border-line)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase text-[var(--ink-main)]">
+                  Custom Limitations ({input.customLimitations.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={addCustomLimitation}
+                  className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> Add Custom Limitation
+                </button>
+              </div>
+              {input.customLimitations.length === 0 ? (
+                <div className="text-[11px] text-[var(--ink-muted)] italic">
+                  No custom limitations added. Click &ldquo;Add Custom Limitation&rdquo; to add one or more custom SP reductions.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {input.customLimitations.map((clim, idx) => (
+                    <div
+                      key={clim.id}
+                      className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                    >
+                      <input
+                        type="text"
+                        value={clim.label}
+                        onChange={(e) => updateCustomLimitation(clim.id, { label: e.target.value })}
+                        placeholder={`Custom limitation #${idx + 1} (e.g. Only under moonlight)...`}
+                        className="col-span-7 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
+                      />
+                      <div className="col-span-4 flex items-center gap-1">
+                        <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
+                        <CompactNumInput
+                          ariaLabel={`Custom limitation ${idx + 1} SP reduction`}
+                          value={clim.spReduction}
+                          min={0}
+                          max={20}
+                          onChange={(v) => updateCustomLimitation(clim.id, { spReduction: v })}
+                          className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeCustomLimitation(clim.id)}
+                        title="Remove custom limitation"
+                        className="col-span-1 flex items-center justify-center p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -615,7 +817,9 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[var(--ink-muted)]">Base Diff</span>
-                <span className="text-right font-mono-num">Diff {result.difficulty} ({result.typeDef.defaultAttr})</span>
+                <span className="text-right font-mono-num">
+                  Diff {result.difficulty} ({result.typeDef.defaultAttr})
+                </span>
               </div>
             </div>
 
@@ -624,7 +828,9 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <div className="font-semibold text-[var(--ink-muted)] uppercase text-[10px]">SP Ledger</div>
               {result.categorySpBreakdown.map((c) => (
                 <div key={c.label} className="flex justify-between gap-2 font-mono-num">
-                  <span className="font-sans text-[var(--ink-muted)]">{c.label}: {c.choice}</span>
+                  <span className="font-sans text-[var(--ink-muted)]">
+                    {c.label}: {c.choice}
+                  </span>
                   <span>+{c.sp}</span>
                 </div>
               ))}
@@ -649,19 +855,69 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <div className="flex justify-between gap-2 font-mono-num font-bold border-t border-[var(--border-line)] pt-1 text-xs">
                 <span className="font-sans">Final Power Cost</span>
                 <span className="text-[var(--accent)]">
-                  {result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}{result.finalSpCost} SP
+                  {result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}
+                  {result.finalSpCost} SP
                 </span>
               </div>
             </div>
 
+            {/* Library Save Buttons (Powers Forge Mode) */}
+            {onSaveToLibrary && (
+              <div className="space-y-1.5 pt-2 border-t border-[var(--border-line)]">
+                {editingLibraryBuildName && (
+                  <button
+                    type="button"
+                    onClick={() => onSaveToLibrary(input, result, 'update', isCloudSignedIn ? 'cloud' : 'local')}
+                    className="w-full py-2 px-3 bg-[var(--accent)] text-[var(--accent-fg)] font-semibold text-xs hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    Update &ldquo;{editingLibraryBuildName}&rdquo; in Library
+                  </button>
+                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSaveToLibrary(input, result, 'new', 'local')}
+                    className={`py-2 px-2 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer border ${
+                      !editingLibraryBuildName && !isCloudSignedIn
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                        : 'bg-[var(--bg-well)] text-[var(--ink-main)] border-[var(--border-strong)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <HardDrive className="w-3.5 h-3.5" /> Save Local
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isCloudSignedIn}
+                    onClick={() => onSaveToLibrary(input, result, 'new', 'cloud')}
+                    title={isCloudSignedIn ? 'Save new power to Cloud Library' : 'Sign in to save to Cloud Library'}
+                    className={`py-2 px-2 text-xs font-semibold flex items-center justify-center gap-1 border ${
+                      !isCloudSignedIn
+                        ? 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] opacity-50 cursor-not-allowed'
+                        : !editingLibraryBuildName
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] hover:opacity-90 cursor-pointer'
+                          : 'bg-[var(--bg-well)] text-[var(--accent)] border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
+                    }`}
+                  >
+                    <Cloud className="w-3.5 h-3.5" /> Save Cloud
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Character Sheet Apply Button */}
             {onSaveToCharacter && (
               <button
                 type="button"
                 onClick={handleApplyToCharacter}
-                className="w-full py-2 px-3 bg-[var(--accent)] text-[var(--accent-fg)] font-semibold text-xs hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`w-full py-2 px-3 font-semibold text-xs hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer ${
+                  onSaveToLibrary
+                    ? 'border border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white'
+                    : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                }`}
               >
                 {editingEntry ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                {editingEntry ? 'Save Changes to Character' : 'Add Power to Character'}
+                {saveToCharacterLabel || (editingEntry ? 'Save Local Variant to Character' : 'Add Power to Character')}
               </button>
             )}
           </div>
