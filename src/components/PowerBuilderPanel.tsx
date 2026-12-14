@@ -1,23 +1,52 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Sparkles, Check, RotateCcw, Plus, Copy, X, Search, Trash2, Save, Cloud, HardDrive } from 'lucide-react';
 import {
-  AREA_MULTIPLE_LABELS,
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  Copy,
+  HardDrive,
+  Layers,
+  Plus,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  CASTING_ROLL_OPTIONS,
+  CONC_TIME_OPTIONS,
+  CORPS_FRAMEWORK_PRESETS,
   CORPS_POWER_CATEGORIES,
-  CORPS_POWER_ENHANCEMENTS,
-  CORPS_POWER_LIMITATIONS,
-  CORPS_POWER_PRESETS,
   CORPS_POWER_TYPES,
+  CastingRollDiff,
+  ConcTimeOption,
   CorpsPowerType,
   CustomPowerLimitation,
   DEFAULT_POWER_INPUT,
-  POWER_LIMITATION_GROUPS,
+  DelayedReleaseOption,
+  GesturesVocalOption,
+  LIMITED_USES_OPTIONS,
+  LimitedUsesOption,
+  PowerAreaMode,
+  PowerAttrSource,
   PowerBuilderInput,
   PowerBuilderResult,
-  PowerFundingMode,
-  PowerLimitationGroup,
-  TIME_MULTIPLE_LABELS,
+  PowerModifierBlock,
+  PowerMultipleDependencyMode,
+  PowerMultipleEntry,
+  PowerMultipleType,
+  SixCategories,
+  TARGET_RESIST_OPTIONS,
+  TargetResistLevel,
+  WEAKNESS_OPTIONS,
+  WeaknessRollOption,
   calcCorpsPower,
   charEntryToPowerInput,
+  cloneModifierBlock,
+  createDefaultMultiple,
   normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
@@ -25,7 +54,7 @@ import { CharPowerEntry } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 
 interface PowerBuilderPanelProps {
-  /** Character's current POW attribute (used as default POW rating) */
+  /** Character's current POW attribute (used as default rating) */
   characterPow?: number;
   /** Optional existing entry being edited (local character variant) */
   editingEntry?: CharPowerEntry | null;
@@ -48,13 +77,848 @@ interface PowerBuilderPanelProps {
   isCloudSignedIn?: boolean;
   /** Optional banner message when editing a local character variant */
   localVariantBanner?: string;
-  /** Optional cancel callback (e.g. when inside a modal or edit mode) */
+  /** Optional cancel callback */
   onCancel?: () => void;
   /** Optional toast notification callback */
   onNotify?: (msg: string) => void;
   /** Optional modal wrapper flag */
   isModal?: boolean;
 }
+
+const SixCategoryEditor: React.FC<{
+  categories: SixCategories;
+  lockedByOmni?: boolean;
+  compareToBase?: SixCategories;
+  onChange: (next: SixCategories) => void;
+}> = ({ categories, lockedByOmni = false, compareToBase, onChange }) => {
+  const effective = lockedByOmni
+    ? { ranged: true, others: true, invisible: true, constant: true, conscious: true, inherent: true }
+    : categories;
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+      {CORPS_POWER_CATEGORIES.map((cat) => {
+        const isHigh = effective[cat.id];
+        const differs = Boolean(compareToBase && compareToBase[cat.id] !== isHigh);
+        return (
+          <div
+            key={cat.id}
+            className={`border p-1.5 space-y-1 ${
+              differs
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)]/30'
+                : 'border-[var(--border-line)] bg-[var(--bg-well)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 text-[10.5px] font-bold text-[var(--ink-main)]">
+              <span>{cat.label}</span>
+              {differs && (
+                <span className="text-[9.5px] font-mono-num uppercase text-[var(--accent)]">
+                  Differs from Base
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={lockedByOmni}
+                onClick={() => onChange({ ...categories, [cat.id]: true })}
+                className={`px-1.5 py-1 text-left border transition-colors ${
+                  lockedByOmni ? 'cursor-not-allowed opacity-85' : 'cursor-pointer'
+                } ${
+                  isHigh
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                  <span className="truncate">{cat.highLabel}</span>
+                  <span className="font-mono-num shrink-0">+5</span>
+                </div>
+                <div className={`text-[9.5px] mt-0.5 leading-tight ${isHigh ? 'opacity-90' : 'text-[var(--ink-muted)]'}`}>
+                  {cat.highDesc}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={lockedByOmni}
+                onClick={() => onChange({ ...categories, [cat.id]: false })}
+                className={`px-1.5 py-1 text-left border transition-colors ${
+                  lockedByOmni ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                } ${
+                  !isHigh
+                    ? 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                  <span className="truncate">{cat.lowLabel}</span>
+                  <span className="font-mono-num shrink-0">+2</span>
+                </div>
+                <div className={`text-[9.5px] mt-0.5 leading-tight ${!isHigh ? 'opacity-90' : 'text-[var(--ink-muted)]'}`}>
+                  {cat.lowDesc}
+                </div>
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const ModifierBlockEditor: React.FC<{
+  mods: PowerModifierBlock;
+  isBase: boolean;
+  usableOnOthers: boolean;
+  onChange: (next: PowerModifierBlock) => void;
+}> = ({ mods, isBase, usableOnOthers, onChange }) => {
+  const [subTab, setSubTab] = useState<'prep' | 'general' | 'focus' | 'custom'>('prep');
+  const [newCause, setNewCause] = useState('');
+  const [newPrevent, setNewPrevent] = useState('');
+
+  const patch = (p: Partial<PowerModifierBlock>) => onChange({ ...mods, ...p });
+
+  const concDef = CONC_TIME_OPTIONS.find((c) => c.id === mods.concTime) || CONC_TIME_OPTIONS[0];
+
+  const addCustomLimitation = () => {
+    const item: CustomPowerLimitation = {
+      id: `clim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      label: '',
+      spReduction: 1,
+    };
+    patch({ customLimitations: [...mods.customLimitations, item] });
+  };
+
+  return (
+    <div className="space-y-2">
+      {/* Compact Sub-tab Switcher */}
+      <div className="flex flex-wrap border-b border-[var(--border-line)] gap-1 text-[11px]">
+        {(
+          [
+            ['prep', 'Threshold, Prep & Rolls'],
+            ['general', 'General Modifiers'],
+            ['focus', 'Focus & Object'],
+            ['custom', `Custom (${mods.customLimitations.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-2 py-1 border-t border-x cursor-pointer ${
+              subTab === id
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Threshold, Prep, Target Resistance & Skill/Combat Rolls */}
+      {subTab === 'prep' && (
+        <div className="space-y-2.5 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {/* Concentration Time */}
+            <label className="block">
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                Concentration Time (Init 0 last s)
+              </span>
+              <select
+                value={mods.concTime}
+                onChange={(e) => {
+                  const val = e.target.value as ConcTimeOption;
+                  patch({ concTime: val, ...(val === 'none' ? { delayedRelease: 'none' } : {}) });
+                }}
+                className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+              >
+                {CONC_TIME_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Delayed Release (Basic p. 97) */}
+            <label className="block">
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                Delayed Release (Basic p. 97)
+              </span>
+              <select
+                value={mods.delayedRelease}
+                disabled={mods.concTime === 'none'}
+                onChange={(e) => patch({ delayedRelease: e.target.value as DelayedReleaseOption })}
+                className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] disabled:opacity-45"
+              >
+                <option value="none">None (+0 SP)</option>
+                <option value="fixed">
+                  Fixed Delay (+{Math.ceil(concDef.discount / 2)} SP)
+                </option>
+                <option value="variable">
+                  Variable Delay (+{concDef.discount} SP)
+                </option>
+              </select>
+            </label>
+
+            {/* Gestures / Vocalization */}
+            <label className="block">
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                Gestures / Vocalization
+              </span>
+              <select
+                value={mods.gesturesOrVocal}
+                onChange={(e) => patch({ gesturesOrVocal: e.target.value as GesturesVocalOption })}
+                className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+              >
+                <option value="none">None (0 SP)</option>
+                <option value="one">Gestures OR Vocalization (−1 SP)</option>
+                <option value="both">Gestures AND Vocalization (−2 SP)</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {/* Min POW/HLT Threshold */}
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mods.minAttrRequired}
+                  onChange={(e) => patch({ minAttrRequired: e.target.checked })}
+                />
+                <span className="font-semibold">Min POW/HLT Required (−1 SP)</span>
+              </label>
+              {mods.minAttrRequired && (
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-[var(--ink-muted)]">Min ≥</span>
+                  <CompactNumInput
+                    ariaLabel="Minimum attribute rating required"
+                    value={mods.minAttrThreshold}
+                    min={1}
+                    max={30}
+                    onChange={(v) => patch({ minAttrThreshold: v })}
+                    className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Conc Each Use */}
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2 cursor-pointer">
+              <span className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.concEachUse}
+                  onChange={(e) => patch({ concEachUse: e.target.checked })}
+                />
+                <span className="font-semibold">Concentration Time for EACH Use</span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold">−2 SP</span>
+            </label>
+          </div>
+
+          {/* Target Resistance & Skill / Combat Rolls */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-[var(--border-line)]">
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
+                Target Resistance {!usableOnOthers && '(Others only)'}
+              </span>
+              <div className="flex gap-1">
+                <select
+                  value={mods.targetResistLevel}
+                  disabled={!usableOnOthers}
+                  onChange={(e) => patch({ targetResistLevel: Number(e.target.value) as TargetResistLevel })}
+                  className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] disabled:opacity-45"
+                >
+                  {TARGET_RESIST_OPTIONS.map((o) => (
+                    <option key={o.level} value={o.level}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Resistance stat"
+                  value={mods.targetResistStat}
+                  disabled={!usableOnOthers || mods.targetResistLevel === 0}
+                  onChange={(e) => patch({ targetResistStat: e.target.value as 'POW' | 'STR' | 'WIL' })}
+                  className="w-16 px-1 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] font-mono-num disabled:opacity-45"
+                >
+                  <option value="POW">POW</option>
+                  <option value="WIL">WIL</option>
+                  <option value="STR">STR</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
+                Knowledge / Casting Skill Roll
+              </span>
+              <div className="flex gap-1">
+                <select
+                  value={mods.castingRollDiff}
+                  onChange={(e) => patch({ castingRollDiff: Number(e.target.value) as CastingRollDiff })}
+                  className="w-32 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                >
+                  {CASTING_ROLL_OPTIONS.map((o) => (
+                    <option key={o.diff} value={o.diff}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                {mods.castingRollDiff > 0 && (
+                  <input
+                    type="text"
+                    value={mods.castingSkillName}
+                    onChange={(e) => patch({ castingSkillName: e.target.value })}
+                    placeholder="Skill name…"
+                    className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mods.combatRollEnabled}
+                  onChange={(e) => patch({ combatRollEnabled: e.target.checked })}
+                />
+                <span>Combat Skill Roll (−3 SP)</span>
+              </label>
+              {mods.combatRollEnabled && (
+                <div className="flex items-center gap-1">
+                  <select
+                    value={mods.combatRollType}
+                    onChange={(e) =>
+                      patch({
+                        combatRollType: e.target.value as 'melee' | 'ranged',
+                        ...(e.target.value === 'melee' ? { combatRollExtraRm: 0 } : {}),
+                      })
+                    }
+                    className="flex-1 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                  >
+                    <option value="ranged">Ranged (RM 0)</option>
+                    <option value="melee">Melee</option>
+                  </select>
+                  {mods.combatRollType === 'ranged' && (
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-[var(--ink-muted)]">+RM</span>
+                      <CompactNumInput
+                        ariaLabel="Extra Range Mod (+1 SP each)"
+                        value={mods.combatRollExtraRm}
+                        min={0}
+                        max={20}
+                        onChange={(v) => patch({ combatRollExtraRm: v })}
+                        className="w-11 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: General Modifiers */}
+      {subTab === 'general' && (
+        <div className="space-y-2.5 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {isBase && (
+              <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+                <span className="flex items-start gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={mods.omniPower}
+                    onChange={(e) => patch({ omniPower: e.target.checked })}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block">Omni-Power (Basic p. 98)</strong>
+                    <span className="text-[10px] text-[var(--ink-muted)]">
+                      Locks 6 categories to 30 SP; final base cost capped at 30 SP unless offset
+                    </span>
+                  </span>
+                </span>
+                <span className="font-mono-num text-[var(--accent)] font-bold shrink-0">+10 SP</span>
+              </label>
+            )}
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.preparedTripwire}
+                  onChange={(e) => patch({ preparedTripwire: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Prepared / Tripwire</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    −1 current POW per active trap until triggered/released
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--accent)] font-bold shrink-0">+5 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.backfiresOnFail}
+                  onChange={(e) => patch({ backfiresOnFail: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Backfires on Roll Failure</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    Must require a roll that can fail (Casting, Combat, Ranged, Weakness)
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−3 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.aptitudeOnly}
+                  onChange={(e) => patch({ aptitudeOnly: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Aptitude Only</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    Usable only at POW/HLT Aptitude; disallows Power Multiples
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−3 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.psychLimRequired}
+                  onChange={(e) => patch({ psychLimRequired: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Requires Psych Lim (= Max Base POW)</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    Character must maintain matching Psychological Limitation
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−3 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-2 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.immutable}
+                  onChange={(e) => patch({ immutable: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Immutable Power</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    Modifiers &amp; structure can never be changed later
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−5 SP</span>
+            </label>
+          </div>
+
+          {/* Side Effect, Limited Effect, Weakness, Similar Power */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={mods.sideEffect}
+                    onChange={(e) => patch({ sideEffect: e.target.checked })}
+                  />
+                  <span>Side Effect (1 POW per 5 POW diverted)</span>
+                </span>
+                <span className="font-mono-num text-[var(--ok)] font-bold">−1 SP</span>
+              </label>
+              {mods.sideEffect && (
+                <input
+                  type="text"
+                  value={mods.sideEffectNote}
+                  onChange={(e) => patch({ sideEffectNote: e.target.value })}
+                  placeholder="Describe detrimental side effect…"
+                  className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+              )}
+            </div>
+
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">Weakness / Only Works on Roll</span>
+                <select
+                  aria-label="Weakness roll discount"
+                  value={mods.weaknessRoll}
+                  onChange={(e) => patch({ weaknessRoll: e.target.value as WeaknessRollOption })}
+                  className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                >
+                  {WEAKNESS_OPTIONS.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mods.weaknessRoll !== 'none' && (
+                <input
+                  type="text"
+                  value={mods.weaknessNote}
+                  onChange={(e) => patch({ weaknessNote: e.target.value })}
+                  placeholder="e.g. Cold iron, running water, darkness…"
+                  className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+              )}
+            </div>
+
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">One Purpose / Limited Effect (0 to −5 SP)</span>
+                <select
+                  aria-label="Limited effect SP discount"
+                  value={mods.limitedEffectSp}
+                  onChange={(e) => patch({ limitedEffectSp: Number(e.target.value) })}
+                  className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] font-mono-num"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? 'None (0 SP)' : `−${n} SP`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mods.limitedEffectSp > 0 && (
+                <input
+                  type="text"
+                  value={mods.limitedEffectNote}
+                  onChange={(e) => patch({ limitedEffectNote: e.target.value })}
+                  placeholder="Scope limitation (e.g. Only affects ferrous metal)…"
+                  className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+              )}
+            </div>
+
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">Similar Power School Bonus (0 to −5 SP)</span>
+                <select
+                  aria-label="Similar power discount"
+                  value={mods.similarPowerSp}
+                  onChange={(e) => patch({ similarPowerSp: Number(e.target.value) })}
+                  className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] font-mono-num"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? 'None (0 SP)' : `−${n} SP (2× outside)`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mods.similarPowerSp > 0 && (
+                <input
+                  type="text"
+                  value={mods.similarPowerSphere}
+                  onChange={(e) => patch({ similarPowerSphere: e.target.value })}
+                  placeholder="School / Element (e.g. Fire, Healing — 2× penalty outside)…"
+                  className="w-full px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Causes (+5 SP each) & Prevents (+1 SP each) Special Effects */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Causes Special Effect (+5 SP each)</span>
+                <span className="font-mono-num text-[var(--accent)] font-bold">
+                  +{mods.causesSpecialEffects.length * 5} SP
+                </span>
+              </div>
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  value={newCause}
+                  onChange={(e) => setNewCause(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newCause.trim()) {
+                      e.preventDefault();
+                      patch({ causesSpecialEffects: [...mods.causesSpecialEffects, newCause.trim()] });
+                      setNewCause('');
+                    }
+                  }}
+                  placeholder="e.g. Armor-Piercing Blast, Detect targeting…"
+                  className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newCause.trim()) return;
+                    patch({ causesSpecialEffects: [...mods.causesSpecialEffects, newCause.trim()] });
+                    setNewCause('');
+                  }}
+                  className="px-2 py-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold cursor-pointer"
+                >
+                  + Add
+                </button>
+              </div>
+              {mods.causesSpecialEffects.length > 0 && (
+                <div className="space-y-1">
+                  {mods.causesSpecialEffects.map((eff, i) => (
+                    <div
+                      key={`${eff}_${i}`}
+                      className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                    >
+                      <span className="truncate">{eff}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patch({ causesSpecialEffects: mods.causesSpecialEffects.filter((_, idx) => idx !== i) })
+                        }
+                        className="text-[var(--danger)] cursor-pointer font-bold px-1"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Prevents Special Effect (+1 SP each)</span>
+                <span className="font-mono-num text-[var(--accent)] font-bold">
+                  +{mods.preventsSpecialEffects.length} SP
+                </span>
+              </div>
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  value={newPrevent}
+                  onChange={(e) => setNewPrevent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newPrevent.trim()) {
+                      e.preventDefault();
+                      patch({ preventsSpecialEffects: [...mods.preventsSpecialEffects, newPrevent.trim()] });
+                      setNewPrevent('');
+                    }
+                  }}
+                  placeholder="e.g. No knockback, no collateral fire…"
+                  className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newPrevent.trim()) return;
+                    patch({ preventsSpecialEffects: [...mods.preventsSpecialEffects, newPrevent.trim()] });
+                    setNewPrevent('');
+                  }}
+                  className="px-2 py-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold cursor-pointer"
+                >
+                  + Add
+                </button>
+              </div>
+              {mods.preventsSpecialEffects.length > 0 && (
+                <div className="space-y-1">
+                  {mods.preventsSpecialEffects.map((eff, i) => (
+                    <div
+                      key={`${eff}_${i}`}
+                      className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+                    >
+                      <span className="truncate">{eff}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patch({ preventsSpecialEffects: mods.preventsSpecialEffects.filter((_, idx) => idx !== i) })
+                        }
+                        className="text-[var(--danger)] cursor-pointer font-bold px-1"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Focus / Object Modifiers (pp. 96, 99–101) */}
+      {subTab === 'focus' && (
+        <div className="space-y-2 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-1.5 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.inObject}
+                  onChange={(e) => patch({ inObject: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Power is in an Object</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    SP lost if stolen/destroyed; computes Enchanting Diff, Item AV &amp; Cr
+                  </span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ink-muted)] shrink-0">+0 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-1.5 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.bulkyOver5kg}
+                  onChange={(e) => patch({ bulkyOver5kg: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Bulky / Not Concealable</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">&gt;5 kg obvious device/focus</span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−2 SP</span>
+            </label>
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-start justify-between gap-1.5 cursor-pointer">
+              <span className="flex items-start gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={mods.immovableOver100kg}
+                  onChange={(e) => patch({ immovableOver100kg: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">Not Movable</strong>
+                  <span className="text-[10px] text-[var(--ink-muted)]">&gt;100 kg fixed shrine/rig</span>
+                </span>
+              </span>
+              <span className="font-mono-num text-[var(--ok)] font-bold shrink-0">−5 SP</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
+              <span className="font-semibold">Limited Uses</span>
+              <select
+                value={mods.limitedUses}
+                onChange={(e) => patch({ limitedUses: e.target.value as LimitedUsesOption })}
+                className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+              >
+                {LIMITED_USES_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2 cursor-pointer">
+              <span className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  disabled={mods.limitedUses === 'unlimited'}
+                  checked={mods.rechargeable}
+                  onChange={(e) => patch({ rechargeable: e.target.checked })}
+                />
+                <span className="font-semibold">Rechargeable (1 hr per SP per charge)</span>
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Multiple Custom Limitations */}
+      {subTab === 'custom' && (
+        <div className="space-y-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--ink-muted)]">
+              Add custom GM-approved limitations (−SP) or custom modifiers (use negative reduction for +SP).
+            </span>
+            <button
+              type="button"
+              onClick={addCustomLimitation}
+              className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3 h-3" /> Add Custom
+            </button>
+          </div>
+          {mods.customLimitations.length === 0 ? (
+            <div className="p-2.5 border border-dashed border-[var(--border-line)] text-[var(--ink-muted)] italic text-center">
+              No custom limitations added yet.
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {mods.customLimitations.map((clim, idx) => (
+                <div
+                  key={clim.id}
+                  className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                >
+                  <input
+                    type="text"
+                    value={clim.label}
+                    onChange={(e) =>
+                      patch({
+                        customLimitations: mods.customLimitations.map((c) =>
+                          c.id === clim.id ? { ...c, label: e.target.value } : c
+                        ),
+                      })
+                    }
+                    placeholder={`Custom limitation #${idx + 1}…`}
+                    className="col-span-7 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                  />
+                  <div className="col-span-4 flex items-center gap-1">
+                    <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
+                    <CompactNumInput
+                      ariaLabel={`Custom limitation ${idx + 1} SP discount`}
+                      value={clim.spReduction}
+                      min={-20}
+                      max={30}
+                      onChange={(v) =>
+                        patch({
+                          customLimitations: mods.customLimitations.map((c) =>
+                            c.id === clim.id ? { ...c, spReduction: v } : c
+                          ),
+                        })
+                      }
+                      className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patch({ customLimitations: mods.customLimitations.filter((c) => c.id !== clim.id) })
+                    }
+                    className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                    title="Remove custom limitation"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   characterPow,
@@ -77,7 +941,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       return normalizePowerInput({
         ...DEFAULT_POWER_INPUT,
         name: editingEntry.name,
-        powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 6),
+        powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 5),
         baseDifficulty: editingEntry.difficulty || 4,
         notes: editingEntry.notes || '',
       });
@@ -90,9 +954,9 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
     });
   });
+
+  const [expandedMultIds, setExpandedMultIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [limSearch, setLimSearch] = useState('');
-  const [limGroupFilter, setLimGroupFilter] = useState<'ALL' | 'SELECTED' | PowerLimitationGroup>('ALL');
 
   useEffect(() => {
     if (!editingEntry) return;
@@ -104,7 +968,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
         normalizePowerInput({
           ...DEFAULT_POWER_INPUT,
           name: editingEntry.name,
-          powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 6),
+          powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 5),
           baseDifficulty: editingEntry.difficulty || 4,
           notes: editingEntry.notes || '',
         })
@@ -123,87 +987,26 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     setInput((prev) => ({ ...prev, [key]: val }));
   };
 
-  const toggleCategory = (
-    catId: 'range' | 'target' | 'visibility' | 'energy' | 'control' | 'source',
-    high: boolean
-  ) => {
-    const map: Record<typeof catId, keyof PowerBuilderInput> = {
-      range: 'ranged',
-      target: 'others',
-      visibility: 'invisible',
-      energy: 'constant',
-      control: 'conscious',
-      source: 'inherent',
-    };
-    setField(map[catId], high as never);
+  const addMultiple = (type: PowerMultipleType) => {
+    const countOfType = input.multiples.filter((m) => m.type === type).length + 1;
+    const created = createDefaultMultiple(type, input.categories, input.modifiers, countOfType);
+    setInput((prev) => ({ ...prev, multiples: [...prev.multiples, created] }));
+    setExpandedMultIds((prev) => ({ ...prev, [created.id]: true }));
   };
 
-  const getCategoryValue = (catId: 'range' | 'target' | 'visibility' | 'energy' | 'control' | 'source'): boolean => {
-    if (catId === 'range') return input.ranged;
-    if (catId === 'target') return input.others;
-    if (catId === 'visibility') return input.invisible;
-    if (catId === 'energy') return input.constant;
-    if (catId === 'control') return input.conscious;
-    return input.inherent;
-  };
-
-  const toggleArrayItem = (key: 'enhancements' | 'limitations', id: string) => {
-    setInput((prev) => {
-      const list = prev[key];
-      return {
-        ...prev,
-        [key]: list.includes(id) ? list.filter((x) => x !== id) : [...list, id],
-      };
-    });
-  };
-
-  const addCustomLimitation = () => {
-    const newItem: CustomPowerLimitation = {
-      id: `clim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      label: '',
-      spReduction: 1,
-    };
+  const updateMultiple = (id: string, patch: Partial<PowerMultipleEntry>) => {
     setInput((prev) => ({
       ...prev,
-      customLimitations: [...prev.customLimitations, newItem],
+      multiples: prev.multiples.map((m) => (m.id === id ? { ...m, ...patch } : m)),
     }));
   };
 
-  const updateCustomLimitation = (id: string, patch: Partial<CustomPowerLimitation>) => {
+  const removeMultiple = (id: string) => {
     setInput((prev) => ({
       ...prev,
-      customLimitations: prev.customLimitations.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+      multiples: prev.multiples.filter((m) => m.id !== id),
     }));
   };
-
-  const removeCustomLimitation = (id: string) => {
-    setInput((prev) => ({
-      ...prev,
-      customLimitations: prev.customLimitations.filter((c) => c.id !== id),
-    }));
-  };
-
-  const filteredLimitationsByGroup = useMemo(() => {
-    const q = limSearch.trim().toLowerCase();
-    const groups = POWER_LIMITATION_GROUPS.filter(
-      (g) => limGroupFilter === 'ALL' || limGroupFilter === 'SELECTED' || limGroupFilter === g
-    );
-    return groups
-      .map((group) => {
-        const items = CORPS_POWER_LIMITATIONS.filter((l) => {
-          if (l.group !== group) return false;
-          if (limGroupFilter === 'SELECTED' && !input.limitations.includes(l.id)) return false;
-          if (!q) return true;
-          return (
-            l.label.toLowerCase().includes(q) ||
-            l.note.toLowerCase().includes(q) ||
-            l.group.toLowerCase().includes(q)
-          );
-        });
-        return { group, items };
-      })
-      .filter((g) => g.items.length > 0);
-  }, [limSearch, limGroupFilter, input.limitations]);
 
   const handleApplyToCharacter = () => {
     if (!onSaveToCharacter) return;
@@ -216,33 +1019,44 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
 
   const handleCopySummary = () => {
     const lines = [
-      `CORPS POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label})`,
-      `Effective POW: ${result.effectivePow} · Cost: ${result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}${result.finalSpCost} SP`,
-      `Effect: ${result.effectSummary}`,
-      `Range: ${result.rangeLabel} · Area: ${result.areaLabel} · Duration: ${result.durationLabel}`,
-      `Profile: ${result.activationLabel} · Base Diff: ${result.difficulty}`,
-      `Categories (${result.baseCategorySp} SP): ${result.categorySpBreakdown.map((c) => `${c.choice} (${c.sp})`).join(', ')}`,
-      `Enhancements: ${result.enhancementsSummary}`,
-      `Limitations: ${result.limitationsSummary}`,
+      `CORPS 2E POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label}, ${result.typeDef.refPage})`,
+      `Attribute: ${result.attrLabel} ${result.basePow} → Max Eff. ${result.maxEffectivePow} · Cost: ${
+        result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''
+      }${result.finalSpCost} SP (Base ${result.baseFinalSp} + Multiples ${result.multiplesTotalSp}, Campaign ×${result.campaignCostMultiplier})`,
+      ...(result.religiousMagicDiff !== null ? [`Religious Magic Difficulty (Exp p.23): Diff ${result.religiousMagicDiff}`] : []),
+      ...(result.objectEnchantment.enabled
+        ? [
+            `Focus Object: Enchant Diff ${
+              result.objectEnchantment.enchantDiff !== null ? result.objectEnchantment.enchantDiff : '>36 (Beyond Chart)'
+            } · Item AV +${result.objectEnchantment.itemAvBonus} · ${result.objectEnchantment.creationHours} hrs / ${result.objectEnchantment.creationCostCr.toLocaleString()} Cr`,
+          ]
+        : []),
+      `Drain / Profile: ${result.activationLabel} · ${result.drainRuleText}`,
+      `Conditional States:`,
+      ...result.conditionalStates.map((s) => `  • ${s.label}: ${s.effectSummary} [${s.rollHint || s.rangeLabel}]`),
+      `Base Modifiers: ${result.limitationsSummary}`,
       input.notes.trim() ? `Notes: ${input.notes.trim()}` : '',
     ].filter(Boolean);
     navigator.clipboard?.writeText(lines.join('\n')).then(() => {
       setCopied(true);
-      onNotify?.('Copied CORPS Power statblock to clipboard.');
+      onNotify?.('Copied CORPS 2E Power statblock to clipboard.');
       setTimeout(() => setCopied(false), 1800);
     });
   };
 
+  const basicPowers = CORPS_POWER_TYPES.filter((t) => t.sourceBook === 'Basic');
+  const expPowers = CORPS_POWER_TYPES.filter((t) => t.sourceBook === 'Expansion');
+  const customPowers = CORPS_POWER_TYPES.filter((t) => t.sourceBook === 'Custom');
+
   return (
     <div className="space-y-3 text-xs text-[var(--ink-main)]">
-      {/* Optional Local Character Variant Notice */}
       {localVariantBanner && (
         <div className="px-3 py-2 border border-[var(--accent)] bg-[var(--accent-soft)] text-[11px] text-[var(--ink-main)] font-medium">
           {localVariantBanner}
         </div>
       )}
 
-      {/* Header & Presets Bar */}
+      {/* Header & Framework Presets Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
@@ -252,38 +1066,30 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                 ? `Edit Local Power Variant — ${editingEntry.name}`
                 : editingLibraryBuildName
                   ? `Powers Forge — Editing "${editingLibraryBuildName}"`
-                  : 'CORPS Paranormal Powers Forge (Core pp. 95–98)'}
+                  : 'CORPS 2nd Ed + Rules Expansion Paranormal Power Builder'}
             </h3>
             <p className="text-[11px] text-[var(--ink-muted)]">
-              6 mandatory categories (5 SP / 2 SP each → 12–30 SP base) + Multiples − Limitations (min 5 SP).
+              Basic pp. 95–114 &amp; Expansion pp. 23–25 · 6 Categories (12–30 SP) + Full Modifiers + Independent / Fractional Multiples (min 5 SP each).
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <select
-            aria-label="Load CORPS power preset"
+            aria-label="Apply CORPS Framework Preset"
             value=""
             onChange={(e) => {
-              const idx = Number(e.target.value);
-              if (!Number.isNaN(idx) && CORPS_POWER_PRESETS[idx]) {
-                const p = CORPS_POWER_PRESETS[idx].input;
-                setInput(
-                  normalizePowerInput({
-                    ...p,
-                    powLevel:
-                      characterPow && characterPow > 0 && p.fundingMode === 'character_pow'
-                        ? characterPow
-                        : p.powLevel,
-                  })
-                );
+              const preset = CORPS_FRAMEWORK_PRESETS.find((p) => p.id === e.target.value);
+              if (preset) {
+                setInput((prev) => preset.apply(prev));
+                onNotify?.(`Applied "${preset.label}" framework preset (${preset.refPage}).`);
               }
             }}
             className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
           >
-            <option value="">Load Preset…</option>
-            {CORPS_POWER_PRESETS.map((p, i) => (
-              <option key={p.label} value={i}>
-                {p.label}
+            <option value="">Framework Preset (pp. 102–103)…</option>
+            {CORPS_FRAMEWORK_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label} ({p.refPage})
               </option>
             ))}
           </select>
@@ -298,7 +1104,6 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               )
             }
             className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
-            title="Reset Power Builder to defaults"
           >
             <RotateCcw className="w-3 h-3" /> Reset
           </button>
@@ -323,537 +1128,726 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-        {/* LEFT COLUMN: Configuration Controls */}
+        {/* LEFT COLUMN: Configuration */}
         <div className="xl:col-span-8 space-y-3">
-          {/* Identity, Type & POW Funding */}
+          {/* 1. Core Power Selection & Campaign Multipliers */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <label className="sm:col-span-5">
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">Power Name</span>
+              <label className="sm:col-span-4">
+                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">Power Name</span>
                 <input
                   type="text"
                   value={input.name}
                   onChange={(e) => setField('name', e.target.value)}
-                  placeholder="e.g. Telekinetic Push, Force Barrier..."
-                  className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)] font-semibold"
+                  placeholder="e.g. Pyro Blast, Psi Shield…"
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs font-semibold"
                 />
               </label>
-              <label className="sm:col-span-5">
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">CORPS Power Type</span>
+              <label className="sm:col-span-4">
+                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  Core Power (Basic 17 / Exp 2 / Custom)
+                </span>
                 <select
                   value={input.powerType}
-                  onChange={(e) => {
-                    const nextType = e.target.value as CorpsPowerType;
-                    setInput((prev) => ({
-                      ...prev,
-                      powerType: nextType,
-                      fundingMode:
-                        nextType === 'divine_miracle'
-                          ? 'divine_skill'
-                          : prev.fundingMode === 'divine_skill'
-                            ? 'character_pow'
-                            : prev.fundingMode,
-                    }));
-                  }}
-                  className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+                  onChange={(e) => setField('powerType', e.target.value as CorpsPowerType)}
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
                 >
-                  {CORPS_POWER_TYPES.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label} ({t.refPage})
-                    </option>
-                  ))}
+                  <optgroup label="CORPS Basic Powers (pp. 104–110)">
+                    {basicPowers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label} ({t.refPage})
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Rules Expansion Powers (pp. 24–25)">
+                    {expPowers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label} ({t.refPage})
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Custom">
+                    {customPowers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </label>
               <label className="sm:col-span-2">
-                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block">
-                  Base POW{characterPow ? ` (Char ${characterPow})` : ''}
+                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">Attr Source</span>
+                <select
+                  value={input.attrSource}
+                  onChange={(e) => setField('attrSource', e.target.value as PowerAttrSource)}
+                  className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
+                >
+                  <option value="pow">POW (Std)</option>
+                  <option value="hlt">HLT (Natural p.114)</option>
+                  <option value="item_pow">Item/Cyber POW (p.112)</option>
+                </select>
+              </label>
+              <label className="sm:col-span-2">
+                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  {result.attrLabel}{characterPow && input.attrSource === 'pow' ? ` (${characterPow})` : ''}
                 </span>
                 <CompactNumInput
-                  ariaLabel="Base POW rating"
+                  ariaLabel="Base power attribute rating"
                   value={input.powLevel}
                   min={1}
                   max={30}
                   onChange={(v) => setField('powLevel', v)}
-                  className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs"
                 />
               </label>
             </div>
 
+            {input.powerType === 'custom' && (
+              <input
+                type="text"
+                value={input.customPowerLabel || ''}
+                onChange={(e) => setField('customPowerLabel', e.target.value)}
+                placeholder="Describe Custom Power core effect (e.g. Phase Walk, Gravity Well)…"
+                className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
+              />
+            )}
+
             <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px] text-[var(--ink-muted)] flex flex-wrap items-center justify-between gap-2">
               <span>
-                <strong className="text-[var(--ink-main)]">{result.typeDef.shortLabel}:</strong> {result.typeDef.summary}
+                <strong className="text-[var(--ink-main)]">{result.typeDef.label} ({result.typeDef.refPage}):</strong>{' '}
+                {result.typeDef.summary}
               </span>
               <span className="font-mono-num text-[var(--accent)] font-semibold">{result.typeDef.effectFormulaHint}</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">POW Source / AP Cost</span>
+            {/* Campaign Cost Multiplier, Min 5 SP Order, Damage Mode & Religious Magic */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1 border-t border-[var(--border-line)] items-end">
+              <div className="sm:col-span-4 space-y-1">
+                <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
+                  Campaign Cost Multiplier (p. 95)
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1.0, 0.5, 0.25, 0.1].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setField('campaignCostMultiplier', m)}
+                      className={`px-1.5 py-1 text-[10.5px] font-mono-num border cursor-pointer ${
+                        Math.abs(input.campaignCostMultiplier - m) < 0.001
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                          : 'border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      ×{m}
+                    </button>
+                  ))}
+                  <CompactNumInput
+                    ariaLabel="Custom campaign cost multiplier"
+                    allowFloat
+                    min={0.05}
+                    max={10}
+                    fallback={1}
+                    value={input.campaignCostMultiplier}
+                    onChange={(v) => setField('campaignCostMultiplier', v > 0 ? v : 1)}
+                    className="w-14 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-center"
+                  />
+                </div>
+              </div>
+
+              <label className="sm:col-span-3">
+                <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                  Min 5 SP Rule (p. 99)
+                </span>
                 <select
-                  value={input.fundingMode}
-                  onChange={(e) => setField('fundingMode', e.target.value as PowerFundingMode)}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+                  value={input.minCostOrder}
+                  onChange={(e) => setField('minCostOrder', e.target.value as 'before_multiplier' | 'after_multiplier')}
+                  className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                 >
-                  <option value="character_pow">Use Character POW (0 extra AP)</option>
-                  <option value="dedicated_pow">Buy Dedicated POW / Cyber-Battery (POW² AP)</option>
-                  <option value="divine_skill">Divine Miracle (Religion Skill SP · Exp p.23)</option>
+                  <option value="before_multiplier">Floor 5 SP BEFORE ×Mult</option>
+                  <option value="after_multiplier">Floor 5 SP AFTER ×Mult</option>
                 </select>
               </label>
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">Base Activation Diff</span>
-                <CompactNumInput
-                  ariaLabel="Base activation difficulty"
-                  value={input.baseDifficulty}
-                  min={1}
-                  max={20}
-                  onChange={(v) => setField('baseDifficulty', v)}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
-                />
-              </label>
-              {input.powerType === 'blast' ? (
-                <label>
-                  <span className="text-[11px] text-[var(--ink-muted)] block">Blast Damage Mode</span>
+
+              {(input.powerType === 'blast' || input.powerType === 'thermokinesis') ? (
+                <label className="sm:col-span-2">
+                  <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                    Damage Type
+                  </span>
                   <select
                     value={input.damageMode}
                     onChange={(e) => setField('damageMode', e.target.value as 'lethal' | 'nonlethal')}
-                    className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+                    className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                   >
-                    <option value="lethal">Lethal (LT)</option>
-                    <option value="nonlethal">Non-Lethal (NL)</option>
+                    <option value="lethal">Lethal</option>
+                    <option value="nonlethal">Non-Lethal</option>
                   </select>
                 </label>
               ) : (
-                <div className="flex items-end">
-                  <div className="w-full px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px] font-mono-num text-[var(--ink-muted)]">
-                    Default Roll Attr: <strong className="text-[var(--ink-main)]">{result.typeDef.defaultAttr}</strong>
-                  </div>
-                </div>
+                <label className="sm:col-span-2">
+                  <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                    Base Roll Diff
+                  </span>
+                  <CompactNumInput
+                    ariaLabel="Base roll difficulty"
+                    value={input.baseDifficulty}
+                    min={1}
+                    max={25}
+                    onChange={(v) => setField('baseDifficulty', v)}
+                    className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                  />
+                </label>
               )}
+
+              <div className="sm:col-span-3 space-y-1">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={input.showReligiousDifficulty}
+                    onChange={(e) => setField('showReligiousDifficulty', e.target.checked)}
+                  />
+                  <span>Religious Magic Diff (Exp p.23)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={input.allowFractionalBelow5Sp}
+                    onChange={(e) => setField('allowFractionalBelow5Sp', e.target.checked)}
+                  />
+                  <span>GM: Allow Frac. Mult &lt; 5 SP</span>
+                </label>
+              </div>
             </div>
           </div>
 
-          {/* 6 Mandatory CORPS Construction Categories */}
+          {/* 2. Mandatory 6-Category Framework (Base Power) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
-            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-              <span className="font-bold text-xs uppercase tracking-wide text-[var(--ink-main)]">
-                6 Mandatory Power Categories (Core pp. 95–96)
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+              <span className="font-bold text-xs uppercase tracking-wide">
+                2. Mandatory 6-Category Framework — Base Power (Basic pp. 95–96)
               </span>
               <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
-                Base: {result.baseCategorySp} SP (12–30)
+                Categories: {result.baseEval.baseCategorySp} SP {input.modifiers.omniPower ? '(Omni Locked 30)' : '(12–30)'}
               </span>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {CORPS_POWER_CATEGORIES.map((cat) => {
-                const isHigh = getCategoryValue(cat.id);
-                return (
-                  <div
-                    key={cat.id}
-                    className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2 space-y-1.5"
-                  >
-                    <div className="text-[11px] font-bold text-[var(--ink-main)]">{cat.label}</div>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => toggleCategory(cat.id, true)}
-                        className={`px-2 py-1.5 text-left border transition-colors cursor-pointer ${
-                          isHigh
-                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1 text-[11px]">
-                          <span>{cat.highLabel}</span>
-                          <span className="font-mono-num">{cat.highSp} SP</span>
-                        </div>
-                        <div className={`text-[10px] mt-0.5 leading-tight ${isHigh ? 'opacity-90' : 'text-[var(--ink-muted)]'}`}>
-                          {cat.highDesc}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleCategory(cat.id, false)}
-                        className={`px-2 py-1.5 text-left border transition-colors cursor-pointer ${
-                          !isHigh
-                            ? 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white font-semibold'
-                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1 text-[11px]">
-                          <span>{cat.lowLabel}</span>
-                          <span className="font-mono-num">{cat.lowSp} SP</span>
-                        </div>
-                        <div className={`text-[10px] mt-0.5 leading-tight ${!isHigh ? 'opacity-90' : 'text-[var(--ink-muted)]'}`}>
-                          {cat.lowDesc}
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <SixCategoryEditor
+              categories={input.categories}
+              lockedByOmni={input.modifiers.omniPower}
+              onChange={(cats) => setField('categories', cats)}
+            />
           </div>
 
-          {/* Multiples (Area, Power, Time, Range) */}
+          {/* 3. Base Power Modifiers & Limitations (Basic pp. 96–101) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
-            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-              <span className="font-bold text-xs uppercase tracking-wide text-[var(--ink-main)]">
-                Multiples (Area / Power / Time / Range)
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+              <span className="font-bold text-xs uppercase tracking-wide">
+                3. Base Power Modifiers &amp; Limitations (Basic pp. 96–101)
               </span>
-              <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
-                +{result.multiplesSp} SP
+              <span className="font-mono-num text-[11px] font-bold">
+                <span className="text-[var(--accent)]">+{result.baseEval.positiveModSp}</span>
+                {' / '}
+                <span className="text-[var(--ok)]">−{result.baseEval.negativeModSp}</span>
+                {' SP → Raw '}
+                <span className="text-[var(--ink-main)]">{result.baseRawSp} SP</span>
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">Area Multiple (+2 SP/step)</span>
-                <select
-                  value={input.areaMultiple}
-                  onChange={(e) => setField('areaMultiple', Number(e.target.value))}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
-                >
-                  {AREA_MULTIPLE_LABELS.map((lbl, idx) => (
-                    <option key={lbl} value={idx}>
-                      {idx === 0 ? '0 — Single Target' : `+${idx} — ${lbl} (+${idx * 2} SP)`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">Power Multiple (+2 POW / +3 SP)</span>
-                <CompactNumInput
-                  ariaLabel="Power multiple steps"
-                  value={input.powerMultiple}
-                  min={0}
-                  max={10}
-                  onChange={(v) => setField('powerMultiple', v)}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
-                />
-              </label>
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">Time Multiple (+2 SP/step)</span>
-                <select
-                  value={input.timeMultiple}
-                  onChange={(e) => setField('timeMultiple', Number(e.target.value))}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
-                >
-                  {TIME_MULTIPLE_LABELS.map((lbl, idx) => (
-                    <option key={lbl} value={idx}>
-                      {idx === 0 ? `0 — ${lbl}` : `+${idx} — ${lbl} (+${idx * 2} SP)`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="text-[11px] text-[var(--ink-muted)] block">Range Multiple (−1 Diff / +2 SP)</span>
-                <CompactNumInput
-                  ariaLabel="Range multiple steps"
-                  value={input.rangeMultiple}
-                  min={0}
-                  max={6}
-                  onChange={(v) => setField('rangeMultiple', v)}
-                  className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
-                />
-              </label>
-            </div>
+            <ModifierBlockEditor
+              mods={input.modifiers}
+              isBase
+              usableOnOthers={result.baseEval.effectiveCategories.others}
+              onChange={(mods) => setField('modifiers', mods)}
+            />
           </div>
 
-          {/* Enhancements */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
-            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-              <span className="font-bold text-xs uppercase text-[var(--ink-main)]">Enhancements</span>
-              <span className="font-mono-num text-xs font-bold text-[var(--accent)]">+{result.enhancementsSp} SP</span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-              {CORPS_POWER_ENHANCEMENTS.map((enh) => {
-                const active = input.enhancements.includes(enh.id);
-                return (
-                  <label
-                    key={enh.id}
-                    className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border-line)] bg-[var(--bg-well)]'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={active}
-                      onChange={() => toggleArrayItem('enhancements', enh.id)}
-                      className="mt-0.5"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
-                        <span>{enh.label}</span>
-                        <span className="font-mono-num text-[var(--accent)]">+{enh.spAdd} SP</span>
-                      </div>
-                      <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{enh.note}</div>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Full CORPS 2nd Ed Core Book Limitations + Multiple Custom Limitations */}
+          {/* 4. Multiples Builder — Independent / Conditional & Fractional Support (Basic pp. 106–108) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
-              <div>
-                <span className="font-bold text-xs uppercase text-[var(--ink-main)]">
-                  CORPS Core Book Limitations (pp. 96–98 · Min 5 SP Floor)
-                </span>
-                <span className="ml-2 text-[10px] text-[var(--ink-muted)] font-mono-num">
-                  {input.limitations.length} core + {input.customLimitations.length} custom selected
-                </span>
-              </div>
-              <span className="font-mono-num text-xs font-bold text-[var(--ok)]">−{result.limitationsSp} SP</span>
-            </div>
-
-            {/* Search & Group Filter */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative flex-1 min-w-[180px]">
-                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={limSearch}
-                  onChange={(e) => setLimSearch(e.target.value)}
-                  placeholder="Filter limitations (e.g. 1/day, focus, exertion, time, backlash)..."
-                  className="w-full pl-7 pr-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
-                />
-              </div>
-              <select
-                aria-label="Filter limitation category"
-                value={limGroupFilter}
-                onChange={(e) => setLimGroupFilter(e.target.value as 'ALL' | 'SELECTED' | PowerLimitationGroup)}
-                className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)] cursor-pointer"
-              >
-                <option value="ALL">All Categories ({CORPS_POWER_LIMITATIONS.length})</option>
-                <option value="SELECTED">Selected Only ({input.limitations.length})</option>
-                {POWER_LIMITATION_GROUPS.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Grouped Core Book Limitations */}
-            <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
-              {filteredLimitationsByGroup.length === 0 ? (
-                <div className="p-3 text-center text-[11px] text-[var(--ink-muted)] border border-dashed border-[var(--border-line)]">
-                  No limitations match that filter.
+              <div className="flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[var(--accent)]" />
+                <div>
+                  <span className="font-bold text-xs uppercase tracking-wide block">
+                    4. Multiples Builder (Basic pp. 106–108 · Independent Contexts &amp; Fractional Scaling)
+                  </span>
+                  <span className="text-[10.5px] text-[var(--ink-muted)]">
+                    Each Multiple is its own sub-power (inherits Base Categories &amp; Modifiers by default, or override e.g. Non-Ranged Touch for ×2 close-up!)
+                  </span>
                 </div>
-              ) : (
-                filteredLimitationsByGroup.map(({ group, items }) => (
-                  <div key={group} className="space-y-1">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)] px-1 sticky top-0 bg-[var(--bg-surface)] py-0.5 z-10 border-b border-[var(--border-line)]">
-                      {group}
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
-                      {items.map((lim) => {
-                        const active = input.limitations.includes(lim.id);
-                        return (
-                          <label
-                            key={lim.id}
-                            className={`flex items-start gap-2 p-1.5 border cursor-pointer ${
-                              active
-                                ? 'border-[var(--ok)] bg-[var(--bg-canvas)]'
-                                : 'border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--border-strong)]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={active}
-                              onChange={() => toggleArrayItem('limitations', lim.id)}
-                              className="mt-0.5 shrink-0"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
-                                <span className="truncate">{lim.label}</span>
-                                <span className="font-mono-num text-[var(--ok)] shrink-0">−{lim.spReduction} SP</span>
-                              </div>
-                              <div className="text-[10px] text-[var(--ink-muted)] leading-tight">{lim.note}</div>
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              )}
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1 text-[10px] text-[var(--ink-muted)]">
+                  <span>Time Frac:</span>
+                  <select
+                    value={input.timeFractionalFormula}
+                    onChange={(e) => setField('timeFractionalFormula', e.target.value as 'linear' | 'log4')}
+                    className="px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[10px] text-[var(--ink-main)]"
+                  >
+                    <option value="linear">Linear (f−1)/3</option>
+                    <option value="log4">Log₄(f)</option>
+                  </select>
+                </label>
+                <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
+                  +{result.multiplesTotalSp} SP
+                </span>
+              </div>
             </div>
 
-            {/* Multiple Custom Limitations Section */}
-            <div className="pt-2 border-t border-[var(--border-line)] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase text-[var(--ink-main)]">
-                  Custom Limitations ({input.customLimitations.length})
-                </span>
+            {/* Add Multiple Buttons */}
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['power', '+ Power Multiple (×2)', 'Doubles Effective POW (or fractional ×1.25–×1.75)'],
+                  ['area', '+ Area Multiple (×2)', 'Doubles radius/hexes, Surround→Fill, or Explosion'],
+                  ['time', '+ Time Multiple (×4)', '1=4s, 2=15s (perm if cum.), 3=1m, 4=5m, 5=20m, 6=1h…'],
+                  ['target', '+ Target Multiple (×2)', 'Doubles targets (or Teleport mass/planar steps)'],
+                ] as const
+              ).map(([mType, label, tip]) => (
                 <button
+                  key={mType}
                   type="button"
-                  onClick={addCustomLimitation}
-                  className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1 cursor-pointer"
+                  title={tip}
+                  onClick={() => addMultiple(mType)}
+                  className="px-2.5 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" /> Add Custom Limitation
+                  {label}
                 </button>
-              </div>
-              {input.customLimitations.length === 0 ? (
-                <div className="text-[11px] text-[var(--ink-muted)] italic">
-                  No custom limitations added. Click &ldquo;Add Custom Limitation&rdquo; to add one or more custom SP reductions.
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {input.customLimitations.map((clim, idx) => (
-                    <div
-                      key={clim.id}
-                      className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
-                    >
-                      <input
-                        type="text"
-                        value={clim.label}
-                        onChange={(e) => updateCustomLimitation(clim.id, { label: e.target.value })}
-                        placeholder={`Custom limitation #${idx + 1} (e.g. Only under moonlight)...`}
-                        className="col-span-7 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
-                      />
-                      <div className="col-span-4 flex items-center gap-1">
-                        <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
-                        <CompactNumInput
-                          ariaLabel={`Custom limitation ${idx + 1} SP reduction`}
-                          value={clim.spReduction}
-                          min={0}
-                          max={20}
-                          onChange={(v) => updateCustomLimitation(clim.id, { spReduction: v })}
-                          className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeCustomLimitation(clim.id)}
-                        title="Remove custom limitation"
-                        className="col-span-1 flex items-center justify-center p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
+
+            {result.multiplesEval.length === 0 ? (
+              <div className="p-3 border border-dashed border-[var(--border-line)] text-[11px] text-[var(--ink-muted)] text-center">
+                No Multiples attached. Click any button above to build stacked, conditional (e.g. Touch-only ×2 Power), or fractional (×1.25 / ×1.5 / ×1.75) Multiples.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {result.multiplesEval.map((me, idx) => {
+                  const m = me.entry;
+                  const isOpen = expandedMultIds[m.id] ?? true;
+                  const isTime = m.type === 'time';
+                  const factorPresets = isTime ? [1.5, 2.0, 3.0, 4.0] : [1.25, 1.5, 1.75, 2.0];
+                  return (
+                    <div
+                      key={m.id}
+                      className={`border ${
+                        me.disallowedByAptitudeOnly
+                          ? 'border-[var(--danger)] bg-[var(--danger-soft)]/30'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-well)]'
+                      }`}
+                    >
+                      {/* Multiple Header */}
+                      <div className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-canvas)] border-b border-[var(--border-line)]">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedMultIds((prev) => ({ ...prev, [m.id]: !isOpen }))
+                            }
+                            className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                          >
+                            {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </button>
+                          <span className="text-[10px] font-mono-num uppercase px-1.5 py-0.5 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 font-bold shrink-0">
+                            {m.type} #{idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={m.label}
+                            onChange={(e) => updateMultiple(m.id, { label: e.target.value })}
+                            className="px-1.5 py-0.5 text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-line)] min-w-[120px] flex-1 max-w-[240px]"
+                          />
+                          <span className="font-mono-num text-[11px] font-bold text-[var(--ink-main)] shrink-0">
+                            ×{Number(m.factor.toFixed(2))}
+                          </span>
+                          {me.contextDiffs.length > 0 && (
+                            <span className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-well)] border border-[var(--accent)]/50 text-[var(--accent)] truncate max-w-[200px]">
+                              {me.contextDiffs.join(' · ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
+                            {me.finalMultipleSp} SP
+                            {me.isFractional && (
+                              <span className="text-[10px] text-[var(--ink-muted)] font-normal ml-1">
+                                (full {me.fullStepBuiltSp})
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeMultiple(m.id)}
+                            title="Remove multiple"
+                            className="p-1 text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="p-2.5 space-y-2.5 text-[11px]">
+                          {/* Row 1: Factor Presets, Dependency Mode, Area Mode, Condition Note */}
+                          <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                            <div className="md:col-span-5 space-y-1">
+                              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
+                                Factor ({isTime ? '×4 Full Step' : '×2 Full Step'} · Fractional Allowed)
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {factorPresets.map((fp) => (
+                                  <button
+                                    key={fp}
+                                    type="button"
+                                    onClick={() => updateMultiple(m.id, { factor: fp })}
+                                    className={`px-1.5 py-0.5 text-[10.5px] font-mono-num border cursor-pointer ${
+                                      Math.abs(m.factor - fp) < 0.001
+                                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                    }`}
+                                  >
+                                    ×{fp}
+                                  </button>
+                                ))}
+                                <CompactNumInput
+                                  ariaLabel="Custom multiple factor"
+                                  allowFloat
+                                  min={1.05}
+                                  max={isTime ? 4 : 2}
+                                  fallback={isTime ? 4 : 2}
+                                  value={m.factor}
+                                  onChange={(v) =>
+                                    updateMultiple(m.id, {
+                                      factor: Math.max(1.05, Math.min(isTime ? 4 : 2, v || (isTime ? 4 : 2))),
+                                    })
+                                  }
+                                  className="w-14 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                                />
+                              </div>
+                            </div>
+
+                            <label className="md:col-span-3">
+                              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                                Dependency Mode
+                              </span>
+                              <select
+                                value={m.dependencyMode}
+                                onChange={(e) =>
+                                  updateMultiple(m.id, {
+                                    dependencyMode: e.target.value as PowerMultipleDependencyMode,
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                              >
+                                <option value="stacked">Stacked (RAW ordered chain)</option>
+                                <option value="independent">Independent Conditional</option>
+                              </select>
+                            </label>
+
+                            {m.type === 'area' ? (
+                              <label className="md:col-span-4">
+                                <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                                  Area Pattern
+                                </span>
+                                <select
+                                  value={m.areaMode || 'radius'}
+                                  onChange={(e) =>
+                                    updateMultiple(m.id, { areaMode: e.target.value as PowerAreaMode })
+                                  }
+                                  className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                                >
+                                  <option value="radius">Double Radius / Hexes</option>
+                                  <option value="surround_to_fill">Surround → Fill</option>
+                                  <option value="explosion">Explosion (2× / 1× / 0.5×)</option>
+                                  <option value="custom">Custom Area Shape</option>
+                                </select>
+                              </label>
+                            ) : (
+                              <label className="md:col-span-4">
+                                <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block mb-0.5">
+                                  Condition Label (optional)
+                                </span>
+                                <input
+                                  type="text"
+                                  value={m.conditionNote || ''}
+                                  onChange={(e) => updateMultiple(m.id, { conditionNote: e.target.value })}
+                                  placeholder="e.g. Point-Blank, Full Moon…"
+                                  className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                                />
+                              </label>
+                            )}
+                          </div>
+
+                          {m.type === 'area' && m.areaMode === 'custom' && (
+                            <input
+                              type="text"
+                              value={m.areaCustomNote || ''}
+                              onChange={(e) => updateMultiple(m.id, { areaCustomNote: e.target.value })}
+                              placeholder="Custom area shape (e.g. 60° cone, wall, line)…"
+                              className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                            />
+                          )}
+
+                          {/* Inherit vs Override Toggles */}
+                          <div className="flex flex-wrap items-center gap-4 pt-1.5 border-t border-[var(--border-line)]">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={m.inheritCategories}
+                                onChange={(e) =>
+                                  updateMultiple(m.id, {
+                                    inheritCategories: e.target.checked,
+                                    categories: { ...input.categories },
+                                  })
+                                }
+                              />
+                              <span>Inherit Base 6 Categories</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={m.inheritModifiers}
+                                onChange={(e) =>
+                                  updateMultiple(m.id, {
+                                    inheritModifiers: e.target.checked,
+                                    modifiers: cloneModifierBlock(input.modifiers),
+                                  })
+                                }
+                              />
+                              <span>Inherit Base Modifiers &amp; Limits</span>
+                            </label>
+                            <span className="ml-auto font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                              Built: {me.fullStepBuiltSp} SP
+                              {me.isFractional ? ` → Frac: ${me.fractionalRawSp} SP` : ''}
+                              {me.minFloorApplied ? ' (Min 5 SP Floor)' : ''} →{' '}
+                              <strong className="text-[var(--accent)]">{me.finalMultipleSp} SP</strong>
+                            </span>
+                          </div>
+
+                          {!m.inheritCategories && (
+                            <div className="pt-1">
+                              <div className="text-[10px] font-bold uppercase text-[var(--accent)] mb-1">
+                                Override 6 Categories for {m.label} (e.g. Non-Ranged Touch for close-range boost)
+                              </div>
+                              <SixCategoryEditor
+                                categories={m.categories}
+                                compareToBase={result.baseEval.effectiveCategories}
+                                onChange={(cats) => updateMultiple(m.id, { categories: cats })}
+                              />
+                            </div>
+                          )}
+
+                          {!m.inheritModifiers && (
+                            <div className="pt-1 border-t border-[var(--border-line)]">
+                              <div className="text-[10px] font-bold uppercase text-[var(--accent)] mb-1">
+                                Override Modifiers &amp; Limitations for {m.label}
+                              </div>
+                              <ModifierBlockEditor
+                                mods={m.modifiers}
+                                isBase={false}
+                                usableOnOthers={me.effectiveCategories.others}
+                                onChange={(mods) => updateMultiple(m.id, { modifiers: mods })}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Notes */}
+          {/* 5. Power Notes */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
             <label className="block">
-              <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] block mb-1">
-                Power Description / Special Effects Notes
+              <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block mb-1">
+                Power Trappings, Special Effects &amp; GM Rulings
               </span>
               <textarea
                 rows={2}
                 value={input.notes}
                 onChange={(e) => setField('notes', e.target.value)}
-                placeholder="Visual trappings, focus details, special GM rulings..."
-                className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+                placeholder="Visual trappings, focus object description, special rulings…"
+                className="w-full px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
               />
             </label>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Live Statblock & Cost Ledger */}
+        {/* RIGHT COLUMN: Live Ledger & Conditional States Summary */}
         <div className="xl:col-span-4 space-y-3">
           <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3 space-y-2.5 sticky top-2">
             <div className="border-b border-[var(--border-line)] pb-2">
               <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent)]">
-                {result.typeDef.label}
+                {result.typeDef.label} · {result.typeDef.refPage}
               </div>
               <div className="font-bold text-base text-[var(--ink-main)] truncate">
                 {input.name.trim() || result.typeDef.shortLabel}
               </div>
             </div>
 
-            {/* Big Cost & Effective POW Readout */}
+            {/* Big Cost & POW Readout */}
             <div className="grid grid-cols-3 gap-1.5 font-mono-num text-center">
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[10px] uppercase text-[var(--ink-muted)] font-sans">Eff. POW</div>
-                <div className="text-lg font-bold text-[var(--ink-main)]">{result.effectivePow}</div>
+                <div className="text-[9.5px] uppercase text-[var(--ink-muted)] font-sans">
+                  {result.attrLabel}
+                </div>
+                <div className="text-base font-bold text-[var(--ink-main)]">
+                  {result.basePow}
+                  {result.maxEffectivePow !== result.basePow ? `→${result.maxEffectivePow}` : ''}
+                </div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[10px] uppercase text-[var(--ink-muted)] font-sans">SP Cost</div>
+                <div className="text-[9.5px] uppercase text-[var(--ink-muted)] font-sans">Total SP</div>
                 <div className="text-lg font-bold text-[var(--accent)]">{result.finalSpCost}</div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
-                <div className="text-[10px] uppercase text-[var(--ink-muted)] font-sans">AP Cost</div>
+                <div className="text-[9.5px] uppercase text-[var(--ink-muted)] font-sans">AP Cost</div>
                 <div className="text-lg font-bold text-[var(--ink-main)]">{result.finalApCost}</div>
               </div>
             </div>
 
-            {result.minFloorApplied && (
-              <div className="px-2 py-1 bg-[var(--accent-soft)] border border-[var(--accent)] text-[11px] text-[var(--accent)] font-medium">
-                CORPS Core p. 96 minimum 5 SP floor applied (raw {result.rawSpCost} SP → 5 SP).
+            {/* Warnings */}
+            {result.warnings.length > 0 && (
+              <div className="p-2 border border-[var(--danger)] bg-[var(--danger-soft)]/50 text-[11px] text-[var(--danger)] space-y-1">
+                {result.warnings.map((w, i) => (
+                  <div key={i} className="flex items-start gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{w}</span>
+                  </div>
+                ))}
               </div>
             )}
 
-            {/* Effect & Combat Profile */}
-            <div className="space-y-1.5 text-[11px] border-t border-[var(--border-line)] pt-2">
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Effect</span>
-                <strong className="text-right text-[var(--ink-main)]">{result.effectSummary}</strong>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Range</span>
-                <span className="text-right font-mono-num">{result.rangeLabel}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Area</span>
-                <span className="text-right font-mono-num">{result.areaLabel}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Duration</span>
-                <span className="text-right font-mono-num">{result.durationLabel}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Exertion / Use</span>
-                <span className="text-right font-mono-num">
-                  {result.exertionCost === 0 ? '0 (Constant)' : `${result.exertionCost} Exert`}
+            {/* Religious Magic Difficulty Readout (Exp p. 23) */}
+            {result.religiousMagicDiff !== null && (
+              <div className="px-2 py-1.5 bg-[var(--accent-soft)] border border-[var(--accent)] text-[11px] flex items-center justify-between gap-2">
+                <span className="font-semibold">Religious Magic Diff (Exp p.23)</span>
+                <span className="font-mono-num font-bold text-[var(--accent)]">
+                  Diff {result.religiousMagicDiff}
                 </span>
               </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--ink-muted)]">Base Diff</span>
-                <span className="text-right font-mono-num">
-                  Diff {result.difficulty} ({result.typeDef.defaultAttr})
-                </span>
+            )}
+
+            {/* Object / Focus Enchantment Readout (Basic pp. 99–101) */}
+            {result.objectEnchantment.enabled && (
+              <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-strong)] space-y-1 text-[11px]">
+                <div className="font-bold text-[10px] uppercase tracking-wider text-[var(--accent)]">
+                  Object / Focus Enchanting (pp. 99–101)
+                </div>
+                <div className="flex justify-between font-mono-num">
+                  <span className="font-sans text-[var(--ink-muted)]">Enchanting Diff</span>
+                  <strong>
+                    {result.objectEnchantment.enchantDiff !== null
+                      ? `Diff ${result.objectEnchantment.enchantDiff}`
+                      : '>36 AP+SP (Exceeds Limit)'}
+                  </strong>
+                </div>
+                <div className="flex justify-between font-mono-num">
+                  <span className="font-sans text-[var(--ink-muted)]">Item AV Bonus</span>
+                  <strong>+{result.objectEnchantment.itemAvBonus} AV</strong>
+                </div>
+                <div className="flex justify-between font-mono-num">
+                  <span className="font-sans text-[var(--ink-muted)]">Creation Labor / Cost</span>
+                  <strong>
+                    {result.objectEnchantment.creationHours}h · {result.objectEnchantment.creationCostCr.toLocaleString()} Cr
+                  </strong>
+                </div>
+                {result.objectEnchantment.rechargeHoursPerCharge !== null && (
+                  <div className="flex justify-between font-mono-num">
+                    <span className="font-sans text-[var(--ink-muted)]">Recharge Time</span>
+                    <strong>{result.objectEnchantment.rechargeHoursPerCharge}h / charge</strong>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Conditional States Summary Table */}
+            <div className="border-t border-[var(--border-line)] pt-2 space-y-1.5">
+              <div className="font-bold text-[10px] uppercase tracking-wider text-[var(--accent)]">
+                Live Conditional States ({result.conditionalStates.length})
+              </div>
+              <div className="space-y-1">
+                {result.conditionalStates.map((st, i) => (
+                  <div
+                    key={`${st.label}_${i}`}
+                    className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-0.5 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[var(--ink-main)]">{st.label}</span>
+                      <span className="font-mono-num text-[10px] text-[var(--accent)] font-bold shrink-0">
+                        Eff {st.effectivePow}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-num text-[var(--ink-main)]">
+                      {st.effectSummary}
+                    </div>
+                    {st.rollHint && (
+                      <div className="text-[10px] text-[var(--ink-muted)]">
+                        Roll: {st.rollHint}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
 
-            {/* SP Breakdown Ledger */}
+            {/* Drain & Roll Profile */}
+            <div className="border-t border-[var(--border-line)] pt-2 space-y-1 text-[10.5px]">
+              <div className="text-[var(--ink-muted)]">
+                <strong className="text-[var(--ink-main)]">Drain:</strong> {result.drainRuleText}
+              </div>
+              <div className="text-[var(--ink-muted)]">
+                <strong className="text-[var(--ink-main)]">Roll:</strong> {result.rollHint} ({result.rollAttr} · Diff {result.difficulty})
+              </div>
+              {!result.baseEval.effectiveCategories.invisible && (
+                <div className="text-[var(--ink-muted)]">
+                  <strong className="text-[var(--ink-main)]">Visibility:</strong> Visible (AWR spot bonus = {result.attrLabel} used)
+                </div>
+              )}
+            </div>
+
+            {/* Detailed SP Cost Ledger */}
             <div className="border-t border-[var(--border-line)] pt-2 space-y-1 text-[11px]">
-              <div className="font-semibold text-[var(--ink-muted)] uppercase text-[10px]">SP Ledger</div>
-              {result.categorySpBreakdown.map((c) => (
-                <div key={c.label} className="flex justify-between gap-2 font-mono-num">
-                  <span className="font-sans text-[var(--ink-muted)]">
-                    {c.label}: {c.choice}
+              <div className="font-bold text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                SP Cost Ledger
+              </div>
+              <div className="flex justify-between font-mono-num">
+                <span className="font-sans text-[var(--ink-muted)]">Base 6 Categories</span>
+                <span>+{result.baseEval.baseCategorySp}</span>
+              </div>
+              {result.baseEval.positiveModSp > 0 && (
+                <div className="flex justify-between font-mono-num text-[var(--accent)]">
+                  <span className="font-sans">Base Additions</span>
+                  <span>+{result.baseEval.positiveModSp}</span>
+                </div>
+              )}
+              {result.baseEval.negativeModSp > 0 && (
+                <div className="flex justify-between font-mono-num text-[var(--ok)]">
+                  <span className="font-sans">Base Limitations</span>
+                  <span>−{result.baseEval.negativeModSp}</span>
+                </div>
+              )}
+              <div className="flex justify-between font-mono-num font-semibold border-t border-dashed border-[var(--border-line)] pt-0.5">
+                <span className="font-sans">
+                  Base Power{result.baseMinFloorApplied ? ' (Min 5 Floor)' : ''}
+                </span>
+                <span>{result.baseFinalSp} SP</span>
+              </div>
+              {result.multiplesEval.map((me) => (
+                <div key={me.entry.id} className="flex justify-between font-mono-num text-[10.5px]">
+                  <span className="font-sans text-[var(--ink-muted)] truncate pr-2">
+                    {me.entry.label} (×{Number(me.entry.factor.toFixed(2))}
+                    {me.minFloorApplied ? ', min 5' : ''})
                   </span>
-                  <span>+{c.sp}</span>
+                  <span className="shrink-0">+{me.finalMultipleSp} SP</span>
                 </div>
               ))}
-              {result.multiplesSp > 0 && (
-                <div className="flex justify-between gap-2 font-mono-num text-[var(--accent)]">
-                  <span className="font-sans">Multiples</span>
-                  <span>+{result.multiplesSp}</span>
+              {Math.abs(result.campaignCostMultiplier - 1) > 0.001 && (
+                <div className="text-[10px] text-[var(--accent)] font-mono-num">
+                  Campaign Multiplier ×{result.campaignCostMultiplier} applied ({input.minCostOrder === 'before_multiplier' ? 'after 5 SP floor' : 'before 5 SP floor'}).
                 </div>
               )}
-              {result.enhancementsSp > 0 && (
-                <div className="flex justify-between gap-2 font-mono-num text-[var(--accent)]">
-                  <span className="font-sans">Enhancements</span>
-                  <span>+{result.enhancementsSp}</span>
-                </div>
-              )}
-              {result.limitationsSp > 0 && (
-                <div className="flex justify-between gap-2 font-mono-num text-[var(--ok)]">
-                  <span className="font-sans">Limitations</span>
-                  <span>−{result.limitationsSp}</span>
-                </div>
-              )}
-              <div className="flex justify-between gap-2 font-mono-num font-bold border-t border-[var(--border-line)] pt-1 text-xs">
-                <span className="font-sans">Final Power Cost</span>
+              <div className="flex justify-between font-mono-num font-bold border-t border-[var(--border-line)] pt-1 text-xs">
+                <span className="font-sans">Final Total Cost</span>
                 <span className="text-[var(--accent)]">
                   {result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}
                   {result.finalSpCost} SP
@@ -861,7 +1855,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               </div>
             </div>
 
-            {/* Library Save Buttons (Powers Forge Mode) */}
+            {/* Library Save Buttons */}
             {onSaveToLibrary && (
               <div className="space-y-1.5 pt-2 border-t border-[var(--border-line)]">
                 {editingLibraryBuildName && (

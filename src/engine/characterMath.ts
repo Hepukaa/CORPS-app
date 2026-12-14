@@ -120,7 +120,7 @@ export interface TraitModEntry {
 
 export interface AttackFormulaConfig {
   label?: string;
-  baseMode: 'attr' | 'flat';
+  baseMode: 'attr' | 'flat' | 'punch';
   attr?: CharAttrKey;
   flatBase?: number;
   preAdd: number;
@@ -128,25 +128,34 @@ export interface AttackFormulaConfig {
   factor: number;
   roundMode: 'nearest' | 'floor' | 'ceil';
   postAdd: number;
+  /** Optional Dual DV display (e.g. 4/3DV or +3/+2) */
+  dualEnabled?: boolean;
+  secondaryPostAdd?: number;
+  dualDisplayStyle?: 'total' | 'signed';
   unit: string;
 }
 
 export function evalAttackFormula(
   cfg: AttackFormulaConfig,
   attrs: Record<CharAttrKey, number>,
-  extraPreAdd = 0
+  extraPreAdd = 0,
+  punchDvBase = 0
 ): {
   baseVal: number;
   sumBeforeOp: number;
   rawAfterOp: number;
   rounded: number;
   total: number;
+  secondaryTotal?: number;
+  displayText: string;
   formulaText: string;
 } {
   const baseVal =
     cfg.baseMode === 'flat'
       ? Number(cfg.flatBase) || 0
-      : Math.max(0, Math.round(Number(attrs[cfg.attr || 'STR']) || 0));
+      : cfg.baseMode === 'punch'
+        ? Math.max(0, Math.round(Number(punchDvBase) || 0))
+        : Math.max(0, Math.round(Number(attrs[cfg.attr || 'STR']) || 0));
   const preAdd = Number(cfg.preAdd) || 0;
   const sumBeforeOp = baseVal + preAdd + extraPreAdd;
   const factor = Math.max(0.01, Number(cfg.factor) || 1);
@@ -164,17 +173,43 @@ export function evalAttackFormula(
         : Math.round(rawAfterOp);
   const postAdd = Number(cfg.postAdd) || 0;
   const total = rounded + postAdd;
+  const dualEnabled = Boolean(cfg.dualEnabled);
+  const secPostAdd = Number(cfg.secondaryPostAdd ?? postAdd) || 0;
+  const secondaryTotal = dualEnabled ? rounded + secPostAdd : undefined;
 
-  const baseName = cfg.baseMode === 'flat' ? `${baseVal}` : `${cfg.attr || 'STR'}(${baseVal})`;
+  const baseName =
+    cfg.baseMode === 'flat'
+      ? `${baseVal}`
+      : cfg.baseMode === 'punch'
+        ? `Punch(${baseVal})`
+        : `${cfg.attr || 'STR'}(${baseVal})`;
   const totalPre = preAdd + extraPreAdd;
   const preStr = totalPre !== 0 ? `${totalPre > 0 ? ' + ' : ' − '}${Math.abs(totalPre)}` : '';
   const coreStr = totalPre !== 0 && cfg.op !== 'none' ? `(${baseName}${preStr})` : `${baseName}${preStr}`;
   const opStr = cfg.op === 'multiply' ? ` × ${factor}` : cfg.op === 'divide' ? ` ÷ ${factor}` : '';
-  const postStr = postAdd !== 0 ? `${postAdd > 0 ? ' + ' : ' − '}${Math.abs(postAdd)}` : '';
-  const unitStr = cfg.unit?.trim() ? ` ${cfg.unit.trim()}` : '';
-  const formulaText = `${coreStr}${opStr}${postStr} = ${total}${unitStr}`;
+  const unitClean = cfg.unit?.trim() || '';
+  const unitSuffix = unitClean ? (unitClean.toUpperCase() === 'DV' ? 'DV' : ` ${unitClean}`) : '';
 
-  return { baseVal, sumBeforeOp, rawAfterOp, rounded, total, formulaText };
+  const fmtSigned = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+  let displayText: string;
+  if (dualEnabled && secondaryTotal !== undefined) {
+    if (cfg.dualDisplayStyle === 'signed') {
+      displayText = `${fmtSigned(total)}/${fmtSigned(secondaryTotal)}`;
+    } else {
+      displayText = `${total}/${secondaryTotal}${unitSuffix}`;
+    }
+  } else {
+    displayText = `${total}${unitSuffix}`;
+  }
+
+  const postStr = dualEnabled
+    ? ` + (${fmtSigned(postAdd)}/${fmtSigned(secPostAdd)})`
+    : postAdd !== 0
+      ? `${postAdd > 0 ? ' + ' : ' − '}${Math.abs(postAdd)}`
+      : '';
+  const formulaText = `${coreStr}${opStr}${postStr} = ${displayText}`;
+
+  return { baseVal, sumBeforeOp, rawAfterOp, rounded, total, secondaryTotal, displayText, formulaText };
 }
 
 export const DEFAULT_TRAIT_HIGHLIGHT_COLOR = '#16a34a';
@@ -617,9 +652,246 @@ export interface HitLocationDamage {
   nl: number;
   lt: number;
   imp: number;
+  /** Highest single Lethal hit taken on this location (CORPS 2E pp. 47–48 stacking tracker) */
+  maxLt?: number;
+  /** Temporary turn-shock impairment from a Non-Lethal hit (cleared on End Turn) */
+  turnShock?: number;
   manualArmor: number; // legacy Soak modifier fallback
   modSoak?: number;    // +/- power / innate / environmental Soak modifier
   modBt?: number;      // +/- power / innate / environmental Blunt Trauma modifier
+}
+
+/** CORPS 2nd Edition adjacent hit locations for Impairment spillover (floor(Imp / 2)) */
+export const HIT_LOC_ADJACENCY: Record<HitLocKey, Exclude<HitLocKey, 'wholeBody'>[]> = {
+  head: ['torso'],
+  torso: ['head', 'lArm', 'rArm', 'abdomen'],
+  lArm: ['torso'],
+  rArm: ['torso'],
+  abdomen: ['torso', 'lLeg', 'rLeg'],
+  lLeg: ['abdomen'],
+  rLeg: ['abdomen'],
+  wholeBody: [],
+};
+
+export function getHitLocPerHitCap(locKey: HitLocKey): number {
+  return locKey === 'head' || locKey === 'wholeBody' ? 10 : 5;
+}
+
+/** Normalize manual edits to NL / LT per CORPS 2nd Edition pp. 47–48 rules */
+export function normalizeManualHitLocEdit(
+  prev: HitLocationDamage,
+  field: 'nl' | 'lt' | 'imp' | 'modSoak' | 'modBt',
+  val: number,
+  locKey: HitLocKey
+): HitLocationDamage {
+  const locCap = getHitLocPerHitCap(locKey);
+  if (field === 'modSoak') {
+    return { ...prev, modSoak: val, manualArmor: val };
+  }
+  if (field === 'modBt') {
+    return { ...prev, modBt: val };
+  }
+  if (field === 'imp') {
+    return { ...prev, imp: Math.max(0, Math.min(10, Math.round(val))) };
+  }
+  if (field === 'lt') {
+    const nextLt = Math.max(0, Math.min(10, Math.round(val)));
+    const nextNl = Math.max(0, Math.min(Math.max(0, Math.round(prev.nl || 0)), 10 - nextLt));
+    let nextMaxLt = prev.maxLt ?? 0;
+    if (nextLt === 0) nextMaxLt = 0;
+    else if (nextLt > nextMaxLt) nextMaxLt = Math.min(locCap, nextLt);
+    return {
+      ...prev,
+      lt: nextLt,
+      nl: nextNl,
+      imp: Math.min(10, nextNl + nextLt),
+      maxLt: nextMaxLt,
+    };
+  }
+  // field === 'nl'
+  const curLt = Math.max(0, Math.min(10, Math.round(prev.lt || 0)));
+  const nextNl = Math.max(0, Math.min(10 - curLt, Math.round(val)));
+  return {
+    ...prev,
+    nl: nextNl,
+    lt: curLt,
+    imp: Math.min(10, nextNl + curLt),
+  };
+}
+
+export interface CorpsHitResult {
+  next: HitLocationDamage;
+  dmgAfterArmor: number;
+  appliedAs: 'none' | 'nl' | 'lt';
+  addedNl: number;
+  addedLt: number;
+  turnShockAdded: number;
+  brokenBone: boolean;
+  ampFatal: boolean;
+  summary: string;
+}
+
+/**
+ * Apply an incoming hit to a hit location using CORPS 2nd Edition pp. 47–48 stacking rules:
+ * - Per-hit max Lethal damage: +10 Head, +5 all other locations
+ * - Lethal stacking: tracks maxLt; hits <= maxLt add +1 LT; hits > maxLt become dmg + priorSmaller + 1
+ * - +10 Impairment cap: Lethal hits replace NL 1-for-1 once NL + LT reaches 10
+ * - Non-Lethal hits: +ceil(dmg/10) NL (normally +1) + turnShock = max(0, min(locCap, dmg) - 1)
+ */
+export function applyCorpsHitToLocation(
+  cur: HitLocationDamage,
+  locKey: HitLocKey,
+  opts: {
+    rawDv: number;
+    isLethal: boolean;
+    ammoMode: 'normal' | 'ap' | 'hp';
+    soak: number;
+    bt: number;
+    locMod?: number;
+  }
+): CorpsHitResult {
+  const locCap = getHitLocPerHitCap(locKey);
+  const rawDv = Math.max(0, Math.round(Number(opts.rawDv) || 0));
+  const locMod = Math.round(Number(opts.locMod) || 0);
+  const soak = Math.max(0, Math.round(Number(opts.soak) || 0));
+  const bt = Math.max(0, Math.round(Number(opts.bt) || 0));
+
+  const effSoak =
+    opts.ammoMode === 'ap'
+      ? Math.floor(soak / 2)
+      : opts.ammoMode === 'hp'
+        ? Math.round(soak * 1.5)
+        : soak;
+  const effBt = opts.ammoMode === 'ap' ? Math.floor(bt / 2) : bt;
+
+  const curNl = Math.max(0, Math.min(10, Math.round(cur.nl || 0)));
+  const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
+  const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(locCap, curLt) : 0);
+  const curShock = Math.max(0, Math.min(10, Math.round(cur.turnShock || 0)));
+
+  if (rawDv <= 0) {
+    return {
+      next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
+      dmgAfterArmor: 0,
+      appliedAs: 'none',
+      addedNl: 0,
+      addedLt: 0,
+      turnShockAdded: 0,
+      brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+      ampFatal: curLt >= 10,
+      summary: 'No damage applied.',
+    };
+  }
+
+  let applyLethal = opts.isLethal;
+  let dmgAfterArmor = 0;
+
+  if (opts.isLethal) {
+    if (rawDv > effSoak) {
+      const hpBonus = opts.ammoMode === 'hp' ? 1 : 0;
+      dmgAfterArmor = Math.max(1, rawDv - effSoak + hpBonus + locMod);
+    } else if (effBt > 0 && rawDv > effBt) {
+      // Armor stopped lethal penetration, but blunt trauma exceeds B.T. -> Non-Lethal hit
+      applyLethal = false;
+      dmgAfterArmor = Math.max(1, rawDv - effBt + locMod);
+    } else {
+      return {
+        next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
+        dmgAfterArmor: 0,
+        appliedAs: 'none',
+        addedNl: 0,
+        addedLt: 0,
+        turnShockAdded: 0,
+        brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+        ampFatal: curLt >= 10,
+        summary: `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}${effBt > 0 ? ` / B.T. ${effBt}` : ''}).`,
+      };
+    }
+  } else {
+    // Non-Lethal attack: checked against B.T. if armored, otherwise Soak
+    const effProt = effBt > 0 ? effBt : effSoak;
+    dmgAfterArmor = Math.max(0, rawDv - effProt + locMod);
+    if (dmgAfterArmor <= 0) {
+      return {
+        next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
+        dmgAfterArmor: 0,
+        appliedAs: 'none',
+        addedNl: 0,
+        addedLt: 0,
+        turnShockAdded: 0,
+        brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+        ampFatal: curLt >= 10,
+        summary: `Non-Lethal stopped by armor (DV ${rawDv} ≤ ${effProt}).`,
+      };
+    }
+  }
+
+  if (applyLethal) {
+    const cappedDmg = Math.max(1, Math.min(locCap, dmgAfterArmor));
+    let nextLt = curLt;
+    let nextMaxLt = curMaxLt;
+    if (curLt === 0) {
+      nextMaxLt = cappedDmg;
+      nextLt = cappedDmg;
+    } else if (cappedDmg <= curMaxLt) {
+      nextLt = Math.min(10, curLt + 1);
+    } else {
+      const priorSmaller = Math.max(0, curLt - curMaxLt);
+      nextLt = Math.min(10, cappedDmg + priorSmaller + 1);
+      nextMaxLt = cappedDmg;
+    }
+    const nextNl = curNl + nextLt > 10 ? Math.max(0, 10 - nextLt) : curNl;
+    const nextImp = Math.min(10, nextNl + nextLt);
+    const brokenBone = locKey !== 'head' && locKey !== 'wholeBody' && nextLt > 5;
+    const ampFatal = nextLt >= 10;
+    return {
+      next: {
+        ...cur,
+        nl: nextNl,
+        lt: nextLt,
+        imp: nextImp,
+        maxLt: nextMaxLt,
+        turnShock: curShock,
+      },
+      dmgAfterArmor: cappedDmg,
+      appliedAs: 'lt',
+      addedNl: nextNl - curNl,
+      addedLt: nextLt - curLt,
+      turnShockAdded: 0,
+      brokenBone,
+      ampFatal,
+      summary: `Lethal hit (${cappedDmg} after armor) → LT ${curLt}→${nextLt} (Max ${nextMaxLt}), Imp ${nextImp}${
+        ampFatal ? ' [Amp/Fatal]' : brokenBone ? ' [Broken]' : ''
+      }`,
+    };
+  } else {
+    const nlGain = Math.max(1, Math.ceil(dmgAfterArmor / 10));
+    const room = Math.max(0, 10 - curLt);
+    const nextNl = Math.min(room, curNl + nlGain);
+    const nextImp = Math.min(10, nextNl + curLt);
+    const shockFromHit = Math.max(0, Math.min(locCap, dmgAfterArmor) - 1);
+    const nextShock = Math.max(curShock, shockFromHit);
+    return {
+      next: {
+        ...cur,
+        nl: nextNl,
+        lt: curLt,
+        imp: nextImp,
+        maxLt: curMaxLt,
+        turnShock: nextShock,
+      },
+      dmgAfterArmor,
+      appliedAs: 'nl',
+      addedNl: nextNl - curNl,
+      addedLt: 0,
+      turnShockAdded: nextShock - curShock,
+      brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+      ampFatal: curLt >= 10,
+      summary: `Non-Lethal hit (${dmgAfterArmor} after armor) → NL ${curNl}→${nextNl}, Imp ${nextImp}${
+        nextShock > 0 ? ` (+${nextShock} turn shock)` : ''
+      }`,
+    };
+  }
 }
 
 export type EquipSlot =
@@ -970,11 +1242,23 @@ export interface CharJournalEntry {
 export type PresencePrivacy = 'public' | 'viewing_only' | 'hidden';
 export type AspPoolSource = 'ap' | 'sp' | 'none';
 
+export interface CharPowerConditionalState {
+  label: string;
+  contextDiffs: string;
+  effectivePow: number;
+  effectSummary: string;
+  rangeLabel: string;
+  areaLabel: string;
+  durationLabel: string;
+  rollHint?: string;
+}
+
 export interface CharPowerEntry {
   id: string;
   name: string;
   category: string;
   powerLevel: number;
+  attrSource?: 'pow' | 'hlt' | 'item_pow';
   baseEffect: string;
   rangeLabel: string;
   areaLabel: string;
@@ -983,8 +1267,13 @@ export interface CharPowerEntry {
   limitationsText: string;
   apCost: number;
   spCost: number;
+  focusCostCr?: number;
+  religiousMagicDiff?: number;
   exertionCost: number;
   difficulty: number;
+  rollAttr?: CharAttrKey;
+  rollHint?: string;
+  conditionalStates?: CharPowerConditionalState[];
   summary: string;
   notes?: string;
   payloadJson?: string;
@@ -1424,6 +1713,14 @@ export interface CharHitLocComputed {
   nl: number;
   lt: number;
   imp: number;
+  maxLt: number;
+  turnShock: number;
+  adjSpillover: number;
+  globalPenalty: number;
+  totalSkillPenalty: number;
+  skillPenaltyBreakdown: string;
+  brokenBone: boolean;
+  ampFatal: boolean;
   modSoak: number;
   modBt: number;
   armorAv: number;
@@ -1930,7 +2227,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2);
 
   const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
-  const bleedHltLost = bleeders.reduce((s, w) => s + Math.max(0, Math.round(Number(w.hltLost) || 0)), 0);
+  const rawBleedHltLost = bleeders.reduce((s, w) => s + Math.max(0, Math.round(Number(w.hltLost) || 0)), 0);
+  // Cap bleeding HLT penalty to Base HLT (once HLT reaches 0 the character is already dead)
+  const bleedHltLost = Math.min(hlt, rawBleedHltLost);
   const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
   const activeBleedersCount = activeBleeders.length;
   const currentHlt = Math.max(0, exertionCurrentHlt - bleedHltLost);
@@ -1938,8 +2237,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const exertionBt = currentHlt;
   const btBase = currentHlt;
 
-  const wholeBodyNl = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0));
-  const wholeBodyLt = Math.max(0, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0));
+  const wholeBodyNl = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0)));
+  const wholeBodyLt = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0)));
   const bleedKoHltBudget = Math.max(0, exertionCurrentHlt - wholeBodyNl);
   const bleedDeathHltBudget = Math.max(0, hlt - wholeBodyLt);
 
@@ -1980,20 +2279,21 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     }
   }
 
-  // Hit Locations + Multi-Zone Armor Soak / B.T. + "Entire Body" (wholeBody) propagation + Trait Soak/BT modifiers
+  // Hit Locations + Multi-Zone Armor Soak / B.T. + CORPS 2E Impairment & Adjacent Spillover
   const wbRaw = (ch.hitLocs && ch.hitLocs.wholeBody) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
   const wholeBodyModSoak = Number.isFinite(Number(wbRaw.modSoak)) ? Number(wbRaw.modSoak) : (Number(wbRaw.manualArmor) || 0);
   const wholeBodyModBt = Number.isFinite(Number(wbRaw.modBt)) ? Number(wbRaw.modBt) : 0;
   const traitAllSoak = Math.round(getMod('soak_all'));
   const traitAllBt = Math.round(getMod('bt_all'));
 
-  const hitLocRows: CharHitLocComputed[] = HIT_LOCATION_META.map((meta) => {
+  // First pass: normalized per-location NL, LT, Imp (min(10, NL+LT)), turnShock, armor
+  const baseHitLocs = HIT_LOCATION_META.map((meta) => {
     const raw = (ch.hitLocs && ch.hitLocs[meta.key]) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+    const locCap = getHitLocPerHitCap(meta.key);
 
     let equipSoak = 0;
     let equipBt = 0;
     for (const it of equip) {
-      // Stowed items, items stored inside a backpack/container, or hand-held shields do not act as passive body armor
       if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId || it.isShield) continue;
       if (Array.isArray(it.coveredLimbs)) {
         if (meta.key === 'wholeBody') {
@@ -2036,24 +2336,75 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     const locTraitSoak = meta.key !== 'wholeBody' ? Math.round(getMod(`soak_${meta.key}` as TraitModTarget)) : 0;
     const locTraitBt = meta.key !== 'wholeBody' ? Math.round(getMod(`bt_${meta.key}` as TraitModTarget)) : 0;
 
-    // Entire Body (wholeBody) custom Soak/BT applies cleanly to every individual hit location
     const modSoak = ownModSoak + (meta.key !== 'wholeBody' ? wholeBodyModSoak : 0) + traitAllSoak + locTraitSoak;
     const modBt = ownModBt + (meta.key !== 'wholeBody' ? wholeBodyModBt : 0) + traitAllBt + locTraitBt;
 
     const soak = Math.max(0, equipSoak + modSoak);
     const bt = Math.max(0, equipBt + modBt);
 
+    const lt = Math.max(0, Math.min(10, Math.round(Number(raw.lt) || 0)));
+    const nl = Math.max(0, Math.min(10 - lt, Math.round(Number(raw.nl) || 0)));
+    const imp = Math.min(10, nl + lt);
+    const maxLt = Math.max(0, Math.min(locCap, Math.round(Number(raw.maxLt ?? (lt > 0 ? Math.min(locCap, lt) : 0)) || 0)));
+    const turnShock = Math.max(0, Math.min(10, Math.round(Number(raw.turnShock) || 0)));
+
     return {
       key: meta.key,
       label: meta.label,
-      nl: Math.max(0, Number(raw.nl) || 0),
-      lt: Math.max(0, Number(raw.lt) || 0),
-      imp: Math.max(0, Number(raw.imp) || 0),
+      nl,
+      lt,
+      imp,
+      maxLt,
+      turnShock,
       modSoak,
       modBt,
       armorAv: soak,
       soak,
       bt,
+    };
+  });
+
+  // Second pass: adjacent spillover (floor(Imp / 2)) + Entire Body Imp + lost HLT
+  const impByKey = new Map<HitLocKey, number>(baseHitLocs.map((row) => [row.key, row.imp]));
+  const wholeBodyImp = impByKey.get('wholeBody') || 0;
+  const lostHltPenalty = Math.max(0, hlt - currentHlt);
+  const globalPenalty = wholeBodyImp + lostHltPenalty;
+
+  const hitLocRows: CharHitLocComputed[] = baseHitLocs.map((row) => {
+    const adjKeys = HIT_LOC_ADJACENCY[row.key] || [];
+    const adjParts: string[] = [];
+    let adjSpillover = 0;
+    for (const ak of adjKeys) {
+      const aImp = impByKey.get(ak) || 0;
+      const spill = Math.floor(aImp / 2);
+      if (spill > 0) {
+        adjSpillover += spill;
+        const aMeta = HIT_LOCATION_META.find((m) => m.key === ak);
+        adjParts.push(`+${spill} ${aMeta ? aMeta.label.split(' (')[0] : ak}`);
+      }
+    }
+    const ownEffImp = Math.min(10, row.imp + row.turnShock);
+    const totalSkillPenalty =
+      row.key === 'wholeBody'
+        ? globalPenalty
+        : ownEffImp + adjSpillover + globalPenalty;
+    const parts: string[] = [];
+    if (row.key !== 'wholeBody' && row.imp > 0) parts.push(`Own Imp ${row.imp}`);
+    if (row.key !== 'wholeBody' && row.turnShock > 0) parts.push(`Turn Shock +${row.turnShock}`);
+    if (adjSpillover > 0) parts.push(`Adj Spillover ${adjSpillover} (${adjParts.join(', ')})`);
+    if (wholeBodyImp > 0) parts.push(`Entire Body ${wholeBodyImp}`);
+    if (lostHltPenalty > 0) parts.push(`Lost HLT ${lostHltPenalty}`);
+    const skillPenaltyBreakdown =
+      parts.length > 0 ? `Skill Penalty −${totalSkillPenalty}: ${parts.join(' + ')}` : 'No skill penalty (0)';
+
+    return {
+      ...row,
+      adjSpillover,
+      globalPenalty,
+      totalSkillPenalty,
+      skillPenaltyBreakdown,
+      brokenBone: row.key !== 'head' && row.key !== 'wholeBody' && row.lt > 5,
+      ampFatal: row.lt >= 10,
     };
   });
 
@@ -2851,9 +3202,9 @@ export function getCharacterSkillOptions(ch: CorpsCharacter, derived: CharDerive
 
 /**
  * Compute Total DV Damage for a drawn weapon / combat item in the Stats box.
- * - If item.dvFormula is configured, evaluates the user's custom formula.
- * - For melee bonus notation (e.g. "+2", "+3/+2", "+0/+0", "STR+2"), computes the TOTAL DV
- *   using CORPS base melee damage (round(STR/2) + weapon bonus, or Punch + bonus for unarmed gear).
+ * - If item.dvFormula is configured, evaluates the user's custom formula (including Dual DV display!).
+ * - Strips leading "DV" / "CORPS DV" prefixes (e.g. Core Book "DV +3/+2", "DV +2") and adds melee bonuses
+ *   onto the character's actual Punch DV (derived.punchDamage), displaying e.g. "4/3DV" or "3DV".
  * - For fixed-DV weapons (firearms, energy, explosives), displays their total DV directly.
  */
 export function computeItemTotalDv(
@@ -2865,15 +3216,21 @@ export function computeItemTotalDv(
   defaultFormula: AttackFormulaConfig;
   isCustomFormula: boolean;
 } {
-  const str = derived.effectiveAttrs?.STR ?? 4;
-  const baseMelee = Math.round(str / 2);
+  const punchBase = Math.max(0, Number(derived.punchDamage) || 0);
   const raw = (item.dvSummary || '').trim();
+  const cleaned = raw.replace(/^(?:CORPS\s+)?DV\s*[:=]?\s*/i, '').trim();
 
-  // Detect melee bonus notation like "+2", "+3/+2", "+0", "+1/+0", "STR+2", "STR+2/STR+1"
-  const meleeDualMatch = raw.match(/^(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)\s*\/\s*(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i);
+  // Detect melee bonus notation like "+2", "+3/+2", "+0/+0", "STR+2", "Punch+3/+2"
+  const meleeDualMatch = cleaned.match(
+    /^(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)\s*\/\s*(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i
+  );
   const meleeSingleMatch = !meleeDualMatch
-    ? raw.match(/^(?:STR\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i)
+    ? cleaned.match(/^(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i)
     : null;
+  const fixedDualMatch =
+    !meleeDualMatch && !meleeSingleMatch
+      ? cleaned.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)(?:\s*DV)?$/i)
+      : null;
 
   let defaultFormula: AttackFormulaConfig;
   let computedTotalText: string;
@@ -2882,43 +3239,69 @@ export function computeItemTotalDv(
   if (meleeDualMatch) {
     const b1 = Number(meleeDualMatch[1].replace(/\s+/g, '')) || 0;
     const b2 = Number(meleeDualMatch[2].replace(/\s+/g, '')) || 0;
-    const t1 = Math.max(0, baseMelee + b1);
-    const t2 = Math.max(0, baseMelee + b2);
-    computedTotalText = t1 === t2 ? `${t1} DV` : `${t1}/${t2} DV`;
-    computedFormulaText = `STR(${str}) ÷ 2 [${baseMelee}] + Weapon (${b1 >= 0 ? `+${b1}` : b1}/${b2 >= 0 ? `+${b2}` : b2}) = ${computedTotalText}`;
+    const t1 = Math.max(0, punchBase + b1);
+    const t2 = Math.max(0, punchBase + b2);
+    computedTotalText = `${t1}/${t2}DV`;
+    computedFormulaText = `Punch(${punchBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}/${b2 >= 0 ? `+${b2}` : b2}) = ${computedTotalText}`;
     defaultFormula = {
       label: item.attackDisplayName || item.name,
-      baseMode: 'attr',
+      baseMode: 'punch',
       attr: 'STR',
       flatBase: 0,
       preAdd: 0,
-      op: 'divide',
-      factor: 2,
+      op: 'none',
+      factor: 1,
       roundMode: 'nearest',
       postAdd: b1,
+      dualEnabled: true,
+      secondaryPostAdd: b2,
+      dualDisplayStyle: 'total',
       unit: 'DV',
     };
   } else if (meleeSingleMatch) {
     const b1 = Number(meleeSingleMatch[1].replace(/\s+/g, '')) || 0;
-    const t1 = Math.max(0, baseMelee + b1);
-    computedTotalText = `${t1} DV`;
-    computedFormulaText = `STR(${str}) ÷ 2 [${baseMelee}] + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1} DV`;
+    const t1 = Math.max(0, punchBase + b1);
+    computedTotalText = `${t1}DV`;
+    computedFormulaText = `Punch(${punchBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1}DV`;
     defaultFormula = {
       label: item.attackDisplayName || item.name,
-      baseMode: 'attr',
+      baseMode: 'punch',
       attr: 'STR',
       flatBase: 0,
       preAdd: 0,
-      op: 'divide',
-      factor: 2,
+      op: 'none',
+      factor: 1,
       roundMode: 'nearest',
       postAdd: b1,
+      dualEnabled: false,
+      secondaryPostAdd: b1,
+      dualDisplayStyle: 'total',
+      unit: 'DV',
+    };
+  } else if (fixedDualMatch) {
+    const n1 = Number(fixedDualMatch[1]) || 0;
+    const n2 = Number(fixedDualMatch[2]) || 0;
+    computedTotalText = `${n1}/${n2}DV`;
+    computedFormulaText = `Weapon Dual DV: ${computedTotalText}`;
+    defaultFormula = {
+      label: item.attackDisplayName || item.name,
+      baseMode: 'flat',
+      attr: 'STR',
+      flatBase: 0,
+      preAdd: 0,
+      op: 'none',
+      factor: 1,
+      roundMode: 'nearest',
+      postAdd: n1,
+      dualEnabled: true,
+      secondaryPostAdd: n2,
+      dualDisplayStyle: 'total',
       unit: 'DV',
     };
   } else {
     const baseNum = parseBaseDvFromSummary(raw);
     const formatted = formatWeaponDvStat(raw);
-    computedTotalText = formatted || (baseNum > 0 ? `${baseNum} DV` : '');
+    computedTotalText = formatted || (baseNum > 0 ? `${baseNum}DV` : '');
     computedFormulaText = raw ? `Weapon base: ${raw}` : 'Flat 0 DV';
     defaultFormula = {
       label: item.attackDisplayName || item.name,
@@ -2930,15 +3313,17 @@ export function computeItemTotalDv(
       factor: 1,
       roundMode: 'nearest',
       postAdd: 0,
+      dualEnabled: false,
+      secondaryPostAdd: 0,
+      dualDisplayStyle: 'total',
       unit: 'DV',
     };
   }
 
   if (item.dvFormula) {
-    const ev = evalAttackFormula(item.dvFormula, derived.effectiveAttrs);
-    const unitStr = item.dvFormula.unit ? ` ${item.dvFormula.unit}` : '';
+    const ev = evalAttackFormula(item.dvFormula, derived.effectiveAttrs, 0, punchBase);
     return {
-      totalText: `${ev.total}${unitStr}`,
+      totalText: ev.displayText,
       formulaText: ev.formulaText,
       defaultFormula,
       isCustomFormula: true,

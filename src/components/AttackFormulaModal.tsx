@@ -15,6 +15,8 @@ interface AttackFormulaModalProps {
   initialConfig: AttackFormulaConfig;
   defaultConfig?: AttackFormulaConfig;
   attrs: Record<CharAttrKey, number>;
+  /** Character's current Punch DV (for weapons that add onto Punch DV) */
+  punchDvBase?: number;
   /** Optional extra automatic bonus added before multiply/divide (e.g., Martial Arts skill level for Punch/Kick) */
   autoPreBonus?: number;
   autoPreBonusLabel?: string;
@@ -31,6 +33,7 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
   initialConfig,
   defaultConfig,
   attrs,
+  punchDvBase = 0,
   autoPreBonus = 0,
   autoPreBonusLabel,
   allowLabelEdit = false,
@@ -52,6 +55,9 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
         factor: Number(initialConfig.factor) || 1,
         roundMode: initialConfig.roundMode || 'nearest',
         postAdd: Number(initialConfig.postAdd) || 0,
+        dualEnabled: Boolean(initialConfig.dualEnabled),
+        secondaryPostAdd: Number(initialConfig.secondaryPostAdd ?? initialConfig.postAdd) || 0,
+        dualDisplayStyle: initialConfig.dualDisplayStyle || 'total',
         unit: initialConfig.unit ?? 'DV',
       });
     }
@@ -59,7 +65,7 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
 
   if (!open) return null;
 
-  const evalRes = evalAttackFormula(cfg, attrs, autoPreBonus);
+  const evalRes = evalAttackFormula(cfg, attrs, autoPreBonus, punchDvBase);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,6 +74,9 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
       factor: Math.max(0.01, Number(cfg.factor) || 1),
       preAdd: Number(cfg.preAdd) || 0,
       postAdd: Number(cfg.postAdd) || 0,
+      secondaryPostAdd: Number(cfg.secondaryPostAdd ?? cfg.postAdd) || 0,
+      dualEnabled: Boolean(cfg.dualEnabled),
+      dualDisplayStyle: cfg.dualDisplayStyle || 'total',
       flatBase: Number(cfg.flatBase) || 0,
       unit: (cfg.unit || '').trim(),
       label: (cfg.label || '').trim(),
@@ -134,6 +143,17 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
               <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
                 <button
                   type="button"
+                  onClick={() => setCfg({ ...cfg, baseMode: 'punch' })}
+                  className={`px-2 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                    cfg.baseMode === 'punch'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                  }`}
+                >
+                  Punch DV ({punchDvBase})
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCfg({ ...cfg, baseMode: 'attr' })}
                   className={`px-2 py-0.5 text-[11px] font-semibold cursor-pointer ${
                     cfg.baseMode === 'attr'
@@ -158,7 +178,16 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {cfg.baseMode === 'attr' ? (
+              {cfg.baseMode === 'punch' ? (
+                <div>
+                  <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
+                    Base Damage Source
+                  </label>
+                  <div className="px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]">
+                    Character Punch DV = <strong>{punchDvBase}</strong>
+                  </div>
+                </div>
+              ) : cfg.baseMode === 'attr' ? (
                 <div>
                   <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
                     Source Attribute
@@ -268,31 +297,79 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
             </div>
           </div>
 
-          {/* Step 3: Post-Op Bonus & Unit */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
-                3. Flat Bonus AFTER Op
+          {/* Step 3: Post-Op Bonus, Dual DV Display & Unit */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                3. Post-Op Bonus &amp; Dual DV Display
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.dualEnabled)}
+                  onChange={(e) =>
+                    setCfg({
+                      ...cfg,
+                      dualEnabled: e.target.checked,
+                      secondaryPostAdd:
+                        cfg.secondaryPostAdd !== undefined ? cfg.secondaryPostAdd : cfg.postAdd,
+                    })
+                  }
+                />
+                <span>Dual DV (e.g. 4/3DV or +3/+2)</span>
               </label>
-              <CompactNumInput
-                allowFloat
-                value={cfg.postAdd}
-                onChange={(n) => setCfg({ ...cfg, postAdd: n })}
-                className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
-              />
             </div>
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
-                Unit Label
-              </label>
-              <input
-                type="text"
-                value={cfg.unit}
-                onChange={(e) => setCfg({ ...cfg, unit: e.target.value })}
-                placeholder="DV, m/s, AV, etc."
-                maxLength={16}
-                className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
-              />
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
+                  {cfg.dualEnabled ? '1st Bonus AFTER Op (Cut/1H)' : 'Flat Bonus AFTER Op'}
+                </label>
+                <CompactNumInput
+                  allowFloat
+                  value={cfg.postAdd}
+                  onChange={(n) => setCfg({ ...cfg, postAdd: n })}
+                  className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                />
+              </div>
+              {cfg.dualEnabled && (
+                <div>
+                  <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
+                    2nd Bonus AFTER Op (Thrust/2H)
+                  </label>
+                  <CompactNumInput
+                    allowFloat
+                    value={cfg.secondaryPostAdd ?? cfg.postAdd}
+                    onChange={(n) => setCfg({ ...cfg, secondaryPostAdd: n })}
+                    className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
+                  {cfg.dualEnabled ? 'Dual Format' : 'Unit Label'}
+                </label>
+                {cfg.dualEnabled ? (
+                  <select
+                    value={cfg.dualDisplayStyle || 'total'}
+                    onChange={(e) =>
+                      setCfg({ ...cfg, dualDisplayStyle: e.target.value as 'total' | 'signed' })
+                    }
+                    className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                  >
+                    <option value="total">Total (e.g. 4/3DV)</option>
+                    <option value="signed">Signed (e.g. +3/+2)</option>
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={cfg.unit}
+                    onChange={(e) => setCfg({ ...cfg, unit: e.target.value })}
+                    placeholder="DV, m/s, AV, etc."
+                    maxLength={16}
+                    className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                  />
+                )}
+              </div>
             </div>
           </div>
 
@@ -313,13 +390,8 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
             </div>
             <div className="text-right shrink-0">
               <div className="text-xl font-bold font-mono-num text-[var(--accent)] leading-none">
-                {evalRes.total}
+                {evalRes.displayText}
               </div>
-              {cfg.unit && (
-                <div className="text-[10px] font-mono-num text-[var(--ink-muted)] uppercase mt-0.5">
-                  {cfg.unit}
-                </div>
-              )}
             </div>
           </div>
 

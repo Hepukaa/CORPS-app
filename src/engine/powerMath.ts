@@ -1,164 +1,275 @@
-import { CharPowerEntry } from './characterMath';
+import { CharAttrKey, CharPowerConditionalState, CharPowerEntry } from './characterMath';
 
+/** CORPS standard round-half-up (e.g. 2.5 -> 3) */
+export function roundHalfUp(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return n >= 0 ? Math.floor(n + 0.5) : Math.ceil(n - 0.5);
+}
+
+/** All 17 CORPS Basic Powers (pp. 104–110) + 2 Rules Expansion Powers (pp. 24–25) + Custom */
 export type CorpsPowerType =
   | 'absorb'
-  | 'block'
   | 'add'
-  | 'subtract'
   | 'armor'
   | 'blast'
+  | 'block'
   | 'clairsentience'
-  | 'detect'
   | 'create'
-  | 'shapeshift'
+  | 'detect'
   | 'dominate'
-  | 'teleport'
+  | 'mental_blast'
+  | 'precognition'
+  | 'protect'
+  | 'shapeshift'
+  | 'subtract'
   | 'telekinesis'
+  | 'telepathy'
+  | 'teleport'
+  | 'alter_probability'
+  | 'thermokinesis'
+  | 'custom'
   | 'divine_miracle';
 
+export type PowerAttrSource = 'pow' | 'hlt' | 'item_pow';
 export type PowerFundingMode = 'character_pow' | 'dedicated_pow' | 'divine_skill';
 
 export interface CorpsPowerTypeDef {
   id: CorpsPowerType;
   label: string;
   shortLabel: string;
+  sourceBook: 'Basic' | 'Expansion' | 'Custom';
   refPage: string;
-  defaultAttr: 'POW' | 'AWR' | 'WIL';
+  defaultAttr: CharAttrKey;
   summary: string;
   effectFormulaHint: string;
 }
 
 export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
+  // CORPS 2nd Edition Basic Powers (pp. 104–110)
   {
-    id: 'blast',
-    label: 'Blast (Offensive Projection)',
-    shortLabel: 'Blast',
-    refPage: 'Core p. 96',
-    defaultAttr: 'AWR',
-    summary: 'Projects lethal or non-lethal energy/kinetic damage at a target (targeted with AWR at CORPS Range Diff).',
-    effectFormulaHint: 'DV = Effective POW (Lethal or Non-Lethal)',
-  },
-  {
-    id: 'armor',
-    label: 'Armor (Paranormal Shielding)',
-    shortLabel: 'Armor',
-    refPage: 'Core p. 96',
+    id: 'absorb',
+    label: 'Absorb',
+    shortLabel: 'Absorb',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 104',
     defaultAttr: 'POW',
-    summary: 'Surrounds self or target with a protective field granting paranormal Armor Value (AV).',
-    effectFormulaHint: 'Paranormal AV = Effective POW (×2 vs specific energy if limited)',
-  },
-  {
-    id: 'telekinesis',
-    label: 'Telekinesis (Psychokinetic Force)',
-    shortLabel: 'Telekinesis',
-    refPage: 'Core p. 98',
-    defaultAttr: 'POW',
-    summary: 'Exert remote physical force, lift objects, push foes, or manipulate mechanisms at a distance.',
-    effectFormulaHint: 'Remote STR = Effective POW (Lift = POW² kg)',
+    summary: 'Absorbs incoming energy or damage up to Effective POW and converts it into temporary POW or energy.',
+    effectFormulaHint: 'Absorbs up to Eff. POW DV into stored POW',
   },
   {
     id: 'add',
-    label: 'Add (Buff / Healing)',
-    shortLabel: 'Add / Heal',
-    refPage: 'Core p. 96',
+    label: 'Add',
+    shortLabel: 'Add',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 104',
     defaultAttr: 'POW',
-    summary: 'Temporarily raises an Attribute, Skill, or stat by up to Effective POW; with Time Multiple accelerates healing.',
-    effectFormulaHint: '+1 to +Effective POW boost or accelerated healing rate',
+    summary: 'Increases an Attribute, Skill, or stat by up to Effective POW (or accelerates healing with Time Multiples).',
+    effectFormulaHint: '+Eff. POW boost to chosen Attribute/Stat',
   },
   {
-    id: 'subtract',
-    label: 'Subtract (Weaken / Drain)',
-    shortLabel: 'Subtract',
-    refPage: 'Core p. 96',
+    id: 'armor',
+    label: 'Armor',
+    shortLabel: 'Armor',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 104',
     defaultAttr: 'POW',
-    summary: 'Reduces a target Attribute, Skill, or capability by up to Effective POW (resisted by WIL or HLT).',
-    effectFormulaHint: '−1 to −Effective POW penalty on target stat',
+    summary: 'Generates a paranormal protective field providing Armor Value (AV) equal to Effective POW.',
+    effectFormulaHint: 'AV = Eff. POW (×2 vs limited damage class)',
   },
   {
-    id: 'absorb',
-    label: 'Absorb (Energy Conversion)',
-    shortLabel: 'Absorb',
-    refPage: 'Core p. 96',
-    defaultAttr: 'POW',
-    summary: 'Absorbs incoming energy or damage (up to Effective POW) and converts it into temporary POW or healing.',
-    effectFormulaHint: 'Absorbs up to Effective POW DV into stored POW',
+    id: 'blast',
+    label: 'Blast',
+    shortLabel: 'Blast',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 105',
+    defaultAttr: 'AWR',
+    summary: 'Projects lethal or non-lethal damage equal to Effective POW; targeted via AWR vs CORPS Range Diff (or combat roll).',
+    effectFormulaHint: 'DV = Eff. POW (Lethal or Non-Lethal)',
   },
   {
     id: 'block',
-    label: 'Block (Negation / Counter)',
+    label: 'Block',
     shortLabel: 'Block',
-    refPage: 'Core p. 96',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 105',
     defaultAttr: 'POW',
-    summary: 'Negates, dispels, or dampens paranormal powers or physical effects up to Effective POW.',
-    effectFormulaHint: 'Negates effects with Power/DV ≤ Effective POW',
-  },
-  {
-    id: 'dominate',
-    label: 'Dominate (Mind Control / Illusions)',
-    shortLabel: 'Dominate',
-    refPage: 'Core p. 97',
-    defaultAttr: 'WIL',
-    summary: 'Controls thoughts, plants commands, or projects sensory illusions (resisted by target WIL).',
-    effectFormulaHint: 'Opposed POW/WIL vs Target WIL (Range Diff applies)',
-  },
-  {
-    id: 'teleport',
-    label: 'Teleport (Spatial Jump)',
-    shortLabel: 'Teleport',
-    refPage: 'Core p. 98',
-    defaultAttr: 'AWR',
-    summary: 'Instant spatial translocation to a visible or memorized point (AWR vs CORPS Range Diff).',
-    effectFormulaHint: 'Safe jump range scales with Effective POW & Range Multiple',
+    summary: 'Negates, dampens, or counters paranormal powers or incoming effects up to Effective POW.',
+    effectFormulaHint: 'Negates effects up to Power/DV Eff. POW',
   },
   {
     id: 'clairsentience',
-    label: 'Clairsentience (Remote Sensing)',
+    label: 'Clairsentience',
     shortLabel: 'Clairsentience',
-    refPage: 'Core p. 97',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 105',
     defaultAttr: 'AWR',
-    summary: 'Perceive sights, sounds, or impressions across distance, barriers, or time (AWR vs Range Diff).',
-    effectFormulaHint: 'Remote perception at CORPS Range Diff using Effective POW',
-  },
-  {
-    id: 'detect',
-    label: 'Detect (Paranormal Sense)',
-    shortLabel: 'Detect',
-    refPage: 'Core p. 97',
-    defaultAttr: 'AWR',
-    summary: 'Detects hidden minds, substances, magic, radiation, or hazards within range.',
-    effectFormulaHint: 'Sense target signature at AWR vs CORPS Range Diff',
+    summary: 'Perceive sights, sounds, or impressions remotely across distance or barriers (AWR task vs Range Diff).',
+    effectFormulaHint: 'Remote perception at Eff. POW range/clarity',
   },
   {
     id: 'create',
-    label: 'Create (Manifest Matter / Energy)',
+    label: 'Create',
     shortLabel: 'Create',
-    refPage: 'Core p. 97',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 106',
     defaultAttr: 'POW',
-    summary: 'Conjures temporary or permanent matter, light, heat, or objects scaled by Effective POW.',
-    effectFormulaHint: 'Creates up to Effective POW Size/Mass units',
+    summary: 'Conjures temporary or permanent matter, light, heat, or objects scaled to Effective POW.',
+    effectFormulaHint: 'Creates up to Eff. POW units of matter/energy',
+  },
+  {
+    id: 'detect',
+    label: 'Detect',
+    shortLabel: 'Detect',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 106',
+    defaultAttr: 'AWR',
+    summary: 'Paranormal sense for hidden minds, life, substances, magic, radiation, or threats within range.',
+    effectFormulaHint: 'Detects target class (AWR vs Range Diff, POW Eff.)',
+  },
+  {
+    id: 'dominate',
+    label: 'Dominate',
+    shortLabel: 'Dominate',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 107',
+    defaultAttr: 'POW',
+    summary: 'Controls thoughts, issues mental commands, or overrides target volition (opposed against target WIL/POW).',
+    effectFormulaHint: 'Mental control (Eff. POW vs Target WIL/POW)',
+  },
+  {
+    id: 'mental_blast',
+    label: 'Mental Blast',
+    shortLabel: 'Mental Blast',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 107',
+    defaultAttr: 'AWR',
+    summary: 'Direct psychic assault bypassing physical armor; inflicts mental/stun trauma equal to Effective POW.',
+    effectFormulaHint: 'Psychic DV = Eff. POW (ignores physical AV)',
+  },
+  {
+    id: 'precognition',
+    label: 'Precognition',
+    shortLabel: 'Precognition',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 108',
+    defaultAttr: 'AWR',
+    summary: 'Perceive likely future events, incoming danger, or tactical outcomes scaled by Effective POW & Time.',
+    effectFormulaHint: 'Foresight window & clarity scaled by Eff. POW',
+  },
+  {
+    id: 'protect',
+    label: 'Protect',
+    shortLabel: 'Protect',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 108',
+    defaultAttr: 'POW',
+    summary: 'Shields against environmental hazards, toxins, pressure, radiation, or specific conditions up to Effective POW.',
+    effectFormulaHint: 'Hazard/environment immunity rating Eff. POW',
   },
   {
     id: 'shapeshift',
-    label: 'Shapeshift (Metamorphosis)',
+    label: 'Shapeshift',
     shortLabel: 'Shapeshift',
-    refPage: 'Core p. 97',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 109',
     defaultAttr: 'POW',
-    summary: 'Alters physical appearance, anatomy, or size/mass using Effective POW.',
-    effectFormulaHint: 'Form change complexity / Size shift up to ±ceil(POW/2)',
+    summary: 'Alters physical appearance, anatomy, or body form/mass using Effective POW.',
+    effectFormulaHint: 'Metamorphosis complexity / ±ceil(Eff. POW/2) Size',
   },
   {
-    id: 'divine_miracle',
-    label: 'Divine Miracle (Religion Specialty)',
-    shortLabel: 'Divine Miracle',
-    refPage: 'Exp p. 23',
-    defaultAttr: 'WIL',
-    summary: 'Bought as a Religion Secondary Skill (WIL) with Tertiary Miracle specialty (Blast, Ward, Healing, Teleport).',
-    effectFormulaHint: 'Uses WIL + Religion / Miracle Specialty level',
+    id: 'subtract',
+    label: 'Subtract',
+    shortLabel: 'Subtract',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 109',
+    defaultAttr: 'POW',
+    summary: 'Reduces a target Attribute, Skill, AV, or capability by up to Effective POW.',
+    effectFormulaHint: '−Eff. POW penalty to chosen target stat',
+  },
+  {
+    id: 'telekinesis',
+    label: 'Telekinesis',
+    shortLabel: 'Telekinesis',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 109',
+    defaultAttr: 'POW',
+    summary: 'Exerts remote physical force equal to STR = Effective POW (lift, manipulate, shove, or hurl objects).',
+    effectFormulaHint: 'Remote STR = Eff. POW (Full Load = POW² kg)',
+  },
+  {
+    id: 'telepathy',
+    label: 'Telepathy',
+    shortLabel: 'Telepathy',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 110',
+    defaultAttr: 'AWR',
+    summary: 'Read surface/deep thoughts or transmit mind-to-mind communication across distance.',
+    effectFormulaHint: 'Mind link / reading (Eff. POW vs resistance)',
+  },
+  {
+    id: 'teleport',
+    label: 'Teleport',
+    shortLabel: 'Teleport',
+    sourceBook: 'Basic',
+    refPage: 'Basic p. 110',
+    defaultAttr: 'AWR',
+    summary: 'Instant spatial translocation; Target Multiples double carried mass or allow planar steps.',
+    effectFormulaHint: 'Instant translocation (AWR vs Range Diff)',
+  },
+  // Rules Expansion Powers (pp. 24–25)
+  {
+    id: 'alter_probability',
+    label: 'Alter Probability',
+    shortLabel: 'Alter Prob.',
+    sourceBook: 'Expansion',
+    refPage: 'Exp. p. 24',
+    defaultAttr: 'POW',
+    summary: 'Bends luck, odds, and coincidences; shifts task difficulty or outcomes using Effective POW.',
+    effectFormulaHint: 'Shifts probability/roll odds (Eff. POW pool)',
+  },
+  {
+    id: 'thermokinesis',
+    label: 'Thermokinesis',
+    shortLabel: 'Thermokinesis',
+    sourceBook: 'Expansion',
+    refPage: 'Exp. p. 25',
+    defaultAttr: 'AWR',
+    summary: 'Raises or lowers temperature of matter/air (pyro- or cryokinesis) scaled by Effective POW.',
+    effectFormulaHint: 'Thermal shift / burn-freeze DV = Eff. POW',
+  },
+  // Custom Power
+  {
+    id: 'custom',
+    label: 'Custom Power',
+    shortLabel: 'Custom',
+    sourceBook: 'Custom',
+    refPage: 'GM / Custom',
+    defaultAttr: 'POW',
+    summary: 'Custom paranormal ability built with full CORPS 2nd Edition 6-category framework, modifiers, and Multiples.',
+    effectFormulaHint: 'Custom effect rated at Eff. POW',
   },
 ];
 
+export interface SixCategories {
+  ranged: boolean;     // true = Ranged (+5 SP), false = Non-ranged / Touch / Same Hex (+2 SP)
+  others: boolean;     // true = Usable on Others (+5 SP), false = Self Only (+2 SP)
+  invisible: boolean;  // true = Invisible (+5 SP), false = Visible (+2 SP, AWR spot bonus = POW used)
+  constant: boolean;   // true = Constant / No drain (+5 SP), false = Drains POW/HLT (+2 SP)
+  conscious: boolean;  // true = Conscious (+5 SP), false = Automatic / Independent (+2 SP)
+  inherent: boolean;   // true = Inherent (+5 SP), false = Requires a Focus (+2 SP)
+}
+
+export const DEFAULT_SIX_CATEGORIES: SixCategories = {
+  ranged: true,
+  others: true,
+  invisible: false,
+  constant: false,
+  conscious: true,
+  inherent: true,
+};
+
 export interface PowerCategoryChoice {
-  id: 'range' | 'target' | 'visibility' | 'energy' | 'control' | 'source';
+  id: keyof SixCategories;
   label: string;
   highLabel: string;
   highDesc: string;
@@ -168,693 +279,1612 @@ export interface PowerCategoryChoice {
   lowSp: number;
 }
 
-/**
- * CORPS 2nd Ed Core pp. 95–96: 6 Mandatory Power Construction Categories
- * Each category is either 5 SP (more flexible/potent) or 2 SP (more restricted).
- * Base SP = 12 SP (all 2s) to 30 SP (all 5s).
- */
+/** CORPS 2nd Edition Basic pp. 95–96: Mandatory 6-Category Framework (12–30 SP Base) */
 export const CORPS_POWER_CATEGORIES: PowerCategoryChoice[] = [
   {
-    id: 'range',
+    id: 'ranged',
     label: '1. Range',
     highLabel: 'Ranged',
-    highDesc: 'Line of Sight / CORPS Range Diff',
+    highDesc: 'AWR task anywhere in sight',
     highSp: 5,
     lowLabel: 'Non-Ranged',
-    lowDesc: 'Touch or Self range only',
+    lowDesc: 'Touch / same hex only',
     lowSp: 2,
   },
   {
-    id: 'target',
-    label: '2. Target Scope',
-    highLabel: 'Others',
-    highDesc: 'Affects other targets (or self)',
+    id: 'others',
+    label: '2. Target',
+    highLabel: 'Usable on Others',
+    highDesc: 'Affects others (or self)',
     highSp: 5,
     lowLabel: 'Self Only',
-    lowDesc: 'Affects only the user',
+    lowDesc: 'Only usable on Self',
     lowSp: 2,
   },
   {
-    id: 'visibility',
-    label: '3. Signature',
+    id: 'invisible',
+    label: '3. Visibility',
     highLabel: 'Invisible',
-    highDesc: 'Subtle / no obvious visual or audio signature',
+    highDesc: 'Invisible effects',
     highSp: 5,
     lowLabel: 'Visible',
-    lowDesc: 'Obvious glow, flash, beam, or sound',
+    lowDesc: 'Visible (AWR spot bonus = POW used)',
     lowSp: 2,
   },
   {
-    id: 'energy',
-    label: '4. Energy Cost',
-    highLabel: 'Constant',
-    highDesc: 'No Exertion or POW drain per activation',
+    id: 'constant',
+    label: '4. Drain',
+    highLabel: 'Constant / No Drain',
+    highDesc: 'No POW or HLT drain',
     highSp: 5,
-    lowLabel: 'Drain',
-    lowDesc: 'Drains Exertion / POW when used',
+    lowLabel: 'Drains POW/HLT',
+    lowDesc: 'Apt task vs POW/s or −1 pt (no roll ≤ Apt)',
     lowSp: 2,
   },
   {
-    id: 'control',
-    label: '5. Activation',
+    id: 'conscious',
+    label: '5. Control',
     highLabel: 'Conscious',
-    highDesc: 'Activated and turned off at will',
+    highDesc: 'Activated at will',
     highSp: 5,
-    lowLabel: 'Automatic',
-    lowDesc: 'Always-on or triggered involuntarily',
+    lowLabel: 'Automatic / Indep.',
+    lowDesc: 'Triggers on survival/preset; won’t KO/kill via drain',
     lowSp: 2,
   },
   {
-    id: 'source',
-    label: '6. Origin / Focus',
+    id: 'inherent',
+    label: '6. Source',
     highLabel: 'Inherent',
-    highDesc: 'Innate ability; cannot be taken away',
+    highDesc: 'Innate to user',
     highSp: 5,
-    lowLabel: 'Focused',
-    lowDesc: 'Requires focus item, device, or ritual medium',
+    lowLabel: 'Requires Focus',
+    lowDesc: 'Requires focus item, symbol, or rig',
     lowSp: 2,
   },
 ];
 
-export type PowerLimitationGroup =
-  | 'Activation & Prep Time'
-  | 'Concentration & Gestures'
-  | 'Limited Uses / Charges'
-  | 'Focus & Device'
-  | 'Target, Material & Conditions'
-  | 'Range, Area & Effect'
-  | 'Drain, Backlash & Control';
+export type ConcTimeOption = 'none' | '1s' | '2s' | '5s' | '10s' | '1m' | '10m' | '1h' | '5h';
 
-export const POWER_LIMITATION_GROUPS: PowerLimitationGroup[] = [
-  'Activation & Prep Time',
-  'Concentration & Gestures',
-  'Limited Uses / Charges',
-  'Focus & Device',
-  'Target, Material & Conditions',
-  'Range, Area & Effect',
-  'Drain, Backlash & Control',
+export const CONC_TIME_OPTIONS: Array<{ id: ConcTimeOption; label: string; discount: number }> = [
+  { id: 'none', label: 'Instant (0s)', discount: 0 },
+  { id: '1s', label: '1 sec (−1 SP)', discount: 1 },
+  { id: '2s', label: '2 sec (−2 SP)', discount: 2 },
+  { id: '5s', label: '5 sec (−3 SP)', discount: 3 },
+  { id: '10s', label: '10 sec (−4 SP)', discount: 4 },
+  { id: '1m', label: '1 min (−5 SP)', discount: 5 },
+  { id: '10m', label: '10 min (−6 SP)', discount: 6 },
+  { id: '1h', label: '1 hr (−7 SP)', discount: 7 },
+  { id: '5h', label: '5 hrs (−8 SP)', discount: 8 },
 ];
 
-export interface PowerLimitationDef {
-  id: string;
-  group: PowerLimitationGroup;
-  label: string;
-  spReduction: number;
-  note: string;
-  extraExertion?: number;
-  extraDifficulty?: number;
-}
+export type DelayedReleaseOption = 'none' | 'fixed' | 'variable';
+export type GesturesVocalOption = 'none' | 'one' | 'both';
+export type TargetResistLevel = 0 | 1 | 2 | 3 | 4 | 5;
+export type CastingRollDiff = 0 | 6 | 8 | 10 | 12;
+export type WeaknessRollOption = 'none' | 'common_3' | 'uncommon_5' | 'very_uncommon_7';
+export type LimitedUsesOption = 'unlimited' | '1' | '2_3' | '4_8' | '9_15' | '16_24' | '25_plus';
+
+export const TARGET_RESIST_OPTIONS: Array<{ level: TargetResistLevel; label: string; bonusText: string; discount: number }> = [
+  { level: 0, label: 'None (0 SP)', bonusText: 'None', discount: 0 },
+  { level: 1, label: 'vs Stat +0 (−1 SP)', bonusText: '+0', discount: 1 },
+  { level: 2, label: 'vs Stat +2 (−2 SP)', bonusText: '+2', discount: 2 },
+  { level: 3, label: 'vs Stat +4 (−3 SP)', bonusText: '+4', discount: 3 },
+  { level: 4, label: 'vs Stat +6 (−4 SP)', bonusText: '+6', discount: 4 },
+  { level: 5, label: 'vs Stat +8 (−5 SP)', bonusText: '+8', discount: 5 },
+];
+
+export const CASTING_ROLL_OPTIONS: Array<{ diff: CastingRollDiff; label: string; discount: number }> = [
+  { diff: 0, label: 'None (0 SP)', discount: 0 },
+  { diff: 6, label: 'Diff 6 (−1 SP)', discount: 1 },
+  { diff: 8, label: 'Diff 8 (−2 SP)', discount: 2 },
+  { diff: 10, label: 'Diff 10 (−3 SP)', discount: 3 },
+  { diff: 12, label: 'Diff 12 (−4 SP)', discount: 4 },
+];
+
+export const WEAKNESS_OPTIONS: Array<{ id: WeaknessRollOption; label: string; discount: number }> = [
+  { id: 'none', label: 'None (0 SP)', discount: 0 },
+  { id: 'very_uncommon_7', label: 'Very Uncommon 7− (−1 SP)', discount: 1 },
+  { id: 'uncommon_5', label: 'Uncommon 5− (−3 SP)', discount: 3 },
+  { id: 'common_3', label: 'Common 3− (−5 SP)', discount: 5 },
+];
+
+export const LIMITED_USES_OPTIONS: Array<{ id: LimitedUsesOption; label: string; discount: number }> = [
+  { id: 'unlimited', label: 'Unlimited (0 SP)', discount: 0 },
+  { id: '25_plus', label: '25+ uses (0 SP)', discount: 0 },
+  { id: '16_24', label: '16–24 uses (−1 SP)', discount: 1 },
+  { id: '9_15', label: '9–15 uses (−2 SP)', discount: 2 },
+  { id: '4_8', label: '4–8 uses (−3 SP)', discount: 3 },
+  { id: '2_3', label: '2–3 uses (−4 SP)', discount: 4 },
+  { id: '1', label: '1 use (−5 SP)', discount: 5 },
+];
 
 export interface CustomPowerLimitation {
   id: string;
   label: string;
+  /** Signed SP adjustment or positive reduction (stored as spReduction > 0 = -SP; allow negative for custom +SP if needed, default positive reduction) */
   spReduction: number;
   note?: string;
 }
 
-/**
- * Full CORPS 2nd Edition Core Book Limitations (pp. 96–98)
- * Every tiered/list value from the core book tables is selectable individually.
- */
-export const CORPS_POWER_LIMITATIONS: PowerLimitationDef[] = [
-  // Activation & Prep Time
-  { id: 'prep_1_phase', group: 'Activation & Prep Time', label: 'Extra Time: 1 Phase', spReduction: 1, note: 'Requires 1 full combat phase of preparation before activation.' },
-  { id: 'prep_1_turn', group: 'Activation & Prep Time', label: 'Extra Time: 1 Turn (5 sec)', spReduction: 2, note: 'Requires 1 full turn (5 seconds) to charge or invoke.' },
-  { id: 'prep_1_min', group: 'Activation & Prep Time', label: 'Extra Time: 1 Minute', spReduction: 3, note: 'Requires 1 full minute of uninterrupted preparation.' },
-  { id: 'prep_10_min', group: 'Activation & Prep Time', label: 'Extra Time: 10 Minutes', spReduction: 4, note: 'Requires 10 minutes of setup or ritual preparation.' },
-  { id: 'prep_1_hour', group: 'Activation & Prep Time', label: 'Extra Time: 1 Hour', spReduction: 5, note: 'Requires 1 hour of dedicated ritual/preparation.' },
-  { id: 'prep_1_day', group: 'Activation & Prep Time', label: 'Extra Time: 1 Day', spReduction: 6, note: 'Requires a full day of preparation before triggering.' },
-  { id: 'ritual_prep', group: 'Activation & Prep Time', label: 'Complex Ritual / Multi-Step Prep', spReduction: 3, note: 'Requires specific sequence, circle, or multi-step invocation.' },
+/** Shared CORPS 2nd Edition Modifier & Limitation Block (pp. 96–101), usable on BOTH Base Power and each Multiple */
+export interface PowerModifierBlock {
+  // Threshold & Preparation
+  minAttrRequired: boolean;      // -1 SP
+  minAttrThreshold: number;
+  concTime: ConcTimeOption;      // 0 to -8 SP (triggers Init 0 on last sec, AWR Init after)
+  delayedRelease: DelayedReleaseOption; // +0, +ceil(conc/2), +conc
+  concEachUse: boolean;          // -2 SP
+  gesturesOrVocal: GesturesVocalOption; // 0, -1, -2 SP
 
-  // Concentration & Gestures
-  { id: 'gesture_only', group: 'Concentration & Gestures', label: 'Gestures Required', spReduction: 1, note: 'Must move hands/arms freely to activate.' },
-  { id: 'incantation_only', group: 'Concentration & Gestures', label: 'Incantation / Speech Required', spReduction: 1, note: 'Must speak audibly and clearly to activate.' },
-  { id: 'gesture', group: 'Concentration & Gestures', label: 'Gestures & Incantation Required', spReduction: 2, note: 'Must both speak aloud and gesture freely to activate.' },
-  { id: 'stationary', group: 'Concentration & Gestures', label: 'Must Remain Stationary', spReduction: 2, note: 'Cannot move while activating or maintaining the power.' },
-  { id: 'concentration', group: 'Concentration & Gestures', label: 'Requires Concentration', spReduction: 3, note: 'Taking damage or splitting attention interrupts or ends the effect.' },
-  { id: 'full_concentration', group: 'Concentration & Gestures', label: 'Deep / Unbroken Concentration', spReduction: 4, note: 'User is effectively helpless to take other actions while maintaining.' },
+  // Target Resistance
+  targetResistLevel: TargetResistLevel; // 0 to -5 SP
+  targetResistStat: 'POW' | 'STR' | 'WIL';
 
-  // Limited Uses / Charges
-  { id: 'uses_16_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 16 / Day', spReduction: 1, note: 'Maximum 16 activations per 24-hour cycle.' },
-  { id: 'uses_8_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 8 / Day', spReduction: 2, note: 'Maximum 8 activations per 24-hour cycle.' },
-  { id: 'uses_4_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 4 / Day', spReduction: 3, note: 'Maximum 4 activations per 24-hour cycle.' },
-  { id: 'limited_uses', group: 'Limited Uses / Charges', label: 'Limited Uses: 2 / Day', spReduction: 4, note: 'Maximum 2 activations per 24-hour cycle.' },
-  { id: 'uses_1_day', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Day', spReduction: 5, note: 'Usable only once per day.' },
-  { id: 'uses_1_week', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Week', spReduction: 6, note: 'Usable only once per week.' },
-  { id: 'uses_1_month', group: 'Limited Uses / Charges', label: 'Limited Uses: 1 / Month', spReduction: 7, note: 'Usable only once per month.' },
-  { id: 'uses_single', group: 'Limited Uses / Charges', label: 'Single Use / Expendable', spReduction: 8, note: 'One-shot power or single-charge artifact; permanently expended on use.' },
+  // Skill / Combat Roll Requirements
+  castingRollDiff: CastingRollDiff; // 0, -1, -2, -3, -4 SP
+  castingSkillName: string;
+  combatRollEnabled: boolean;       // -3 SP
+  combatRollType: 'melee' | 'ranged';
+  combatRollExtraRm: number;        // +1 SP per extra RM (ranged only)
 
-  // Focus & Device
-  { id: 'focus_inaccessible', group: 'Focus & Device', label: 'Focus: Inaccessible / Hard-to-Take', spReduction: 1, note: 'Worn/implanted or concealed focus; takes time or restraint to remove.' },
-  { id: 'focus_accessible', group: 'Focus & Device', label: 'Focus: Accessible / Disarmable', spReduction: 2, note: 'Held or exposed item that can be grabbed or disarmed in combat.' },
-  { id: 'focus_bulky', group: 'Focus & Device', label: 'Focus: Bulky / Obvious', spReduction: 2, note: 'Heavy, conspicuous, or two-handed device that cannot be easily hidden.' },
-  { id: 'focus_consumable', group: 'Focus & Device', label: 'Focus: Consumable Material Component', spReduction: 2, note: 'Consumes a physical reagent, fuel, or charge on each activation.' },
-  { id: 'breakable_focus', group: 'Focus & Device', label: 'Focus: Breakable / Fragile', spReduction: 3, note: 'Focus item has low AV/durability and stops working if damaged.' },
-  { id: 'focus_unique', group: 'Focus & Device', label: 'Focus: Unique / Irreplaceable', spReduction: 3, note: 'Cannot be trivially replaced if lost or destroyed.' },
-  { id: 'focus_immobile', group: 'Focus & Device', label: 'Focus: Immobile / Fixed Location', spReduction: 4, note: 'Power only works at a fixed shrine, lab, or heavy stationary rig.' },
+  // General Modifiers
+  omniPower: boolean;               // +10 SP (locks 6 cats to 30 SP max, final cost capped at 30 unless offset by limits)
+  preparedTripwire: boolean;        // +5 SP (-1 current POW per active trap until triggered/released)
+  causesSpecialEffects: string[];   // +5 SP each
+  preventsSpecialEffects: string[]; // +1 SP each
+  backfiresOnFail: boolean;         // -3 SP (must be able to fail)
+  sideEffect: boolean;              // -1 SP (1 POW per 5 POW used diverted to detrimental effect)
+  sideEffectNote: string;
+  aptitudeOnly: boolean;            // -3 SP (disallows Power Multiples)
+  psychLimRequired: boolean;        // -3 SP (same level as max base POW)
+  limitedEffectSp: number;          // 0..5 (-1 to -5 SP)
+  limitedEffectNote: string;
+  weaknessRoll: WeaknessRollOption; // 0, -1, -3, -5 SP
+  weaknessNote: string;
+  immutable: boolean;               // -5 SP
+  similarPowerSp: number;           // 0..5 (-1 to -5 SP inside school/element; 2x penalty outside)
+  similarPowerSphere: string;
 
-  // Target, Material & Conditions
-  { id: 'target_common', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Common', spReduction: 1, note: 'Affects only a broad common class (e.g., solids, electronics, firearms).' },
-  { id: 'target_uncommon', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Uncommon', spReduction: 2, note: 'Affects only a specific subset (e.g., ferrous metal, fire, canines).' },
-  { id: 'specific_target', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Rare', spReduction: 4, note: 'Affects only a narrow/rare class (e.g., silver, ghosts, one bloodline).' },
-  { id: 'target_very_rare', group: 'Target, Material & Conditions', label: 'Limited Target / Material: Very Rare / Single', spReduction: 6, note: 'Affects only a single rare substance, entity, or exact target type.' },
-  { id: 'target_living_only', group: 'Target, Material & Conditions', label: 'Living Targets Only', spReduction: 2, note: 'Cannot affect machines, undead, constructs, or inanimate matter.' },
-  { id: 'target_inanimate_only', group: 'Target, Material & Conditions', label: 'Inanimate Objects Only', spReduction: 2, note: 'Cannot directly target living creatures or biological tissue.' },
-  { id: 'cond_common', group: 'Target, Material & Conditions', label: 'Condition / Environment: Common', spReduction: 2, note: 'Works only under a common condition (e.g., daylight, outdoors, dry air).' },
-  { id: 'cond_uncommon', group: 'Target, Material & Conditions', label: 'Condition / Environment: Uncommon', spReduction: 3, note: 'Works only under an uncommon condition (e.g., total darkness, rain).' },
-  { id: 'cond_rare', group: 'Target, Material & Conditions', label: 'Condition / Environment: Rare', spReduction: 4, note: 'Works only under a rare condition (e.g., full moon, submerged in water).' },
-  { id: 'cond_very_rare', group: 'Target, Material & Conditions', label: 'Condition / Environment: Very Rare', spReduction: 6, note: 'Works only under an extreme or scarce condition (e.g., eclipse, consecrated ground).' },
+  // Focus / Object Modifiers (pp. 96, 99–101)
+  inObject: boolean;                // +0 SP; Enchant Diff, Item AV bonus, 25 hrs / 1,000 Cr per SP
+  bulkyOver5kg: boolean;            // -2 SP (>5 kg)
+  immovableOver100kg: boolean;      // -5 SP (>100 kg)
+  limitedUses: LimitedUsesOption;   // 0 to -5 SP
+  rechargeable: boolean;            // 1 hr per SP per charge
 
-  // Range, Area & Effect
-  { id: 'reduced_range_half', group: 'Range, Area & Effect', label: 'Reduced Range: Half Range', spReduction: 1, note: 'Halves effective range (+1 Range Diff penalty).' },
-  { id: 'reduced_range', group: 'Range, Area & Effect', label: 'Reduced Range: Short / Close Only', spReduction: 2, note: 'Capped at close/short range (max ~10 m or +2 Range Diff).' },
-  { id: 'los_glass_blocked', group: 'Range, Area & Effect', label: 'Blocked by Glass / Transparent Barriers', spReduction: 1, note: 'Cannot pass through glass, force screens, or sealed windows despite LOS.' },
-  { id: 'skin_contact', group: 'Range, Area & Effect', label: 'Skin-to-Skin Contact Required', spReduction: 2, note: 'Must make bare skin contact; clothing or armor blocks activation.' },
-  { id: 'no_knockback', group: 'Range, Area & Effect', label: 'No Knockback / Physical Impulse', spReduction: 1, note: 'Deals energy/internal effect without physical push or knockback.' },
-  { id: 'nonlethal_only', group: 'Range, Area & Effect', label: 'Non-Lethal Effect Only', spReduction: 2, note: 'Power can never inflict Lethal damage.' },
-  { id: 'gradual_onset', group: 'Range, Area & Effect', label: 'Gradual / Delayed Onset', spReduction: 2, note: 'Effect builds up over turns/minutes rather than taking effect immediately.' },
-  { id: 'reduced_effect_half', group: 'Range, Area & Effect', label: 'Reduced Effect / Half Potency', spReduction: 3, note: 'Output potency or damage is halved compared to full Effective POW.' },
-
-  // Drain, Backlash & Control
-  { id: 'extra_exert_1', group: 'Drain, Backlash & Control', label: 'Extra Exertion (+1 Exert)', spReduction: 1, note: 'Costs +1 additional Exertion per activation.', extraExertion: 1 },
-  { id: 'heavy_drain', group: 'Drain, Backlash & Control', label: 'Heavy Exertion (+2 Exert)', spReduction: 3, note: 'Costs +2 additional Exertion per activation.', extraExertion: 2 },
-  { id: 'extreme_exert_4', group: 'Drain, Backlash & Control', label: 'Extreme Exertion (+4 Exert)', spReduction: 5, note: 'Costs +4 additional Exertion per activation.', extraExertion: 4 },
-  { id: 'attr_drain_temp', group: 'Drain, Backlash & Control', label: 'Temporary Attribute Drain', spReduction: 3, note: 'Temporarily drains HLT, WIL, or POW until user rests.' },
-  { id: 'side_effect_minor', group: 'Drain, Backlash & Control', label: 'Side Effect: Minor Backlash', spReduction: 2, note: 'Minor sensory disruption, nosebleed, or 1–2 NL backlash on failure.' },
-  { id: 'side_effect', group: 'Drain, Backlash & Control', label: 'Side Effect: Moderate Backlash', spReduction: 3, note: 'Failed rolls or overuse inflict moderate NL backlash or hazard.' },
-  { id: 'side_effect_major', group: 'Drain, Backlash & Control', label: 'Side Effect: Major Backlash', spReduction: 4, note: 'Significant injury, environmental backlash, or loss of control on failure.' },
-  { id: 'side_effect_severe', group: 'Drain, Backlash & Control', label: 'Side Effect: Severe / Lethal Backlash', spReduction: 6, note: 'Severe lethal backlash or catastrophic feedback when roll fails.' },
-  { id: 'activation_pen_1', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +1 Diff', spReduction: 1, note: 'Adds +1 Difficulty to every activation roll.', extraDifficulty: 1 },
-  { id: 'activation_pen_2', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +2 Diff', spReduction: 2, note: 'Adds +2 Difficulty to every activation roll.', extraDifficulty: 2 },
-  { id: 'activation_pen_3', group: 'Drain, Backlash & Control', label: 'Activation Penalty: +3 Diff', spReduction: 3, note: 'Adds +3 Difficulty to every activation roll.', extraDifficulty: 3 },
-  { id: 'linked_power', group: 'Drain, Backlash & Control', label: 'Linked to Another Power', spReduction: 2, note: 'Can only be activated simultaneously with another specific power.' },
-  { id: 'always_on', group: 'Drain, Backlash & Control', label: 'Always On / Cannot Shut Off', spReduction: 3, note: 'Power stays continuously active and cannot be voluntarily suppressed.' },
-  { id: 'uncontrollable', group: 'Drain, Backlash & Control', label: 'Uncontrollable / GM-Triggered', spReduction: 4, note: 'Activates under stress or GM discretion rather than reliable player control.' },
-];
-
-export interface PowerEnhancementDef {
-  id: string;
-  label: string;
-  spAdd: number;
-  note: string;
+  // Custom Limitations (multiple entries supported)
+  customLimitations: CustomPowerLimitation[];
 }
 
-export const CORPS_POWER_ENHANCEMENTS: PowerEnhancementDef[] = [
-  { id: 'armor_piercing', label: 'Armor-Piercing (×0.5 AV)', spAdd: 4, note: 'Halves target conventional AV against this power.' },
-  { id: 'selective_area', label: 'Selective Area', spAdd: 3, note: 'Exclude chosen allies inside Area Multiple radius.' },
-  { id: 'indirect', label: 'Indirect / Ignores Cover', spAdd: 3, note: 'Originates from another angle or bypasses standard line-of-fire cover.' },
-  { id: 'persistent', label: 'Persistent / Maintains Unconscious', spAdd: 3, note: 'Remains active even if user is stunned or loses concentration.' },
-  { id: 'nonlethal_toggle', label: 'Variable Lethal / Non-Lethal', spAdd: 2, note: 'User may choose Lethal or Non-Lethal impact on each use.' },
+export const DEFAULT_MODIFIER_BLOCK: PowerModifierBlock = {
+  minAttrRequired: false,
+  minAttrThreshold: 4,
+  concTime: 'none',
+  delayedRelease: 'none',
+  concEachUse: false,
+  gesturesOrVocal: 'none',
+
+  targetResistLevel: 0,
+  targetResistStat: 'POW',
+
+  castingRollDiff: 0,
+  castingSkillName: '',
+  combatRollEnabled: false,
+  combatRollType: 'ranged',
+  combatRollExtraRm: 0,
+
+  omniPower: false,
+  preparedTripwire: false,
+  causesSpecialEffects: [],
+  preventsSpecialEffects: [],
+  backfiresOnFail: false,
+  sideEffect: false,
+  sideEffectNote: '',
+  aptitudeOnly: false,
+  psychLimRequired: false,
+  limitedEffectSp: 0,
+  limitedEffectNote: '',
+  weaknessRoll: 'none',
+  weaknessNote: '',
+  immutable: false,
+  similarPowerSp: 0,
+  similarPowerSphere: '',
+
+  inObject: false,
+  bulkyOver5kg: false,
+  immovableOver100kg: false,
+  limitedUses: 'unlimited',
+  rechargeable: false,
+
+  customLimitations: [],
+};
+
+export type PowerMultipleType = 'power' | 'area' | 'time' | 'target';
+export type PowerMultipleDependencyMode = 'stacked' | 'independent';
+export type PowerAreaMode = 'radius' | 'surround_to_fill' | 'explosion' | 'custom';
+
+/** CORPS Basic pp. 106–108 Time Multiple cumulative progression */
+export const CORPS_TIME_STEPS: Array<{ step: number; label: string; seconds: number; note?: string }> = [
+  { step: 0, label: 'Instant / 1 sec', seconds: 1 },
+  { step: 1, label: '4 sec (1 Time Mult)', seconds: 4 },
+  { step: 2, label: '15 sec (Permanent if cumulative)', seconds: 15, note: '15s cumulative = permanent' },
+  { step: 3, label: '1 min', seconds: 60 },
+  { step: 4, label: '5 min', seconds: 300 },
+  { step: 5, label: '20 min', seconds: 1200 },
+  { step: 6, label: '1 hr', seconds: 3600 },
+  { step: 7, label: '4 hrs', seconds: 14400 },
+  { step: 8, label: '1 day', seconds: 86400 },
+  { step: 9, label: '1 week', seconds: 604800 },
 ];
+
+export interface PowerMultipleEntry {
+  id: string;
+  label: string;
+  type: PowerMultipleType;
+  dependencyMode: PowerMultipleDependencyMode;
+  /** Factor: ×2-based (1.05..2.0, default 2.0) for power/area/target; ×4-based (1.05..4.0, default 4.0) for time */
+  factor: number;
+  areaMode?: PowerAreaMode;
+  areaCustomNote?: string;
+  inheritCategories: boolean;
+  categories: SixCategories;
+  inheritModifiers: boolean;
+  modifiers: PowerModifierBlock;
+  conditionNote?: string;
+}
+
+export function createDefaultMultiple(
+  type: PowerMultipleType,
+  baseCategories: SixCategories,
+  baseModifiers: PowerModifierBlock,
+  indexNum: number
+): PowerMultipleEntry {
+  const defaultFactor = type === 'time' ? 4.0 : 2.0;
+  const labelMap: Record<PowerMultipleType, string> = {
+    power: `Power Multiple #${indexNum}`,
+    area: `Area Multiple #${indexNum}`,
+    time: `Time Multiple #${indexNum}`,
+    target: `Target Multiple #${indexNum}`,
+  };
+  return {
+    id: `mult_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    label: labelMap[type],
+    type,
+    dependencyMode: 'stacked',
+    factor: defaultFactor,
+    areaMode: type === 'area' ? 'radius' : undefined,
+    areaCustomNote: '',
+    inheritCategories: true,
+    categories: { ...baseCategories },
+    inheritModifiers: true,
+    modifiers: cloneModifierBlock(baseModifiers),
+    conditionNote: '',
+  };
+}
+
+export function cloneModifierBlock(m: PowerModifierBlock): PowerModifierBlock {
+  return {
+    ...m,
+    causesSpecialEffects: [...(m.causesSpecialEffects || [])],
+    preventsSpecialEffects: [...(m.preventsSpecialEffects || [])],
+    customLimitations: (m.customLimitations || []).map((c) => ({ ...c })),
+  };
+}
 
 export interface PowerBuilderInput {
   name: string;
   powerType: CorpsPowerType;
+  customPowerLabel?: string;
+  /** POW (standard), HLT (Natural paranormal abilities p. 114), or Item/Cyber-Battery POW (p. 112) */
+  attrSource: PowerAttrSource;
+  /** Base attribute rating used to preview effects & dedicated Item POW AP cost */
   powLevel: number;
-  fundingMode: PowerFundingMode;
-  // 6 mandatory categories: true = high (5 SP), false = low (2 SP)
-  ranged: boolean;
-  others: boolean;
-  invisible: boolean;
-  constant: boolean;
-  conscious: boolean;
-  inherent: boolean;
-  // Multiples (CORPS Core pp. 96–97)
-  areaMultiple: number;  // 0 = single target, 1 = 2m, 2 = 4m, 3 = 8m, 4 = 16m...
-  powerMultiple: number; // 0 = base POW, +1 = +2 effective POW (+3 SP each)
-  timeMultiple: number;  // 0 = Instant/1 phase, 1 = 1 turn, 2 = 1 min, 3 = 10 min, 4 = 1 hr, 5 = 1 day, 6 = Perm
-  rangeMultiple: number; // 0 = standard LOS/Touch, +1 = -1 Range Diff per step
-  // Modifiers
-  enhancements: string[];
-  limitations: string[];
-  /** Multiple custom limitations supported */
-  customLimitations: CustomPowerLimitation[];
-  /** Legacy single custom limitation fields (migrated automatically on load) */
-  customLimitationLabel?: string;
-  customLimitationSp?: number;
-  // Damage / effect options
+  /** Campaign Power Cost Multiplier (p. 95: 1.0, 0.5, 0.25, 0.1, or custom) */
+  campaignCostMultiplier: number;
+  /** Enforce 5 SP minimum before or after campaign multiplier */
+  minCostOrder: 'before_multiplier' | 'after_multiplier';
+  /** GM toggle: allow fractional multiples (< full ×2 / ×4 step) to cost < 5 SP */
+  allowFractionalBelow5Sp: boolean;
+  /** Time Multiple fractional scaling curve: linear (factor-1)/3 vs log4(factor) */
+  timeFractionalFormula: 'linear' | 'log4';
+  /** Optional Religious Magic Difficulty readout (Expansion p. 23) */
+  showReligiousDifficulty: boolean;
+  /** Active Framework Preset label (informational) */
+  frameworkPresetId?: string;
+
+  // Base Power 6 Mandatory Categories
+  categories: SixCategories;
+  // Base Power Modifiers & Limitations
+  modifiers: PowerModifierBlock;
+  // Attached Multiples (each built as its own sub-power entry)
+  multiples: PowerMultipleEntry[];
+
+  // Damage / display options
   damageMode: 'lethal' | 'nonlethal';
   baseDifficulty: number;
   notes: string;
+
+  // Legacy fields retained only for seamless migration of previously saved powers
+  fundingMode?: PowerFundingMode;
+  ranged?: boolean;
+  others?: boolean;
+  invisible?: boolean;
+  constant?: boolean;
+  conscious?: boolean;
+  inherent?: boolean;
+  areaMultiple?: number;
+  powerMultiple?: number;
+  timeMultiple?: number;
+  rangeMultiple?: number;
+  enhancements?: string[];
+  limitations?: string[];
+  customLimitations?: CustomPowerLimitation[];
+  customLimitationLabel?: string;
+  customLimitationSp?: number;
 }
 
 export const DEFAULT_POWER_INPUT: PowerBuilderInput = {
   name: 'Kinetic Blast',
   powerType: 'blast',
-  powLevel: 6,
-  fundingMode: 'character_pow',
-  ranged: true,
-  others: true,
-  invisible: false,
-  constant: false,
-  conscious: true,
-  inherent: true,
-  areaMultiple: 0,
-  powerMultiple: 0,
-  timeMultiple: 0,
-  rangeMultiple: 0,
-  enhancements: [],
-  limitations: [],
-  customLimitations: [],
+  customPowerLabel: '',
+  attrSource: 'pow',
+  powLevel: 5,
+  campaignCostMultiplier: 1.0,
+  minCostOrder: 'before_multiplier',
+  allowFractionalBelow5Sp: false,
+  timeFractionalFormula: 'linear',
+  showReligiousDifficulty: false,
+  frameworkPresetId: '',
+  categories: { ...DEFAULT_SIX_CATEGORIES },
+  modifiers: cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+  multiples: [],
   damageMode: 'lethal',
   baseDifficulty: 4,
   notes: '',
 };
 
-export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | undefined): PowerBuilderInput {
-  if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_POWER_INPUT, enhancements: [], limitations: [], customLimitations: [] };
-  }
-  let customLimitations: CustomPowerLimitation[] = Array.isArray(raw.customLimitations)
+/** Optional Framework Presets (Basic pp. 102–103) */
+export interface CorpsFrameworkPreset {
+  id: string;
+  label: string;
+  refPage: string;
+  summary: string;
+  apply: (prev: PowerBuilderInput) => PowerBuilderInput;
+}
+
+export const CORPS_FRAMEWORK_PRESETS: CorpsFrameworkPreset[] = [
+  {
+    id: 'psionics',
+    label: 'Psionics',
+    refPage: 'Basic p. 102',
+    summary: 'Inherent mental power, invisible signature, drains POW, conscious control.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'psionics',
+      attrSource: 'pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: true,
+        constant: false,
+        conscious: true,
+        inherent: true,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '1s',
+        castingRollDiff: 6,
+        castingSkillName: 'Psionics',
+      },
+    }),
+  },
+  {
+    id: 'meditative',
+    label: 'Meditative Techniques',
+    refPage: 'Basic p. 102',
+    summary: 'Inherent self-focused discipline (HLT or POW), non-ranged, requires brief stance/concentration.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'meditative',
+      attrSource: 'hlt',
+      categories: {
+        ranged: false,
+        others: false,
+        invisible: true,
+        constant: false,
+        conscious: true,
+        inherent: true,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '2s',
+        gesturesOrVocal: 'one',
+        castingRollDiff: 6,
+        castingSkillName: 'Meditation',
+      },
+    }),
+  },
+  {
+    id: 'ritual_magic',
+    label: 'Ritual Magic',
+    refPage: 'Basic p. 102',
+    summary: 'Focused visible magic requiring extended concentration, gestures + incantation, casting skill & backfire risk.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'ritual_magic',
+      attrSource: 'pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: false,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '10m',
+        concEachUse: true,
+        gesturesOrVocal: 'both',
+        castingRollDiff: 8,
+        castingSkillName: 'Ritual Magic',
+        backfiresOnFail: true,
+      },
+    }),
+  },
+  {
+    id: 'elemental',
+    label: 'Elemental Magic',
+    refPage: 'Basic p. 102',
+    summary: 'Visible elemental projection with Similar Power school discount and environmental weakness.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'elemental',
+      attrSource: 'pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: true,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        gesturesOrVocal: 'one',
+        similarPowerSp: 2,
+        similarPowerSphere: 'Chosen Element (2× penalty outside sphere)',
+        weaknessRoll: 'uncommon_5',
+        weaknessNote: 'Opposing element negates power',
+      },
+    }),
+  },
+  {
+    id: 'necromancy',
+    label: 'Necromancy',
+    refPage: 'Basic p. 102',
+    summary: 'Focused visible dark ritual with 1 min prep, undead/death scope limit, side effect, and Psych Lim.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'necromancy',
+      attrSource: 'pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: false,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '1m',
+        gesturesOrVocal: 'both',
+        castingRollDiff: 8,
+        castingSkillName: 'Necromancy',
+        limitedEffectSp: 2,
+        limitedEffectNote: 'Dead tissue / spirits / life-force only',
+        sideEffect: true,
+        sideEffectNote: 'Corruptive aura / backlash',
+        psychLimRequired: true,
+      },
+    }),
+  },
+  {
+    id: 'channeler',
+    label: 'Channeler',
+    refPage: 'Basic p. 103',
+    summary: 'Channels external force with visible manifestation, brief invocation, and side-effect bleed.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'channeler',
+      attrSource: 'pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: true,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '5s',
+        gesturesOrVocal: 'both',
+        sideEffect: true,
+        sideEffectNote: 'Entity / patron influence',
+      },
+    }),
+  },
+  {
+    id: 'divine_service',
+    label: 'Divine Service',
+    refPage: 'Basic p. 103 / Exp. p. 23',
+    summary: 'Focused faithful invocation with Religious Magic Difficulty readout, vocal prayer, and Psych Lim vow.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'divine_service',
+      attrSource: 'pow',
+      showReligiousDifficulty: true,
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: false,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        concTime: '2s',
+        gesturesOrVocal: 'one',
+        psychLimRequired: true,
+        castingRollDiff: 6,
+        castingSkillName: 'Religion / Theology',
+      },
+    }),
+  },
+  {
+    id: 'enchanted_item',
+    label: 'Potions / Scrolls / Rings / Wands',
+    refPage: 'Basic p. 103',
+    summary: 'Power stored in a focus object with limited uses and enchanting Difficulty/Cr/Hours calculation.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'enchanted_item',
+      attrSource: 'item_pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: true,
+        conscious: true,
+        inherent: false,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        inObject: true,
+        limitedUses: '4_8',
+        rechargeable: true,
+      },
+    }),
+  },
+  {
+    id: 'cyberware',
+    label: 'Cyberware / Cyber-Battery',
+    refPage: 'Basic pp. 103, 112',
+    summary: 'Implanted device using dedicated Cyber-Battery POW (POW² AP), focused, immutable.',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'cyberware',
+      attrSource: 'item_pow',
+      categories: {
+        ranged: true,
+        others: true,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: false,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        inObject: true,
+        immutable: true,
+      },
+    }),
+  },
+];
+
+function normalizeSixCategories(raw: Partial<SixCategories> | undefined, legacy?: Partial<PowerBuilderInput>): SixCategories {
+  return {
+    ranged: raw?.ranged ?? legacy?.ranged ?? DEFAULT_SIX_CATEGORIES.ranged,
+    others: raw?.others ?? legacy?.others ?? DEFAULT_SIX_CATEGORIES.others,
+    invisible: raw?.invisible ?? legacy?.invisible ?? DEFAULT_SIX_CATEGORIES.invisible,
+    constant: raw?.constant ?? legacy?.constant ?? DEFAULT_SIX_CATEGORIES.constant,
+    conscious: raw?.conscious ?? legacy?.conscious ?? DEFAULT_SIX_CATEGORIES.conscious,
+    inherent: raw?.inherent ?? legacy?.inherent ?? DEFAULT_SIX_CATEGORIES.inherent,
+  };
+}
+
+function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): PowerModifierBlock {
+  if (!raw || typeof raw !== 'object') return cloneModifierBlock(DEFAULT_MODIFIER_BLOCK);
+  const customLimitations: CustomPowerLimitation[] = Array.isArray(raw.customLimitations)
     ? raw.customLimitations
         .filter((c) => c && typeof c === 'object')
         .map((c, idx) => ({
           id: typeof c.id === 'string' && c.id ? c.id : `clim_${idx}_${Date.now().toString(36)}`,
           label: typeof c.label === 'string' ? c.label : '',
-          spReduction: Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
+          spReduction: Math.max(-20, Math.min(30, Math.round(Number(c.spReduction) || 0))),
           note: typeof c.note === 'string' ? c.note : undefined,
         }))
     : [];
 
-  // Migrate legacy single custom limitation if present and customLimitations is empty
-  if (
-    customLimitations.length === 0 &&
-    ((typeof raw.customLimitationLabel === 'string' && raw.customLimitationLabel.trim().length > 0) ||
-      (typeof raw.customLimitationSp === 'number' && raw.customLimitationSp > 0))
-  ) {
-    customLimitations = [
-      {
-        id: 'clim_legacy',
-        label: raw.customLimitationLabel?.trim() || 'Custom Limitation',
-        spReduction: Math.max(0, Math.min(20, Math.round(Number(raw.customLimitationSp) || 0))),
-      },
-    ];
-  }
-
   return {
-    ...DEFAULT_POWER_INPUT,
+    ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
     ...raw,
-    enhancements: Array.isArray(raw.enhancements) ? raw.enhancements.filter((x): x is string => typeof x === 'string') : [],
-    limitations: Array.isArray(raw.limitations) ? raw.limitations.filter((x): x is string => typeof x === 'string') : [],
+    minAttrThreshold: Math.max(1, Math.min(30, Math.round(Number(raw.minAttrThreshold) || 4))),
+    combatRollExtraRm: Math.max(0, Math.min(20, Math.round(Number(raw.combatRollExtraRm) || 0))),
+    limitedEffectSp: Math.max(0, Math.min(5, Math.round(Number(raw.limitedEffectSp) || 0))),
+    similarPowerSp: Math.max(0, Math.min(5, Math.round(Number(raw.similarPowerSp) || 0))),
+    causesSpecialEffects: Array.isArray(raw.causesSpecialEffects)
+      ? raw.causesSpecialEffects.filter((s): s is string => typeof s === 'string')
+      : [],
+    preventsSpecialEffects: Array.isArray(raw.preventsSpecialEffects)
+      ? raw.preventsSpecialEffects.filter((s): s is string => typeof s === 'string')
+      : [],
     customLimitations,
-    customLimitationLabel: undefined,
-    customLimitationSp: undefined,
   };
 }
 
-export const CORPS_POWER_PRESETS: Array<{ label: string; input: PowerBuilderInput }> = [
-  {
-    label: 'Pyrokinetic Blast',
-    input: {
+export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | undefined): PowerBuilderInput {
+  if (!raw || typeof raw !== 'object') {
+    return {
       ...DEFAULT_POWER_INPUT,
-      name: 'Pyrokinetic Blast',
-      powerType: 'blast',
-      powLevel: 7,
-      ranged: true,
-      others: true,
-      invisible: false,
-      constant: false,
-      conscious: true,
-      inherent: true,
-      areaMultiple: 1,
-      limitations: ['gesture'],
-      customLimitations: [],
-      notes: 'Fiery bolt detonating in a 2m radius; targets hit may ignite.',
-    },
-  },
-  {
-    label: 'Telekinetic Grasp',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Telekinetic Grasp',
-      powerType: 'telekinesis',
-      powLevel: 6,
-      ranged: true,
-      others: true,
-      invisible: true,
-      constant: false,
-      conscious: true,
-      inherent: true,
-      timeMultiple: 1,
-      limitations: ['concentration'],
-      customLimitations: [],
-      notes: 'Invisible psychokinetic force; remote STR equal to Effective POW.',
-    },
-  },
-  {
-    label: 'Force Field Armor',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Force Field Armor',
-      powerType: 'armor',
-      powLevel: 6,
-      ranged: false,
-      others: false,
-      invisible: false,
-      constant: true,
-      conscious: true,
-      inherent: true,
-      timeMultiple: 2,
-      customLimitations: [],
-      notes: 'Visible shimmering barrier around self granting paranormal AV.',
-    },
-  },
-  {
-    label: 'Healing Touch (Add)',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Healing Touch',
-      powerType: 'add',
-      powLevel: 6,
-      ranged: false,
-      others: true,
-      invisible: false,
-      constant: false,
-      conscious: true,
-      inherent: true,
-      timeMultiple: 2,
-      limitations: ['gesture', 'heavy_drain'],
-      customLimitations: [],
-      notes: 'Accelerates natural healing or restores HLT / reduces shock by touch.',
-    },
-  },
-  {
-    label: 'Telepathic Dominate',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Telepathic Command',
-      powerType: 'dominate',
-      powLevel: 6,
-      ranged: true,
-      others: true,
-      invisible: true,
-      constant: false,
-      conscious: true,
-      inherent: true,
-      timeMultiple: 1,
-      limitations: ['concentration'],
-      customLimitations: [],
-      notes: 'Subtle mental compulsion; opposed against target WIL.',
-    },
-  },
-  {
-    label: 'Phase Teleport',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Phase Blink',
-      powerType: 'teleport',
-      powLevel: 6,
-      ranged: true,
-      others: false,
-      invisible: false,
-      constant: false,
-      conscious: true,
-      inherent: true,
-      rangeMultiple: 1,
-      customLimitations: [],
-      notes: 'Instant line-of-sight translocation with audible air snap.',
-    },
-  },
-  {
-    label: 'Energy Absorb',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Kinetic / Energy Absorb',
-      powerType: 'absorb',
-      powLevel: 6,
-      ranged: false,
-      others: false,
-      invisible: true,
-      constant: true,
-      conscious: false,
-      inherent: true,
-      limitations: ['specific_target'],
-      customLimitations: [],
-      notes: 'Automatically absorbs incoming energy damage up to POW into stored reserve.',
-    },
-  },
-  {
-    label: 'Cyber-Battery Blast (Core p.112)',
-    input: {
-      ...DEFAULT_POWER_INPUT,
-      name: 'Cyber-Arc Emitter',
-      powerType: 'blast',
-      powLevel: 5,
-      fundingMode: 'dedicated_pow',
-      ranged: true,
-      others: true,
-      invisible: false,
-      constant: false,
-      conscious: true,
-      inherent: false,
-      enhancements: ['nonlethal_toggle'],
-      limitations: ['breakable_focus'],
-      customLimitations: [],
-      notes: 'Implanted POW-5 cyber-battery (25 AP) powering wrist arc projector.',
-    },
-  },
-];
+      categories: { ...DEFAULT_SIX_CATEGORIES },
+      modifiers: cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+      multiples: [],
+    };
+  }
 
-export const AREA_MULTIPLE_LABELS = [
-  'Single Target',
-  '2 m radius (1 hex)',
-  '4 m radius (2 hexes)',
-  '8 m radius (4 hexes)',
-  '16 m radius (8 hexes)',
-  '32 m radius (16 hexes)',
-  '64 m radius (32 hexes)',
-];
+  // Migrate attrSource from legacy fundingMode
+  let attrSource: PowerAttrSource = raw.attrSource || 'pow';
+  if (!raw.attrSource && raw.fundingMode) {
+    if (raw.fundingMode === 'dedicated_pow') attrSource = 'item_pow';
+    else attrSource = 'pow';
+  }
 
-export const TIME_MULTIPLE_LABELS = [
-  'Instant / 1 Phase',
-  '1 Turn (5 sec)',
-  '1 Minute',
-  '10 Minutes',
-  '1 Hour',
-  '1 Day',
-  'Permanent / Indefinite',
-];
+  let powerType: CorpsPowerType = raw.powerType || 'blast';
+  let showReligiousDifficulty = Boolean(raw.showReligiousDifficulty);
+  if (powerType === 'divine_miracle') {
+    powerType = 'custom';
+    showReligiousDifficulty = true;
+  }
+
+  const categories = normalizeSixCategories(raw.categories, raw);
+  const modifiers = normalizeModifierBlock(raw.modifiers);
+
+  // Migrate legacy customLimitations / legacy limitations array if no new modifiers block was saved
+  if (!raw.modifiers) {
+    const legacyCustom: CustomPowerLimitation[] = [];
+    if (Array.isArray(raw.customLimitations)) {
+      for (const c of raw.customLimitations) {
+        if (c && typeof c === 'object') {
+          legacyCustom.push({
+            id: c.id || `clim_mig_${Math.random().toString(36).slice(2, 6)}`,
+            label: c.label || '',
+            spReduction: Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
+            note: c.note,
+          });
+        }
+      }
+    } else if (raw.customLimitationLabel || raw.customLimitationSp) {
+      legacyCustom.push({
+        id: 'clim_legacy',
+        label: raw.customLimitationLabel || 'Custom Limitation',
+        spReduction: Math.max(0, Math.min(20, Math.round(Number(raw.customLimitationSp) || 0))),
+      });
+    }
+    if (Array.isArray(raw.limitations)) {
+      if (raw.limitations.includes('gesture')) modifiers.gesturesOrVocal = 'both';
+      else if (raw.limitations.includes('gesture_only') || raw.limitations.includes('incantation_only')) {
+        modifiers.gesturesOrVocal = 'one';
+      }
+      if (raw.limitations.includes('prep_1_phase')) modifiers.concTime = '1s';
+      else if (raw.limitations.includes('prep_1_turn')) modifiers.concTime = '5s';
+      else if (raw.limitations.includes('prep_1_min')) modifiers.concTime = '1m';
+      else if (raw.limitations.includes('prep_10_min')) modifiers.concTime = '10m';
+      else if (raw.limitations.includes('prep_1_hour')) modifiers.concTime = '1h';
+      if (raw.limitations.includes('focus_bulky')) modifiers.bulkyOver5kg = true;
+      if (raw.limitations.includes('focus_immobile')) modifiers.immovableOver100kg = true;
+      if (raw.limitations.includes('uses_single')) modifiers.limitedUses = '1';
+      else if (raw.limitations.includes('uses_1_day')) modifiers.limitedUses = '1';
+      else if (raw.limitations.includes('limited_uses')) modifiers.limitedUses = '2_3';
+      else if (raw.limitations.includes('uses_4_day')) modifiers.limitedUses = '4_8';
+      else if (raw.limitations.includes('uses_8_day')) modifiers.limitedUses = '9_15';
+      else if (raw.limitations.includes('uses_16_day')) modifiers.limitedUses = '16_24';
+      if (raw.limitations.includes('side_effect') || raw.limitations.includes('side_effect_minor')) {
+        modifiers.sideEffect = true;
+      }
+    }
+    if (Array.isArray(raw.enhancements) && raw.enhancements.includes('armor_piercing')) {
+      modifiers.causesSpecialEffects.push('Armor-Piercing (½ AV)');
+    }
+    if (legacyCustom.length > 0) modifiers.customLimitations = legacyCustom;
+  }
+
+  // Migrate legacy multiples counts into PowerMultipleEntry[] if multiples array is absent
+  let multiples: PowerMultipleEntry[] = [];
+  if (Array.isArray(raw.multiples)) {
+    multiples = raw.multiples
+      .filter((m) => m && typeof m === 'object')
+      .map((m, i) => {
+        const mType: PowerMultipleType =
+          m.type === 'power' || m.type === 'area' || m.type === 'time' || m.type === 'target'
+            ? m.type
+            : 'power';
+        const maxF = mType === 'time' ? 4.0 : 2.0;
+        const factor = Math.max(1.05, Math.min(maxF, Number(m.factor) || maxF));
+        return {
+          id: typeof m.id === 'string' && m.id ? m.id : `mult_${i}_${Date.now().toString(36)}`,
+          label: typeof m.label === 'string' && m.label.trim() ? m.label : `${mType[0].toUpperCase()}${mType.slice(1)} Multiple #${i + 1}`,
+          type: mType,
+          dependencyMode: m.dependencyMode === 'independent' ? 'independent' : 'stacked',
+          factor,
+          areaMode: m.areaMode || (mType === 'area' ? 'radius' : undefined),
+          areaCustomNote: typeof m.areaCustomNote === 'string' ? m.areaCustomNote : '',
+          inheritCategories: m.inheritCategories !== false,
+          categories: normalizeSixCategories(m.categories, raw),
+          inheritModifiers: m.inheritModifiers !== false,
+          modifiers: normalizeModifierBlock(m.modifiers),
+          conditionNote: typeof m.conditionNote === 'string' ? m.conditionNote : '',
+        };
+      });
+  } else {
+    let idx = 1;
+    for (let i = 0; i < Math.min(4, Number(raw.powerMultiple) || 0); i++) {
+      multiples.push(createDefaultMultiple('power', categories, modifiers, idx++));
+    }
+    for (let i = 0; i < Math.min(4, Number(raw.areaMultiple) || 0); i++) {
+      multiples.push(createDefaultMultiple('area', categories, modifiers, idx++));
+    }
+    for (let i = 0; i < Math.min(6, Number(raw.timeMultiple) || 0); i++) {
+      multiples.push(createDefaultMultiple('time', categories, modifiers, idx++));
+    }
+  }
+
+  const multNum = Number(raw.campaignCostMultiplier);
+  const campaignCostMultiplier = Number.isFinite(multNum) && multNum > 0 ? Math.min(10, multNum) : 1.0;
+
+  return {
+    name: typeof raw.name === 'string' ? raw.name : DEFAULT_POWER_INPUT.name,
+    powerType,
+    customPowerLabel: typeof raw.customPowerLabel === 'string' ? raw.customPowerLabel : '',
+    attrSource,
+    powLevel: Math.max(1, Math.min(30, Math.round(Number(raw.powLevel) || DEFAULT_POWER_INPUT.powLevel))),
+    campaignCostMultiplier,
+    minCostOrder: raw.minCostOrder === 'after_multiplier' ? 'after_multiplier' : 'before_multiplier',
+    allowFractionalBelow5Sp: Boolean(raw.allowFractionalBelow5Sp),
+    timeFractionalFormula: raw.timeFractionalFormula === 'log4' ? 'log4' : 'linear',
+    showReligiousDifficulty,
+    frameworkPresetId: typeof raw.frameworkPresetId === 'string' ? raw.frameworkPresetId : '',
+    categories,
+    modifiers,
+    multiples,
+    damageMode: raw.damageMode === 'nonlethal' ? 'nonlethal' : 'lethal',
+    baseDifficulty: Math.max(1, Math.min(25, Math.round(Number(raw.baseDifficulty) || 4))),
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+  };
+}
+
+export interface EvaluatedBlockCost {
+  effectiveCategories: SixCategories;
+  categorySpBreakdown: Array<{ id: keyof SixCategories; label: string; choice: string; sp: number }>;
+  baseCategorySp: number;
+  positiveModSp: number;
+  negativeModSp: number;
+  modifierLines: Array<{ label: string; delta: number; note?: string }>;
+  rawBuiltSp: number;
+  omniCapApplied: boolean;
+  warnings: string[];
+  canFailRoll: boolean;
+}
+
+export function evaluatePowerBlock(
+  categories: SixCategories,
+  mods: PowerModifierBlock,
+  isBasePower: boolean
+): EvaluatedBlockCost {
+  const warnings: string[] = [];
+
+  // Omni-Power (+10 SP) locks base 6 categories to 30 SP max (all 6 set to 5 SP)
+  const effectiveCategories: SixCategories = mods.omniPower
+    ? { ranged: true, others: true, invisible: true, constant: true, conscious: true, inherent: true }
+    : { ...categories };
+
+  const categorySpBreakdown: EvaluatedBlockCost['categorySpBreakdown'] = [
+    {
+      id: 'ranged',
+      label: 'Range',
+      choice: effectiveCategories.ranged ? 'Ranged (LOS)' : 'Non-Ranged (Touch/Same Hex)',
+      sp: effectiveCategories.ranged ? 5 : 2,
+    },
+    {
+      id: 'others',
+      label: 'Target',
+      choice: effectiveCategories.others ? 'Usable on Others' : 'Self Only',
+      sp: effectiveCategories.others ? 5 : 2,
+    },
+    {
+      id: 'invisible',
+      label: 'Visibility',
+      choice: effectiveCategories.invisible ? 'Invisible' : 'Visible',
+      sp: effectiveCategories.invisible ? 5 : 2,
+    },
+    {
+      id: 'constant',
+      label: 'Drain',
+      choice: effectiveCategories.constant ? 'Constant (No Drain)' : 'Drains POW/HLT',
+      sp: effectiveCategories.constant ? 5 : 2,
+    },
+    {
+      id: 'conscious',
+      label: 'Control',
+      choice: effectiveCategories.conscious ? 'Conscious' : 'Automatic / Independent',
+      sp: effectiveCategories.conscious ? 5 : 2,
+    },
+    {
+      id: 'inherent',
+      label: 'Source',
+      choice: effectiveCategories.inherent ? 'Inherent' : 'Requires Focus',
+      sp: effectiveCategories.inherent ? 5 : 2,
+    },
+  ];
+
+  const baseCategorySp = categorySpBreakdown.reduce((s, c) => s + c.sp, 0);
+  const modifierLines: Array<{ label: string; delta: number; note?: string }> = [];
+
+  // Threshold & Prep
+  if (mods.minAttrRequired) {
+    modifierLines.push({
+      label: `Min Rating ≥ ${mods.minAttrThreshold}`,
+      delta: -1,
+      note: `Must have at least ${mods.minAttrThreshold} to activate`,
+    });
+  }
+
+  const concDef = CONC_TIME_OPTIONS.find((o) => o.id === mods.concTime) || CONC_TIME_OPTIONS[0];
+  if (concDef.discount > 0) {
+    modifierLines.push({
+      label: `Concentration: ${concDef.label.split(' (')[0]}`,
+      delta: -concDef.discount,
+      note: 'Triggers Init 0 on last second, AWR Init after',
+    });
+    if (mods.delayedRelease === 'fixed') {
+      const add = Math.ceil(concDef.discount / 2);
+      modifierLines.push({ label: 'Delayed Release (Fixed)', delta: add, note: 'Basic p. 97' });
+    } else if (mods.delayedRelease === 'variable') {
+      modifierLines.push({ label: 'Delayed Release (Variable)', delta: concDef.discount, note: 'Basic p. 97' });
+    }
+  }
+  if (mods.concEachUse) {
+    modifierLines.push({ label: 'Concentration Each Use', delta: -2 });
+  }
+  if (mods.gesturesOrVocal === 'one') {
+    modifierLines.push({ label: 'Gestures OR Vocalization', delta: -1 });
+  } else if (mods.gesturesOrVocal === 'both') {
+    modifierLines.push({ label: 'Gestures AND Vocalization', delta: -2 });
+  }
+
+  // Target Resistance
+  if (mods.targetResistLevel > 0) {
+    if (!effectiveCategories.others) {
+      warnings.push('Target Resistance only applies to powers Usable on Others.');
+    } else {
+      const rDef = TARGET_RESIST_OPTIONS.find((o) => o.level === mods.targetResistLevel);
+      if (rDef) {
+        modifierLines.push({
+          label: `Target Resists (POW vs ${mods.targetResistStat}${rDef.bonusText})`,
+          delta: -rDef.discount,
+        });
+      }
+    }
+  }
+
+  // Skill / Combat Roll Requirements
+  const castDef = CASTING_ROLL_OPTIONS.find((o) => o.diff === mods.castingRollDiff);
+  if (castDef && castDef.discount > 0) {
+    const skLabel = mods.castingSkillName?.trim() ? ` (${mods.castingSkillName.trim()})` : '';
+    modifierLines.push({
+      label: `Casting / Knowledge Roll Diff ${castDef.diff}${skLabel}`,
+      delta: -castDef.discount,
+    });
+  }
+  if (mods.combatRollEnabled) {
+    const extraRm = mods.combatRollType === 'ranged' ? Math.max(0, Math.round(Number(mods.combatRollExtraRm) || 0)) : 0;
+    const netDelta = -3 + extraRm;
+    modifierLines.push({
+      label:
+        mods.combatRollType === 'ranged'
+          ? `Ranged Combat Roll (RM ${extraRm})`
+          : 'Melee Combat Roll',
+      delta: netDelta,
+      note: extraRm > 0 ? `−3 base + ${extraRm} extra RM` : 'Range Mod 0',
+    });
+  }
+
+  const canFailRoll =
+    Boolean(castDef && castDef.discount > 0) ||
+    mods.combatRollEnabled ||
+    mods.weaknessRoll !== 'none' ||
+    effectiveCategories.ranged;
+
+  // General Modifiers
+  if (mods.omniPower) {
+    modifierLines.push({
+      label: 'Omni-Power',
+      delta: 10,
+      note: 'Locks base 6 categories to 30 SP; final base cost capped at 30 SP unless offset',
+    });
+  }
+  if (mods.preparedTripwire) {
+    modifierLines.push({
+      label: 'Prepared / Tripwire',
+      delta: 5,
+      note: '−1 current POW per active trap until triggered/released',
+    });
+  }
+  for (const eff of mods.causesSpecialEffects) {
+    const txt = eff.trim() || 'Special Effect';
+    modifierLines.push({ label: `Causes: ${txt}`, delta: 5 });
+  }
+  for (const eff of mods.preventsSpecialEffects) {
+    const txt = eff.trim() || 'Prevented Effect';
+    modifierLines.push({ label: `Prevents: ${txt}`, delta: 1 });
+  }
+  if (mods.backfiresOnFail) {
+    if (!canFailRoll) {
+      warnings.push('Backfires on failure requires a roll that can fail (Casting Roll, Combat Roll, Ranged AWR, or Weakness roll).');
+    } else {
+      modifierLines.push({ label: 'Backfires on Failure', delta: -3 });
+    }
+  }
+  if (mods.sideEffect) {
+    modifierLines.push({
+      label: `Side Effect${mods.sideEffectNote.trim() ? `: ${mods.sideEffectNote.trim()}` : ''}`,
+      delta: -1,
+      note: '1 POW per 5 POW used diverted to detrimental effect',
+    });
+  }
+  if (mods.aptitudeOnly) {
+    modifierLines.push({
+      label: 'Aptitude Only',
+      delta: -3,
+      note: 'Usable only at POW/HLT Aptitude; disallows Power Multiples',
+    });
+  }
+  if (mods.psychLimRequired) {
+    modifierLines.push({
+      label: 'Requires Psych Lim (= Max Base POW)',
+      delta: -3,
+    });
+  }
+  if (mods.limitedEffectSp > 0) {
+    const sp = Math.min(5, Math.max(1, Math.round(mods.limitedEffectSp)));
+    modifierLines.push({
+      label: `Limited Effect${mods.limitedEffectNote.trim() ? `: ${mods.limitedEffectNote.trim()}` : ''}`,
+      delta: -sp,
+    });
+  }
+  const weakDef = WEAKNESS_OPTIONS.find((w) => w.id === mods.weaknessRoll);
+  if (weakDef && weakDef.discount > 0) {
+    modifierLines.push({
+      label: `Weakness (${weakDef.label.split(' (')[0]})${mods.weaknessNote.trim() ? `: ${mods.weaknessNote.trim()}` : ''}`,
+      delta: -weakDef.discount,
+    });
+  }
+  if (mods.immutable) {
+    modifierLines.push({ label: 'Immutable Power', delta: -5, note: 'Modifiers cannot be changed later' });
+  }
+  if (mods.similarPowerSp > 0) {
+    const sp = Math.min(5, Math.max(1, Math.round(mods.similarPowerSp)));
+    modifierLines.push({
+      label: `Similar Power (${mods.similarPowerSphere.trim() || 'Chosen School/Element'})`,
+      delta: -sp,
+      note: '2× penalty outside chosen sphere',
+    });
+  }
+
+  // Focus / Object Modifiers
+  if (mods.inObject) {
+    modifierLines.push({
+      label: 'Power in an Object',
+      delta: 0,
+      note: 'If stolen/destroyed SP is lost; see Enchanting Diff/AV/Cr',
+    });
+  }
+  if (mods.bulkyOver5kg) {
+    modifierLines.push({ label: 'Bulky / Not Concealable (>5 kg)', delta: -2 });
+  }
+  if (mods.immovableOver100kg) {
+    modifierLines.push({ label: 'Not Movable (>100 kg)', delta: -5 });
+  }
+  const limUsesDef = LIMITED_USES_OPTIONS.find((u) => u.id === mods.limitedUses);
+  if (limUsesDef && limUsesDef.discount > 0) {
+    modifierLines.push({
+      label: `Limited Uses: ${limUsesDef.label.split(' (')[0]}${mods.rechargeable ? ' (Rechargeable)' : ''}`,
+      delta: -limUsesDef.discount,
+      note: mods.rechargeable ? '1 hr per SP per charge' : undefined,
+    });
+  } else if (mods.rechargeable && mods.limitedUses !== 'unlimited') {
+    modifierLines.push({
+      label: `Limited Uses: ${limUsesDef?.label.split(' (')[0] || '25+'} (Rechargeable)`,
+      delta: 0,
+      note: '1 hr per SP per charge',
+    });
+  }
+
+  // Custom Limitations
+  for (const clim of mods.customLimitations) {
+    const val = Math.round(Number(clim.spReduction) || 0);
+    if (val !== 0 || clim.label.trim()) {
+      modifierLines.push({
+        label: clim.label.trim() || 'Custom Limitation',
+        delta: -val,
+        note: clim.note?.trim() || undefined,
+      });
+    }
+  }
+
+  let positiveModSp = 0;
+  let negativeModSp = 0;
+  for (const line of modifierLines) {
+    if (line.delta > 0) positiveModSp += line.delta;
+    else if (line.delta < 0) negativeModSp += Math.abs(line.delta);
+  }
+
+  let rawBuiltSp = baseCategorySp + positiveModSp - negativeModSp;
+  let omniCapApplied = false;
+  if (mods.omniPower && isBasePower && rawBuiltSp > 30) {
+    // CORPS Basic p. 98: Omni-power (+10) final cost capped at 30 SP (limits reduce from 40 before cap -> rawBuiltSp already includes limits, capped at 30)
+    rawBuiltSp = 30;
+    omniCapApplied = true;
+  }
+
+  return {
+    effectiveCategories,
+    categorySpBreakdown,
+    baseCategorySp,
+    positiveModSp,
+    negativeModSp,
+    modifierLines,
+    rawBuiltSp,
+    omniCapApplied,
+    warnings,
+    canFailRoll,
+  };
+}
+
+export interface EvaluatedMultipleResult {
+  entry: PowerMultipleEntry;
+  effectiveCategories: SixCategories;
+  effectiveModifiers: PowerModifierBlock;
+  blockEval: EvaluatedBlockCost;
+  fullStepBuiltSp: number;
+  isFractional: boolean;
+  fractionalRawSp: number;
+  finalMultipleSp: number;
+  minFloorApplied: boolean;
+  contextDiffs: string[];
+  disallowedByAptitudeOnly: boolean;
+}
+
+export interface ObjectEnchantmentStats {
+  enabled: boolean;
+  totalApSp: number;
+  enchantDiff: number | null; // ceil(sqrt(AP+SP)) if <= 36 else null (>36 impossible/beyond chart)
+  itemAvBonus: number;        // +ceil(sqrt(AP+SP))
+  creationHours: number;      // 25 hrs per SP
+  creationCostCr: number;     // 1,000 Cr per SP
+  rechargeHoursPerCharge: number | null; // 1 hr per SP per charge if rechargeable
+}
 
 export interface PowerBuilderResult {
   typeDef: CorpsPowerTypeDef;
-  categorySpBreakdown: Array<{ label: string; choice: string; sp: number }>;
-  baseCategorySp: number;
-  multiplesSp: number;
-  enhancementsSp: number;
-  limitationsSp: number;
-  rawSpCost: number;
+  attrLabel: 'POW' | 'HLT' | 'Item POW';
+  baseEval: EvaluatedBlockCost;
+  baseRawSp: number;
+  baseFinalSp: number;
+  baseMinFloorApplied: boolean;
+  multiplesEval: EvaluatedMultipleResult[];
+  multiplesTotalSp: number;
+  totalSpBeforeCampaign: number;
   finalSpCost: number;
   finalApCost: number;
+  campaignCostMultiplier: number;
+  religiousMagicDiff: number | null;
+  objectEnchantment: ObjectEnchantmentStats;
+  basePow: number;
+  maxEffectivePow: number;
   effectivePow: number;
   rangeLabel: string;
   areaLabel: string;
   durationLabel: string;
+  targetsLabel: string;
   activationLabel: string;
+  drainRuleText: string;
   exertionCost: number;
   difficulty: number;
+  rollAttr: CharAttrKey;
+  rollHint: string;
   effectSummary: string;
   limitationsSummary: string;
-  enhancementsSummary: string;
-  minFloorApplied: boolean;
+  conditionalStates: CharPowerConditionalState[];
+  warnings: string[];
+}
+
+function describeCategoryDiffs(base: SixCategories, sub: SixCategories, mods: PowerModifierBlock, baseMods: PowerModifierBlock): string[] {
+  const diffs: string[] = [];
+  if (sub.ranged !== base.ranged) diffs.push(sub.ranged ? 'Ranged (LOS)' : 'Touch / Same Hex');
+  if (sub.others !== base.others) diffs.push(sub.others ? 'Usable on Others' : 'Self Only');
+  if (sub.invisible !== base.invisible) diffs.push(sub.invisible ? 'Invisible' : 'Visible');
+  if (sub.constant !== base.constant) diffs.push(sub.constant ? 'No Drain' : 'Drains POW/HLT');
+  if (sub.conscious !== base.conscious) diffs.push(sub.conscious ? 'Conscious' : 'Automatic');
+  if (sub.inherent !== base.inherent) diffs.push(sub.inherent ? 'Inherent' : 'Requires Focus');
+
+  if (mods.concTime !== baseMods.concTime) {
+    const c = CONC_TIME_OPTIONS.find((x) => x.id === mods.concTime);
+    diffs.push(`Conc: ${c ? c.label.split(' (')[0] : mods.concTime}`);
+  }
+  if (mods.gesturesOrVocal !== baseMods.gesturesOrVocal) {
+    diffs.push(mods.gesturesOrVocal === 'both' ? 'Gestures+Vocal' : mods.gesturesOrVocal === 'one' ? 'Gesture/Vocal' : 'No Gestures');
+  }
+  if (mods.castingRollDiff !== baseMods.castingRollDiff && mods.castingRollDiff > 0) {
+    diffs.push(`Casting Diff ${mods.castingRollDiff}`);
+  }
+  if (mods.combatRollEnabled !== baseMods.combatRollEnabled && mods.combatRollEnabled) {
+    diffs.push(mods.combatRollType === 'ranged' ? `Ranged Combat (RM ${mods.combatRollExtraRm})` : 'Melee Combat Roll');
+  }
+  if (mods.limitedUses !== baseMods.limitedUses && mods.limitedUses !== 'unlimited') {
+    const lu = LIMITED_USES_OPTIONS.find((x) => x.id === mods.limitedUses);
+    if (lu) diffs.push(`Uses: ${lu.label.split(' (')[0]}`);
+  }
+  return diffs;
+}
+
+function formatEffectForPower(
+  input: PowerBuilderInput,
+  effPow: number,
+  durationLabel: string
+): string {
+  const dmgMode = input.damageMode === 'nonlethal' ? 'Non-Lethal' : 'Lethal';
+  const apNote = input.modifiers.causesSpecialEffects.some((s) => /armor[- ]?piercing|\bap\b/i.test(s))
+    ? ' (AP)'
+    : '';
+  switch (input.powerType) {
+    case 'blast':
+      return `DV ${effPow} ${dmgMode}${apNote}`;
+    case 'mental_blast':
+      return `Psychic DV ${effPow} (ignores physical AV)`;
+    case 'armor':
+      return `Paranormal AV ${effPow}${input.modifiers.limitedEffectSp > 0 ? ` (AV ${effPow * 2} vs limited)` : ''}`;
+    case 'telekinesis':
+      return `Remote STR ${effPow} (Full Load ${effPow * effPow} kg)`;
+    case 'add':
+      return `+${effPow} Attribute/Stat boost`;
+    case 'subtract':
+      return `−${effPow} Target Attribute/Stat penalty`;
+    case 'absorb':
+      return `Absorb up to ${effPow} DV into POW`;
+    case 'block':
+      return `Negate powers/effects up to ${effPow}`;
+    case 'dominate':
+      return `Dominate (Eff. POW ${effPow} vs WIL/POW)`;
+    case 'telepathy':
+      return `Telepathy (Eff. POW ${effPow})`;
+    case 'teleport':
+      return `Teleport (Eff. POW ${effPow}, AWR vs Range Diff)`;
+    case 'clairsentience':
+      return `Clairsentience (Eff. POW ${effPow}, AWR vs Range Diff)`;
+    case 'detect':
+      return `Detect (Eff. POW ${effPow}, AWR vs Range Diff)`;
+    case 'precognition':
+      return `Precognition (Eff. POW ${effPow})`;
+    case 'protect':
+      return `Protect Rating ${effPow}`;
+    case 'create':
+      return `Create ${effPow} units (${durationLabel})`;
+    case 'shapeshift':
+      return `Shapeshift (±${Math.ceil(effPow / 2)} Size / form)`;
+    case 'alter_probability':
+      return `Alter Probability (Eff. POW ${effPow})`;
+    case 'thermokinesis':
+      return `Thermokinesis (Thermal DV ${effPow} ${dmgMode})`;
+    default:
+      return `${input.customPowerLabel?.trim() || 'Custom Power'} (Eff. POW ${effPow})`;
+  }
+}
+
+function formatDurationFromProduct(timeProduct: number, fullTimeCount: number): string {
+  if (timeProduct <= 1.0001) return 'Instant / 1 sec';
+  if (Math.abs(timeProduct - Math.pow(4, fullTimeCount)) < 0.01 && fullTimeCount < CORPS_TIME_STEPS.length) {
+    return CORPS_TIME_STEPS[fullTimeCount].label;
+  }
+  const secs = roundHalfUp(timeProduct);
+  if (secs < 60) return `${secs} sec${secs >= 15 ? ' (Perm. if cumulative)' : ''}`;
+  if (secs < 3600) return `${Number((secs / 60).toFixed(1))} min`;
+  if (secs < 86400) return `${Number((secs / 3600).toFixed(1))} hr`;
+  return `${Number((secs / 86400).toFixed(1))} days`;
+}
+
+function formatAreaFromProduct(areaProduct: number, areaModes: PowerAreaMode[], customNotes: string[]): string {
+  if (areaProduct <= 1.0001) return 'Single Target / 1 Hex';
+  const hexes = roundHalfUp(areaProduct);
+  const modeTag = areaModes.includes('explosion')
+    ? ' (Explosion 2×/1×/0.5×)'
+    : areaModes.includes('surround_to_fill')
+      ? ' (Surround → Fill)'
+      : areaModes.includes('custom') && customNotes.length > 0
+        ? ` (${customNotes[0]})`
+        : '';
+  return `${hexes} hexes / ×${Number(areaProduct.toFixed(2))} area${modeTag}`;
+}
+
+function formatTargetsFromProduct(targetProduct: number, powerType: CorpsPowerType): string {
+  if (targetProduct <= 1.0001) return powerType === 'teleport' ? '1 Target (Base Mass)' : '1 Target';
+  const count = roundHalfUp(targetProduct);
+  return powerType === 'teleport'
+    ? `×${Number(targetProduct.toFixed(2))} Mass / ${count} Targets (or Planar)`
+    : `Up to ${count} Targets (×${Number(targetProduct.toFixed(2))})`;
+}
+
+function applyMinAndCampaign(
+  rawSp: number,
+  campaignMult: number,
+  minOrder: 'before_multiplier' | 'after_multiplier',
+  enforceFloor: boolean
+): { finalSp: number; minFloorApplied: boolean } {
+  if (minOrder === 'before_multiplier') {
+    const floored = enforceFloor ? Math.max(5, rawSp) : Math.max(1, rawSp);
+    const minFloorApplied = enforceFloor && rawSp < 5;
+    const scaled = Math.max(1, roundHalfUp(floored * campaignMult));
+    return { finalSp: scaled, minFloorApplied };
+  } else {
+    const scaled = roundHalfUp(rawSp * campaignMult);
+    const floored = enforceFloor ? Math.max(5, scaled) : Math.max(1, scaled);
+    const minFloorApplied = enforceFloor && scaled < 5;
+    return { finalSp: floored, minFloorApplied };
+  }
 }
 
 export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult {
   const input = normalizePowerInput(rawInput);
   const typeDef = CORPS_POWER_TYPES.find((t) => t.id === input.powerType) || CORPS_POWER_TYPES[0];
-  const powLevel = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 1)));
-  const areaMultiple = Math.max(0, Math.min(6, Math.round(Number(input.areaMultiple) || 0)));
-  const powerMultiple = Math.max(0, Math.min(10, Math.round(Number(input.powerMultiple) || 0)));
-  const timeMultiple = Math.max(0, Math.min(6, Math.round(Number(input.timeMultiple) || 0)));
-  const rangeMultiple = Math.max(0, Math.min(6, Math.round(Number(input.rangeMultiple) || 0)));
+  const basePow = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 5)));
+  const warnings: string[] = [];
 
-  const categorySpBreakdown = [
-    {
-      label: 'Range',
-      choice: input.ranged ? 'Ranged (LOS)' : 'Non-Ranged (Touch/Self)',
-      sp: input.ranged ? 5 : 2,
-    },
-    {
-      label: 'Target',
-      choice: input.others ? 'Others' : 'Self Only',
-      sp: input.others ? 5 : 2,
-    },
-    {
-      label: 'Signature',
-      choice: input.invisible ? 'Invisible' : 'Visible',
-      sp: input.invisible ? 5 : 2,
-    },
-    {
-      label: 'Energy',
-      choice: input.constant ? 'Constant' : 'Drain',
-      sp: input.constant ? 5 : 2,
-    },
-    {
-      label: 'Control',
-      choice: input.conscious ? 'Conscious' : 'Automatic',
-      sp: input.conscious ? 5 : 2,
-    },
-    {
-      label: 'Origin',
-      choice: input.inherent ? 'Inherent' : 'Focused',
-      sp: input.inherent ? 5 : 2,
-    },
-  ];
+  // 1. Base Power
+  const baseEval = evaluatePowerBlock(input.categories, input.modifiers, true);
+  warnings.push(...baseEval.warnings);
 
-  const baseCategorySp = categorySpBreakdown.reduce((s, c) => s + c.sp, 0);
-
-  // CORPS Core pp. 96–97 Multiples SP additions
-  const multiplesSp = areaMultiple * 2 + powerMultiple * 3 + timeMultiple * 2 + rangeMultiple * 2;
-
-  const activeEnhancements = CORPS_POWER_ENHANCEMENTS.filter((e) => input.enhancements.includes(e.id));
-  const enhancementsSp = activeEnhancements.reduce((s, e) => s + e.spAdd, 0);
-
-  const activeLimitations = CORPS_POWER_LIMITATIONS.filter((l) => input.limitations.includes(l.id));
-  const activeCustomLims = input.customLimitations.filter(
-    (c) => (c.spReduction || 0) > 0 || (c.label && c.label.trim().length > 0)
+  const baseCostCalc = applyMinAndCampaign(
+    baseEval.rawBuiltSp,
+    input.campaignCostMultiplier,
+    input.minCostOrder,
+    true
   );
-  const customLimSp = activeCustomLims.reduce(
-    (sum, c) => sum + Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
-    0
+  const baseFinalSp = baseCostCalc.finalSp;
+  const baseMinFloorApplied = baseCostCalc.minFloorApplied;
+
+  // 2. Multiples
+  const multiplesEval: EvaluatedMultipleResult[] = input.multiples.map((m) => {
+    const effCats = m.inheritCategories ? baseEval.effectiveCategories : m.categories;
+    const effMods = m.inheritModifiers ? input.modifiers : m.modifiers;
+    const blockEval = evaluatePowerBlock(effCats, effMods, false);
+    const disallowedByAptitudeOnly = m.type === 'power' && input.modifiers.aptitudeOnly;
+    if (disallowedByAptitudeOnly) {
+      warnings.push(`"${m.label}": Power Multiples are disallowed when "Aptitude Only (−3 SP)" is checked (Basic p. 98).`);
+    }
+
+    const fullStep = m.type === 'time' ? 4.0 : 2.0;
+    const factor = Math.max(1.05, Math.min(fullStep, Number(m.factor) || fullStep));
+    const isFractional = factor < fullStep - 0.0001;
+
+    // Fractional Multiple scaling
+    let fractionalRawSp: number;
+    if (!isFractional) {
+      fractionalRawSp = blockEval.rawBuiltSp;
+    } else if (m.type === 'time') {
+      const ratio =
+        input.timeFractionalFormula === 'log4'
+          ? Math.log(factor) / Math.log(4)
+          : (factor - 1.0) / 3.0;
+      fractionalRawSp = roundHalfUp(blockEval.rawBuiltSp * ratio);
+    } else {
+      fractionalRawSp = roundHalfUp(blockEval.rawBuiltSp * (factor - 1.0));
+    }
+
+    const enforce5SpFloor = !(isFractional && input.allowFractionalBelow5Sp);
+    const multCalc = applyMinAndCampaign(
+      fractionalRawSp,
+      input.campaignCostMultiplier,
+      input.minCostOrder,
+      enforce5SpFloor
+    );
+
+    const contextDiffs = describeCategoryDiffs(baseEval.effectiveCategories, effCats, effMods, input.modifiers);
+    if (m.conditionNote?.trim()) contextDiffs.push(m.conditionNote.trim());
+
+    return {
+      entry: { ...m, factor },
+      effectiveCategories: effCats,
+      effectiveModifiers: effMods,
+      blockEval,
+      fullStepBuiltSp: blockEval.rawBuiltSp,
+      isFractional,
+      fractionalRawSp,
+      finalMultipleSp: multCalc.finalSp,
+      minFloorApplied: multCalc.minFloorApplied,
+      contextDiffs,
+      disallowedByAptitudeOnly,
+    };
+  });
+
+  const multiplesTotalSp = multiplesEval.reduce((s, m) => s + m.finalMultipleSp, 0);
+  const finalSpCost = baseFinalSp + multiplesTotalSp;
+  const totalSpBeforeCampaign =
+    Math.max(5, baseEval.rawBuiltSp) +
+    multiplesEval.reduce(
+      (s, m) => s + (!(m.isFractional && input.allowFractionalBelow5Sp) ? Math.max(5, m.fractionalRawSp) : Math.max(1, m.fractionalRawSp)),
+      0
+    );
+
+  // Attribute Source AP Cost
+  // Item / Cyber-Battery POW (p. 112): POW² AP
+  const finalApCost = input.attrSource === 'item_pow' ? basePow * basePow : 0;
+
+  // Religious Magic Difficulty (Expansion p. 23): round_half_up(sqrt((AP + SP) / 2))
+  const religiousMagicDiff = input.showReligiousDifficulty
+    ? roundHalfUp(Math.sqrt((finalApCost + finalSpCost) / 2))
+    : null;
+
+  // Focus / Object Enchantment stats (Basic pp. 99–101)
+  const totalApSp = finalApCost + finalSpCost;
+  const rawSqrt = Math.ceil(Math.sqrt(Math.max(1, totalApSp)));
+  const objectEnchantment: ObjectEnchantmentStats = {
+    enabled: input.modifiers.inObject,
+    totalApSp,
+    enchantDiff: totalApSp <= 36 ? rawSqrt : null,
+    itemAvBonus: rawSqrt,
+    creationHours: 25 * finalSpCost,
+    creationCostCr: 1000 * finalSpCost,
+    rechargeHoursPerCharge: input.modifiers.rechargeable ? finalSpCost : null,
+  };
+
+  // Build Live Conditional States Summary Table
+  const baseRangeLabel = baseEval.effectiveCategories.ranged
+    ? 'Ranged (LOS)'
+    : baseEval.effectiveCategories.others
+      ? 'Touch / Same Hex'
+      : 'Self Only';
+
+  const makeState = (label: string, activeMults: EvaluatedMultipleResult[], contextDiffs: string): CharPowerConditionalState => {
+    const powerFactor = activeMults
+      .filter((m) => m.entry.type === 'power' && !m.disallowedByAptitudeOnly)
+      .reduce((acc, m) => acc * m.entry.factor, 1);
+    const areaMults = activeMults.filter((m) => m.entry.type === 'area');
+    const areaFactor = areaMults.reduce((acc, m) => acc * m.entry.factor, 1);
+    const timeMults = activeMults.filter((m) => m.entry.type === 'time');
+    const timeFactor = timeMults.reduce((acc, m) => acc * m.entry.factor, 1);
+    const fullTimeCount = timeMults.filter((m) => !m.isFractional).length;
+    const targetFactor = activeMults
+      .filter((m) => m.entry.type === 'target')
+      .reduce((acc, m) => acc * m.entry.factor, 1);
+
+    const effPow = roundHalfUp(basePow * powerFactor);
+    const durLabel = formatDurationFromProduct(timeFactor, fullTimeCount);
+    const arLabel = formatAreaFromProduct(
+      areaFactor,
+      areaMults.map((m) => m.entry.areaMode || 'radius'),
+      areaMults.map((m) => m.entry.areaCustomNote || '').filter(Boolean)
+    );
+    const tgtLabel = formatTargetsFromProduct(targetFactor, input.powerType);
+    const effText = formatEffectForPower(input, effPow, durLabel);
+
+    // Determine effective range label for this state (most restrictive active multiple range)
+    const anyNonRanged =
+      !baseEval.effectiveCategories.ranged ||
+      activeMults.some((m) => !m.effectiveCategories.ranged);
+    const stateRange = anyNonRanged
+      ? baseEval.effectiveCategories.others
+        ? 'Touch / Same Hex'
+        : 'Self Only'
+      : 'Ranged (LOS)';
+
+    const parts = [effText];
+    if (areaFactor > 1.0001) parts.push(arLabel);
+    if (timeFactor > 1.0001) parts.push(durLabel);
+    if (targetFactor > 1.0001) parts.push(tgtLabel);
+
+    const stateCastDiff = Math.max(
+      input.modifiers.castingRollDiff,
+      ...activeMults.map((m) => m.effectiveModifiers.castingRollDiff)
+    );
+    const rollHint = stateCastDiff > 0
+      ? `Cast Diff ${stateCastDiff}`
+      : input.modifiers.combatRollEnabled
+        ? input.modifiers.combatRollType === 'ranged'
+          ? `Ranged Combat (RM ${input.modifiers.combatRollExtraRm})`
+          : 'Melee Combat Roll'
+        : stateRange === 'Ranged (LOS)'
+          ? 'AWR vs Range Diff'
+          : 'Touch / Auto';
+
+    return {
+      label,
+      contextDiffs,
+      effectivePow: effPow,
+      effectSummary: parts.join(' · '),
+      rangeLabel: stateRange,
+      areaLabel: arLabel,
+      durationLabel: durLabel,
+      rollHint,
+    };
+  };
+
+  const conditionalStates: CharPowerConditionalState[] = [];
+  const unconditionalMults = multiplesEval.filter((m) => m.contextDiffs.length === 0);
+  const conditionalMults = multiplesEval.filter((m) => m.contextDiffs.length > 0);
+
+  if (multiplesEval.length === 0) {
+    conditionalStates.push(makeState('Base Power', [], baseRangeLabel));
+  } else if (conditionalMults.length === 0) {
+    // All multiples share exact same context as base power — show Base + Full Stacked
+    conditionalStates.push(makeState('Base Only (1×)', [], baseRangeLabel));
+    conditionalStates.push(makeState(`Full Power (+${multiplesEval.length} Mult.)`, multiplesEval, baseRangeLabel));
+  } else {
+    // Show Base (+ any unconditional multiples) first
+    const baseLabel =
+      unconditionalMults.length > 0
+        ? `At ${baseRangeLabel} (Base + ${unconditionalMults.length} Uncond.)`
+        : `At ${baseRangeLabel} (Base Only)`;
+    conditionalStates.push(makeState(baseLabel, unconditionalMults, baseRangeLabel));
+
+    // Add each conditional multiple's activation state (respecting Stacked vs Independent dependency)
+    for (let i = 0; i < conditionalMults.length; i++) {
+      const cm = conditionalMults[i];
+      const activeSet = [...unconditionalMults];
+      if (cm.entry.dependencyMode === 'stacked') {
+        // RAW ordered chain: requires all prior multiples of the same type
+        const origIdx = multiplesEval.indexOf(cm);
+        for (let j = 0; j <= origIdx; j++) {
+          const prevM = multiplesEval[j];
+          if (prevM.entry.type === cm.entry.type && !activeSet.includes(prevM)) {
+            activeSet.push(prevM);
+          }
+        }
+      } else {
+        activeSet.push(cm);
+      }
+      const condText = cm.contextDiffs.join(', ');
+      conditionalStates.push(
+        makeState(`${condText} (+${cm.entry.label})`, activeSet, condText)
+      );
+    }
+
+    // If more than 1 conditional multiple exists, also show All Active combined state
+    if (conditionalMults.length > 1) {
+      const allDiffs = Array.from(new Set(conditionalMults.flatMap((m) => m.contextDiffs))).join(', ');
+      conditionalStates.push(
+        makeState(`All Multiples Active (${multiplesEval.length})`, multiplesEval, allDiffs)
+      );
+    }
+  }
+
+  // Overall "max active" readout
+  const maxState = conditionalStates[conditionalStates.length - 1];
+  const allPowerFactor = multiplesEval
+    .filter((m) => m.entry.type === 'power' && !m.disallowedByAptitudeOnly)
+    .reduce((acc, m) => acc * m.entry.factor, 1);
+  const maxEffectivePow = roundHalfUp(basePow * allPowerFactor);
+
+  // Target & area & duration summary across all attached multiples
+  const allAreaMults = multiplesEval.filter((m) => m.entry.type === 'area');
+  const allTimeMults = multiplesEval.filter((m) => m.entry.type === 'time');
+  const allTargetMults = multiplesEval.filter((m) => m.entry.type === 'target');
+  const areaLabel = formatAreaFromProduct(
+    allAreaMults.reduce((a, m) => a * m.entry.factor, 1),
+    allAreaMults.map((m) => m.entry.areaMode || 'radius'),
+    allAreaMults.map((m) => m.entry.areaCustomNote || '').filter(Boolean)
   );
-  const limitationsSp = activeLimitations.reduce((s, l) => s + l.spReduction, 0) + customLimSp;
+  const durationLabel = formatDurationFromProduct(
+    allTimeMults.reduce((a, m) => a * m.entry.factor, 1),
+    allTimeMults.filter((m) => !m.isFractional).length
+  );
+  const targetsLabel = formatTargetsFromProduct(
+    allTargetMults.reduce((a, m) => a * m.entry.factor, 1),
+    input.powerType
+  );
 
-  const rawSpCost = baseCategorySp + multiplesSp + enhancementsSp - limitationsSp;
+  const attrLabel: 'POW' | 'HLT' | 'Item POW' =
+    input.attrSource === 'hlt' ? 'HLT' : input.attrSource === 'item_pow' ? 'Item POW' : 'POW';
 
-  let finalSpCost = Math.max(5, rawSpCost);
-  let minFloorApplied = rawSpCost < 5;
-  let finalApCost = 0;
+  const drainRuleText = baseEval.effectiveCategories.constant
+    ? 'Constant — No POW/HLT drain'
+    : `Drains ${attrLabel}: Apt task vs ${attrLabel} used each second or lose 1 pt (no roll ≤ Apt)${
+        !baseEval.effectiveCategories.conscious ? '; Auto won’t KO/kill via drain' : ''
+      }`;
 
-  if (input.fundingMode === 'dedicated_pow') {
-    // Dedicated POW / Cyber-Battery: POW² AP (Core p. 112: POW 1 = 1 AP .. POW 6 = 36 AP)
-    finalApCost = powLevel * powLevel;
-  } else if (input.fundingMode === 'divine_skill' || input.powerType === 'divine_miracle') {
-    // CORPS Exp p. 23: Religion Secondary Skill (2 SP/lvl) + Tertiary Miracle Specialty (1 SP/lvl)
-    finalSpCost = Math.max(3, powLevel * 2 + multiplesSp);
-    minFloorApplied = false;
-    finalApCost = 0;
-  }
+  const exertionCost = baseEval.effectiveCategories.constant ? 0 : 1;
 
-  const effectivePow = powLevel + powerMultiple * 2;
-  const extraExertFromLims = activeLimitations.reduce((s, l) => s + (l.extraExertion || 0), 0);
-  const exertionCost = input.constant
-    ? extraExertFromLims
-    : Math.max(1, Math.ceil(effectivePow / 2)) + extraExertFromLims;
+  const activationLabel = `${baseEval.effectiveCategories.conscious ? 'Conscious' : 'Automatic'} · ${
+    baseEval.effectiveCategories.constant ? 'No Drain' : `Drains ${attrLabel}`
+  } · ${baseEval.effectiveCategories.inherent ? 'Inherent' : 'Focused'}`;
 
-  const extraDiffFromLims = activeLimitations.reduce((s, l) => s + (l.extraDifficulty || 0), 0);
+  // Effective Roll Difficulty & Attr
+  const difficulty =
+    input.modifiers.castingRollDiff > 0
+      ? input.modifiers.castingRollDiff
+      : religiousMagicDiff !== null
+        ? religiousMagicDiff
+        : Math.max(1, Math.min(25, Math.round(Number(input.baseDifficulty) || 4)));
 
-  const rangeLabel = !input.ranged
-    ? input.others
-      ? input.limitations.includes('skin_contact')
-        ? 'Skin-to-Skin Touch'
-        : 'Touch'
-      : 'Self'
-    : rangeMultiple > 0
-      ? `LOS (−${rangeMultiple} Range Diff)`
-      : input.limitations.includes('reduced_range')
-        ? 'Short LOS (Close Range Only)'
-        : input.limitations.includes('reduced_range_half')
-          ? 'Half LOS (+1 Range Diff)'
-          : 'Line of Sight (CORPS Range Diff)';
+  const rollAttr: CharAttrKey = input.modifiers.combatRollEnabled
+    ? input.modifiers.combatRollType === 'ranged'
+      ? 'AWR'
+      : 'AGL'
+    : input.attrSource === 'hlt'
+      ? 'HLT'
+      : baseEval.effectiveCategories.ranged
+        ? 'AWR'
+        : typeDef.defaultAttr;
 
-  const areaLabel = AREA_MULTIPLE_LABELS[areaMultiple] || `2^${areaMultiple} m radius`;
-  const durationLabel = TIME_MULTIPLE_LABELS[timeMultiple] || 'Instant';
-  const activationLabel = `${input.conscious ? 'Conscious' : 'Automatic'} · ${
-    input.constant && exertionCost === 0 ? 'Constant' : `Drain (${exertionCost} Exert)`
-  } · ${input.inherent ? 'Inherent' : 'Focused'}`;
+  const rollHint = input.modifiers.castingRollDiff > 0
+    ? `Casting Roll Diff ${input.modifiers.castingRollDiff}${input.modifiers.castingSkillName ? ` (${input.modifiers.castingSkillName})` : ''}`
+    : input.modifiers.combatRollEnabled
+      ? input.modifiers.combatRollType === 'ranged'
+        ? `Ranged Combat (RM ${input.modifiers.combatRollExtraRm})`
+        : 'Melee Combat Roll'
+      : baseEval.effectiveCategories.ranged
+        ? 'AWR vs CORPS Range Diff'
+        : 'Touch / Same Hex';
 
-  const halfPotencyNote = input.limitations.includes('reduced_effect_half') ? ' (½ Potency)' : '';
-
-  let effectSummary = '';
-  switch (input.powerType) {
-    case 'blast': {
-      const modeLabel = input.limitations.includes('nonlethal_only')
-        ? 'Non-Lethal'
-        : input.damageMode === 'lethal'
-          ? 'Lethal'
-          : 'Non-Lethal';
-      effectSummary = `DV ${effectivePow} ${modeLabel}${input.enhancements.includes('armor_piercing') ? ' (AP ×0.5 AV)' : ''}${halfPotencyNote}`;
-      break;
-    }
-    case 'armor':
-      effectSummary = `Paranormal AV ${effectivePow}${
-        input.limitations.includes('specific_target') || input.limitations.includes('target_uncommon')
-          ? ` (AV ${effectivePow * 2} vs limited)`
-          : ''
-      }${halfPotencyNote}`;
-      break;
-    case 'telekinesis':
-      effectSummary = `Remote STR ${effectivePow} (Lift ${effectivePow * effectivePow} kg)${halfPotencyNote}`;
-      break;
-    case 'add':
-      effectSummary = `+${effectivePow} Attribute/Stat boost${timeMultiple > 0 ? ' / Accelerated Healing' : ''}${halfPotencyNote}`;
-      break;
-    case 'subtract':
-      effectSummary = `−${effectivePow} Target Attribute/Stat penalty${halfPotencyNote}`;
-      break;
-    case 'absorb':
-      effectSummary = `Absorb up to ${effectivePow} DV into temporary POW${halfPotencyNote}`;
-      break;
-    case 'block':
-      effectSummary = `Negate effects up to Power/DV ${effectivePow}${halfPotencyNote}`;
-      break;
-    case 'dominate':
-      effectSummary = `Mental Control / Illusion (POW ${effectivePow} vs Target WIL)${halfPotencyNote}`;
-      break;
-    case 'teleport': {
-      const safeJumpM = Math.pow(2, Math.min(14, effectivePow + rangeMultiple));
-      effectSummary = `Instant jump up to ~${safeJumpM >= 1000 ? `${(safeJumpM / 1000).toFixed(1)} km` : `${safeJumpM} m`} (AWR vs Range Diff)`;
-      break;
-    }
-    case 'clairsentience':
-      effectSummary = `Remote Sense (Effective POW ${effectivePow}, AWR vs Range Diff)`;
-      break;
-    case 'detect':
-      effectSummary = `Paranormal Detect (Effective POW ${effectivePow}, AWR vs Range Diff)`;
-      break;
-    case 'create':
-      effectSummary = `Manifest up to Size ${effectivePow} (${durationLabel})`;
-      break;
-    case 'shapeshift':
-      effectSummary = `Alter form / ±${Math.ceil(effectivePow / 2)} Size shift`;
-      break;
-    case 'divine_miracle':
-      effectSummary = `Religion / Miracle Specialty Lvl ${effectivePow} (WIL)`;
-      break;
-  }
-
-  const limParts = activeLimitations.map((l) => `${l.label} (−${l.spReduction})`);
-  for (const c of activeCustomLims) {
-    limParts.push(`${c.label.trim() || 'Custom Limitation'} (−${Math.max(0, Math.round(Number(c.spReduction) || 0))})`);
-  }
-  const limitationsSummary = limParts.length > 0 ? limParts.join(', ') : 'None';
-  const enhancementsSummary =
-    activeEnhancements.length > 0
-      ? activeEnhancements.map((e) => `${e.label} (+${e.spAdd})`).join(', ')
+  const limitationsSummary =
+    baseEval.modifierLines.length > 0
+      ? baseEval.modifierLines.map((l) => `${l.label} (${l.delta >= 0 ? `+${l.delta}` : l.delta})`).join(', ')
       : 'None';
-
-  const difficulty = Math.max(1, Math.min(25, Math.round(Number(input.baseDifficulty) || 4) + extraDiffFromLims));
 
   return {
     typeDef,
-    categorySpBreakdown,
-    baseCategorySp,
-    multiplesSp,
-    enhancementsSp,
-    limitationsSp,
-    rawSpCost,
+    attrLabel,
+    baseEval,
+    baseRawSp: baseEval.rawBuiltSp,
+    baseFinalSp,
+    baseMinFloorApplied,
+    multiplesEval,
+    multiplesTotalSp,
+    totalSpBeforeCampaign,
     finalSpCost,
     finalApCost,
-    effectivePow,
-    rangeLabel,
+    campaignCostMultiplier: input.campaignCostMultiplier,
+    religiousMagicDiff,
+    objectEnchantment,
+    basePow,
+    maxEffectivePow,
+    effectivePow: maxEffectivePow,
+    rangeLabel: baseRangeLabel,
     areaLabel,
     durationLabel,
+    targetsLabel,
     activationLabel,
+    drainRuleText,
     exertionCost,
     difficulty,
-    effectSummary,
+    rollAttr,
+    rollHint,
+    effectSummary: maxState.effectSummary,
     limitationsSummary,
-    enhancementsSummary,
-    minFloorApplied,
+    conditionalStates,
+    warnings,
   };
 }
 
@@ -870,6 +1900,7 @@ export function powerToCharEntry(
     name: input.name.trim() || result.typeDef.shortLabel,
     category: result.typeDef.shortLabel,
     powerLevel: result.effectivePow,
+    attrSource: input.attrSource,
     baseEffect: result.effectSummary,
     rangeLabel: result.rangeLabel,
     areaLabel: result.areaLabel,
@@ -878,8 +1909,13 @@ export function powerToCharEntry(
     limitationsText: result.limitationsSummary,
     apCost: result.finalApCost,
     spCost: result.finalSpCost,
+    focusCostCr: result.objectEnchantment.enabled ? result.objectEnchantment.creationCostCr : undefined,
+    religiousMagicDiff: result.religiousMagicDiff ?? undefined,
     exertionCost: result.exertionCost,
     difficulty: result.difficulty,
+    rollAttr: result.rollAttr,
+    rollHint: result.rollHint,
+    conditionalStates: result.conditionalStates,
     summary: `${result.typeDef.shortLabel} · ${result.effectSummary} · ${result.rangeLabel} · ${result.areaLabel} · ${result.durationLabel}`,
     notes: input.notes.trim() || undefined,
     payloadJson: JSON.stringify(input),
@@ -900,4 +1936,3 @@ export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput 
   }
   return null;
 }
-

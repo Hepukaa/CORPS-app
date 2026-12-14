@@ -126,6 +126,15 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [avatarUrlInput, setAvatarUrlInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Interactive Profile Picture Resize / Crop state
+  const [resizeOpen, setResizeOpen] = useState(false);
+  const [avatarZoom, setAvatarZoom] = useState(100); // percentage 50..250
+  const [avatarPanX, setAvatarPanX] = useState(0);   // -100..100 %
+  const [avatarPanY, setAvatarPanY] = useState(0);   // -100..100 %
+  const [avatarOutputPx, setAvatarOutputPx] = useState<128 | 256 | 384>(256);
+  const [resizingBusy, setResizingBusy] = useState(false);
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
   // Friends & Requests state
   const [addFriendUid, setAddFriendUid] = useState('');
   const [addFriendName, setAddFriendName] = useState('');
@@ -154,7 +163,64 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     setDisplayName(myProfile?.displayName || user.displayName || user.email?.split('@')[0] || '');
     setAbout(myProfile?.about || '');
     setAvatarData(myProfile?.avatarData || user.photoURL || '');
+    setResizeOpen(false);
+    setAvatarZoom(100);
+    setAvatarPanX(0);
+    setAvatarPanY(0);
   }, [myProfile, user]);
+
+  async function handleApplyAvatarResize() {
+    if (!avatarData) return;
+    setResizingBusy(true);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not load image for resizing (external URLs may block canvas CORS — try uploading the image file directly).'));
+        el.src = avatarData;
+      });
+
+      const outSize = avatarOutputPx;
+      const canvas = document.createElement('canvas');
+      canvas.width = outSize;
+      canvas.height = outSize;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas not supported.');
+
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, 0, outSize, outSize);
+
+      const scaleBase = Math.max(outSize / Math.max(1, img.naturalWidth), outSize / Math.max(1, img.naturalHeight));
+      const scale = scaleBase * (avatarZoom / 100);
+      const drawW = img.naturalWidth * scale;
+      const drawH = img.naturalHeight * scale;
+      const dx = (outSize - drawW) / 2 + (avatarPanX / 100) * (outSize * 0.5);
+      const dy = (outSize - drawH) / 2 + (avatarPanY / 100) * (outSize * 0.5);
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, dx, dy, drawW, drawH);
+
+      let dataUrl = canvas.toDataURL('image/webp', 0.88);
+      if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 150_000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      }
+      if (dataUrl.length > 150_000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+      }
+      setAvatarData(dataUrl);
+      setResizeOpen(false);
+      setAvatarZoom(100);
+      setAvatarPanX(0);
+      setAvatarPanY(0);
+      onNotify(`Resized profile picture to ${outSize}×${outSize}px! Click "Save Profile" to publish.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not resize profile picture.');
+    } finally {
+      setResizingBusy(false);
+    }
+  }
 
   // Load Discord status when opening modal
   const refreshDiscordStatus = async () => {
@@ -612,17 +678,168 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         />
                       </label>
                       {avatarData && (
-                        <button
-                          type="button"
-                          onClick={() => setAvatarData('')}
-                          className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
-                        >
-                          Remove Picture
-                        </button>
+                        <div className="flex flex-col items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResizeOpen((v) => !v);
+                              setAvatarZoom(100);
+                              setAvatarPanX(0);
+                              setAvatarPanY(0);
+                            }}
+                            className="w-full px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
+                          >
+                            {resizeOpen ? 'Close Resizer' : 'Resize / Crop Pic'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAvatarData('');
+                              setResizeOpen(false);
+                            }}
+                            className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
+                          >
+                            Remove Picture
+                          </button>
+                        </div>
                       )}
                     </div>
 
                     <div className="space-y-3">
+                      {resizeOpen && avatarData && (
+                        <div className="border-2 border-[var(--accent)] bg-[var(--bg-well)] p-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-xs text-[var(--ink-main)]">
+                              Resize &amp; Crop Profile Picture
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAvatarZoom(100);
+                                setAvatarPanX(0);
+                                setAvatarPanY(0);
+                              }}
+                              className="text-[10.5px] text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              Reset View
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-[136px_minmax(0,1fr)] gap-3 items-center">
+                            <div
+                              className="w-32 h-32 mx-auto border-2 border-[var(--accent)] bg-black/80 relative overflow-hidden select-none cursor-grab active:cursor-grabbing"
+                              title="Drag to reposition image"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setDragOrigin({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  panX: avatarPanX,
+                                  panY: avatarPanY,
+                                });
+                              }}
+                              onMouseMove={(e) => {
+                                if (!dragOrigin) return;
+                                const dx = ((e.clientX - dragOrigin.x) / 64) * 100;
+                                const dy = ((e.clientY - dragOrigin.y) / 64) * 100;
+                                setAvatarPanX(Math.max(-100, Math.min(100, Math.round(dragOrigin.panX + dx))));
+                                setAvatarPanY(Math.max(-100, Math.min(100, Math.round(dragOrigin.panY + dy))));
+                              }}
+                              onMouseUp={() => setDragOrigin(null)}
+                              onMouseLeave={() => setDragOrigin(null)}
+                            >
+                              <img
+                                src={avatarData}
+                                alt="Crop preview"
+                                draggable={false}
+                                className="w-full h-full object-cover pointer-events-none"
+                                style={{
+                                  transform: `translate(${avatarPanX * 0.5}%, ${avatarPanY * 0.5}%) scale(${avatarZoom / 100})`,
+                                  transformOrigin: 'center center',
+                                }}
+                              />
+                              <div className="pointer-events-none absolute inset-0 rounded-full border border-white/60 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+                            </div>
+                            <div className="space-y-2 text-[11px]">
+                              <label className="block">
+                                <div className="flex justify-between text-[10.5px] text-[var(--ink-muted)]">
+                                  <span>Zoom / Scale</span>
+                                  <span className="font-mono-num text-[var(--ink-main)]">{avatarZoom}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={50}
+                                  max={250}
+                                  value={avatarZoom}
+                                  onChange={(e) => setAvatarZoom(Number(e.target.value))}
+                                  className="w-full accent-[var(--accent)]"
+                                />
+                              </label>
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="block">
+                                  <div className="flex justify-between text-[10px] text-[var(--ink-muted)]">
+                                    <span>Pan X</span>
+                                    <span className="font-mono-num">{avatarPanX}%</span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-100}
+                                    max={100}
+                                    value={avatarPanX}
+                                    onChange={(e) => setAvatarPanX(Number(e.target.value))}
+                                    className="w-full accent-[var(--accent)]"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <div className="flex justify-between text-[10px] text-[var(--ink-muted)]">
+                                    <span>Pan Y</span>
+                                    <span className="font-mono-num">{avatarPanY}%</span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-100}
+                                    max={100}
+                                    value={avatarPanY}
+                                    onChange={(e) => setAvatarPanY(Number(e.target.value))}
+                                    className="w-full accent-[var(--accent)]"
+                                  />
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] text-[var(--ink-muted)]">Size:</span>
+                                  {([128, 256, 384] as const).map((px) => (
+                                    <button
+                                      key={px}
+                                      type="button"
+                                      onClick={() => setAvatarOutputPx(px)}
+                                      className={`px-1.5 py-0.5 text-[10px] font-mono-num border cursor-pointer ${
+                                        avatarOutputPx === px
+                                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                                          : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                                      }`}
+                                    >
+                                      {px}px
+                                    </button>
+                                  ))}
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={resizingBusy}
+                                  onClick={() => void handleApplyAvatarResize()}
+                                  className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                                >
+                                  {resizingBusy ? 'Resizing…' : 'Apply Resize'}
+                                </button>
+                              </div>
+                              {avatarData.startsWith('data:image/gif') && (
+                                <p className="text-[10px] text-[var(--ink-muted)]">
+                                  Note: Applying resize converts animated GIFs to a static cropped image. Leave unresized to preserve animation.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                       <label className="block">
                         <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
                           Display Name

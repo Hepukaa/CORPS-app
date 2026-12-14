@@ -65,6 +65,7 @@ import {
   createParty,
   deleteParty,
   deletePartyStashItem,
+  getUserProfile,
   leavePartyParticipant,
   linkCharacterToParty,
   makeSafeId,
@@ -464,6 +465,12 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyActionRequests, setPartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
   const [partyTab, setPartyTab] = useState<'roster' | 'equipment' | 'finder' | 'stash' | 'split'>('roster');
+  const [userProfilesByUid, setUserProfilesByUid] = useState<Record<string, UserProfileRecord | null>>({});
+  const [brokenAvatarUids, setBrokenAvatarUids] = useState<Record<string, boolean>>({});
+  const equipBuilds = useMemo(
+    () => allBuilds.filter((b) => b.category !== 'power'),
+    [allBuilds]
+  );
 
   // Expanded simplified sheet previews, notes, & permissions toggles on roster cards
   const [expandedSheetIds, setExpandedSheetIds] = useState<Record<string, boolean>>({});
@@ -598,7 +605,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     }).catch(() => {});
   }, [user, partyMeta, partyMembers, myParticipantRecord, displayName, myAvatarData]);
 
-  // Merged view of tracked Party Users (participants + any legacy linked-character owners not yet in participants)
+  // Merged view of tracked Party Users (participants + any legacy linked-character owners + party host)
   const trackedUsers = useMemo(() => {
     const map = new Map<
       string,
@@ -611,25 +618,54 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
         linkedChars: SharedCharacterSnapshot[];
       }
     >();
+    if (partyMeta?.ownerId) {
+      const ownerProf = userProfilesByUid[partyMeta.ownerId];
+      map.set(partyMeta.ownerId, {
+        uid: partyMeta.ownerId,
+        displayName: ownerProf?.displayName?.trim() || partyMeta.ownerName || 'Host',
+        avatarData:
+          (user && partyMeta.ownerId === user.uid ? myAvatarData : '') ||
+          ownerProf?.avatarData ||
+          '',
+        role: 'owner',
+        isExplicitParticipant: false,
+        linkedChars: [],
+      });
+    }
     for (const p of partyParticipants) {
+      const prof = userProfilesByUid[p.uid];
+      const existing = map.get(p.uid);
+      const resolvedAvatar =
+        (user && p.uid === user.uid ? myAvatarData : '') ||
+        prof?.avatarData ||
+        p.avatarData ||
+        existing?.avatarData ||
+        '';
       map.set(p.uid, {
         uid: p.uid,
-        displayName: p.displayName,
-        avatarData: p.avatarData,
+        displayName: prof?.displayName?.trim() || p.displayName || existing?.displayName || 'Player',
+        avatarData: resolvedAvatar,
         role: partyMeta && p.uid === partyMeta.ownerId ? 'owner' : p.role,
         isExplicitParticipant: true,
-        linkedChars: [],
+        linkedChars: existing?.linkedChars || [],
       });
     }
     for (const m of partyMembers) {
       const existing = map.get(m.ownerId);
+      const prof = userProfilesByUid[m.ownerId];
       if (existing) {
         existing.linkedChars.push(m);
+        if (!existing.avatarData && prof?.avatarData) {
+          existing.avatarData = prof.avatarData;
+        }
       } else {
         map.set(m.ownerId, {
           uid: m.ownerId,
-          displayName: m.ownerName || 'Player',
-          avatarData: '',
+          displayName: prof?.displayName?.trim() || m.ownerName || 'Player',
+          avatarData:
+            (user && m.ownerId === user.uid ? myAvatarData : '') ||
+            prof?.avatarData ||
+            '',
           role: partyMeta && m.ownerId === partyMeta.ownerId ? 'owner' : 'member',
           isExplicitParticipant: false,
           linkedChars: [m],
@@ -640,7 +676,41 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
       return a.displayName.localeCompare(b.displayName);
     });
-  }, [partyParticipants, partyMembers, partyMeta]);
+  }, [partyParticipants, partyMembers, partyMeta, userProfilesByUid, user, myAvatarData]);
+
+  // Live-fetch saved user profiles (including custom profile pictures) for all party members
+  const trackedUidKey = useMemo(() => {
+    const uids = new Set<string>();
+    if (partyMeta?.ownerId) uids.add(partyMeta.ownerId);
+    for (const p of partyParticipants) if (p.uid) uids.add(p.uid);
+    for (const m of partyMembers) if (m.ownerId) uids.add(m.ownerId);
+    return Array.from(uids).sort().join('|');
+  }, [partyMeta?.ownerId, partyParticipants, partyMembers]);
+
+  useEffect(() => {
+    if (!user || !trackedUidKey) return;
+    const uids = trackedUidKey.split('|').filter(Boolean);
+    let cancelled = false;
+    (async () => {
+      const fetched: Record<string, UserProfileRecord | null> = {};
+      await Promise.all(
+        uids.map(async (uid) => {
+          try {
+            fetched[uid] = await getUserProfile(uid);
+          } catch {
+            // ignore inaccessible profile
+          }
+        })
+      );
+      if (!cancelled && Object.keys(fetched).length > 0) {
+        setUserProfilesByUid((prev) => ({ ...prev, ...fetched }));
+        setBrokenAvatarUids({});
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, trackedUidKey]);
 
   // Subscribe to Active Character Share
   useEffect(() => {
@@ -1007,7 +1077,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
 
   const handleAddBuildToStash = async () => {
     if (!user || !partyMeta) return;
-    const b = allBuilds.find((x) => x.id === (selectedBuildId || allBuilds[0]?.id));
+    const b = equipBuilds.find((x) => x.id === (selectedBuildId || equipBuilds[0]?.id));
     if (!b) return;
     setStashBusy(true);
     try {
@@ -1607,12 +1677,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <div className="relative w-9 h-9 shrink-0 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center overflow-hidden">
-                                    {u.avatarData ? (
+                                    {u.avatarData && !brokenAvatarUids[u.uid] ? (
                                       <img
                                         src={u.avatarData}
                                         alt={u.displayName}
                                         className="w-full h-full object-cover"
                                         referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setBrokenAvatarUids((prev) => ({ ...prev, [u.uid]: true }))
+                                        }
                                       />
                                     ) : (
                                       <span className="text-[11px] font-mono-num font-bold text-[var(--ink-muted)]">
@@ -2313,7 +2386,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           {(
                             [
                               ['custom', 'Custom Loot'],
-                              ['build', `From Forge (${allBuilds.length})`],
+                              ['build', `From Forge (${equipBuilds.length})`],
                               ['core', 'Core Book Items'],
                               ['deposit', `Deposit from Sheet (${activeCharacter.equipment.length})`],
                             ] as const
@@ -2387,14 +2460,14 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                         {stashAddMode === 'build' && (
                           <div className="flex flex-wrap gap-2">
                             <select
-                              value={selectedBuildId || allBuilds[0]?.id || ''}
+                              value={selectedBuildId || equipBuilds[0]?.id || ''}
                               onChange={(e) => setSelectedBuildId(e.target.value)}
                               className="flex-1 min-w-[200px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             >
-                              {allBuilds.length === 0 ? (
-                                <option value="">No saved Forge builds</option>
+                              {equipBuilds.length === 0 ? (
+                                <option value="">No saved Forge equipment builds</option>
                               ) : (
-                                allBuilds.map((b) => (
+                                equipBuilds.map((b) => (
                                   <option key={b.id} value={b.id}>
                                     {b.name} ({b.category} · {b.summary.costCr} Cr)
                                   </option>
@@ -2403,7 +2476,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             </select>
                             <button
                               type="button"
-                              disabled={stashBusy || allBuilds.length === 0}
+                              disabled={stashBusy || equipBuilds.length === 0}
                               onClick={() => void handleAddBuildToStash()}
                               className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
                             >

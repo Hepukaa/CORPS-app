@@ -133,30 +133,63 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
     [incomingDv, attackType, locKey, calledShot, locRow, derived.attrApt.WIL, character.attrs.HLT, character.attrs.WIL, character.attrs.STR, fabricArmor, traitCombatMods]
   );
 
-  // Advance bleeding timers by dt minutes (CORPS p. 49 doubling interval: R -> 2R -> 4R...)
-  const advanceMinutes = (dt: number) => {
-    if (dt <= 0) return;
-    let totalTicks = 0;
+  const baseHltCap = Math.max(1, derived.effectiveAttrs.HLT);
+  const rawTotalBleedLost = bleeders.reduce((s, w) => s + Math.max(0, Number(w.hltLost) || 0), 0);
+  const isBleedAtCap = rawTotalBleedLost >= baseHltCap;
+  const canRewindBleed = bleeders.some(
+    (w) => w.status === 'bleeding' && (Number(w.elapsedMin) || 0) > 0
+  );
+
+  // Deterministic CORPS p. 49 doubling tick calculation: ticks at R, 2R, 4R, 8R...
+  const recomputeBleederAtElapsed = (w: BleedingWound, nextElapsedMin: number): BleedingWound => {
+    const R = Math.max(1, Number(w.rollIntervalMin) || 1);
+    const elapsed = Math.max(0, Math.round(nextElapsedMin));
+    let ticks = 0;
+    let nextTick = R;
+    if (elapsed >= R) {
+      ticks = Math.min(30, Math.floor(Math.log2((elapsed + 1e-9) / R)) + 1);
+      nextTick = R * Math.pow(2, ticks);
+    }
+    return { ...w, elapsedMin: elapsed, nextTickMin: nextTick, hltLost: ticks };
+  };
+
+  // Advance or rewind bleeding timers by dt minutes (supports negative dt)
+  const adjustMinutes = (dt: number, customMsg?: string) => {
+    if (dt === 0) return;
+    const prevRaw = bleeders.reduce((s, w) => s + Math.max(0, Number(w.hltLost) || 0), 0);
     const next = bleeders.map((w) => {
       if (w.status !== 'bleeding') return w;
-      let elapsed = (Number(w.elapsedMin) || 0) + dt;
-      let nextTick = Math.max(1, Number(w.nextTickMin) || 1);
-      let lost = Math.max(0, Number(w.hltLost) || 0);
-      let guard = 0;
-      while (elapsed >= nextTick && guard < 20) {
-        lost += 1;
-        totalTicks += 1;
-        nextTick *= 2;
-        guard++;
-      }
-      return { ...w, elapsedMin: elapsed, nextTickMin: nextTick, hltLost: lost };
+      const curElapsed = Math.max(0, Number(w.elapsedMin) || 0);
+      return recomputeBleederAtElapsed(w, Math.max(0, curElapsed + dt));
     });
+    const nextRaw = next.reduce((s, w) => s + Math.max(0, Number(w.hltLost) || 0), 0);
+    const prevEff = Math.min(baseHltCap, prevRaw);
+    const nextEff = Math.min(baseHltCap, nextRaw);
+    const deltaTicks = nextRaw - prevRaw;
+    const deltaEff = nextEff - prevEff;
     onUpdateBleeders(next);
-    setLiveStatus(
-      totalTicks > 0
-        ? `Advanced +${dt} min: ${totalTicks} bleed tick${totalTicks > 1 ? 's' : ''} (−${totalTicks} HLT).`
-        : `Advanced +${dt} min: no bleed ticks triggered yet.`
-    );
+    if (customMsg) {
+      setLiveStatus(customMsg);
+      return;
+    }
+    if (dt > 0) {
+      setLiveStatus(
+        deltaTicks > 0
+          ? `Advanced +${dt} min: ${deltaTicks} bleed tick${deltaTicks > 1 ? 's' : ''} (${
+              deltaEff > 0 ? `−${deltaEff} HLT` : `HLT penalty capped at −${baseHltCap}`
+            }).`
+          : `Advanced +${dt} min: no bleed ticks triggered yet.`
+      );
+    } else {
+      const absDt = Math.abs(dt);
+      setLiveStatus(
+        deltaTicks < 0
+          ? `Rewound −${absDt} min: undone ${Math.abs(deltaTicks)} bleed tick${Math.abs(deltaTicks) > 1 ? 's' : ''} (${
+              deltaEff < 0 ? `+${Math.abs(deltaEff)} HLT restored` : `still capped at −${baseHltCap} HLT`
+            }).`
+          : `Rewound −${absDt} min.`
+      );
+    }
   };
 
   const advanceToNextTick = () => {
@@ -168,7 +201,72 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
       if (wait < minWait) minWait = wait;
     }
     if (Number.isFinite(minWait)) {
-      advanceMinutes(minWait);
+      adjustMinutes(minWait);
+    }
+  };
+
+  const rewindToPrevTick = () => {
+    const active = bleeders.filter(
+      (w) => w.status === 'bleeding' && (Number(w.elapsedMin) || 0) > 0
+    );
+    if (active.length === 0) return;
+    let minBack = Infinity;
+    for (const w of active) {
+      const norm = recomputeBleederAtElapsed(w, Number(w.elapsedMin) || 0);
+      const R = Math.max(1, Number(w.rollIntervalMin) || 1);
+      const prevBoundary = norm.hltLost >= 2 ? R * Math.pow(2, norm.hltLost - 2) : 0;
+      const back = norm.elapsedMin - prevBoundary;
+      if (back > 0 && back < minBack) minBack = back;
+    }
+    if (Number.isFinite(minBack) && minBack > 0) {
+      adjustMinutes(-minBack);
+    }
+  };
+
+  const jumpToLastTick = () => {
+    const active = bleeders.filter((w) => w.status === 'bleeding');
+    if (active.length === 0) return;
+    const deathBudget = Math.max(
+      1,
+      Math.min(
+        baseHltCap,
+        derived.bleedDeathHltBudget > 0 ? derived.bleedDeathHltBudget : baseHltCap
+      )
+    );
+    const treatedLost = bleeders
+      .filter((w) => w.status !== 'bleeding')
+      .reduce((s, w) => s + Math.max(0, Number(w.hltLost) || 0), 0);
+    const targetLoss = rawTotalBleedLost < deathBudget ? deathBudget : baseHltCap;
+    if (rawTotalBleedLost >= targetLoss) {
+      setLiveStatus(
+        `Already at final bleed tick (−${Math.min(baseHltCap, rawTotalBleedLost)}/${baseHltCap} HLT cap).`
+      );
+      return;
+    }
+    const sim = active.map((w) => recomputeBleederAtElapsed(w, Number(w.elapsedMin) || 0));
+    let totalDt = 0;
+    let guard = 0;
+    while (guard < 60) {
+      const curLost = treatedLost + sim.reduce((s, w) => s + w.hltLost, 0);
+      if (curLost >= targetLoss) break;
+      let minWait = Infinity;
+      for (const w of sim) {
+        const wait = Math.max(1, w.nextTickMin - w.elapsedMin);
+        if (wait < minWait) minWait = wait;
+      }
+      if (!Number.isFinite(minWait)) break;
+      totalDt += minWait;
+      for (let i = 0; i < sim.length; i++) {
+        sim[i] = recomputeBleederAtElapsed(sim[i], sim[i].elapsedMin + minWait);
+      }
+      guard++;
+    }
+    if (totalDt > 0) {
+      const finalEff = Math.min(baseHltCap, treatedLost + sim.reduce((s, w) => s + w.hltLost, 0));
+      adjustMinutes(
+        totalDt,
+        `Jumped to last bleed tick (+${totalDt} min): −${finalEff}/${baseHltCap} HLT (0 HLT / Fatal).`
+      );
     }
   };
 
@@ -255,8 +353,12 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-bold italic text-[var(--ink-main)]">Trauma &amp; Bleeding (p. 49)</span>
           {derived.activeBleedersCount > 0 && (
-            <span className="px-1.5 py-0.5 text-[11px] font-mono-num font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)]">
-              {derived.activeBleedersCount} Active · −{derived.bleedHltLost} HLT
+            <span
+              className="px-1.5 py-0.5 text-[11px] font-mono-num font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)]"
+              title={`Bleeding HLT loss is capped at Base HLT (${baseHltCap}).`}
+            >
+              {derived.activeBleedersCount} Active · −{derived.bleedHltLost}/{baseHltCap} HLT
+              {isBleedAtCap ? ' (MAX)' : ''}
             </span>
           )}
           {derived.bleedUnconsciousMin !== null && (
@@ -619,33 +721,70 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         </div>
       )}
 
-      {/* Time Progression Controls when bleeding */}
+      {/* Time Progression & Rewind Controls when bleeding */}
       {derived.activeBleedersCount > 0 && (
         <div className="px-2 py-1.5 bg-[var(--danger-soft)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
           <span className="font-semibold text-[var(--danger)]">
-            Advance Bleed Clock (doubling interval R → 2R → 4R):
+            Bleed Clock (R → 2R → 4R · Cap −{baseHltCap} HLT):
           </span>
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
-              onClick={() => advanceMinutes(1)}
-              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white"
+              disabled={!canRewindBleed}
+              onClick={rewindToPrevTick}
+              title="Rewind bleeding clock to the previous tick boundary"
+              className="px-2 py-0.5 min-h-[28px] font-semibold border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              +1 Min
+              Prev Tick
             </button>
             <button
               type="button"
-              onClick={() => advanceMinutes(5)}
+              disabled={!canRewindBleed}
+              onClick={() => adjustMinutes(-5)}
+              title="Reduce elapsed bleed time by 5 minutes"
+              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              −5m
+            </button>
+            <button
+              type="button"
+              disabled={!canRewindBleed}
+              onClick={() => adjustMinutes(-1)}
+              title="Reduce elapsed bleed time by 1 minute"
+              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              −1m
+            </button>
+            <span className="text-[var(--border-strong)] select-none">|</span>
+            <button
+              type="button"
+              onClick={() => adjustMinutes(1)}
               className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white"
             >
-              +5 Min
+              +1m
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustMinutes(5)}
+              className="px-2 py-0.5 min-h-[28px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white"
+            >
+              +5m
             </button>
             <button
               type="button"
               onClick={advanceToNextTick}
               className="px-2 py-0.5 min-h-[28px] font-semibold bg-[var(--danger)] text-white cursor-pointer hover:opacity-90"
             >
-              Next Bleed Tick
+              Next Tick
+            </button>
+            <button
+              type="button"
+              disabled={isBleedAtCap}
+              onClick={jumpToLastTick}
+              title="Advance directly to the final fatal bleed tick (0 HLT / Base HLT cap)"
+              className="px-2 py-0.5 min-h-[28px] font-semibold border border-[var(--danger)] bg-[var(--bg-well)] text-[var(--danger)] cursor-pointer hover:bg-[var(--danger)] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Last Tick
             </button>
           </div>
         </div>

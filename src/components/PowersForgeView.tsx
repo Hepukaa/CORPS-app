@@ -118,7 +118,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       subTab: input.powerType,
       folder: cleanFolder,
       notes: (input.notes || '').trim().slice(0, 500),
-      tl: 0,
+      tl: 1,
       summary: {
         primaryStat: `${result.typeDef.shortLabel} · POW ${result.effectivePow}`,
         secondaryStat: `${result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}${result.finalSpCost} SP · Diff ${result.difficulty}`,

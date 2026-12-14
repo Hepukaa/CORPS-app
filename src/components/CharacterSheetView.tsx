@@ -57,6 +57,7 @@ import {
   TRAIT_MOD_TARGET_META,
   TraitCostMod,
   TraitModTarget,
+  applyCorpsHitToLocation,
   calcCharacter,
   calcContainerContentsMassKg,
   calcContainerContentsSize,
@@ -67,9 +68,11 @@ import {
   evalAttackFormula,
   formatLimbCoverageLabel,
   formatWeaponDvStat,
+  getHitLocPerHitCap,
   getItemCoveredLimbs,
   isItemEffectivelyStowed,
   makeDefaultCharacter,
+  normalizeManualHitLocEdit,
   parseClipToAmmoState,
   resolveItemReadiness,
   savedBuildToEquipment,
@@ -559,9 +562,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [editingPowerId, setEditingPowerId] = useState<string | null>(null);
   const [creatingLocalPower, setCreatingLocalPower] = useState(false);
   const [powerLibSearch, setPowerLibSearch] = useState('');
+  const [quickHitLoc, setQuickHitLoc] = useState<HitLocKey | null>(null);
+  const [quickHitDv, setQuickHitDv] = useState(5);
+  const [quickHitLethal, setQuickHitLethal] = useState(true);
+  const [quickHitAmmo, setQuickHitAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
+  const [healRestOpen, setHealRestOpen] = useState(false);
 
   const libraryPowerBuilds = useMemo(
     () => allBuilds.filter((b) => b.category === 'power'),
+    [allBuilds]
+  );
+
+  const nonPowerBuilds = useMemo(
+    () => allBuilds.filter((b) => b.category !== 'power'),
     [allBuilds]
   );
 
@@ -1162,10 +1175,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   const quickEquipBuildMatches = useMemo(() => {
     const q = quickEquipSearch.trim().toLowerCase();
-    return allBuilds.filter(
+    return nonPowerBuilds.filter(
       (b) => !q || b.name.toLowerCase().includes(q) || b.category.toLowerCase().includes(q)
     );
-  }, [allBuilds, quickEquipSearch]);
+  }, [nonPowerBuilds, quickEquipSearch]);
 
   const quickEquipCoreMatches = useMemo(() => {
     const q = quickEquipSearch.trim().toLowerCase();
@@ -1193,7 +1206,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     if (isLocked || !resolvedQuickEquipKey) return;
     if (resolvedQuickEquipKey.startsWith('build:')) {
       const id = resolvedQuickEquipKey.slice(6);
-      const b = allBuilds.find((x) => x.id === id);
+      const b = nonPowerBuilds.find((x) => x.id === id);
       if (!b) return;
       const item = savedBuildToEquipment(b, equipNow, 'free');
       setCharacter((prev) => ({ ...prev, equipment: [...prev.equipment, item] }));
@@ -1211,19 +1224,150 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const updHitLoc = (loc: HitLocKey, field: 'nl' | 'lt' | 'imp' | 'modSoak' | 'modBt', val: number) =>
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
-      const sanitized = field === 'nl' || field === 'lt' || field === 'imp' ? Math.max(0, val) : val;
+      const normalized = normalizeManualHitLocEdit(cur, field, val, loc);
       return {
         ...prev,
         hitLocs: {
           ...prev.hitLocs,
-          [loc]: {
-            ...cur,
-            [field]: sanitized,
-            ...(field === 'modSoak' ? { manualArmor: sanitized } : {}),
-          },
+          [loc]: normalized,
         },
       };
     });
+
+  const handleApplyQuickHit = (locKey: HitLocKey) => {
+    const locRow = derived.hitLocRows.find((r) => r.key === locKey);
+    const soak = locRow?.soak ?? 0;
+    const bt = locRow?.bt ?? 0;
+    const curLoc = character.hitLocs[locKey] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+    const res = applyCorpsHitToLocation(curLoc, locKey, {
+      rawDv: quickHitDv,
+      isLethal: quickHitLethal,
+      ammoMode: quickHitAmmo,
+      soak,
+      bt,
+    });
+    setCharacter((prev) => {
+      const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey).toLowerCase();
+      const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
+      const updatedBleeders = existingBleeders.map((w) => {
+        if (
+          w.status === 'bandaged' &&
+          (res.addedNl > 0 || res.addedLt > 0) &&
+          w.location.toLowerCase().includes(locMetaLabel.split(' ')[0])
+        ) {
+          return { ...w, status: 'bleeding' as const };
+        }
+        return w;
+      });
+      return {
+        ...prev,
+        hitLocs: {
+          ...prev.hitLocs,
+          [locKey]: res.next,
+        },
+        bleedingWounds: updatedBleeders,
+      };
+    });
+    const lbl = HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey;
+    announce(`${lbl}: ${res.summary}`);
+    setQuickHitLoc(null);
+  };
+
+  const handleEndTurnShock = () => {
+    setCharacter((prev) => {
+      const nextLocs = { ...prev.hitLocs };
+      (Object.keys(nextLocs) as HitLocKey[]).forEach((k) => {
+        const cur = nextLocs[k];
+        if (cur && (cur.turnShock || 0) > 0) {
+          nextLocs[k] = { ...cur, turnShock: 0 };
+        }
+      });
+      return { ...prev, hitLocs: nextLocs };
+    });
+    announce('End of turn: temporary blunt shock impairment cleared.');
+  };
+
+  const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
+    const curHlt = Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT);
+    const baseHlt = Math.max(1, derived.effectiveAttrs.HLT);
+    setCharacter((prev) => {
+      const nextLocs = { ...prev.hitLocs };
+      // Clear turn shock on any rest
+      (Object.keys(nextLocs) as HitLocKey[]).forEach((k) => {
+        if (nextLocs[k] && (nextLocs[k].turnShock || 0) > 0) {
+          nextLocs[k] = { ...nextLocs[k], turnShock: 0 };
+        }
+      });
+      if (mode === '1hr') {
+        const nextEx = Math.max(0, (prev.exertionUsed || 0) - curHlt);
+        return { ...prev, exertionUsed: nextEx, hitLocs: nextLocs };
+      }
+      if (mode === '1day') {
+        // Recover all exertion and heal curHlt pts of Non-Lethal across injured locations (highest NL first)
+        let nlBudget = curHlt;
+        while (nlBudget > 0) {
+          let bestKey: HitLocKey | null = null;
+          let bestNl = 0;
+          for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+            const nl = Math.max(0, nextLocs[k]?.nl || 0);
+            if (nl > bestNl) {
+              bestNl = nl;
+              bestKey = k;
+            }
+          }
+          if (!bestKey || bestNl <= 0) break;
+          const cur = nextLocs[bestKey];
+          const nextNl = Math.max(0, (cur.nl || 0) - 1);
+          const curLt = Math.max(0, cur.lt || 0);
+          nextLocs[bestKey] = {
+            ...cur,
+            nl: nextNl,
+            imp: Math.min(10, nextNl + curLt),
+          };
+          nlBudget--;
+        }
+        return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
+      }
+      // 30 days: clears exertion & NL, heals baseHlt pts of Lethal across injured locations
+      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+        const cur = nextLocs[k];
+        if (!cur) continue;
+        nextLocs[k] = { ...cur, nl: 0, imp: Math.min(10, cur.lt || 0) };
+      }
+      let ltBudget = baseHlt;
+      while (ltBudget > 0) {
+        let bestKey: HitLocKey | null = null;
+        let bestLt = 0;
+        for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+          const lt = Math.max(0, nextLocs[k]?.lt || 0);
+          if (lt > bestLt) {
+            bestLt = lt;
+            bestKey = k;
+          }
+        }
+        if (!bestKey || bestLt <= 0) break;
+        const cur = nextLocs[bestKey];
+        const nextLt = Math.max(0, (cur.lt || 0) - 1);
+        const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
+        nextLocs[bestKey] = {
+          ...cur,
+          lt: nextLt,
+          imp: Math.min(10, nextLt),
+          maxLt: nextMaxLt,
+        };
+        ltBudget--;
+      }
+      return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
+    });
+    announce(
+      mode === '1hr'
+        ? `Rested 1 hour: recovered up to ${curHlt} Exertion.`
+        : mode === '1day'
+          ? `Rested 1 day: cleared Exertion & healed up to ${curHlt} NL damage.`
+          : `Rested 30 days: cleared Exertion/NL & healed up to ${baseHlt} LT damage.`
+    );
+    setHealRestOpen(false);
+  };
 
   // Traits handlers
   const addAdvDisad = (preset?: CorpsTraitPreset) => {
@@ -1616,7 +1760,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     };
   };
 
-  // Bleeding & Hit Location damage application (also reopens any bandaged wound on that location per CORPS p. 49)
+  // Bleeding & Hit Location damage application (CORPS pp. 47-49: +10 Imp cap, LT replaces NL 1-for-1, maxLt stacking, bandaged reopen)
   const applyHitLocDamage = (
     loc: HitLocKey,
     addNl: number,
@@ -1627,6 +1771,34 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   ) => {
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      const locCap = getHitLocPerHitCap(loc);
+      const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
+      const curNl = Math.max(0, Math.min(10 - curLt, Math.round(cur.nl || 0)));
+      const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(locCap, curLt) : 0);
+      let nextLt = curLt;
+      let nextNl = curNl;
+      let nextMaxLt = curMaxLt;
+      if (addLt > 0) {
+        const hitLt = Math.min(locCap, Math.round(addLt));
+        if (curMaxLt === 0) {
+          nextLt = Math.min(10, curLt + hitLt);
+          nextMaxLt = hitLt;
+        } else if (hitLt <= curMaxLt) {
+          nextLt = Math.min(10, curLt + 1);
+        } else {
+          const priorSmaller = Math.max(0, curLt - curMaxLt);
+          nextLt = Math.min(10, hitLt + priorSmaller + 1);
+          nextMaxLt = hitLt;
+        }
+        // At +10 Imp cap, Lethal replaces NL 1-for-1
+        nextNl = Math.max(0, Math.min(nextNl, 10 - nextLt));
+      }
+      if (addNl > 0) {
+        const nlInc = Math.max(1, Math.ceil(addNl / 10));
+        nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
+      }
+      const extraShock = addNl > 0 && addImp > 1 ? Math.max(0, Math.min(locCap, addImp) - 1) : 0;
+      const nextShock = Math.min(10, Math.max(0, (cur.turnShock || 0) + extraShock));
       const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === loc)?.label || loc).toLowerCase();
       const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
       const updatedBleeders = existingBleeders.map((w) => {
@@ -1645,9 +1817,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           ...prev.hitLocs,
           [loc]: {
             ...cur,
-            nl: Math.max(0, (cur.nl || 0) + addNl),
-            lt: Math.max(0, (cur.lt || 0) + addLt),
-            imp: Math.max(0, (cur.imp || 0) + addImp),
+            nl: nextNl,
+            lt: nextLt,
+            imp: Math.min(10, nextNl + nextLt),
+            maxLt: nextMaxLt,
+            turnShock: nextShock,
           },
         },
         bleedingWounds: newBleeder ? [...updatedBleeders, newBleeder] : updatedBleeders,
@@ -1990,7 +2164,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const ownedLockerList = character.equipment.filter((i) =>
     isItemEffectivelyStowed(i, character.equipment)
   );
-  const filteredBuilds = allBuilds.filter(
+  const filteredBuilds = nonPowerBuilds.filter(
     (b) =>
       b.name.toLowerCase().includes(buildSearch.trim().toLowerCase()) ||
       b.category.toLowerCase().includes(buildSearch.trim().toLowerCase())
@@ -3559,8 +3733,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-line)]">
-                    {(character.powers || []).map((pwr) => (
-                      <div key={pwr.id} className="px-2 py-1.5 space-y-0.5 hover:bg-[var(--bg-well)]/60">
+                    {(character.powers || []).map((pwr) => {
+                      const attrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                      const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
+                      return (
+                      <div key={pwr.id} className="px-2 py-1.5 space-y-1 hover:bg-[var(--bg-well)]/60">
                         <div className="flex items-center justify-between gap-1.5">
                           <div className="min-w-0 flex items-center gap-1.5">
                             <button
@@ -3568,21 +3745,29 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               onClick={() =>
                                 openQuickRoll({
                                   mode: 'corps_test',
-                                  label: `Power: ${pwr.name} (POW ${pwr.powerLevel})`,
+                                  label: `Power: ${pwr.name} (${attrTag} ${pwr.powerLevel})`,
                                   level: pwr.powerLevel,
                                   difficulty: pwr.difficulty || 4,
-                                  skillKey: 'attr:POW',
+                                  skillKey: `attr:${rollAttrKey}`,
                                 })
                               }
-                              title={`Roll ${pwr.name} (Eff. POW ${pwr.powerLevel}, Diff ${pwr.difficulty || 4})`}
+                              title={`Roll ${pwr.name} (${attrTag} ${pwr.powerLevel}, Diff ${pwr.difficulty || 4}${pwr.rollHint ? ` · ${pwr.rollHint}` : ''})`}
                               className="p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
                             >
                               <Dices className="w-3.5 h-3.5" />
                             </button>
                             <span className="font-semibold text-[var(--ink-main)] truncate">{pwr.name}</span>
                             <span className="text-[10px] px-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num shrink-0">
-                              {pwr.category} · POW {pwr.powerLevel}
+                              {pwr.category} · {attrTag} {pwr.powerLevel}
                             </span>
+                            {pwr.religiousMagicDiff ? (
+                              <span
+                                className="text-[9px] px-1 bg-[var(--warn-soft)] text-[var(--warn)] border border-[var(--warn)]/40 font-mono-num shrink-0"
+                                title="CORPS Rules Expansion p. 23 Religious Magic Difficulty"
+                              >
+                                Rel. Diff {pwr.religiousMagicDiff}
+                              </span>
+                            ) : null}
                             {pwr.sourceBuildId && (
                               <span
                                 className="text-[9px] px-1 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 shrink-0"
@@ -3626,8 +3811,39 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <span className="text-[var(--ink-main)]">{pwr.baseEffect}</span> · {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel}
                           {pwr.exertionCost > 0 ? ` · ${pwr.exertionCost} Exert` : ' · Constant'}
                         </div>
+                        {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
+                          <div className="pl-5 pt-0.5 space-y-0.5">
+                            {pwr.conditionalStates.map((st, sIdx) => (
+                              <div
+                                key={`${pwr.id}-cs-${sIdx}`}
+                                className="flex items-center justify-between gap-1 text-[10px] px-1.5 py-0.5 bg-[var(--bg-well)]/70 border border-[var(--border-line)]"
+                              >
+                                <span className="truncate text-[var(--ink-muted)]" title={st.contextDiffs || undefined}>
+                                  <strong className="text-[var(--ink-main)]">{st.label}:</strong> {st.effectSummary}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openQuickRoll({
+                                      mode: 'corps_test',
+                                      label: `${pwr.name} — ${st.label}`,
+                                      level: st.effectivePow,
+                                      difficulty: pwr.difficulty || 4,
+                                      skillKey: `attr:${rollAttrKey}`,
+                                    })
+                                  }
+                                  className="text-[9.5px] font-mono-num text-[var(--accent)] font-bold hover:underline cursor-pointer shrink-0"
+                                  title={`Roll ${pwr.name} under ${st.label} (Eff. ${attrTag} ${st.effectivePow})`}
+                                >
+                                  Roll ({st.effectivePow})
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                     <div className="bg-[var(--bg-well)] px-2 py-1 flex items-center justify-between text-[11px] font-bold">
                       <span>Total Powers Cost</span>
                       <span className="font-mono-num">
@@ -4778,7 +4994,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {character.customStats.map((val, idx) => {
                       const customFormula = character.customStatFormulas?.[idx];
                       const evaluated = customFormula
-                        ? evalAttackFormula(customFormula, derived.effectiveAttrs)
+                        ? evalAttackFormula(customFormula, derived.effectiveAttrs, 0, derived.punchDamage)
                         : null;
                       if (isLocked && !val.trim() && !customFormula) return null;
                       const displayLabel = customFormula?.label?.trim() || val || 'Custom';
@@ -4798,7 +5014,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   className="font-mono-num font-bold text-[var(--accent)] shrink-0"
                                   title={evaluated.formulaText}
                                 >
-                                  {evaluated.total}{customFormula?.unit ? ` ${customFormula.unit}` : ''}
+                                  {evaluated.displayText}
                                 </span>
                               )}
                             </div>
@@ -4820,7 +5036,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   className="font-mono-num font-bold text-[10.5px] text-[var(--accent)] shrink-0"
                                   title={evaluated.formulaText}
                                 >
-                                  {evaluated.total}{customFormula?.unit ? customFormula.unit : ''}
+                                  {evaluated.displayText}
                                 </span>
                               )}
                               <button
@@ -4868,15 +5084,74 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 </div>
 
-                {/* Hit Locations (NL / LT / Imp / +Mod Sk / +Mod BT / Armor Soak & B.T.) */}
+                {/* Hit Locations (CORPS 2nd Ed pp. 47-48: NL / LT / Auto-Imp / Spillover / +Hit / Heal) */}
                 <div className="sm:col-span-7 border border-[var(--border-strong)] text-[11px]">
-                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-1.5 py-1 grid grid-cols-12 font-bold items-center">
-                    <span className="col-span-3 italic">Locations</span>
-                    <span className="col-span-1 text-center">NL</span>
-                    <span className="col-span-1 text-center">LT</span>
-                    <span className="col-span-1 text-center">Imp</span>
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-1.5 py-1 flex items-center justify-between gap-1">
+                    <span className="font-bold italic text-[var(--ink-main)]">
+                      Locations &amp; Impairment
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {!isLocked && derived.hitLocRows.some((r) => r.turnShock > 0) && (
+                        <button
+                          type="button"
+                          onClick={handleEndTurnShock}
+                          title="Clear temporary blunt shock impairment (+turn shock) at end of turn"
+                          className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] cursor-pointer hover:opacity-90"
+                        >
+                          End Turn
+                        </button>
+                      )}
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => setHealRestOpen((o) => !o)}
+                          title="CORPS p. 51 healing & rest recovery shortcuts"
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                            healRestOpen
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          Heal / Rest
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {!isLocked && healRestOpen && (
+                    <div className="px-1.5 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                      <span className="text-[var(--ink-muted)] font-semibold">Rest (p. 51):</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1hr')}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          1 Hr (−{Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT)} Ex)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1day')}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          1 Day (−{Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT)} NL)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('30days')}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          30 Days (−{Math.max(1, derived.effectiveAttrs.HLT)} LT)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="bg-[var(--bg-well)]/70 border-b border-[var(--border-line)] px-1.5 py-0.5 grid grid-cols-12 font-bold items-center text-[10.5px]">
+                    <span className="col-span-4 italic">Location</span>
+                    <span className="col-span-1 text-center" title="Non-Lethal damage (max 10 − LT)">NL</span>
+                    <span className="col-span-1 text-center" title="Lethal damage (replaces NL at +10 Imp cap)">LT</span>
+                    <span className="col-span-2 text-center" title="Auto Impairment = min(10, NL+LT) + turn shock. Hover for spillover & global skill penalty.">Imp / Pen</span>
                     <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (Whole Body row applies to ALL 7 locations)">±Sk/BT</span>
-                    <span className="col-span-4 text-right">Soak / B.T.</span>
+                    <span className="col-span-2 text-right">Sk/BT</span>
                   </div>
                   <div className="divide-y divide-[var(--border-line)]">
                     {derived.hitLocRows.map((loc) => {
@@ -4887,92 +5162,228 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       const btMod =
                         getTraitModHighlight(`bt_${loc.key}` as TraitModTarget) ||
                         getTraitModHighlight('bt_all');
+                      const isQuickHitOpen = quickHitLoc === loc.key;
                       return (
-                        <div
-                          key={loc.key}
-                          className={`grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5 ${
-                            isWhole ? 'bg-[var(--accent-soft)]/35 font-semibold' : ''
-                          }`}
-                          title={
-                            isWhole
-                              ? 'Entire Body: ±Sk / ±BT entered here automatically applies to every individual hit location!'
-                              : [soakMod?.title, btMod?.title].filter(Boolean).join(' · ') || undefined
-                          }
-                        >
-                          <span className="col-span-3 truncate" title={isWhole ? 'Entire Body (±Sk/BT applies to ALL locations)' : loc.label}>
-                            {isWhole ? 'Entire Body (All)' : loc.label}
-                          </span>
-                          <BufferedNumInput
-                            value={loc.nl}
-                            min={0}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName="col-span-1 text-center font-mono-num"
-                            onChange={(v) => updHitLoc(loc.key, 'nl', v)}
-                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                          />
-                          <BufferedNumInput
-                            value={loc.lt}
-                            min={0}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName="col-span-1 text-center font-mono-num"
-                            onChange={(v) => updHitLoc(loc.key, 'lt', v)}
-                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                          />
-                          <BufferedNumInput
-                            value={loc.imp}
-                            min={0}
-                            fallback={0}
-                            locked={isLocked}
-                            lockedClassName="col-span-1 text-center font-mono-num"
-                            onChange={(v) => updHitLoc(loc.key, 'imp', v)}
-                            className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
-                          />
-                          <div className="col-span-2 flex gap-0.5 justify-center">
-                            {isLocked ? (
-                              <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                                {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
+                        <div key={loc.key}>
+                          <div
+                            className={`grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5 ${
+                              isWhole ? 'bg-[var(--accent-soft)]/35 font-semibold' : ''
+                            }`}
+                            title={
+                              isWhole
+                                ? 'Entire Body: ±Sk / ±BT entered here automatically applies to every individual hit location! Impairment here applies globally.'
+                                : [loc.skillPenaltyBreakdown, soakMod?.title, btMod?.title].filter(Boolean).join(' · ') || undefined
+                            }
+                          >
+                            <div className="col-span-4 flex items-center gap-1 min-w-0">
+                              <span
+                                className="truncate"
+                                title={isWhole ? 'Entire Body (Global)' : `${loc.label} (Max single LT: ${loc.maxLt})`}
+                              >
+                                {isWhole ? 'Entire Body (All)' : loc.label}
                               </span>
-                            ) : (
-                              <>
-                                <BufferedNumInput
-                                  value={loc.modSoak}
-                                  fallback={0}
-                                  title={
-                                    isWhole
-                                      ? 'Entire Body Soak +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
-                                      : 'Custom Soak +/- modifier (innate armor / powers)'
-                                  }
-                                  onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
-                                  className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                                />
-                                <BufferedNumInput
-                                  value={loc.modBt}
-                                  fallback={0}
-                                  title={
-                                    isWhole
-                                      ? 'Entire Body Blunt Trauma +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
-                                      : 'Custom Blunt Trauma +/- modifier'
-                                  }
-                                  onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
-                                  className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                                />
-                              </>
-                            )}
-                          </div>
-                          <span className="col-span-4 text-right font-mono-num font-bold">
-                            <span
-                              className="text-[var(--accent)]"
-                              style={soakMod ? { color: soakMod.color } : undefined}
+                              {loc.ampFatal && (
+                                <span
+                                  className="px-1 text-[9px] font-bold bg-[var(--danger)] text-white shrink-0"
+                                  title={loc.key === 'head' ? 'Fatal / Destroyed (LT ≥ 10)' : 'Amputated / Crippled (LT ≥ 10)'}
+                                >
+                                  {loc.key === 'head' ? 'Fatal' : 'Amp'}
+                                </span>
+                              )}
+                              {!loc.ampFatal && loc.brokenBone && (
+                                <span
+                                  className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
+                                  title="Broken Bone (non-head LT > 5, CORPS p. 48)"
+                                >
+                                  Broken
+                                </span>
+                              )}
+                              {!isLocked && !isWhole && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isQuickHitOpen) {
+                                      setQuickHitLoc(null);
+                                    } else {
+                                      setQuickHitLoc(loc.key);
+                                      setQuickHitDv(5);
+                                    }
+                                  }}
+                                  title={`Quick apply incoming hit to ${loc.label} (CORPS pp. 47–48 stacking)`}
+                                  className={`ml-auto px-1 text-[9.5px] font-semibold border cursor-pointer shrink-0 ${
+                                    isQuickHitOpen
+                                      ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
+                                  }`}
+                                >
+                                  +Hit
+                                </button>
+                              )}
+                            </div>
+                            <BufferedNumInput
+                              value={loc.nl}
+                              min={0}
+                              max={10}
+                              fallback={0}
+                              locked={isLocked}
+                              lockedClassName="col-span-1 text-center font-mono-num"
+                              onChange={(v) => updHitLoc(loc.key, 'nl', v)}
+                              className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                            />
+                            <BufferedNumInput
+                              value={loc.lt}
+                              min={0}
+                              max={10}
+                              fallback={0}
+                              locked={isLocked}
+                              lockedClassName="col-span-1 text-center font-mono-num"
+                              onChange={(v) => updHitLoc(loc.key, 'lt', v)}
+                              className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                            />
+                            <div
+                              className="col-span-2 text-center font-mono-num flex items-center justify-center gap-0.5"
+                              title={loc.skillPenaltyBreakdown}
                             >
-                              {loc.soak}
+                              <span
+                                className={
+                                  loc.imp >= 10
+                                    ? 'font-bold text-[var(--danger)]'
+                                    : loc.imp > 0
+                                      ? 'font-bold text-[var(--warn)]'
+                                      : 'text-[var(--ink-muted)]'
+                                }
+                              >
+                                {loc.imp}
+                              </span>
+                              {loc.turnShock > 0 && (
+                                <span
+                                  className="text-[9.5px] font-bold text-[var(--danger)]"
+                                  title={`+${loc.turnShock} temporary blunt shock this turn`}
+                                >
+                                  +{loc.turnShock}s
+                                </span>
+                              )}
+                              {!isWhole && loc.totalSkillPenalty > 0 && (
+                                <span
+                                  className="text-[9.5px] text-[var(--ink-muted)]"
+                                  title={loc.skillPenaltyBreakdown}
+                                >
+                                  (−{loc.totalSkillPenalty})
+                                </span>
+                              )}
+                            </div>
+                            <div className="col-span-2 flex gap-0.5 justify-center">
+                              {isLocked ? (
+                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                  {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
+                                </span>
+                              ) : (
+                                <>
+                                  <BufferedNumInput
+                                    value={loc.modSoak}
+                                    fallback={0}
+                                    title={
+                                      isWhole
+                                        ? 'Entire Body Soak +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
+                                        : 'Custom Soak +/- modifier (innate armor / powers)'
+                                    }
+                                    onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
+                                    className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                  />
+                                  <BufferedNumInput
+                                    value={loc.modBt}
+                                    fallback={0}
+                                    title={
+                                      isWhole
+                                        ? 'Entire Body Blunt Trauma +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
+                                        : 'Custom Blunt Trauma +/- modifier'
+                                    }
+                                    onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
+                                    className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                  />
+                                </>
+                              )}
+                            </div>
+                            <span className="col-span-2 text-right font-mono-num font-bold">
+                              <span
+                                className="text-[var(--accent)]"
+                                style={soakMod ? { color: soakMod.color } : undefined}
+                              >
+                                {loc.soak}
+                              </span>
+                              <span className="text-[var(--ink-muted)] mx-0.5">/</span>
+                              <span style={btMod ? { color: btMod.color } : undefined}>
+                                {loc.bt}
+                              </span>
                             </span>
-                            <span className="text-[var(--ink-muted)] mx-0.5">/</span>
-                            <span style={btMod ? { color: btMod.color } : undefined}>
-                              {loc.bt}
-                            </span>
-                          </span>
+                          </div>
+                          {!isLocked && isQuickHitOpen && (
+                            <div className="px-1.5 py-1 bg-[var(--danger-soft)]/50 border-t border-[var(--border-line)] flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                              <span className="font-bold text-[var(--danger)]">+Hit {loc.label}:</span>
+                              <label className="inline-flex items-center gap-1">
+                                <span className="text-[var(--ink-muted)]">DV</span>
+                                <BufferedNumInput
+                                  value={quickHitDv}
+                                  min={0}
+                                  max={200}
+                                  fallback={0}
+                                  onChange={setQuickHitDv}
+                                  className="w-11 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                />
+                              </label>
+                              <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickHitLethal(true)}
+                                  className={`px-1.5 py-0.5 cursor-pointer ${
+                                    quickHitLethal ? 'bg-[var(--danger)] text-white font-bold' : 'text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  LT
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickHitLethal(false)}
+                                  className={`px-1.5 py-0.5 cursor-pointer ${
+                                    !quickHitLethal ? 'bg-[var(--warn)] text-white font-bold' : 'text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  NL
+                                </button>
+                              </div>
+                              <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                {(['normal', 'ap', 'hp'] as const).map((am) => (
+                                  <button
+                                    key={am}
+                                    type="button"
+                                    onClick={() => setQuickHitAmmo(am)}
+                                    className={`px-1.5 py-0.5 uppercase cursor-pointer ${
+                                      quickHitAmmo === am
+                                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                                        : 'text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    {am === 'normal' ? 'Norm' : am}
+                                  </button>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleApplyQuickHit(loc.key)}
+                                className="px-2 py-0.5 bg-[var(--danger)] text-white font-semibold cursor-pointer hover:opacity-90 ml-auto"
+                              >
+                                Apply
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setQuickHitLoc(null)}
+                                className="px-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer font-bold"
+                                aria-label="Close quick hit popover"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -6450,7 +6861,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 <div className="flex border border-[var(--border-line)] text-xs">
                   {(
                     [
-                      ['forge', `Forge (${allBuilds.length})`],
+                      ['forge', `Forge (${nonPowerBuilds.length})`],
                       ['core', 'Core Book Items'],
                       ['custom', 'Custom Item'],
                     ] as const
@@ -7161,7 +7572,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {(character.powers || []).map((pwr) => (
+                {(character.powers || []).map((pwr) => {
+                  const attrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                  const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
+                  return (
                   <div
                     key={pwr.id}
                     className={`border p-2.5 space-y-1.5 text-xs ${
@@ -7183,9 +7597,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-[var(--accent)] font-mono-num">
-                          {pwr.category} · Eff. POW {pwr.powerLevel} · Diff {pwr.difficulty || 4} ·{' '}
-                          {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
+                        <div className="text-[11px] text-[var(--accent)] font-mono-num flex flex-wrap items-center gap-x-1.5">
+                          <span>
+                            {pwr.category} · Eff. {attrTag} {pwr.powerLevel} · Diff {pwr.difficulty || 4} ·{' '}
+                            {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
+                          </span>
+                          {pwr.religiousMagicDiff ? (
+                            <span className="text-[var(--warn)] font-semibold">
+                              · Rel. Diff {pwr.religiousMagicDiff}
+                            </span>
+                          ) : null}
+                          {pwr.focusCostCr ? (
+                            <span className="text-[var(--ink-muted)]">
+                              · Focus {pwr.focusCostCr.toLocaleString()} Cr
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -7194,10 +7620,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           onClick={() =>
                             openQuickRoll({
                               mode: 'corps_test',
-                              label: `Power: ${pwr.name} (POW ${pwr.powerLevel})`,
+                              label: `Power: ${pwr.name} (${attrTag} ${pwr.powerLevel})`,
                               level: pwr.powerLevel,
                               difficulty: pwr.difficulty || 4,
-                              skillKey: 'attr:POW',
+                              skillKey: `attr:${rollAttrKey}`,
                             })
                           }
                           className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer"
@@ -7234,6 +7660,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
                       {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel} · {pwr.activationLabel}
                     </div>
+                    {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
+                      <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] divide-y divide-[var(--border-line)] text-[10.5px]">
+                        <div className="px-2 py-0.5 bg-[var(--bg-well)] font-semibold text-[var(--ink-muted)]">
+                          Conditional States ({pwr.conditionalStates.length})
+                        </div>
+                        {pwr.conditionalStates.map((st, sIdx) => (
+                          <div key={`${pwr.id}-tab-cs-${sIdx}`} className="px-2 py-1 flex items-center justify-between gap-2">
+                            <div className="min-w-0" title={st.contextDiffs || undefined}>
+                              <span className="font-semibold text-[var(--ink-main)]">{st.label}:</span>{' '}
+                              <span className="text-[var(--ink-muted)]">{st.effectSummary}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openQuickRoll({
+                                  mode: 'corps_test',
+                                  label: `${pwr.name} — ${st.label}`,
+                                  level: st.effectivePow,
+                                  difficulty: pwr.difficulty || 4,
+                                  skillKey: `attr:${rollAttrKey}`,
+                                })
+                              }
+                              className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
+                            >
+                              Roll ({st.effectivePow})
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {pwr.limitationsText && pwr.limitationsText !== 'None' && (
                       <div className="text-[11px] text-[var(--ink-muted)]">
                         <strong>Limitations:</strong> {pwr.limitationsText}
@@ -7245,7 +7701,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -7791,6 +8248,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     : undefined
             }
             attrs={derived.effectiveAttrs}
+            punchDvBase={derived.punchDamage}
             autoPreBonus={
               isPunch ? derived.punchSkillEffective : isKick ? derived.kickSkillEffective : 0
             }
