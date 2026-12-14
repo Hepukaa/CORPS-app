@@ -50,6 +50,8 @@ export interface BuildSummary {
   meleeHands?: string;  // '1H' | '2H'
   meleeSkillMod?: number; // CORPS Melee skill modifier
   damageType?: string;  // e.g. 'Lethal (c/p)', 'Comb (b)', 'Non-Lethal'
+  isShield?: boolean;   // Medieval / ballistic shield from Armor & Personal Forge
+  shieldBlockBonus?: number; // Shield +Block/Parry bonus
 }
 
 export interface SavedBuild {
@@ -3302,6 +3304,8 @@ export interface DmMessageRecord {
   senderPubKeyJwk: string;
   recipientPubKeyJwk: string;
   createdAtMs: number;
+  deleted?: boolean;
+  deletedAtMs?: number;
 }
 
 export function makeDmThreadId(uidA: string, uidB: string): string {
@@ -3435,6 +3439,8 @@ export function subscribeDmMessages(
             senderPubKeyJwk: String(data.senderPubKeyJwk || ''),
             recipientPubKeyJwk: String(data.recipientPubKeyJwk || ''),
             createdAtMs: tsToMs(data.createdAt),
+            deleted: data.deleted === true,
+            deletedAtMs: tsToMs(data.deletedAt),
           };
         })
         .sort((a, b) => a.createdAtMs - b.createdAtMs);
@@ -3508,6 +3514,21 @@ export async function sendEncryptedDmMessage(opts: {
   });
 }
 
+export async function deleteDmMessage(threadId: string, msgId: string): Promise<void> {
+  if (!auth.currentUser || !ID_REGEX.test(threadId) || !ID_REGEX.test(msgId)) return;
+  const path = `dm_threads/${threadId}/messages/${msgId}`;
+  try {
+    await updateDoc(doc(db, 'dm_threads', threadId, 'messages', msgId), {
+      ciphertext: '',
+      iv: '',
+      deleted: true,
+      deletedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // ── REAL-TIME PARTY GROUP CHAT (/parties/{partyCode}/chat/{msgId}) ───────────
 
 export type PartyChatKind = 'text' | 'roll' | 'system';
@@ -3521,6 +3542,8 @@ export interface PartyChatMessage {
   imageData: string;
   kind: PartyChatKind;
   createdAtMs: number;
+  deleted?: boolean;
+  deletedAtMs?: number;
 }
 
 export async function sendPartyChatMessage(
@@ -3566,11 +3589,18 @@ export async function sendPartyChatMessage(
 
 export async function deletePartyChatMessage(partyCode: string, msgId: string): Promise<void> {
   if (!auth.currentUser) return;
-  const path = `parties/${partyCode}/chat/${msgId}`;
+  const cleanParty = normalizePartyCode(partyCode);
+  if (!SHARE_CODE_REGEX.test(cleanParty) || !ID_REGEX.test(msgId)) return;
+  const path = `parties/${cleanParty}/chat/${msgId}`;
   try {
-    await deleteDoc(doc(db, 'parties', partyCode, 'chat', msgId));
+    await updateDoc(doc(db, 'parties', cleanParty, 'chat', msgId), {
+      text: '',
+      imageData: '',
+      deleted: true,
+      deletedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -3605,6 +3635,8 @@ export function subscribeToPartyChat(
             imageData: String(data.imageData || ''),
             kind,
             createdAtMs: tsToMs(data.createdAt),
+            deleted: data.deleted === true,
+            deletedAtMs: tsToMs(data.deletedAt),
           };
         })
         .sort((a, b) => a.createdAtMs - b.createdAtMs);

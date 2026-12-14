@@ -2373,7 +2373,24 @@ export function calcReverse(v: ReverseInput): CalcResult {
       },
       rows,
       outliers: weaponOutliers({ tl: TL, dvC, vel, loadedKg: v.rmass, sz: v.rsz, rof: v.rrof, kind: 'conventional' }),
-      debug: { mode: 'reverse_real', input: v, derived: { E: r(E, 1), vel: r(vel, 1), DV: r(DV, 2), dvC, aim, rm, cSz } },
+      debug: {
+        mode: 'reverse_real',
+        input: v,
+        derived: {
+          E: r(E, 1),
+          vel: r(vel, 1),
+          DV: r(DV, 2),
+          dvC,
+          aim,
+          rm,
+          cSz,
+          corpsIni: iniC,
+          corpsRm: rm,
+          corpsSize: cSz,
+          corpsAv: Math.ceil((av * 2) / 3),
+          effRangeM: effR,
+        },
+      },
     };
   }
 
@@ -2439,7 +2456,23 @@ export function calcReverse(v: ReverseInput): CalcResult {
       },
       rows,
       outliers: weaponOutliers({ tl: TL, dvC, loadedKg: v.cmass, sz: v.cstk ? 0 : 1 }),
-      debug: { mode: 'reverse_corps', input: v, derived: { dvMid, Eest: r(Eest, 1), pmEst: r(pmEst, 2), aim, effR } },
+      debug: {
+        mode: 'reverse_corps',
+        input: v,
+        derived: {
+          dvMid,
+          dvC,
+          Eest: r(Eest, 1),
+          pmEst: r(pmEst, 2),
+          aim,
+          effR,
+          corpsIni: v.cini,
+          corpsRm: v.crm,
+          corpsSize: v.csz,
+          corpsAv: v.cav,
+          effRangeM: effR,
+        },
+      },
     };
   }
 

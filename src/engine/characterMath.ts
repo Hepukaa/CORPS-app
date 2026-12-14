@@ -1,6 +1,17 @@
 import type { SavedBuild } from '../lib/storage';
-import { ArmorInput, DEFAULT_ARMOR, calcArmor, calcBuilding, DEFAULT_BUILDING, BuildingInput, calcVehicleWeapon, DEFAULT_VEH_WEAPON, VehicleWeaponInput } from './systemsMath';
-import { MATERIAL_CLASSES, vdsArmorAv10mm, calcVehicle, DEFAULT_VEHICLE, VehicleInput } from './vehicleMath';
+import {
+  ArmorInput,
+  DEFAULT_ARMOR,
+  calcArmor,
+  calcBuilding,
+  DEFAULT_BUILDING,
+  BuildingInput,
+  calcVehicleWeapon,
+  DEFAULT_VEH_WEAPON,
+  VehicleWeaponInput,
+  resolveArmorMaterialDef,
+} from './systemsMath';
+import { vdsArmorAv10mm, calcVehicle, DEFAULT_VEHICLE, VehicleInput } from './vehicleMath';
 import {
   r,
   calcConventional,
@@ -651,6 +662,8 @@ export interface CharEquipmentItem {
   /** Container / Backpack support */
   isContainer?: boolean;
   containerCapacityKg?: number;
+  /** Maximum container volume capacity in CORPS Size units (sum of contained items' Size) */
+  containerCapacitySize?: number;
   containerId?: string | null;
   slot: EquipSlot;
   av: number;
@@ -658,6 +671,11 @@ export interface CharEquipmentItem {
   bt?: number;
   hardened?: boolean;
   locArmor?: Partial<Record<HitLocKey, { soak: number; bt: number }>>;
+  /** Explicit per-limb coverage for armor/clothing (even when Soak/BT is 0, e.g. Winter Clothing excluding Head) */
+  coveredLimbs?: HitLocKey[];
+  /** Medieval / ballistic hand-held shield metadata */
+  isShield?: boolean;
+  shieldBlockBonus?: number;
   weaponAv?: number;
   avPer10mm: number;
   avPer1mm: number;
@@ -740,6 +758,188 @@ export function calcContainerContentsMassKg(containerId: string, allItems: CharE
     return total;
   };
   return r(sumChildren(containerId), 2);
+}
+
+/** Sum CORPS Size units occupied by all items packed inside a backpack / container (including nested containers). */
+export function calcContainerContentsSize(containerId: string, allItems: CharEquipmentItem[]): number {
+  const visited = new Set<string>([containerId]);
+  const sumChildren = (parentId: string): number => {
+    let total = 0;
+    for (const item of allItems) {
+      if (item.containerId !== parentId || visited.has(item.id)) continue;
+      visited.add(item.id);
+      total += Math.max(0, Number(item.size) || 0);
+      if (item.isContainer) {
+        total += sumChildren(item.id);
+      }
+    }
+    return total;
+  };
+  return r(sumChildren(containerId), 1);
+}
+
+export const BODY_LIMB_KEYS: HitLocKey[] = ['head', 'torso', 'abdomen', 'lArm', 'rArm', 'lLeg', 'rLeg'];
+
+/** Body surface-area fraction per Character Sheet hit location (sums to 1.00) */
+export const BODY_LIMB_WEIGHTS: Record<Exclude<HitLocKey, 'wholeBody'>, number> = {
+  head: 0.08,
+  torso: 0.24,
+  abdomen: 0.12,
+  lArm: 0.115,
+  rArm: 0.115,
+  lLeg: 0.165,
+  rLeg: 0.165,
+};
+
+export const BODY_LIMB_SHORT_LABELS: Record<Exclude<HitLocKey, 'wholeBody'>, string> = {
+  head: 'Head',
+  torso: 'Torso',
+  abdomen: 'Abd',
+  lArm: 'L.Arm',
+  rArm: 'R.Arm',
+  lLeg: 'L.Leg',
+  rLeg: 'R.Leg',
+};
+
+/** Resolve which individual body limbs a worn armor/clothing item covers */
+export function getItemCoveredLimbs(it: CharEquipmentItem): Exclude<HitLocKey, 'wholeBody'>[] {
+  if (it.isShield) return [];
+  if (Array.isArray(it.coveredLimbs)) {
+    return it.coveredLimbs.filter((k): k is Exclude<HitLocKey, 'wholeBody'> => k !== 'wholeBody' && k in BODY_LIMB_WEIGHTS);
+  }
+  if (it.locArmor && Object.keys(it.locArmor).length > 0) {
+    const out: Exclude<HitLocKey, 'wholeBody'>[] = [];
+    for (const k of BODY_LIMB_KEYS) {
+      if (k === 'wholeBody') continue;
+      const z = it.locArmor[k];
+      if (z && ((Number(z.soak) || 0) > 0 || (Number(z.bt) || 0) > 0)) {
+        out.push(k);
+      }
+    }
+    if (out.length > 0) return out;
+    if (it.locArmor.wholeBody && ((Number(it.locArmor.wholeBody.soak) || 0) > 0 || (Number(it.locArmor.wholeBody.bt) || 0) > 0)) {
+      return [...(BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[])];
+    }
+  }
+  if (it.slot === 'full_suit') return [...(BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[])];
+  if (it.slot === 'head') return ['head'];
+  if (it.slot === 'torso') return ['torso', 'abdomen'];
+  if (it.slot === 'arms') return ['lArm', 'rArm'];
+  if (it.slot === 'legs') return ['lLeg', 'rLeg'];
+  return [];
+}
+
+export interface WornCoverageSummary {
+  armorLimbs: Exclude<HitLocKey, 'wholeBody'>[];
+  clothingLimbs: Exclude<HitLocKey, 'wholeBody'>[];
+  winterLimbs: Exclude<HitLocKey, 'wholeBody'>[];
+  armorCoverageFrac: number;
+  clothingCoverageFrac: number;
+  winterCoverageFrac: number;
+  armorCoverageTier: 'none' | 'torso' | 'partial' | 'full';
+  armorCoverageLabel: string;
+  weightedArmorBt: number;
+}
+
+export function formatLimbCoverageLabel(limbs: Exclude<HitLocKey, 'wholeBody'>[]): string {
+  if (limbs.length === 0) return 'None';
+  const set = new Set(limbs);
+  const all = BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[];
+  if (all.every((k) => set.has(k))) return 'Full Body (100%)';
+  const pct = Math.round(limbs.reduce((s, k) => s + BODY_LIMB_WEIGHTS[k], 0) * 100);
+  const missing = all.filter((k) => !set.has(k));
+  if (missing.length <= 2) {
+    return `Full − ${missing.map((k) => BODY_LIMB_SHORT_LABELS[k]).join(', ')} (${pct}%)`;
+  }
+  if (limbs.length <= 3) {
+    return `${limbs.map((k) => BODY_LIMB_SHORT_LABELS[k]).join(' + ')} (${pct}%)`;
+  }
+  return `${limbs.length}/7 limbs (${pct}%)`;
+}
+
+export function calcWornCoverageSummary(
+  equip: CharEquipmentItem[],
+  excludedSet?: Set<string> | null
+): WornCoverageSummary {
+  const armorBtByLimb: Partial<Record<Exclude<HitLocKey, 'wholeBody'>, number>> = {};
+  const clothingSet = new Set<Exclude<HitLocKey, 'wholeBody'>>();
+  const winterSet = new Set<Exclude<HitLocKey, 'wholeBody'>>();
+
+  for (const it of equip) {
+    if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId || it.isShield) continue;
+    const limbs = getItemCoveredLimbs(it);
+    if (limbs.length === 0) continue;
+
+    if (it.winterClothing) {
+      for (const k of limbs) {
+        winterSet.add(k);
+        clothingSet.add(k);
+      }
+    } else if (it.clothingLayer || (Number(it.thermalShiftC) || 0) !== 0) {
+      for (const k of limbs) clothingSet.add(k);
+    }
+
+    for (const k of limbs) {
+      const locZ = it.locArmor?.[k];
+      const btVal = locZ !== undefined ? Math.max(0, Number(locZ.bt) || 0) : Math.max(0, Number(it.bt) || 0);
+      const soakVal = locZ !== undefined ? Math.max(0, Number(locZ.soak) || 0) : Math.max(0, Number(it.soak) || 0);
+      if (btVal > 0 || soakVal > 0) {
+        armorBtByLimb[k] = Math.max(armorBtByLimb[k] || 0, btVal);
+      }
+    }
+  }
+
+  const armorLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter(
+    (k) => armorBtByLimb[k] !== undefined
+  );
+  const clothingLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter((k) => clothingSet.has(k));
+  const winterLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter((k) => winterSet.has(k));
+
+  const armorCoverageFrac = r(
+    armorLimbs.reduce((s, k) => s + BODY_LIMB_WEIGHTS[k], 0),
+    3
+  );
+  const clothingCoverageFrac = r(
+    clothingLimbs.reduce((s, k) => s + BODY_LIMB_WEIGHTS[k], 0),
+    3
+  );
+  const winterCoverageFrac = r(
+    winterLimbs.reduce((s, k) => s + BODY_LIMB_WEIGHTS[k], 0),
+    3
+  );
+
+  // Weighted average B.T. across covered armor limbs (used alongside exact armorCoverageFrac in calcFeltTemperature)
+  let weightedBtSum = 0;
+  let weightedBtDen = 0;
+  for (const k of armorLimbs) {
+    const bt = armorBtByLimb[k] || 0;
+    if (bt > 0) {
+      weightedBtSum += bt * BODY_LIMB_WEIGHTS[k];
+      weightedBtDen += BODY_LIMB_WEIGHTS[k];
+    }
+  }
+  const weightedArmorBt = weightedBtDen > 0 ? r(weightedBtSum / weightedBtDen, 1) : 0;
+
+  const armorCoverageTier: 'none' | 'torso' | 'partial' | 'full' =
+    armorCoverageFrac <= 0
+      ? 'none'
+      : armorCoverageFrac >= 0.9
+        ? 'full'
+        : armorCoverageFrac >= 0.45
+          ? 'partial'
+          : 'torso';
+
+  return {
+    armorLimbs,
+    clothingLimbs,
+    winterLimbs,
+    armorCoverageFrac,
+    clothingCoverageFrac,
+    winterCoverageFrac,
+    armorCoverageTier,
+    armorCoverageLabel: formatLimbCoverageLabel(armorLimbs),
+    weightedArmorBt,
+  };
 }
 
 export interface PartyCarryAdjustment {
@@ -864,7 +1064,7 @@ export function sizeMassMultiplier(sizeLevel: number): number {
   return s >= 0 ? Math.pow(1.5, s) : Math.pow(0.5, Math.abs(s));
 }
 
-/** Exact CORPS Size rules (Core p. 26) */
+/** CORPS Size rules (Core p. 26) with per-level automatic Height scaling (+50cm/lvl up, ×0.5/lvl down) */
 export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
   const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
   const massMult = sizeMassMultiplier(s);
@@ -872,10 +1072,12 @@ export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
     const pairs = Math.floor(s / 2);
     const hexReachBonus = Math.floor(s / 4);
     const roundedMass = r(massMult, 3);
+    const heightDeltaCm = s * 50;
+    const heightM = r(heightDeltaCm / 100, 1);
     const summary =
       s === 0
         ? 'Normal human size (×1 mass)'
-        : `Size +${s}: ×${roundedMass} mass, +${s} melee reach${pairs > 0 ? `, −${pairs} to be hit, +${pairs} move, +${pairs}m height` : ''}${hexReachBonus > 0 ? `, +${hexReachBonus} hex reach` : ''}`;
+        : `Size +${s}: ×${roundedMass} mass, +${s} melee reach, +${heightM}m height${pairs > 0 ? `, −${pairs} to be hit, +${pairs} move` : ''}${hexReachBonus > 0 ? `, +${hexReachBonus} hex reach` : ''}`;
     return {
       sizeLevel: s,
       massMult: roundedMass,
@@ -884,17 +1086,17 @@ export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
       moveMod: pairs,
       fillsHex: s >= 2,
       hexCount: s >= 2 ? Math.max(1, pairs) : 0,
-      heightDeltaCm: pairs * 100,
+      heightDeltaCm,
       heightMult: 1,
       hexReachBonus,
       summary,
     };
   }
   const d = Math.abs(s);
-  const negPairs = Math.floor(d / 2);
   const roundedMass = r(massMult, 4);
-  const heightMult = Math.pow(0.5, negPairs);
-  const summary = `Size −${d}: ×${roundedMass} mass, −${d} melee reach, +${d} to be hit, −${d} move${negPairs > 0 ? `, ×${heightMult} height` : ''}`;
+  const heightMult = Math.pow(0.5, d);
+  const roundedHeightMult = r(heightMult, 4);
+  const summary = `Size −${d}: ×${roundedMass} mass, ×${roundedHeightMult} height, −${d} melee reach, +${d} to be hit, −${d} move`;
   return {
     sizeLevel: s,
     massMult: roundedMass,
@@ -929,18 +1131,19 @@ export function scaleBodyForSizeChange(
   const rawWeight = Math.max(0.1, (Number(weightKg) || 60) * massRatio);
   const scaledWeight = rawWeight < 10 ? r(rawWeight, 2) : Math.round(rawWeight * 10) / 10;
 
-  // Exact CORPS height scaling:
-  // Positive size: +1m (+100cm) per 2 levels (round down)
-  // Negative size: half height (×0.5) per 2 levels (round down)
-  const curH = Math.max(5, Number(heightCm) || 175);
+  // Per-level automatic height scaling:
+  // Positive size: +50cm (+0.5m) per level (+1m per 2 levels)
+  // Negative size: half height (×0.5) per level
+  const curH = Math.max(1, Number(heightCm) || 175);
   const baseH =
     prevS >= 0
       ? Math.max(20, curH - prevFx.heightDeltaCm)
       : Math.max(20, curH / Math.max(1e-6, prevFx.heightMult));
-  const scaledHeight =
+  const rawHeight =
     nextS >= 0
-      ? Math.max(5, Math.round(baseH + nextFx.heightDeltaCm))
-      : Math.max(5, Math.round(baseH * nextFx.heightMult));
+      ? baseH + nextFx.heightDeltaCm
+      : baseH * nextFx.heightMult;
+  const scaledHeight = rawHeight < 10 ? Math.max(1, r(rawHeight, 1)) : Math.max(1, Math.round(rawHeight));
 
   return {
     weightKg: scaledWeight,
@@ -1143,6 +1346,8 @@ export interface CharCarryRow {
 }
 
 export interface CharTertiaryComputed extends CharSubSkill {
+  /** Effective total skill level = Primary + Secondary + Tertiary */
+  totalLevel: number;
   cost: number;
   maxAllowed: number;
   exceedsLimit: boolean;
@@ -1150,6 +1355,8 @@ export interface CharTertiaryComputed extends CharSubSkill {
 }
 
 export interface CharSecondaryComputed extends CharSubSkill {
+  /** Effective total skill level = Primary + Secondary */
+  totalLevel: number;
   cost: number;
   subCostSum: number;
   maxAllowed: number;
@@ -1232,6 +1439,7 @@ export interface CharDerived {
   plusDodge: number;
   plusBlock: string;
   plusBlockVal: number;
+  shieldBlockBonus: number;
   plusBoth: string;
   punchSkillEffective: number;
   kickSkillEffective: number;
@@ -1253,6 +1461,7 @@ export interface CharDerived {
   exertionBt: number;
   btBase: number;
   hitLocRows: CharHitLocComputed[];
+  wornCoverage: WornCoverageSummary;
   skillsComputed: CharSkillComputed[];
   skillWarnings: string[];
   baseMonthlyIncomeCr: number;
@@ -1427,6 +1636,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         }
         return {
           ...ter,
+          totalLevel: lvl + secLvl + terLvl,
           cost: terCost,
           maxAllowed: terMax,
           exceedsLimit: terExceeds,
@@ -1438,6 +1648,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
       return {
         ...sec,
+        totalLevel: lvl + secLvl,
         cost: secCost,
         subCostSum,
         maxAllowed: secMax,
@@ -1577,7 +1788,13 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const hlt = Math.max(1, effectiveAttrs.HLT || 1);
   const baseDefense = attrApt.AGL;
   const dodgeVal = Math.max(0, Math.round((Number(ch.dodgeLvl) || 0) + getMod('dodge')));
-  const blockVal = Math.max(0, Math.round((Number(ch.blockLvl) || 0) + getMod('block')));
+  const shieldBlockBonus = equip.reduce((mx, it) => {
+    if (!it.isShield) return mx;
+    if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId) return mx;
+    if (resolveItemReadiness(it) !== 'drawn') return mx;
+    return Math.max(mx, Math.max(0, Math.round(Number(it.shieldBlockBonus) || 0)));
+  }, 0);
+  const blockVal = Math.max(0, Math.round((Number(ch.blockLvl) || 0) + getMod('block')) + shieldBlockBonus);
   const effectiveDodgeBonus = dodgeVal > 0 ? dodgeVal : attrApt.AGL;
   const plusDodge = baseDefense + effectiveDodgeBonus;
   const plusBlockVal = blockVal > 0 ? baseDefense + blockVal : baseDefense;
@@ -1698,17 +1915,36 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     let equipSoak = 0;
     let equipBt = 0;
     for (const it of equip) {
-      // Stowed items or items stored inside a backpack/container do not act as worn body armor
-      if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId) continue;
+      // Stowed items, items stored inside a backpack/container, or hand-held shields do not act as passive body armor
+      if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId || it.isShield) continue;
+      if (Array.isArray(it.coveredLimbs)) {
+        if (meta.key === 'wholeBody') {
+          const allBodyCovered = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).every((k) =>
+            it.coveredLimbs!.includes(k)
+          );
+          if (!allBodyCovered) continue;
+        } else if (!it.coveredLimbs.includes(meta.key)) {
+          continue;
+        }
+      }
       if (it.locArmor && Object.keys(it.locArmor).length > 0) {
-        const z = it.locArmor[meta.key] || (meta.key !== 'wholeBody' ? it.locArmor.wholeBody : undefined);
+        const z =
+          it.locArmor[meta.key] ||
+          (meta.key !== 'wholeBody' && !Array.isArray(it.coveredLimbs) ? it.locArmor.wholeBody : undefined);
         if (z) {
           equipSoak = Math.max(equipSoak, Number(z.soak) || 0);
           equipBt = Math.max(equipBt, Number(z.bt) || 0);
+        } else if (Array.isArray(it.coveredLimbs) && meta.key !== 'wholeBody' && it.coveredLimbs.includes(meta.key)) {
+          const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
+          const bVal = Number(it.bt) || 0;
+          if (sVal > 0 || bVal > 0) {
+            equipSoak = Math.max(equipSoak, sVal);
+            equipBt = Math.max(equipBt, bVal);
+          }
         }
         continue;
       }
-      if (!meta.slots.includes(it.slot)) continue;
+      if (!Array.isArray(it.coveredLimbs) && !meta.slots.includes(it.slot)) continue;
       const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
       const bVal = Number(it.bt) || 0;
       if (sVal > 0 || bVal > 0) {
@@ -1742,6 +1978,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       bt,
     };
   });
+
+  const wornCoverage = calcWornCoverageSummary(equip, excludedSet);
 
   // Wealth (CORPS p. 28 + Seniority Optional Rule + Expansion pp. 7–8 Social Class vs Wealth)
   const wLvl = Math.max(0, Number(ch.skillLevelWealth) || 0);
@@ -1812,6 +2050,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     plusDodge,
     plusBlock,
     plusBlockVal,
+    shieldBlockBonus,
     plusBoth,
     punchSkillEffective,
     kickSkillEffective,
@@ -1832,6 +2071,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionBt,
     btBase,
     hitLocRows,
+    wornCoverage,
     skillsComputed,
     skillWarnings,
     baseMonthlyIncomeCr,
@@ -2004,6 +2244,13 @@ export function savedBuildToEquipment(
   let meleeSkillMod = Number.isFinite(Number(s.meleeSkillMod)) ? Number(s.meleeSkillMod) : undefined;
   let damageType = s.damageType;
 
+  let coveredLimbs: HitLocKey[] | undefined;
+  let isShield: boolean | undefined = s.isShield ? true : undefined;
+  let shieldBlockBonus: number | undefined =
+    Number.isFinite(Number(s.shieldBlockBonus)) && Number(s.shieldBlockBonus) > 0
+      ? Math.round(Number(s.shieldBlockBonus))
+      : undefined;
+
   let winterClothing: boolean | undefined;
   let winterTl: number | undefined;
   let clothingLayer: boolean | undefined;
@@ -2011,7 +2258,7 @@ export function savedBuildToEquipment(
   let climateLvl: number | undefined;
   let sealedSuit: boolean | undefined;
 
-  // Recompute missing fields from payload for backwards compatibility with older saved builds
+  // Always prefer authoritative CORPS stats from payload so 3G3 Initiative or 3G3 stats NEVER leak onto Character Sheet
   try {
     if (build.category === 'systems' && build.subTab === 'armor') {
       const armorInput: ArmorInput = {
@@ -2021,7 +2268,7 @@ export function savedBuildToEquipment(
       const res = calcArmor(armorInput);
       const der = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
       const effTl = Math.max(1, Math.round((armorInput.tl || 11) + Math.min(0, Math.round(armorInput.tlOffset || 0))));
-      const matDef = MATERIAL_CLASSES.find((m) => m.id === armorInput.material);
+      const matDef = resolveArmorMaterialDef(armorInput.material);
       avPer10mm = vdsArmorAv10mm(effTl);
       avPer1mm = r(avPer10mm / 10, 2);
       av = Math.round(Number(der.effAv ?? der.maxAv ?? armorInput.avTorso ?? armorInput.panelAv ?? 0));
@@ -2029,112 +2276,145 @@ export function savedBuildToEquipment(
       volMult = matDef ? matDef.thickMult : 1;
       if (Number(der.totalCostCr) > 0) costCr = Math.round(Number(der.totalCostCr));
       if (Number(der.totalMassKg) > 0) massKg = r(Number(der.totalMassKg), 2);
-      if (size === 0) {
+      if (Number.isFinite(Number(der.corpsSize))) {
+        size = Number(der.corpsSize);
+      } else if (size === 0) {
         size = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, massKg)) * 3));
       }
 
-      if (armorInput.winterClothing) {
-        winterClothing = true;
-        winterTl = effTl;
-      }
-      if (armorInput.construction === 'common_clothing' || armorInput.winterClothing) {
-        clothingLayer = true;
-      }
-      if (typeof der.thermalShiftC === 'number' && Number.isFinite(der.thermalShiftC) && der.thermalShiftC !== 0) {
-        thermalShiftC = der.thermalShiftC;
-      }
-      if (Number(armorInput.climateLvl) > 0) {
-        climateLvl = Math.round(Number(armorInput.climateLvl));
-      }
-      if (armorInput.sealed) {
-        sealedSuit = true;
-      }
-
-      const isSplit = armorInput.protectionMode === 'split';
-      if (isSplit) {
-        soak = Math.max(0, Math.round(Number(der.soak ?? armorInput.soakTorso ?? armorInput.panelSoak ?? 0)));
-        bt = Math.max(0, Math.round(Number(der.bt ?? armorInput.btTorso ?? armorInput.panelBt ?? 0)));
-      } else {
-        const mainSplit = splitArmorSoakBt(av, armorInput.construction);
-        soak = mainSplit.soak;
-        bt = mainSplit.bt;
-      }
-
-      if (armorInput.mode === 'panel') {
-        slot = 'carried';
+      if (armorInput.mode === 'shield') {
+        isShield = true;
+        shieldBlockBonus = Math.max(0, Math.round(Number(der.shieldBlockBonus ?? armorInput.shieldBlockBonus ?? 0)));
+        slot = defaultEquipped ? 'weapon_hand' : 'stowed';
         weaponAv = av;
         soak = 0;
         bt = 0;
+        initMod = Number.isFinite(Number(der.shieldInitMod)) ? Number(der.shieldInitMod) : 0;
+        const bashDv = Math.max(0, Math.round(Number(der.shieldBashDv || 0)));
+        dvSummary = bashDv > 0 ? `${bashDv}DV (Bash)` : '';
       } else {
-        // Build exact per-zone locArmor so Torso values never bleed into Head/Arms/Legs
-        const zones: Partial<Record<HitLocKey, { soak: number; bt: number }>> = {};
-        const zp = (der.zoneProtection as Record<string, { av: number; soak: number; bt: number }> | undefined) || {};
-        const getZone = (name: string, avFallback: number) => {
-          if (zp[name]) return { soak: Math.max(0, Math.round(zp[name].soak)), bt: Math.max(0, Math.round(zp[name].bt)) };
-          return splitArmorSoakBt(Math.max(0, Math.round(avFallback)), armorInput.construction);
-        };
-        const headP = getZone('head', Number(armorInput.avHead) || 0);
-        const torsoP = getZone('torso', Number(armorInput.avTorso) || 0);
-        const armsP = getZone('arms', Number(armorInput.avArms) || 0);
-        const legsP = getZone('legs', Number(armorInput.avLegs) || 0);
-
-        if (headP.soak > 0 || headP.bt > 0) zones.head = headP;
-        if (torsoP.soak > 0 || torsoP.bt > 0) {
-          zones.torso = torsoP;
-          zones.abdomen = torsoP;
+        if (armorInput.winterClothing) {
+          winterClothing = true;
+          winterTl = effTl;
         }
-        if (armsP.soak > 0 || armsP.bt > 0) {
-          zones.lArm = armsP;
-          zones.rArm = armsP;
+        if (armorInput.construction === 'common_clothing' || armorInput.winterClothing) {
+          clothingLayer = true;
         }
-        if (legsP.soak > 0 || legsP.bt > 0) {
-          zones.lLeg = legsP;
-          zones.rLeg = legsP;
+        if (typeof der.thermalShiftC === 'number' && Number.isFinite(der.thermalShiftC) && der.thermalShiftC !== 0) {
+          thermalShiftC = der.thermalShiftC;
         }
-        if (
-          (headP.soak + headP.bt) > 0 &&
-          (torsoP.soak + torsoP.bt) > 0 &&
-          (armsP.soak + armsP.bt) > 0 &&
-          (legsP.soak + legsP.bt) > 0
-        ) {
-          zones.wholeBody = {
-            soak: Math.min(headP.soak, torsoP.soak, armsP.soak, legsP.soak),
-            bt: Math.min(headP.bt, torsoP.bt, armsP.bt, legsP.bt),
-          };
+        if (Number(armorInput.climateLvl) > 0) {
+          climateLvl = Math.round(Number(armorInput.climateLvl));
         }
-        if (Object.keys(zones).length > 0) {
-          locArmor = zones;
+        if (armorInput.sealed) {
+          sealedSuit = true;
         }
 
-        const hasTorso = torsoP.soak + torsoP.bt > 0;
-        const hasArms = armsP.soak + armsP.bt > 0;
-        const hasLegs = legsP.soak + legsP.bt > 0;
-        const hasHead = headP.soak + headP.bt > 0;
-
-        if (armorInput.sealed || armorInput.powered || armorInput.winterClothing || armorInput.construction === 'common_clothing' || (hasTorso && hasArms && hasLegs)) {
-          slot = 'full_suit';
-        } else if (hasHead && !hasTorso) {
-          slot = 'head';
-        } else if (hasArms && !hasTorso) {
-          slot = 'arms';
-        } else if (hasLegs && !hasTorso) {
-          slot = 'legs';
+        const isSplit = armorInput.protectionMode === 'split';
+        if (isSplit) {
+          soak = Math.max(0, Math.round(Number(der.soak ?? armorInput.soakTorso ?? armorInput.panelSoak ?? 0)));
+          bt = Math.max(0, Math.round(Number(der.bt ?? armorInput.btTorso ?? armorInput.panelBt ?? 0)));
         } else {
-          slot = 'torso';
+          const mainSplit = splitArmorSoakBt(av, armorInput.construction);
+          soak = mainSplit.soak;
+          bt = mainSplit.bt;
+        }
+
+        if (armorInput.mode === 'panel') {
+          slot = 'carried';
+          weaponAv = av;
+          soak = 0;
+          bt = 0;
+        } else {
+          // Build exact per-limb locArmor & coveredLimbs from granular Armor Forge limbs
+          const zones: Partial<Record<HitLocKey, { soak: number; bt: number }>> = {};
+          const lp = (der.limbProtection as Record<string, { enabled?: boolean; av: number; soak: number; bt: number }> | undefined) || {};
+          const zp = (der.zoneProtection as Record<string, { av: number; soak: number; bt: number }> | undefined) || {};
+          const getFallbackZone = (name: string, avFallback: number) => {
+            if (zp[name]) return { soak: Math.max(0, Math.round(zp[name].soak)), bt: Math.max(0, Math.round(zp[name].bt)) };
+            return splitArmorSoakBt(Math.max(0, Math.round(avFallback)), armorInput.construction);
+          };
+
+          const resolvedCovered: HitLocKey[] = [];
+          const limbKeys: Exclude<HitLocKey, 'wholeBody'>[] = ['head', 'torso', 'abdomen', 'lArm', 'rArm', 'lLeg', 'rLeg'];
+          const limbToZone: Record<Exclude<HitLocKey, 'wholeBody'>, { z: string; av: number }> = {
+            head: { z: 'head', av: Number(armorInput.avHead) || 0 },
+            torso: { z: 'torso', av: Number(armorInput.avTorso) || 0 },
+            abdomen: { z: 'torso', av: Number(armorInput.avTorso) || 0 },
+            lArm: { z: 'arms', av: Number(armorInput.avArms) || 0 },
+            rArm: { z: 'arms', av: Number(armorInput.avArms) || 0 },
+            lLeg: { z: 'legs', av: Number(armorInput.avLegs) || 0 },
+            rLeg: { z: 'legs', av: Number(armorInput.avLegs) || 0 },
+          };
+
+          const hasGranularLimbs = Object.keys(lp).length > 0;
+          for (const lk of limbKeys) {
+            if (hasGranularLimbs) {
+              const entry = lp[lk];
+              if (!entry || entry.enabled === false) continue;
+              const sVal = Math.max(0, Math.round(entry.soak || 0));
+              const bVal = Math.max(0, Math.round(entry.bt || 0));
+              if (sVal > 0 || bVal > 0 || clothingLayer || winterClothing) {
+                resolvedCovered.push(lk);
+              }
+              if (sVal > 0 || bVal > 0) {
+                zones[lk] = { soak: sVal, bt: bVal };
+              }
+            } else {
+              const zInfo = limbToZone[lk];
+              const pZ = getFallbackZone(zInfo.z, zInfo.av);
+              if (pZ.soak > 0 || pZ.bt > 0) {
+                resolvedCovered.push(lk);
+                zones[lk] = pZ;
+              }
+            }
+          }
+
+          if (resolvedCovered.length > 0) {
+            coveredLimbs = resolvedCovered;
+          }
+          if (limbKeys.every((lk) => zones[lk] && (zones[lk]!.soak > 0 || zones[lk]!.bt > 0))) {
+            zones.wholeBody = {
+              soak: Math.min(...limbKeys.map((lk) => zones[lk]!.soak)),
+              bt: Math.min(...limbKeys.map((lk) => zones[lk]!.bt)),
+            };
+          }
+          if (Object.keys(zones).length > 0) {
+            locArmor = zones;
+          }
+
+          const hasTorso = resolvedCovered.includes('torso') || resolvedCovered.includes('abdomen');
+          const hasArms = resolvedCovered.includes('lArm') || resolvedCovered.includes('rArm');
+          const hasLegs = resolvedCovered.includes('lLeg') || resolvedCovered.includes('rLeg');
+          const hasHead = resolvedCovered.includes('head');
+
+          if (armorInput.sealed || armorInput.powered || (hasTorso && hasArms && hasLegs) || (resolvedCovered.length >= 4)) {
+            slot = 'full_suit';
+          } else if (hasHead && !hasTorso && !hasArms && !hasLegs) {
+            slot = 'head';
+          } else if (hasArms && !hasTorso && !hasLegs) {
+            slot = 'arms';
+          } else if (hasLegs && !hasTorso && !hasArms) {
+            slot = 'legs';
+          } else {
+            slot = 'torso';
+          }
         }
       }
     } else if (build.category === 'conventional') {
       slot = defaultEquipped ? 'weapon_hand' : 'stowed';
-      if (rm === undefined || size === 0 || !rof || weaponAv === 0 || extraClipMassKg === undefined || roundMassG === undefined) {
+      if (Object.keys(p).length > 0) {
         const res = calcConventional({ ...DEFAULT_CONV, ...(p as Partial<ConventionalInput>) });
         const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
-        if (size === 0 && Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
-        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
-        if (rmM === 0 && Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
-        if (initMod === 0 && Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        // Always enforce CORPS stats (never 3G3 Initiative/Size/AV)
+        if (Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
+        if (Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        if (Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (Number.isFinite(Number(d.dvCorps))) dvSummary = `${d.dvCorps}DV`;
         if (!rof && d.rofStr) rof = String(d.rofStr);
         if (!clip && d.clipCode) clip = String(d.clipCode);
-        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
         if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
         if (massKg === 0 && Number.isFinite(Number(d.loadedG))) massKg = r(Number(d.loadedG) / 1000, 2);
         if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
@@ -2146,16 +2426,18 @@ export function savedBuildToEquipment(
       }
     } else if (build.category === 'energy') {
       slot = defaultEquipped ? 'weapon_hand' : 'stowed';
-      if (rm === undefined || size === 0 || !rof || weaponAv === 0 || extraClipMassKg === undefined || roundMassG === undefined) {
+      if (Object.keys(p).length > 0) {
         const res = calcEnergy({ ...DEFAULT_ENERGY, ...(p as Partial<EnergyInput>) });
         const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
-        if (size === 0 && Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
-        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
-        if (rmM === 0 && Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
-        if (initMod === 0 && Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        // Always enforce CORPS stats (never 3G3 Initiative/Size/AV)
+        if (Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
+        if (Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
+        if (Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        if (Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (Number.isFinite(Number(d.dvCorps))) dvSummary = `${d.dvCorps}DV`;
         if (!rof && d.rofStr) rof = String(d.rofStr);
         if (!clip && d.clipCode) clip = String(d.clipCode);
-        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
         if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
         if (massKg === 0 && Number.isFinite(Number(d.massKg))) massKg = r(Number(d.massKg), 2);
         if (extraClipMassKg === undefined && Number(d.extraClipMassKg) > 0) {
@@ -2167,23 +2449,30 @@ export function savedBuildToEquipment(
       }
     } else if (build.category === 'melee') {
       slot = defaultEquipped ? 'weapon_hand' : 'stowed';
-      if (size === 0 || meleeLength === undefined || weaponAv === 0) {
+      if (Object.keys(p).length > 0) {
         const res = calcMelee({ ...DEFAULT_MELEE, ...(p as Partial<MeleeInput>) });
         const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
-        if (size === 0 && Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
-        if (initMod === 0 && Number.isFinite(Number(d.cIni))) initMod = Number(d.cIni);
-        if (weaponAv === 0 && Number.isFinite(Number(d.cAv))) weaponAv = Number(d.cAv);
-        if (meleeLength === undefined && Number.isFinite(Number(d.cLen))) meleeLength = Number(d.cLen);
-        if (!meleeHands && d.meleeHands) meleeHands = String(d.meleeHands);
-        if (meleeSkillMod === undefined && Number.isFinite(Number(d.meleeSkillMod))) meleeSkillMod = Number(d.meleeSkillMod);
-        if (!damageType && d.damageType) damageType = String(d.damageType);
-        if (rm === undefined && Number.isFinite(Number(d.throwRm))) rm = Number(d.throwRm);
-        if (rmM === 0 && Number.isFinite(Number(d.throwMaxM))) rmM = Number(d.throwMaxM);
+        // Always enforce CORPS stats (never 3G3 Initiative/Size/AV)
+        if (Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
+        if (Number.isFinite(Number(d.cIni))) initMod = Number(d.cIni);
+        if (Number.isFinite(Number(d.cAv))) weaponAv = Number(d.cAv);
+        if (Number.isFinite(Number(d.cLen))) meleeLength = Number(d.cLen);
+        if (d.meleeHands) meleeHands = String(d.meleeHands);
+        if (Number.isFinite(Number(d.meleeSkillMod))) meleeSkillMod = Number(d.meleeSkillMod);
+        if (d.damageType) damageType = String(d.damageType);
+        if (Number.isFinite(Number(d.throwRm))) rm = Number(d.throwRm);
+        else rm = undefined;
+        if (Number.isFinite(Number(d.throwMaxM))) rmM = Number(d.throwMaxM);
+        if (Number.isFinite(Number(d.totalCorpsDv1H))) {
+          const dv1 = Math.round(Number(d.totalCorpsDv1H));
+          const dv2 = Number.isFinite(Number(d.totalCorpsDv2H)) ? Math.round(Number(d.totalCorpsDv2H)) : dv1;
+          dvSummary = dv2 !== dv1 ? `${dv1}/${dv2}DV` : `${dv1}DV`;
+        }
         if (costCr === 0 && Number.isFinite(Number(d.costCr))) costCr = Math.round(Number(d.costCr));
       }
     } else if (build.category === 'special' || build.category === 'reverse') {
       slot = defaultEquipped ? 'weapon_hand' : 'stowed';
-      if (size === 0) {
+      if (Object.keys(p).length > 0) {
         const res =
           build.category === 'special'
             ? calcSpecial({ ...DEFAULT_SPECIAL, ...(p as Partial<SpecialInput>) })
@@ -2191,8 +2480,12 @@ export function savedBuildToEquipment(
         const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
         if (Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
         else if (Number.isFinite(Number(d.corpsSize))) size = Number(d.corpsSize);
-        if (rm === undefined && Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
-        if (weaponAv === 0 && Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (Number.isFinite(Number(d.corpsIni))) initMod = Number(d.corpsIni);
+        else if (Number.isFinite(Number(d.cIni))) initMod = Number(d.cIni);
+        if (Number.isFinite(Number(d.corpsRm))) rm = Number(d.corpsRm);
+        if (Number.isFinite(Number(d.corpsAv))) weaponAv = Number(d.corpsAv);
+        if (Number.isFinite(Number(d.effRangeM))) rmM = Number(d.effRangeM);
+        if (Number.isFinite(Number(d.dvC))) dvSummary = `${d.dvC}DV`;
       }
     } else if (build.category === 'vehicle') {
       slot = 'stowed';
@@ -2230,6 +2523,7 @@ export function savedBuildToEquipment(
     build.id && rawImg.startsWith('data:image/') && rawImg.length > 12_000 ? '' : rawImg;
 
   const summaryBits: string[] = [];
+  if (isShield && shieldBlockBonus) summaryBits.push(`+${shieldBlockBonus} Block/Parry`);
   if (dvSummary) summaryBits.push(dvSummary);
   if (rm !== undefined) summaryBits.push(`RM ${rm}`);
   if (initMod !== 0) summaryBits.push(`Init ${initMod > 0 ? `+${initMod}` : initMod}`);
@@ -2239,7 +2533,7 @@ export function savedBuildToEquipment(
   if (meleeHands) summaryBits.push(meleeHands);
   if (damageType) summaryBits.push(damageType);
   if (soak > 0 || bt > 0) summaryBits.push(`AV ${soak}/${bt}`);
-  else if (weaponAv > 0) summaryBits.push(`Item AV ${weaponAv}`);
+  else if (weaponAv > 0) summaryBits.push(`${isShield ? 'Shield' : 'Item'} AV ${weaponAv}`);
   else if (s.avSummary) summaryBits.push(s.avSummary);
 
   return {
@@ -2261,6 +2555,9 @@ export function savedBuildToEquipment(
     soak,
     bt,
     locArmor,
+    coveredLimbs,
+    isShield,
+    shieldBlockBonus,
     weaponAv,
     avPer10mm,
     avPer1mm,
@@ -2386,15 +2683,30 @@ export function parseClipToAmmoState(
   };
 }
 
-/** Extract numeric base DV from equipment dvSummary (e.g. "DV 6", "SIP10, DV8, 4AV", "5(+1)" -> 6, 8, 5) */
+/** Extract numeric primary DV from equipment dvSummary (e.g. "5/4DV", "DV 6", "SIP10, DV8, 4AV", "5(+1)" -> 5, 6, 8, 5) */
 export function parseBaseDvFromSummary(dvSummary?: string): number {
   const raw = (dvSummary || '').trim();
   if (!raw) return 0;
+  const dualMatch = raw.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*(?:DV)?/i);
+  if (dualMatch) return Math.max(0, Math.round(Number(dualMatch[1]) || 0));
   const dvMatch = raw.match(/\bDV\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
   if (dvMatch) return Math.max(0, Math.round(Number(dvMatch[1]) || 0));
   const m = raw.match(/(\d+(?:\.\d+)?)/);
   if (!m) return 0;
   return Math.max(0, Math.round(Number(m[1]) || 0));
+}
+
+/** Format equipment DV string cleanly for Character Dossier Stats (e.g. "5/4" -> "5/4DV", "CORPS DV 6" -> "6DV", "5/4DV" -> "5/4DV") */
+export function formatWeaponDvStat(dvSummary?: string): string {
+  let s = (dvSummary || '').trim();
+  if (!s) return '';
+  s = s.replace(/^CORPS\s+DV\s*[:=]?\s*/i, '').replace(/^DV\s*[:=]?\s*/i, '').trim();
+  if (!s) return '';
+  if (/^\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*$/.test(s)) {
+    return `${s.replace(/\s+/g, '')}DV`;
+  }
+  if (/DV\b/i.test(s)) return s;
+  return `${s}DV`;
 }
 
 export interface CharacterSkillOption {
@@ -2925,8 +3237,12 @@ export function calcFeltTemperature(inp: {
   wet: boolean;
   armorBt: number;
   armorCoverage: 'none' | 'torso' | 'partial' | 'full'; // ×0, ×1, ×2, ×3
+  /** Optional exact worn armor limb coverage fraction (0..1); overrides discrete tier when provided */
+  armorCoverageFrac?: number;
   winterClothing: boolean;
   winterTl: number;
+  /** Optional exact worn clothing/winter limb coverage fraction (0..1); scales insulation accurately when limbs like Head are uncovered */
+  clothingCoverageFrac?: number;
   clothingWarmthC?: number; // extra insulation shift from worn clothing / blankets (°C)
   climateControlC?: number; // active suit climate regulation ±°C (20 / 40 / 60)
   sealedSuit?: boolean;     // pressurized/sealed suit blocks wind & water chill
@@ -2939,14 +3255,29 @@ export function calcFeltTemperature(inp: {
   const windChillC =
     inp.medium === 'air' && !isSealed ? -windCapped * (inp.wet ? 3 : 1) : 0;
 
-  // Armor adds Blunt Trauma (B.T.) ×1 (torso), ×2 (torso + head or limbs), ×3 (full body)
-  const covMult =
-    inp.armorCoverage === 'full' ? 3 : inp.armorCoverage === 'partial' ? 2 : inp.armorCoverage === 'torso' ? 1 : 0;
+  // Armor adds Blunt Trauma (B.T.) ×1 (torso), ×2 (partial), ×3 (full body), or exact limb fraction ×3
+  const hasExactArmorFrac =
+    typeof inp.armorCoverageFrac === 'number' && Number.isFinite(inp.armorCoverageFrac);
+  const covMult = hasExactArmorFrac
+    ? r(Math.max(0, Math.min(1, inp.armorCoverageFrac!)) * 3, 2)
+    : inp.armorCoverage === 'full'
+      ? 3
+      : inp.armorCoverage === 'partial'
+        ? 2
+        : inp.armorCoverage === 'torso'
+          ? 1
+          : 0;
   const armorWarmthC = Math.max(0, Number(inp.armorBt) || 0) * covMult;
 
-  // Winter insulated clothes add cold protection scaling with TL / 2
-  const winterBonusC = inp.winterClothing ? Math.round((4 * Math.max(1, Number(inp.winterTl) || 10)) / 2) : 0;
-  const extraClothingC = Number(inp.clothingWarmthC) || 0;
+  // Winter insulated clothes add cold protection scaling with TL / 2, weighted by covered limb fraction when provided
+  const clothScale =
+    typeof inp.clothingCoverageFrac === 'number' && Number.isFinite(inp.clothingCoverageFrac)
+      ? Math.max(0, Math.min(1, inp.clothingCoverageFrac))
+      : 1;
+  const winterBonusC = inp.winterClothing
+    ? Math.round(((4 * Math.max(1, Number(inp.winterTl) || 10)) / 2) * clothScale)
+    : 0;
+  const extraClothingC = r((Number(inp.clothingWarmthC) || 0) * clothScale, 1);
 
   // In water, wind doesn't apply; winter/sealed drysuit insulates
   let rawEffectiveC =
@@ -2954,7 +3285,7 @@ export function calcFeltTemperature(inp: {
       ? T +
         (isSealed
           ? armorWarmthC + winterBonusC * 0.6 + extraClothingC * 0.5
-          : inp.armorCoverage === 'full'
+          : inp.armorCoverage === 'full' || (hasExactArmorFrac && inp.armorCoverageFrac! >= 0.85)
             ? armorWarmthC * 0.5
             : 0)
       : T +

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Crop, Image as ImageIcon, Upload, X } from 'lucide-react';
 import { HexTileOverlay, makeSafeId } from '../lib/storage';
+import { CompactNumInput } from './FormFields';
 
 interface HexTileCropModalProps {
   open: boolean;
@@ -291,56 +292,53 @@ export const HexTileCropModal: React.FC<HexTileCropModalProps> = ({
             </label>
             <label>
               <span className="block text-[10px] uppercase text-[var(--ink-muted)] mb-0.5">Span Cols</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={gridCols}
+                fallback={1}
                 value={spanCols}
-                onChange={(e) => setSpanCols(Math.max(1, Math.min(gridCols, Number(e.target.value) || 1)))}
+                onChange={(n) => setSpanCols(Math.max(1, Math.min(gridCols, n)))}
                 className="w-full px-2 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </label>
             <label>
               <span className="block text-[10px] uppercase text-[var(--ink-muted)] mb-0.5">Span Rows</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={gridRows}
+                fallback={1}
                 value={spanRows}
-                onChange={(e) => setSpanRows(Math.max(1, Math.min(gridRows, Number(e.target.value) || 1)))}
+                onChange={(n) => setSpanRows(Math.max(1, Math.min(gridRows, n)))}
                 className="w-full px-2 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </label>
             <label>
               <span className="block text-[10px] uppercase text-[var(--ink-muted)] mb-0.5">Anchor Q</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
                 max={gridCols - 1}
                 value={q}
-                onChange={(e) => setQ(Math.max(0, Math.min(gridCols - 1, Number(e.target.value) || 0)))}
+                onChange={(n) => setQ(Math.max(0, Math.min(gridCols - 1, n)))}
                 className="w-full px-2 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </label>
             <label>
               <span className="block text-[10px] uppercase text-[var(--ink-muted)] mb-0.5">Anchor R</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
                 max={gridRows - 1}
                 value={r}
-                onChange={(e) => setR(Math.max(0, Math.min(gridRows - 1, Number(e.target.value) || 0)))}
+                onChange={(n) => setR(Math.max(0, Math.min(gridRows - 1, n)))}
                 className="w-full px-2 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </label>
             <label className="col-span-2 sm:col-span-2">
               <span className="block text-[10px] uppercase text-[var(--ink-muted)] mb-0.5">Z-Layer (Elevation)</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={-3}
                 max={5}
                 value={z}
-                onChange={(e) => setZ(Math.max(-3, Math.min(5, Number(e.target.value) || 0)))}
+                onChange={(n) => setZ(Math.max(-3, Math.min(5, n)))}
                 className="w-full px-2 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </label>

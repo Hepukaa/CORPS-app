@@ -39,6 +39,7 @@ import {
   corpsRollTarget,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
+import { useSessionState } from '../utils/useSessionState';
 
 interface ReferenceCompendiumPanelProps {
   mode: 'bestiary' | 'reference';
@@ -53,25 +54,25 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
   derived,
   onAddCompanion,
 }) => {
-  // Bestiary state
-  const [search, setSearch] = useState('');
-  const [catFilter, setCatFilter] = useState<BestiaryCategory | 'all'>('all');
-  const [habitatFilter, setHabitatFilter] = useState('');
-  const [fearWorld, setFearWorld] = useState<'real_world' | 'standard' | 'high_magic'>('standard');
+  // Bestiary state (session-persisted across tabs until browser tab/app closes)
+  const [search, setSearch] = useSessionState<string>('corps_bestiary_search', '');
+  const [catFilter, setCatFilter] = useSessionState<BestiaryCategory | 'all'>('corps_bestiary_cat', 'all');
+  const [habitatFilter, setHabitatFilter] = useSessionState<string>('corps_bestiary_habitat', '');
+  const [fearWorld, setFearWorld] = useSessionState<'real_world' | 'standard' | 'high_magic'>('corps_bestiary_fear_world', 'standard');
   const [liveStatus, setLiveStatus] = useState('');
 
-  // Reference state
-  const [refSection, setRefSection] = useState<
+  // Reference state (session-persisted across tabs until browser tab/app closes)
+  const [refSection, setRefSection] = useSessionState<
     'limits_tasks' | 'combat' | 'conceal_spot' | 'law_travel' | 'powers_cyber'
-  >('limits_tasks');
-  const [concealAttireIdx, setConcealAttireIdx] = useState(7); // Jacket w/shoulder holster (Max Size 12)
-  const [concealItemSize, setConcealItemSize] = useState(3);
-  const [concealRangeM, setConcealRangeM] = useState(2);
-  const [spotDistM, setSpotDistM] = useState(16);
-  const [spotCondMod, setSpotCondMod] = useState(0);
-  const [spotOutOfCombat, setSpotOutOfCombat] = useState(false);
-  const [weaponFearDv, setWeaponFearDv] = useState(8);
-  const [weaponFearSens, setWeaponFearSens] = useState<'desensitized' | 'normal' | 'sensitive'>('normal');
+  >('corps_ref_section', 'limits_tasks');
+  const [concealAttireIdx, setConcealAttireIdx] = useSessionState<number>('corps_ref_conceal_attire', 7);
+  const [concealItemSize, setConcealItemSize] = useSessionState<number>('corps_ref_conceal_size', 3);
+  const [concealRangeM, setConcealRangeM] = useSessionState<number>('corps_ref_conceal_range', 2);
+  const [spotDistM, setSpotDistM] = useSessionState<number>('corps_ref_spot_dist', 16);
+  const [spotCondMod, setSpotCondMod] = useSessionState<number>('corps_ref_spot_cond', 0);
+  const [spotOutOfCombat, setSpotOutOfCombat] = useSessionState<boolean>('corps_ref_spot_ooc', false);
+  const [weaponFearDv, setWeaponFearDv] = useSessionState<number>('corps_ref_wf_dv', 8);
+  const [weaponFearSens, setWeaponFearSens] = useSessionState<'desensitized' | 'normal' | 'sensitive'>('corps_ref_wf_sens', 'normal');
 
   const limits = useMemo(() => calcPhysicalLimits(character, derived), [character, derived]);
 

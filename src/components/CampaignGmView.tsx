@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { CompactNumInput } from './FormFields';
 import {
   CHAR_ATTR_KEYS,
   CharAttrKey,
@@ -457,7 +458,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   const isCampaignLive = Boolean(activePartyMeta?.campaignActive);
 
   return (
-    <div className={compactSidebar ? 'space-y-2.5 text-xs' : 'space-y-3'}>
+    <div className={compactSidebar ? 'space-y-2.5 text-xs min-w-0' : 'space-y-3 min-w-0'}>
       {/* Top Campaign / GM Bar with Sub-Tabs + Live Campaign Start/End Control */}
       <div
         className={`border border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 ${
@@ -540,6 +541,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
       {/* SUB-TAB 1: PARTY & LIVE SHARES */}
       {subTab === 'party' && (
         <PartyAndSharesPanel
+          compactSidebar={compactSidebar}
           user={user}
           activeCharacter={activeCharacter}
           activeCharRecordId={activeCharRecordId}
@@ -825,12 +827,11 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={-4}
                   max={4}
                   value={newPrimaryShift}
-                  onChange={(e) => setNewPrimaryShift(Number(e.target.value) || 0)}
+                  onChange={(n) => setNewPrimaryShift(Math.max(-4, Math.min(4, n)))}
                   title="Difficulty Cost Shift (-2..+4)"
                   placeholder="Diff"
                   className="sm:col-span-2 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
@@ -861,7 +862,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
                 No skills in this tree yet. Add Primary skills above, then nest Secondary (2°) and Tertiary (3°) specializations beneath them.
               </div>
             ) : (
-              <div className="space-y-2 max-h-[460px] overflow-y-auto pr-0.5">
+              <div className="space-y-2 max-h-[460px] overflow-y-auto overscroll-contain pr-0.5">
                 {editingTree.skills.map((sk) => (
                   <div
                     key={sk.id}

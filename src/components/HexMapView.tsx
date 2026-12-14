@@ -28,6 +28,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { CompactNumInput } from './FormFields';
 import {
   HexTerrainCell,
   HexTileOverlay,
@@ -1357,27 +1358,23 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               <option value="custom">Custom ({gridCols}×{gridRows})</option>
             </select>
             <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
-              <input
-                type="number"
+              <CompactNumInput
                 min={6}
                 max={80}
+                fallback={6}
                 value={gridCols}
-                onChange={(e) =>
-                  setGridCols(Math.max(6, Math.min(80, Number(e.target.value) || 6)))
-                }
-                aria-label="Grid columns"
+                onChange={(n) => setGridCols(Math.max(6, Math.min(80, n)))}
+                ariaLabel="Grid columns"
                 className="w-12 px-1 py-1 text-center font-mono-num text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
               <span>×</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={6}
                 max={60}
+                fallback={6}
                 value={gridRows}
-                onChange={(e) =>
-                  setGridRows(Math.max(6, Math.min(60, Number(e.target.value) || 6)))
-                }
-                aria-label="Grid rows"
+                onChange={(n) => setGridRows(Math.max(6, Math.min(60, n)))}
+                ariaLabel="Grid rows"
                 className="w-12 px-1 py-1 text-center font-mono-num text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </div>

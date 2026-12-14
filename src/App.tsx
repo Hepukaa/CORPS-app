@@ -648,7 +648,34 @@ function WorkbenchApp() {
   }, [globalInvisible]);
 
   // Collapsible Right Workbench Sidebar (Party Quick Panel + E2E DMs + Party Chat + Requests)
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [sidebarTopPx, setSidebarTopPx] = useState<number>(52);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useLayoutEffect(() => {
+    const updateTop = () => {
+      const el = headerRef.current;
+      if (!el) {
+        setSidebarTopPx(0);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      setSidebarTopPx(Math.max(0, Math.round(rect.bottom)));
+    };
+    updateTop();
+    window.addEventListener('scroll', updateTop, { passive: true });
+    window.addEventListener('resize', updateTop);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && headerRef.current) {
+      ro = new ResizeObserver(updateTop);
+      ro.observe(headerRef.current);
+    }
+    return () => {
+      window.removeEventListener('scroll', updateTop);
+      window.removeEventListener('resize', updateTop);
+      ro?.disconnect();
+    };
+  }, [workspaceMode, tab]);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanelId>(() => {
     try {
       const raw = localStorage.getItem('corps_sidebar_panel_v1') as SidebarPanelId | null;
@@ -2168,8 +2195,23 @@ function WorkbenchApp() {
         const dbg = ((systemsResult?.debug as Record<string, unknown>)?.derived as Record<string, unknown>) || {};
         summary.massKg = Number(dbg.totalMassKg || 0);
         summary.costCr = Number(dbg.totalCostCr ?? dbg.totalCost ?? 0);
-        summary.sizeMod = Math.max(1, Math.round(Math.sqrt(Math.max(0.25, summary.massKg)) * 3));
-        if (arm.mode === 'panel') {
+        summary.sizeMod = Number.isFinite(Number(dbg.corpsSize))
+          ? Number(dbg.corpsSize)
+          : Math.max(1, Math.round(Math.sqrt(Math.max(0.25, summary.massKg)) * 3));
+        if (arm.mode === 'shield') {
+          const effAv = Math.round(Number(dbg.effAv || 0));
+          const blk = Math.max(0, Math.round(Number(dbg.shieldBlockBonus || 0)));
+          const bashDv = Math.max(0, Math.round(Number(dbg.shieldBashDv || 0)));
+          const sIni = Number.isFinite(Number(dbg.shieldInitMod)) ? Number(dbg.shieldInitMod) : 0;
+          summary.isShield = true;
+          summary.shieldBlockBonus = blk;
+          summary.weaponAv = effAv;
+          summary.initMod = sIni;
+          summary.avSummary = `Shield AV ${effAv} · +${blk} Block/Parry`;
+          summary.dvSummary = bashDv > 0 ? `${bashDv}DV (Bash)` : '';
+          summary.primaryStat = `${summary.avSummary} · ${summary.massKg.toFixed(1)} kg`;
+          summary.secondaryStat = `Init ${sIni > 0 ? `+${sIni}` : sIni} · Size ${summary.sizeMod}`;
+        } else if (arm.mode === 'panel') {
           const effAv = Number(dbg.effAv || arm.panelAv || 0);
           if (arm.protectionMode === 'split') {
             summary.avSummary = `Soak ${arm.panelSoak ?? 0} / B.T. ${arm.panelBt ?? 0}`;
@@ -2250,30 +2292,37 @@ function WorkbenchApp() {
       }
     }
 
-    // Weapon tabs HUD & structured CORPS extraction
+    // Weapon tabs HUD & structured CORPS-only extraction (never use 3G3 Initiative or 3G3 stats)
     if (cat !== 'vehicle' && cat !== 'systems' && weaponResult) {
       const der = ((weaponResult.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
       if (weaponResult.hud) {
         const h = weaponResult.hud;
+        const cleanIniTail = (h.ini.includes('/') ? h.ini.split('/').pop()! : h.ini).replace(/\u2212/g, '-').trim();
         const corpsIniNum = Number.isFinite(Number(der.corpsIni))
           ? Number(der.corpsIni)
           : Number.isFinite(Number(der.cIni))
             ? Number(der.cIni)
-            : parseNum(h.ini.includes('/') ? h.ini.split('/').pop()!.trim() : h.ini);
+            : parseNum(cleanIniTail);
         const corpsSizeNum = Number.isFinite(Number(der.corpsSize))
           ? Number(der.corpsSize)
           : Number.isFinite(Number(der.cSize))
             ? Number(der.cSize)
             : parseNum(h.sz.includes('CORPS') ? h.sz.slice(h.sz.indexOf('CORPS')) : h.sz);
         const corpsIniLabel = corpsIniNum > 0 ? `+${corpsIniNum}` : `${corpsIniNum}`;
-        summary.dvSummary = `CORPS DV ${h.dvc}`;
-        summary.rangeM = h.effRangeM || Number(der.effRangeM) || 0;
+        summary.dvSummary = cat === 'melee' ? h.dvc : `${h.dvc}DV`;
+        summary.rangeM = h.effRangeM || Number(der.effRangeM) || Number(der.throwMaxM) || 0;
         summary.massKg = parseMassKg(h.mass);
         summary.costCr = parseNum(h.cost);
         summary.primaryStat = `DV ${h.dvc} · ${h.rm} · ROF ${h.rof}`;
         summary.secondaryStat = `Init ${corpsIniLabel} · Size ${corpsSizeNum}`;
         summary.sizeMod = corpsSizeNum;
-        summary.rm = Number.isFinite(Number(der.corpsRm)) ? Number(der.corpsRm) : parseNum(h.rm);
+        if (Number.isFinite(Number(der.corpsRm))) {
+          summary.rm = Number(der.corpsRm);
+        } else if (Number.isFinite(Number(der.throwRm))) {
+          summary.rm = Number(der.throwRm);
+        } else if (cat !== 'melee' && /^RM\b/i.test(h.rm.trim())) {
+          summary.rm = parseNum(h.rm);
+        }
         summary.initMod = corpsIniNum;
         summary.rof = typeof der.rofStr === 'string' && der.rofStr ? der.rofStr : h.rof;
         if (typeof der.clipCode === 'string' && der.clipCode) summary.clip = der.clipCode;
@@ -2285,12 +2334,16 @@ function WorkbenchApp() {
         }
         if (Number.isFinite(Number(der.corpsAv))) summary.weaponAv = Number(der.corpsAv);
         else if (Number.isFinite(Number(der.cAv))) summary.weaponAv = Number(der.cAv);
+        if (Number.isFinite(Number(der.cLen))) summary.meleeLength = Number(der.cLen);
+        if (typeof der.meleeHands === 'string') summary.meleeHands = der.meleeHands;
+        if (Number.isFinite(Number(der.meleeSkillMod))) summary.meleeSkillMod = Number(der.meleeSkillMod);
+        if (typeof der.damageType === 'string') summary.damageType = der.damageType;
       } else {
         const acc = weaponResult.rows.filter((rr) => rr.type === 'data' && rr.accent);
         summary.primaryStat = acc.map((a) => (a.type === 'data' ? `${a.label}: ${a.value}` : '')).join(' · ').slice(0, 115);
         for (const rr of weaponResult.rows) {
           if (rr.type !== 'data') continue;
-          if (!summary.dvSummary && /CORPS DV|Damage Value/i.test(rr.label)) summary.dvSummary = `DV ${rr.value}`;
+          if (!summary.dvSummary && /CORPS DV|CORPS Impact DV/i.test(rr.label)) summary.dvSummary = `${rr.value}DV`;
           if (!summary.massKg && /mass/i.test(rr.label)) summary.massKg = parseMassKg(rr.value);
           if (!summary.costCr && /cost/i.test(rr.label)) summary.costCr = parseNum(rr.value);
           if (!summary.blastM && /blast|radius/i.test(rr.label)) summary.blastM = parseNum(rr.value);
@@ -2301,7 +2354,8 @@ function WorkbenchApp() {
         }
         if (Number.isFinite(Number(der.cSize))) summary.sizeMod = Number(der.cSize);
         else if (Number.isFinite(Number(der.corpsSize))) summary.sizeMod = Number(der.corpsSize);
-        if (Number.isFinite(Number(der.cIni))) summary.initMod = Number(der.cIni);
+        if (Number.isFinite(Number(der.corpsIni))) summary.initMod = Number(der.corpsIni);
+        else if (Number.isFinite(Number(der.cIni))) summary.initMod = Number(der.cIni);
         if (Number.isFinite(Number(der.cAv))) summary.weaponAv = Number(der.cAv);
         else if (Number.isFinite(Number(der.corpsAv))) summary.weaponAv = Number(der.corpsAv);
         if (Number.isFinite(Number(der.cLen))) summary.meleeLength = Number(der.cLen);
@@ -3425,7 +3479,7 @@ function WorkbenchApp() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-main)]">
       {/* Top Field Workbench Header */}
-      <header className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)]">
+      <header ref={headerRef} className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)]">
         <div className="w-full max-w-[2560px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button
@@ -4542,6 +4596,7 @@ function WorkbenchApp() {
       {/* Collapsible Right Workbench Sidebar (Full Campaign/Party Panel + E2E DMs + Party Chat + Requests) */}
       <RightWorkbenchSidebar
         open={sidebarOpen}
+        topOffsetPx={sidebarTopPx}
         activePanel={sidebarPanel}
         showPartyQuickTab={workspaceMode !== 'campaign'}
         onSelectPanel={(panel) => selectSidebarPanel(panel)}
@@ -4566,9 +4621,10 @@ function WorkbenchApp() {
           showToast(`Joined party "${partyName || partyCode}"!`);
         }}
         campaignPanelNode={
-          workspaceMode !== 'campaign' ? (
-            <CampaignGmView
-              compactSidebar
+          workspaceMode !== 'campaign'
+            ? (isWideDrawer) => (
+                <CampaignGmView
+                  compactSidebar={!isWideDrawer}
               user={user}
               activeCharacter={character}
               activeCharRecordId={activeCharRecordId}

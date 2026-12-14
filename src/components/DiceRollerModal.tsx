@@ -9,6 +9,7 @@ import {
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { makeSafeId } from '../lib/storage';
+import { CompactNumInput } from './FormFields';
 
 export interface DiceRollPresetRequest {
   label: string;
@@ -404,24 +405,22 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
 
                 <label className="sm:col-span-2">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Difficulty</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={0}
                     max={30}
                     value={difficulty}
-                    onChange={(e) => setDifficulty(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
+                    onChange={(n) => setDifficulty(Math.max(0, Math.min(30, n)))}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                   />
                 </label>
 
                 <label className="sm:col-span-3">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Situational Mod</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={-20}
                     max={20}
                     value={situationalMod}
-                    onChange={(e) => setSituationalMod(Math.max(-20, Math.min(20, Number(e.target.value) || 0)))}
+                    onChange={(n) => setSituationalMod(Math.max(-20, Math.min(20, n)))}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                   />
                 </label>
@@ -509,12 +508,12 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 </label>
                 <label className="sm:col-span-3">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Target (Roll ≤ X)</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={vsSides}
+                    fallback={1}
                     value={vsTarget}
-                    onChange={(e) => setVsTarget(Math.max(1, Math.min(vsSides, Number(e.target.value) || 1)))}
+                    onChange={(n) => setVsTarget(Math.max(1, Math.min(vsSides, n)))}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                   />
                 </label>
@@ -570,13 +569,13 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 </label>
                 <label className="sm:col-span-2">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Count</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={50}
+                    fallback={1}
                     value={diceCount}
-                    onChange={(e) => {
-                      const c = Math.max(1, Math.min(50, Number(e.target.value) || 1));
+                    onChange={(n) => {
+                      const c = Math.max(1, Math.min(50, n));
                       setDiceCount(c);
                       setExprInput(`${c}d${diceSides}${diceMod ? signed(diceMod) : ''}`);
                     }}
@@ -585,13 +584,13 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 </label>
                 <label className="sm:col-span-3">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Sides</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={2}
                     max={10000}
+                    fallback={10}
                     value={diceSides}
-                    onChange={(e) => {
-                      const s = Math.max(2, Math.min(10000, Number(e.target.value) || 10));
+                    onChange={(n) => {
+                      const s = Math.max(2, Math.min(10000, n));
                       setDiceSides(s);
                       setExprInput(`${diceCount}d${s}${diceMod ? signed(diceMod) : ''}`);
                     }}
@@ -600,13 +599,12 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 </label>
                 <label className="sm:col-span-3">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Modifier</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={-500}
                     max={500}
                     value={diceMod}
-                    onChange={(e) => {
-                      const m = Math.max(-500, Math.min(500, Number(e.target.value) || 0));
+                    onChange={(n) => {
+                      const m = Math.max(-500, Math.min(500, n));
                       setDiceMod(m);
                       setExprInput(`${diceCount}d${diceSides}${m ? signed(m) : ''}`);
                     }}

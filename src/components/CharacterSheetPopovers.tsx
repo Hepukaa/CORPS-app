@@ -14,6 +14,7 @@ import {
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { LivePresenceEntry, filterFreshPresence } from '../lib/storage';
+import { CompactNumInput } from './FormFields';
 
 export interface SharedTabSource {
   sourceType: 'char_share' | 'party';
@@ -207,11 +208,13 @@ export const TraitCostModPopover: React.FC<{
                 {draftKind === 'divide' ? '÷' : '×'}
               </span>
               <input
-                type="number"
-                min={1}
-                step="any"
+                type="text"
+                inputMode="decimal"
                 value={draftFactor}
-                onChange={(e) => setDraftFactor(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (/^\d*\.?\d*$/.test(v)) setDraftFactor(v);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -347,65 +350,59 @@ export const AgingRulesPopover: React.FC<{
           <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--border-line)]">
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">Maturity Age (+0)</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
                 value={config.maturityAge}
-                onChange={(e) => patchCfg({ maturityAge: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ maturityAge: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">Scale Start Age</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
                 value={config.ageScaleStart}
-                onChange={(e) => patchCfg({ ageScaleStart: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ ageScaleStart: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">+AP / yr Over</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={0}
-                step="any"
                 value={config.apPerYearOver}
-                onChange={(e) => patchCfg({ apPerYearOver: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ apPerYearOver: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">+SP / yr Over</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={0}
-                step="any"
                 value={config.spPerYearOver}
-                onChange={(e) => patchCfg({ spPerYearOver: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ spPerYearOver: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">−AP / yr Under</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={0}
-                step="any"
                 value={config.apLossPerYearUnder}
-                onChange={(e) => patchCfg({ apLossPerYearUnder: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ apLossPerYearUnder: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">−SP / yr Under</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={0}
-                step="any"
                 value={config.spLossPerYearUnder}
-                onChange={(e) => patchCfg({ spLossPerYearUnder: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ spLossPerYearUnder: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
@@ -414,23 +411,22 @@ export const AgingRulesPopover: React.FC<{
           <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[var(--border-line)]">
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">Scale Num</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={0}
-                step="any"
                 value={config.ageScaleNum}
-                onChange={(e) => patchCfg({ ageScaleNum: Number(e.target.value) || 0 })}
+                onChange={(n) => patchCfg({ ageScaleNum: n })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">Scale Den</span>
-              <input
-                type="number"
+              <CompactNumInput
+                allowFloat
                 min={1}
-                step="any"
+                fallback={1}
                 value={config.ageScaleDen}
-                onChange={(e) => patchCfg({ ageScaleDen: Math.max(1, Number(e.target.value) || 1) })}
+                onChange={(n) => patchCfg({ ageScaleDen: Math.max(1, n || 1) })}
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>

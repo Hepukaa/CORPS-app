@@ -26,6 +26,7 @@ import {
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { CompactNumInput } from './FormFields';
+import { useSessionState } from '../utils/useSessionState';
 
 export interface FieldCalcInputs {
   // 1. Ranged Shot (CORPS pp. 61-65)
@@ -178,14 +179,21 @@ export function computeAllFieldCalcs(
     derived.hitLocRows.find((r) => r.key === 'lLeg')?.bt || 0,
     derived.hitLocRows.find((r) => r.key === 'rLeg')?.bt || 0
   );
+  const wornCov = derived.wornCoverage;
   const maxArmorBt = Math.max(torsoBt, headBt, armBt, legBt);
   let autoCov: 'none' | 'torso' | 'partial' | 'full' = 'none';
-  if (maxArmorBt > 0) {
+  if (wornCov && wornCov.armorCoverageFrac > 0) {
+    autoCov = wornCov.armorCoverageTier;
+  } else if (maxArmorBt > 0) {
     if (torsoBt > 0 && armBt > 0 && legBt > 0) autoCov = 'full';
     else if (torsoBt > 0 && (headBt > 0 || armBt > 0 || legBt > 0)) autoCov = 'partial';
     else autoCov = 'torso';
   }
   const armorCoverage = inp.envArmorCovOverride === 'auto' ? autoCov : inp.envArmorCovOverride;
+  const armorCoverageLabel =
+    wornCov && wornCov.armorCoverageFrac > 0
+      ? wornCov.armorCoverageLabel
+      : autoCov;
 
   // Resolve selected equipment weapon & character skill automatically if bound
   const selectedWeapon: CharEquipmentItem | undefined =
@@ -276,16 +284,34 @@ export function computeAllFieldCalcs(
 
   const effectiveWinterClothing = inp.envWinterClothing || detectedWinter;
   const effectiveWinterTl = inp.envWinterClothing ? inp.envWinterTl : detectedWinterTl || inp.envWinterTl;
+  const exactArmorFrac =
+    inp.envArmorCovOverride === 'auto' && wornCov && wornCov.armorCoverageFrac > 0
+      ? wornCov.armorCoverageFrac
+      : undefined;
+  const effectiveArmorBt =
+    exactArmorFrac !== undefined && wornCov && wornCov.weightedArmorBt > 0
+      ? wornCov.weightedArmorBt
+      : maxArmorBt;
+  const exactClothingFrac =
+    !inp.envWinterClothing && wornCov
+      ? effectiveWinterClothing && wornCov.winterCoverageFrac > 0
+        ? wornCov.winterCoverageFrac
+        : wornCov.clothingCoverageFrac > 0
+          ? wornCov.clothingCoverageFrac
+          : undefined
+      : undefined;
 
   const tempResult = calcFeltTemperature({
     ambientC: inp.envAmbientC,
     medium: inp.envMedium,
     windMs: inp.envWindMs,
     wet: inp.envWet,
-    armorBt: maxArmorBt,
+    armorBt: effectiveArmorBt,
     armorCoverage,
+    armorCoverageFrac: exactArmorFrac,
     winterClothing: effectiveWinterClothing,
     winterTl: effectiveWinterTl,
+    clothingCoverageFrac: exactClothingFrac,
     clothingWarmthC: detectedClothingWarmthC,
     climateControlC: detectedClimateLvl * 20,
     sealedSuit: detectedSealed,
@@ -368,8 +394,9 @@ export function computeAllFieldCalcs(
 
   return {
     avgTorsoSoak,
-    maxArmorBt,
+    maxArmorBt: effectiveArmorBt,
     armorCoverage,
+    armorCoverageLabel,
     encLevels,
     selectedWeapon,
     selectedSkillOpt,
@@ -476,7 +503,10 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
   setInputs,
   results,
 }) => {
-  const [hazardTab, setHazardTab] = useState<'alcohol' | 'drugs' | 'accel' | 'rad' | 'grav'>('alcohol');
+  const [hazardTab, setHazardTab] = useSessionState<'alcohol' | 'drugs' | 'accel' | 'rad' | 'grav'>(
+    'corps_field_hazard_tab',
+    'alcohol'
+  );
   const [liveRollMsg, setLiveRollMsg] = useState('');
 
   const set = <K extends keyof FieldCalcInputs>(k: K, v: FieldCalcInputs[K]) =>
@@ -494,7 +524,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
   const {
     avgTorsoSoak,
     maxArmorBt,
-    armorCoverage,
+    armorCoverageLabel,
     encLevels,
     selectedWeapon,
     resolvedWeaponRm,
@@ -947,7 +977,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               onChange={(e) => set('envArmorCovOverride', e.target.value as FieldCalcInputs['envArmorCovOverride'])}
               className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
             >
-              <option value="auto">Auto ({armorCoverage})</option>
+              <option value="auto">Auto ({armorCoverageLabel})</option>
               <option value="none">None (×0)</option>
               <option value="torso">Torso (×1)</option>
               <option value="partial">Torso+Head/Limbs (×2)</option>

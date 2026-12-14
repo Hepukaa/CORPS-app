@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { CompactNumInput } from './FormFields';
 import {
   CHAR_ATTR_KEYS,
   CharEquipmentItem,
@@ -1085,17 +1086,16 @@ export const PartySplitPurchasePanel: React.FC<{
             className="col-span-2 sm:col-span-5 px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
           />
           <input
-            type="number"
-            min={0}
+            type="text"
+            inputMode="decimal"
             value={totalCostCr}
             onChange={(e) => setTotalCostCr(e.target.value)}
             placeholder="Total Cost (Cr)"
             className="sm:col-span-3 px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
           />
           <input
-            type="number"
-            min={0}
-            step="0.1"
+            type="text"
+            inputMode="decimal"
             value={unitMassKg}
             onChange={(e) => setUnitMassKg(e.target.value)}
             placeholder="Mass (kg)"
@@ -1156,8 +1156,8 @@ export const PartySplitPurchasePanel: React.FC<{
             </div>
             <div className="col-span-4">
               <input
-                type="number"
-                min={0}
+                type="text"
+                inputMode="decimal"
                 value={contribAmounts['__party_pool__'] || ''}
                 onChange={(e) =>
                   setContribAmounts((prev) => ({ ...prev, __party_pool__: e.target.value }))
@@ -1207,8 +1207,8 @@ export const PartySplitPurchasePanel: React.FC<{
                 </div>
                 <div className="col-span-4">
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="decimal"
                     value={contribAmounts[m.snap.id] || ''}
                     onChange={(e) =>
                       setContribAmounts((prev) => ({ ...prev, [m.snap.id]: e.target.value }))
@@ -2207,12 +2207,11 @@ export const PartyMedicalAidModal: React.FC<{
                   <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
                     Skill Level
                   </label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={0}
                     max={50}
                     value={skillLevel}
-                    onChange={(e) => setSkillLevel(Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))))}
+                    onChange={(n) => setSkillLevel(Math.max(0, Math.min(50, Math.round(n))))}
                     className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)]"
                   />
                 </div>

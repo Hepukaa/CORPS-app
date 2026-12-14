@@ -49,6 +49,7 @@
   html,
   body {
     overflow-x: clip;
+    overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;
     background-color: var(--bg-canvas);
     color: var(--ink-main);

@@ -35,6 +35,7 @@ export type SidebarPanelId = 'party' | 'dm' | 'party_chat' | 'requests';
 
 interface RightWorkbenchSidebarProps {
   open: boolean;
+  topOffsetPx?: number;
   activePanel: SidebarPanelId;
   showPartyQuickTab: boolean;
   onSelectPanel: (panel: SidebarPanelId) => void;
@@ -50,7 +51,7 @@ interface RightWorkbenchSidebarProps {
   friendRequests?: FriendRequestRecord[];
   partyInvites?: PartyInviteRecord[];
   onAcceptPartyInvite?: (partyCode: string, partyName: string) => Promise<void>;
-  campaignPanelNode?: React.ReactNode;
+  campaignPanelNode?: React.ReactNode | ((wideDrawer: boolean) => React.ReactNode);
   partyMembers: SharedCharacterSnapshot[];
   partyPresence: LivePresenceEntry[];
   partyChatMessages: PartyChatMessage[];
@@ -71,6 +72,7 @@ interface RightWorkbenchSidebarProps {
 
 export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   open,
+  topOffsetPx = 0,
   activePanel,
   showPartyQuickTab,
   onSelectPanel,
@@ -163,9 +165,13 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
         ? 'requests'
         : 'dm';
 
+  const resolvedCampaignNode =
+    typeof campaignPanelNode === 'function' ? campaignPanelNode(wideDrawer) : campaignPanelNode;
+
   return (
     <div
-      className="fixed right-0 top-[52px] bottom-0 z-30 flex items-stretch pointer-events-none"
+      style={{ top: `${Math.max(0, topOffsetPx)}px` }}
+      className="fixed right-0 bottom-0 z-30 flex items-stretch pointer-events-none"
       aria-label="Workbench Comms and Party Sidebar"
     >
       {/* Slim Non-Overlapping Vertical Edge Pull-Tabs */}
@@ -214,13 +220,13 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
         <aside
           className={`${
             wideDrawer
-              ? 'w-[92vw] sm:w-[700px] lg:w-[780px] max-w-[94vw]'
-              : 'w-[340px] sm:w-[400px] max-w-[88vw]'
-          } h-full border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto transition-[width] duration-150`}
+              ? 'w-[calc(100vw-2rem)] sm:w-[700px] lg:w-[780px] max-w-[calc(100vw-2rem)]'
+              : 'w-[340px] sm:w-[400px] max-w-[calc(100vw-2rem)]'
+          } h-full min-w-0 overflow-x-hidden overscroll-contain border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto transition-[width] duration-150`}
         >
           {effectivePanel === 'party' ? (
             <>
-              <div className="px-3 py-2 border-b border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between gap-2 shrink-0">
+              <div className="px-3 py-2 border-b border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between gap-2 shrink-0 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Users className="w-4 h-4 text-[var(--accent)] shrink-0" />
                   <h2 className="text-xs font-bold truncate">
@@ -264,9 +270,9 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
-                {campaignPanelNode ? (
-                  campaignPanelNode
+              <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5 space-y-2.5 text-xs">
+                {resolvedCampaignNode ? (
+                  resolvedCampaignNode
                 ) : !activePartyCode || !activePartyMeta ? (
                   <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-4 text-center space-y-2">
                     <p className="text-[11px] text-[var(--ink-muted)]">

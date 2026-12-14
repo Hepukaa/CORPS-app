@@ -19,6 +19,7 @@ import {
   NpcSkillLine,
   makeSafeId,
 } from '../lib/storage';
+import { CompactNumInput } from './FormFields';
 
 interface NpcEncounterPanelProps {
   user: User | null;
@@ -783,24 +784,18 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                   </div>
                   <label className="col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
                     <span>Move</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       value={entry.moveM}
-                      onChange={(e) =>
-                        updateEntry(entry.id, { moveM: Number(e.target.value) || 0 })
-                      }
+                      onChange={(n) => updateEntry(entry.id, { moveM: n })}
                       className="w-12 px-1 py-0.5 text-center font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]"
                     />
                     <span>m</span>
                   </label>
                   <label className="col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
                     <span>Size</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       value={entry.size}
-                      onChange={(e) =>
-                        updateEntry(entry.id, { size: Number(e.target.value) || 0 })
-                      }
+                      onChange={(n) => updateEntry(entry.id, { size: n })}
                       className="w-12 px-1 py-0.5 text-center font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]"
                     />
                   </label>
@@ -829,14 +824,13 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                           <Dices className="w-3 h-3" />
                         </button>
                       </div>
-                      <input
-                        type="number"
+                      <CompactNumInput
                         value={entry.attrs[attr]}
-                        onChange={(e) =>
+                        onChange={(n) =>
                           updateEntry(entry.id, {
                             attrs: {
                               ...entry.attrs,
-                              [attr]: Number(e.target.value) || 0,
+                              [attr]: n,
                             },
                           })
                         }
@@ -850,37 +844,34 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                 <div className="grid grid-cols-12 gap-1.5 items-center bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 text-[11px]">
                   <label className="col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-[var(--ink-muted)] font-semibold">NL</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
                       value={entry.nlDamage}
-                      onChange={(e) =>
-                        updateEntry(entry.id, { nlDamage: Math.max(0, Number(e.target.value) || 0) })
+                      onChange={(n) =>
+                        updateEntry(entry.id, { nlDamage: Math.max(0, n) })
                       }
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-[var(--danger)] font-semibold">LT</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
                       value={entry.ltDamage}
-                      onChange={(e) =>
-                        updateEntry(entry.id, { ltDamage: Math.max(0, Number(e.target.value) || 0) })
+                      onChange={(n) =>
+                        updateEntry(entry.id, { ltDamage: Math.max(0, n) })
                       }
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] font-bold"
                     />
                   </label>
                   <label className="col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-amber-600 dark:text-amber-400 font-semibold">Imp</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
                       value={entry.impairment}
-                      onChange={(e) =>
+                      onChange={(n) =>
                         updateEntry(entry.id, {
-                          impairment: Math.max(0, Number(e.target.value) || 0),
+                          impairment: Math.max(0, n),
                         })
                       }
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
@@ -952,12 +943,11 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                           }
                           className="w-24 bg-transparent text-[var(--ink-main)] outline-none"
                         />
-                        <input
-                          type="number"
+                        <CompactNumInput
                           value={sk.level}
-                          onChange={(e) =>
+                          onChange={(n) =>
                             updateSkillLine(entry.id, idx, {
-                              level: Number(e.target.value) || 0,
+                              level: n,
                             })
                           }
                           className="w-9 text-center font-mono-num font-bold border-l border-[var(--border-line)] bg-transparent text-[var(--ink-main)] outline-none"

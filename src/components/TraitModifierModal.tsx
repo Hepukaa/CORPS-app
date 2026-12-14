@@ -7,6 +7,7 @@ import {
   TraitModTarget,
   TraitStatModifier,
 } from '../engine/characterMath';
+import { CompactNumInput } from './FormFields';
 
 interface TraitModifierModalProps {
   open: boolean;
@@ -194,11 +195,10 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                   </optgroup>
                 ))}
               </select>
-              <input
-                type="number"
-                step="any"
+              <CompactNumInput
+                allowFloat
                 value={newDelta}
-                onChange={(e) => setNewDelta(parseFloat(e.target.value) || 0)}
+                onChange={(n) => setNewDelta(n)}
                 placeholder="+/-"
                 className="w-20 px-2 py-1.5 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
               />
@@ -253,13 +253,10 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                           </optgroup>
                         ))}
                       </select>
-                      <input
-                        type="number"
-                        step="any"
+                      <CompactNumInput
+                        allowFloat
                         value={mod.delta}
-                        onChange={(e) =>
-                          updateModifier(mod.id, { delta: parseFloat(e.target.value) || 0 })
-                        }
+                        onChange={(n) => updateModifier(mod.id, { delta: n })}
                         className="w-20 px-1.5 py-1 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
                         style={{ color, fontWeight: 700 }}
                       />

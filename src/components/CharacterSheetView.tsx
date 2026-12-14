@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  BODY_LIMB_KEYS,
+  BODY_LIMB_SHORT_LABELS,
   AttackFormulaConfig,
   BleedingWound,
   CHAR_ATTR_KEYS,
@@ -50,10 +52,14 @@ import {
   TraitModTarget,
   calcCharacter,
   calcContainerContentsMassKg,
+  calcContainerContentsSize,
   calcItemAmmoMassKg,
   calcItemTotalMassKg,
   calcPhysicalLimits,
   evalAttackFormula,
+  formatLimbCoverageLabel,
+  formatWeaponDvStat,
+  getItemCoveredLimbs,
   isItemEffectivelyStowed,
   makeDefaultCharacter,
   parseClipToAmmoState,
@@ -62,6 +68,7 @@ import {
   scaleBodyForSizeChange,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
+import { useSessionState } from '../utils/useSessionState';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CustomSkillTree,
@@ -649,8 +656,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [jTraitAp, setJTraitAp] = useState(0);
   const [jTraitSp, setJTraitSp] = useState(0);
 
-  // Unified CORPS RAW Field Calculators state
-  const [calcInputs, setCalcInputs] = useState<FieldCalcInputs>(() => makeDefaultFieldCalcInputs());
+  // Unified CORPS RAW Field Calculators state (persisted across tab switches for the session)
+  const [calcInputs, setCalcInputs] = useSessionState<FieldCalcInputs>(
+    'corps_field_calc_inputs',
+    () => makeDefaultFieldCalcInputs()
+  );
 
   // Multi-player equipment pool filter & party carry live weight integration
   const [equipPoolFilter, setEquipPoolFilter] = useState<string>('mine');
@@ -3485,7 +3495,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       const soakVal = it.soak !== undefined ? it.soak : it.av;
                       const btVal = it.bt ?? 0;
                       const bits: string[] = [];
-                      if (it.dvSummary) bits.push(it.dvSummary);
+                      if (it.isShield && it.shieldBlockBonus) bits.push(`+${it.shieldBlockBonus} Block/Parry`);
+                      if (it.dvSummary) bits.push(formatWeaponDvStat(it.dvSummary) || it.dvSummary);
                       if (it.rm !== undefined) bits.push(`RM ${it.rm}`);
                       if (it.initMod !== 0) bits.push(`Init ${signed(it.initMod)}`);
                       if (it.rof) bits.push(`ROF ${it.rof}`);
@@ -3506,6 +3517,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       const containerContentsKg = it.isContainer
                         ? Math.round(calcContainerContentsMassKg(it.id, character.equipment) * 100) / 100
                         : 0;
+                      const containerContentsSize = it.isContainer
+                        ? calcContainerContentsSize(it.id, character.equipment)
+                        : 0;
+                      const containerVolOverloaded = Boolean(
+                        it.isContainer && it.containerCapacitySize && containerContentsSize > it.containerCapacitySize
+                      );
                       const readinessLabel = effStowed
                         ? parentContainer && readiness !== 'stowed'
                           ? `Stowed via ${parentContainer.name}`
@@ -3548,14 +3565,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 </div>
                               )}
                               {it.isContainer && (
-                                <div className="text-[10px] font-mono-num text-[var(--accent-sec)]">
-                                  Container · Contents {containerContentsKg}kg
-                                  {it.containerCapacityKg ? ` / ${it.containerCapacityKg}kg cap` : ''}
+                                <div className={`text-[10px] font-mono-num ${containerVolOverloaded ? 'text-[var(--danger)] font-semibold' : 'text-[var(--accent-sec)]'}`}>
+                                  Container · {containerContentsKg}kg{it.containerCapacityKg ? `/${it.containerCapacityKg}kg` : ''}
+                                  {' · '}Vol {containerContentsSize}{it.containerCapacitySize ? `/${it.containerCapacitySize}` : ''} Sz
+                                  {containerVolOverloaded ? ' — OVERLOADED' : ''}
                                 </div>
                               )}
                               {bits.length > 0 && (
                                 <div className="text-[11px] font-mono-num text-[var(--accent)] leading-snug break-words">
                                   {bits.join(' · ')}
+                                </div>
+                              )}
+                              {it.notes?.trim() && (
+                                <div className="text-[10px] italic text-[var(--ink-muted)] leading-snug break-words">
+                                  {it.notes.trim()}
                                 </div>
                               )}
                             </div>
@@ -3849,6 +3872,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   (Lv {character.blockLvl})
                                 </span>
                               ) : null}
+                              {derived.shieldBlockBonus > 0 && (
+                                <span
+                                  className="text-[9.5px] font-mono-num px-1 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] font-semibold"
+                                  title={`Includes +${derived.shieldBlockBonus} Block/Parry from drawn shield`}
+                                >
+                                  +{derived.shieldBlockBonus} Shd
+                                </span>
+                              )}
                               <span
                                 className="font-mono-num font-bold min-w-[28px] text-right"
                                 style={blockMod ? { color: blockMod.color } : undefined}
@@ -4024,6 +4055,48 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                       </>
                     )}
+                    {/* Auto-populated Drawn Weapons DV (supports dual X/Y DV) & Drawn Shields */}
+                    {(() => {
+                      const drawnCombatGear = character.equipment.filter((it) => {
+                        if (isItemEffectivelyStowed(it, character.equipment) || it.containerId) return false;
+                        if (resolveItemReadiness(it) !== 'drawn') return false;
+                        return Boolean(it.dvSummary?.trim() || it.isShield);
+                      });
+                      if (drawnCombatGear.length === 0) return null;
+                      return (
+                        <div className="bg-[var(--bg-well)]/60 divide-y divide-[var(--border-line)]">
+                          {drawnCombatGear.map((it) => {
+                            const dvLabel = formatWeaponDvStat(it.dvSummary);
+                            const shieldTag =
+                              it.isShield && it.shieldBlockBonus
+                                ? `+${it.shieldBlockBonus} Blk${it.weaponAv ? ` · AV ${it.weaponAv}` : ''}`
+                                : '';
+                            return (
+                              <div
+                                key={it.id}
+                                className="px-2 py-0.5 flex items-center justify-between gap-1.5 text-[11px]"
+                                title={[
+                                  it.name,
+                                  dvLabel,
+                                  it.rm !== undefined ? `RM ${it.rm}` : '',
+                                  it.initMod !== 0 ? `Init ${signed(it.initMod)}` : '',
+                                  shieldTag,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              >
+                                <span className="truncate font-medium text-[var(--ink-main)]">
+                                  {it.name}
+                                </span>
+                                <span className="font-mono-num font-bold text-[var(--accent)] shrink-0">
+                                  {[dvLabel, shieldTag].filter(Boolean).join(' · ')}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                     {character.customStats.map((val, idx) => {
                       const customFormula = character.customStatFormulas?.[idx];
                       const evaluated = customFormula
@@ -4824,18 +4897,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     2° (≤{sec.maxAllowed})
                                   </td>
                                   <td className="px-0.5 py-0.5 text-center align-middle">
-                                    <BufferedNumInput
-                                      value={sec.level}
-                                      min={0}
-                                      fallback={0}
-                                      locked={isLocked}
-                                      lockedClassName={`w-full text-center font-mono-num font-bold ${sec.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                                      onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
-                                      className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                        sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                      }`}
-                                      title={`Secondary max: half of ${sk.name || 'Primary'} (${sec.maxAllowed})`}
-                                    />
+                                    {isLocked ? (
+                                      <div
+                                        className={`w-full text-center font-mono-num leading-tight ${sec.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                        title={`Total ${sec.totalLevel} = ${sk.name || 'Primary'} ${sk.level} + ${sec.level} Secondary`}
+                                      >
+                                        <span className="font-bold">{sec.totalLevel}</span>
+                                        <span className="text-[9.5px] text-[var(--ink-muted)] ml-0.5">(+{sec.level})</span>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        className="flex items-center justify-center gap-0.5"
+                                        title={`Total ${sec.totalLevel} = ${sk.name || 'Primary'} (${sk.level}) + Secondary (${sec.level}). Max +${sec.maxAllowed}`}
+                                      >
+                                        <span className="font-mono-num font-bold text-[11px] text-[var(--accent-sec)] shrink-0">
+                                          {sec.totalLevel}
+                                        </span>
+                                        <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">(+</span>
+                                        <BufferedNumInput
+                                          value={sec.level}
+                                          min={0}
+                                          fallback={0}
+                                          onChange={(v) => updSecondarySkill(sk.id, sec.id, { level: v })}
+                                          className={`w-8 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                            sec.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                          }`}
+                                          title={`Additive Secondary level (max +${sec.maxAllowed}; Total = ${sec.totalLevel})`}
+                                        />
+                                        <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">)</span>
+                                      </div>
+                                    )}
                                   </td>
                                   <td className="px-0.5 py-0.5 text-center align-middle">
                                     <BufferedNumInput
@@ -4942,18 +5033,36 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       3° (≤{ter.maxAllowed})
                                     </td>
                                     <td className="px-0.5 py-0.5 text-center align-middle">
-                                      <BufferedNumInput
-                                        value={ter.level}
-                                        min={0}
-                                        fallback={0}
-                                        locked={isLocked}
-                                        lockedClassName={`w-full text-center font-mono-num font-bold ${ter.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                                        onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
-                                        className={`w-full bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
-                                          ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                        }`}
-                                        title={`Tertiary max: half of ${sec.name || 'Secondary'} (${ter.maxAllowed})`}
-                                      />
+                                      {isLocked ? (
+                                        <div
+                                          className={`w-full text-center font-mono-num leading-tight ${ter.exceedsLimit ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                          title={`Total ${ter.totalLevel} = ${sk.level} + ${sec.level} + ${ter.level}`}
+                                        >
+                                          <span className="font-bold">{ter.totalLevel}</span>
+                                          <span className="text-[9.5px] text-[var(--ink-muted)] ml-0.5">(+{ter.level})</span>
+                                        </div>
+                                      ) : (
+                                        <div
+                                          className="flex items-center justify-center gap-0.5"
+                                          title={`Total ${ter.totalLevel} = ${sk.level} + ${sec.level} + ${ter.level}. Max +${ter.maxAllowed}`}
+                                        >
+                                          <span className="font-mono-num font-bold text-[11px] text-[var(--ink-main)] shrink-0">
+                                            {ter.totalLevel}
+                                          </span>
+                                          <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">(+</span>
+                                          <BufferedNumInput
+                                            value={ter.level}
+                                            min={0}
+                                            fallback={0}
+                                            onChange={(v) => updTertiarySkill(sk.id, sec.id, ter.id, { level: v })}
+                                            className={`w-8 bg-[var(--bg-surface)] border text-center font-mono-num text-[11px] min-w-0 py-0.5 ${
+                                              ter.exceedsLimit ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                            }`}
+                                            title={`Additive Tertiary level (max +${ter.maxAllowed}; Total = ${ter.totalLevel})`}
+                                          />
+                                          <span className="text-[9.5px] text-[var(--ink-muted)] font-mono-num shrink-0">)</span>
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="px-0.5 py-0.5 text-center align-middle">
                                       <BufferedNumInput
@@ -5661,8 +5770,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </label>
                     </div>
                     <label>
-                      <span className="text-[11px] text-[var(--ink-muted)]">DV (e.g. DV 6 or +2)</span>
-                      <input type="text" value={newItemDv} onChange={(e) => setNewItemDv(e.target.value)} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
+                      <span className="text-[11px] text-[var(--ink-muted)]">DV (e.g. 6DV or 5/4DV)</span>
+                      <input type="text" placeholder="e.g. 5/4DV" value={newItemDv} onChange={(e) => setNewItemDv(e.target.value)} className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num" />
                     </label>
                     <div className="grid grid-cols-3 gap-1">
                       <label>
@@ -6535,17 +6644,27 @@ const EquipmentItemCard: React.FC<{
   const contentsMassKg = item.isContainer
     ? Math.round(calcContainerContentsMassKg(item.id, allItems) * 100) / 100
     : 0;
+  const contentsSize = item.isContainer
+    ? calcContainerContentsSize(item.id, allItems)
+    : 0;
+  const volOverloaded = Boolean(
+    item.isContainer && item.containerCapacitySize && contentsSize > item.containerCapacitySize
+  );
+  const kgOverloaded = Boolean(
+    item.isContainer && item.containerCapacityKg && contentsMassKg > item.containerCapacityKg
+  );
   const parentContainer = item.containerId
     ? allItems.find((c) => c.id === item.containerId)
     : null;
 
   const statBadges: string[] = [];
-  if (item.dvSummary) statBadges.push(item.dvSummary);
+  if (item.isShield && item.shieldBlockBonus) statBadges.push(`+${item.shieldBlockBonus} Block/Parry`);
+  if (item.dvSummary) statBadges.push(formatWeaponDvStat(item.dvSummary) || item.dvSummary);
   if (item.rm !== undefined) statBadges.push(`RM ${item.rm}`);
   if (item.initMod !== 0) statBadges.push(`Init ${signed(item.initMod)}`);
   if (item.rof) statBadges.push(`ROF ${item.rof}`);
   if (item.clip) statBadges.push(`Clip ${item.clip}`);
-  if (item.weaponAv && item.weaponAv > 0) statBadges.push(`Item AV ${item.weaponAv}`);
+  if (item.weaponAv && item.weaponAv > 0) statBadges.push(`${item.isShield ? 'Shield' : 'Item'} AV ${item.weaponAv}`);
   if (item.meleeLength !== undefined) statBadges.push(`Len ${item.meleeLength}`);
   if (item.meleeHands) statBadges.push(item.meleeHands);
   if (item.meleeSkillMod !== undefined && item.meleeSkillMod !== 0) {
@@ -6553,10 +6672,46 @@ const EquipmentItemCard: React.FC<{
   }
   if (item.damageType) statBadges.push(item.damageType);
 
+  const isWearableArmorOrClothing =
+    !item.isShield &&
+    (soakVal > 0 ||
+      btVal > 0 ||
+      Boolean(item.clothingLayer) ||
+      Boolean(item.winterClothing) ||
+      ['head', 'torso', 'arms', 'legs', 'full_suit'].includes(item.slot) ||
+      Boolean(item.locArmor && Object.keys(item.locArmor).length > 0) ||
+      Boolean(item.coveredLimbs && item.coveredLimbs.length > 0));
+  const coveredLimbsList = isWearableArmorOrClothing ? getItemCoveredLimbs(item) : [];
+  const coveredLimbsLabel = isWearableArmorOrClothing ? formatLimbCoverageLabel(coveredLimbsList) : '';
+
+  const applyCoveredLimbs = (nextLimbs: Exclude<HitLocKey, 'wholeBody'>[]) => {
+    const nextLocArmor: Partial<Record<HitLocKey, { soak: number; bt: number }>> = {};
+    for (const k of nextLimbs) {
+      const existing = item.locArmor?.[k];
+      if (existing && (existing.soak > 0 || existing.bt > 0)) {
+        nextLocArmor[k] = { soak: existing.soak, bt: existing.bt };
+      } else if (soakVal > 0 || btVal > 0) {
+        nextLocArmor[k] = { soak: soakVal, bt: btVal };
+      }
+    }
+    const all7 = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).every((k) => nextLimbs.includes(k));
+    if (all7 && Object.keys(nextLocArmor).length === 7) {
+      nextLocArmor.wholeBody = {
+        soak: Math.min(...nextLimbs.map((k) => nextLocArmor[k]!.soak)),
+        bt: Math.min(...nextLimbs.map((k) => nextLocArmor[k]!.bt)),
+      };
+    }
+    onUpdate({
+      coveredLimbs: nextLimbs,
+      locArmor: Object.keys(nextLocArmor).length > 0 ? nextLocArmor : undefined,
+    });
+  };
+
   const locZoneSummary =
     item.locArmor && Object.keys(item.locArmor).length > 0
       ? Object.entries(item.locArmor)
-          .map(([k, v]) => `${k}:${v?.soak ?? 0}/${v?.bt ?? 0}`)
+          .filter(([k]) => k !== 'wholeBody')
+          .map(([k, v]) => `${BODY_LIMB_SHORT_LABELS[k as Exclude<HitLocKey, 'wholeBody'>] || k}:${v?.soak ?? 0}/${v?.bt ?? 0}`)
           .join(' ')
       : '';
 
@@ -6590,8 +6745,16 @@ const EquipmentItemCard: React.FC<{
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-bold text-[var(--ink-main)] truncate">{item.name}</span>
             {item.isContainer && (
-              <span className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] font-semibold">
-                Container ({containedItems.length} · +{contentsMassKg}kg)
+              <span
+                className={`text-[10px] font-mono-num px-1 border font-semibold ${
+                  volOverloaded || kgOverloaded
+                    ? 'border-[var(--danger)] bg-[var(--danger)]/10 text-[var(--danger)]'
+                    : 'border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)]'
+                }`}
+              >
+                Container ({containedItems.length} · Vol {contentsSize}
+                {item.containerCapacitySize ? `/${item.containerCapacitySize}` : ''} Sz · +{contentsMassKg}kg)
+                {volOverloaded ? ' · OVERLOADED' : ''}
               </span>
             )}
             {parentContainer && (
@@ -6605,7 +6768,12 @@ const EquipmentItemCard: React.FC<{
                 className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] text-[var(--accent-sec)] font-semibold"
                 title={locZoneSummary || 'Body Armor Soak / Blunt Trauma'}
               >
-                AV {soakVal}/{btVal}{item.hardened ? 'H' : ''}{locZoneSummary ? ' (Zoned)' : ''}
+                AV {soakVal}/{btVal}{item.hardened ? 'H' : ''}{coveredLimbsLabel ? ` · ${coveredLimbsLabel}` : ''}
+              </span>
+            )}
+            {item.winterClothing && (
+              <span className="text-[10px] font-mono-num px-1 border border-[var(--accent)] text-[var(--accent)] font-semibold">
+                Winter{item.winterTl ? ` TL${item.winterTl}` : ''}
               </span>
             )}
           </div>
@@ -6710,18 +6878,32 @@ const EquipmentItemCard: React.FC<{
           <span className="text-[var(--ink-muted)] font-medium">Container / Backpack</span>
         </label>
         {item.isContainer && (
-          <label className="inline-flex items-center gap-1" title="Optional max capacity in kg (0 = unlimited)">
-            <span className="text-[var(--ink-muted)]">Cap:</span>
-            <BufferedNumInput
-              value={item.containerCapacityKg ?? 0}
-              min={0}
-              allowFloat
-              fallback={0}
-              onChange={(v) => onUpdate({ containerCapacityKg: v > 0 ? v : undefined })}
-              className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-            />
-            <span className="text-[var(--ink-muted)]">kg</span>
-          </label>
+          <>
+            <label className="inline-flex items-center gap-1" title="Max volume capacity in CORPS Size units (sum of Size of items inside; 0 = unlimited)">
+              <span className="text-[var(--ink-muted)]">Vol Cap:</span>
+              <BufferedNumInput
+                value={item.containerCapacitySize ?? 0}
+                min={0}
+                allowFloat
+                fallback={0}
+                onChange={(v) => onUpdate({ containerCapacitySize: v > 0 ? v : undefined })}
+                className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+              <span className="text-[var(--ink-muted)]">Sz</span>
+            </label>
+            <label className="inline-flex items-center gap-1" title="Optional max mass capacity in kg (0 = unlimited)">
+              <span className="text-[var(--ink-muted)]">Mass Cap:</span>
+              <BufferedNumInput
+                value={item.containerCapacityKg ?? 0}
+                min={0}
+                allowFloat
+                fallback={0}
+                onChange={(v) => onUpdate({ containerCapacityKg: v > 0 ? v : undefined })}
+                className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+              />
+              <span className="text-[var(--ink-muted)]">kg</span>
+            </label>
+          </>
         )}
         {availableContainers.length > 0 && (
           <label className="inline-flex items-center gap-1">
@@ -6748,29 +6930,130 @@ const EquipmentItemCard: React.FC<{
         )}
       </div>
 
-      {item.isContainer && containedItems.length > 0 && (
-        <div className="pl-2.5 border-l-2 border-[var(--accent-sec)] text-[10.5px] text-[var(--ink-muted)] space-y-0.5">
-          <div className="font-semibold text-[var(--ink-main)]">
-            Stored inside {item.name} ({containedItems.length} item{containedItems.length === 1 ? '' : 's'}, {contentsMassKg}kg
-            {item.containerCapacityKg
-              ? ` / ${item.containerCapacityKg}kg cap${contentsMassKg > item.containerCapacityKg ? ' — OVER CAPACITY' : ''}`
-              : ''}
-            ):
+      {item.isContainer && (containedItems.length > 0 || Boolean(item.containerCapacitySize)) && (
+        <div
+          className={`pl-2.5 border-l-2 text-[10.5px] space-y-1 ${
+            volOverloaded || kgOverloaded
+              ? 'border-[var(--danger)] text-[var(--danger)]'
+              : 'border-[var(--accent-sec)] text-[var(--ink-muted)]'
+          }`}
+        >
+          <div className="font-semibold text-[var(--ink-main)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>
+              Inside {item.name} ({containedItems.length} item{containedItems.length === 1 ? '' : 's'})
+            </span>
+            <span className={`font-mono-num ${volOverloaded ? 'text-[var(--danger)] font-bold' : 'text-[var(--accent-sec)]'}`}>
+              Volume: {contentsSize}
+              {item.containerCapacitySize ? ` / ${item.containerCapacitySize} Size` : ' Size'}
+            </span>
+            <span className={`font-mono-num ${kgOverloaded ? 'text-[var(--danger)] font-bold' : ''}`}>
+              Mass: {contentsMassKg}kg{item.containerCapacityKg ? ` / ${item.containerCapacityKg}kg` : ''}
+            </span>
           </div>
-          <div className="flex flex-wrap gap-1">
-            {containedItems.map((ci) => (
-              <span
-                key={ci.id}
-                className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num"
-              >
-                {ci.name} ({Math.round(calcItemTotalMassKg(ci) * 100) / 100}kg)
-              </span>
-            ))}
-          </div>
+          {volOverloaded && item.containerCapacitySize && (
+            <div className="px-2 py-1 border border-[var(--danger)] bg-[var(--danger)]/10 text-[var(--danger)] font-semibold text-[10.5px]">
+              OVERLOADED by +{Math.round((contentsSize - item.containerCapacitySize) * 10) / 10} Size — remove items or pack into a larger container.
+            </div>
+          )}
+          {kgOverloaded && item.containerCapacityKg && (
+            <div className="px-2 py-1 border border-[var(--danger)] bg-[var(--danger)]/10 text-[var(--danger)] font-semibold text-[10.5px]">
+              OVER WEIGHT CAP by +{Math.round((contentsMassKg - item.containerCapacityKg) * 100) / 100} kg.
+            </div>
+          )}
+          {containedItems.length > 0 && (
+            <div className="flex flex-wrap gap-1 text-[var(--ink-muted)]">
+              {containedItems.map((ci) => (
+                <span
+                  key={ci.id}
+                  className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num"
+                >
+                  {ci.name} (Sz {ci.size} · {Math.round(calcItemTotalMassKg(ci) * 100) / 100}kg)
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. row */}
+      {/* Granular Per-Limb Armor / Clothing Coverage Toggles (feeds Hit Locations & Felt Temperature) */}
+      {isWearableArmorOrClothing && (
+        <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-1 text-[10.5px]">
+          <span className="text-[var(--ink-muted)] font-semibold mr-0.5" title="Select exact limbs covered by this armor/clothing (factors into Hit Locations and Felt Temperature)">
+            Limbs:
+          </span>
+          {(BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).map((lk) => {
+            const on = coveredLimbsList.includes(lk);
+            return (
+              <button
+                key={lk}
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const next = on
+                    ? coveredLimbsList.filter((x) => x !== lk)
+                    : [...coveredLimbsList, lk];
+                  applyCoveredLimbs(next);
+                }}
+                className={`px-1.5 py-0.5 border font-mono-num cursor-pointer ${
+                  on
+                    ? 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent-sec)]'
+                }`}
+              >
+                {BODY_LIMB_SHORT_LABELS[lk]}
+              </button>
+            );
+          })}
+          <span className="text-[var(--border-strong)] mx-0.5">|</span>
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              applyCoveredLimbs(['head', 'torso', 'abdomen', 'lArm', 'rArm', 'lLeg', 'rLeg']);
+            }}
+            className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer text-[9.5px]"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              applyCoveredLimbs(['torso', 'abdomen', 'lArm', 'rArm', 'lLeg', 'rLeg']);
+            }}
+            className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer text-[9.5px]"
+          >
+            −Head
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              applyCoveredLimbs(['lArm']);
+            }}
+            className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer text-[9.5px]"
+          >
+            L.Arm
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              applyCoveredLimbs(['rArm']);
+            }}
+            className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer text-[9.5px]"
+          >
+            R.Arm
+          </button>
+        </div>
+      )}
+
+      {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. / Weapon DV / Shield Block row */}
       <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2 text-[11px]">
         <label className="flex items-center gap-1">
           <span className="text-[var(--ink-muted)]">Upfront:</span>
@@ -6816,26 +7099,97 @@ const EquipmentItemCard: React.FC<{
           />
           <span className="text-[var(--ink-muted)]">Deduct /mo</span>
         </label>
-        <label className="flex items-center gap-1">
-          <span className="text-[var(--ink-muted)]">Soak</span>
-          <BufferedNumInput
-            value={soakVal}
-            min={0}
-            fallback={0}
-            onChange={(v) => onUpdate({ soak: v, av: v + btVal })}
-            className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
-          />
-        </label>
-        <label className="flex items-center gap-1">
-          <span className="text-[var(--ink-muted)]">B.T.</span>
-          <BufferedNumInput
-            value={btVal}
-            min={0}
-            fallback={0}
-            onChange={(v) => onUpdate({ bt: v, av: soakVal + v })}
-            className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
-          />
-        </label>
+        {(item.slot === 'weapon_hand' || Boolean(item.dvSummary)) && (
+          <label className="flex items-center gap-1" title="Weapon Damage Value — supports dual notation like 5/4DV">
+            <span className="text-[var(--ink-muted)]">DV</span>
+            <input
+              type="text"
+              placeholder="e.g. 5/4DV"
+              value={item.dvSummary || ''}
+              onChange={(e) => onUpdate({ dvSummary: e.target.value })}
+              className="w-20 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+            />
+          </label>
+        )}
+        {(item.isShield || item.slot === 'weapon_hand') && (
+          <label className="flex items-center gap-1" title="Shield Block / Parry bonus (adds to +Block when Drawn)">
+            <input
+              type="checkbox"
+              checked={Boolean(item.isShield)}
+              onChange={(e) =>
+                onUpdate({
+                  isShield: e.target.checked,
+                  shieldBlockBonus: e.target.checked ? item.shieldBlockBonus || 2 : undefined,
+                })
+              }
+              className="accent-[var(--accent-sec)]"
+            />
+            <span className="text-[var(--ink-muted)]">Shield</span>
+            {item.isShield && (
+              <>
+                <span className="text-[var(--ink-muted)]">+Blk</span>
+                <BufferedNumInput
+                  value={item.shieldBlockBonus ?? 0}
+                  min={0}
+                  max={8}
+                  fallback={0}
+                  onChange={(v) => onUpdate({ shieldBlockBonus: v })}
+                  className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+                />
+              </>
+            )}
+          </label>
+        )}
+        {!item.isShield && (
+          <>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--ink-muted)]">Soak</span>
+              <BufferedNumInput
+                value={soakVal}
+                min={0}
+                fallback={0}
+                onChange={(v) => {
+                  const nextLoc = item.locArmor
+                    ? Object.fromEntries(
+                        Object.entries(item.locArmor).map(([k, z]) => [k, { soak: v, bt: z?.bt ?? btVal }])
+                      )
+                    : undefined;
+                  onUpdate({ soak: v, av: v + btVal, ...(nextLoc ? { locArmor: nextLoc } : {}) });
+                }}
+                className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--ink-muted)]">B.T.</span>
+              <BufferedNumInput
+                value={btVal}
+                min={0}
+                fallback={0}
+                onChange={(v) => {
+                  const nextLoc = item.locArmor
+                    ? Object.fromEntries(
+                        Object.entries(item.locArmor).map(([k, z]) => [k, { soak: z?.soak ?? soakVal, bt: v }])
+                      )
+                    : undefined;
+                  onUpdate({ bt: v, av: soakVal + v, ...(nextLoc ? { locArmor: nextLoc } : {}) });
+                }}
+                className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+              />
+            </label>
+          </>
+        )}
+      </div>
+
+      {/* Editable Individual Item Notes */}
+      <div className="pt-1 border-t border-[var(--border-line)] flex items-center gap-1.5 text-[11px]">
+        <span className="text-[var(--ink-muted)] font-medium shrink-0">Notes:</span>
+        <input
+          type="text"
+          value={item.notes || ''}
+          placeholder="Add or edit notes for this item..."
+          onChange={(e) => onUpdate({ notes: e.target.value })}
+          className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
+        />
       </div>
 
       {/* Individual Bullet, Magazine & Spare Mag Tracker */}

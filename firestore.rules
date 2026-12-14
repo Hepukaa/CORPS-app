@@ -500,7 +500,7 @@ service cloud.firestore {
         'id', 'partyId', 'senderId', 'senderName', 'text', 'imageData', 'kind', 'createdAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'partyId', 'senderId', 'senderName', 'text', 'imageData', 'kind', 'createdAt'
+        'id', 'partyId', 'senderId', 'senderName', 'text', 'imageData', 'kind', 'createdAt', 'deleted', 'deletedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == msgId &&
@@ -511,7 +511,11 @@ service cloud.firestore {
       data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
       data.text is string && data.text.size() <= 2000 &&
       data.imageData is string && data.imageData.size() <= 120000 &&
-      (data.text.size() >= 1 || data.imageData.size() >= 1) &&
+      (!('deleted' in data) || data.deleted is bool) &&
+      (!('deletedAt' in data) || data.deletedAt is timestamp) &&
+      ((('deleted' in data) && data.deleted == true)
+        ? (data.text == '' && data.imageData == '' && ('deletedAt' in data))
+        : (data.text.size() >= 1 || data.imageData.size() >= 1)) &&
       data.kind is string && data.kind in ['text', 'roll', 'system'] &&
       data.createdAt is timestamp;
     }
@@ -706,7 +710,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'threadId', 'participants', 'senderId', 'senderName', 'recipientId',
-        'ciphertext', 'iv', 'senderPubKeyJwk', 'recipientPubKeyJwk', 'createdAt'
+        'ciphertext', 'iv', 'senderPubKeyJwk', 'recipientPubKeyJwk', 'createdAt', 'deleted', 'deletedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == msgId &&
@@ -724,8 +728,13 @@ service cloud.firestore {
       data.senderId in data.participants &&
       data.recipientId in data.participants &&
       data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
-      data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 160000 &&
-      data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
+      data.ciphertext is string && data.ciphertext.size() <= 160000 &&
+      data.iv is string && data.iv.size() <= 64 &&
+      (!('deleted' in data) || data.deleted is bool) &&
+      (!('deletedAt' in data) || data.deletedAt is timestamp) &&
+      ((('deleted' in data) && data.deleted == true)
+        ? (data.ciphertext == '' && data.iv == '' && ('deletedAt' in data))
+        : (data.ciphertext.size() >= 1 && data.iv.size() >= 8)) &&
       data.senderPubKeyJwk is string && data.senderPubKeyJwk.size() >= 10 && data.senderPubKeyJwk.size() <= 1024 &&
       data.recipientPubKeyJwk is string && data.recipientPubKeyJwk.size() >= 10 && data.recipientPubKeyJwk.size() <= 1024 &&
       data.createdAt is timestamp;
@@ -1591,17 +1600,26 @@ service cloud.firestore {
           && isValidShareCode(partyCode)
           && isValidDocId(msgId)
           && isValidPartyChatMessage(incoming(), partyCode, msgId)
+          && (!('deleted' in incoming()) || incoming().deleted == false)
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
           && incoming().createdAt == request.time;
-        allow update: if false;
-        allow delete: if isVerified()
+        allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(msgId)
-          && (
-            existing().senderId == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
-          );
+          && existing().senderId == request.auth.uid
+          && (!('deleted' in existing()) || existing().deleted == false)
+          && incoming().deleted == true
+          && incoming().deletedAt == request.time
+          && isValidPartyChatMessage(incoming(), partyCode, msgId)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().senderId == existing().senderId
+          && incoming().senderName == existing().senderName
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'imageData', 'deleted', 'deletedAt']);
+        allow delete: if false;
       }
 
       // Player-authored notes on party characters (party-visible or strictly author-private)
@@ -1995,15 +2013,30 @@ service cloud.firestore {
           && isValidId(threadId)
           && isValidDocId(msgId)
           && isValidDmMessage(incoming(), threadId, msgId)
+          && (!('deleted' in incoming()) || incoming().deleted == false)
           && dmThreadExists(threadId)
           && request.auth.uid in getDmThread(threadId).participants
           && incoming().participants == getDmThread(threadId).participants
           && incoming().createdAt == request.time;
-        allow update: if false;
-        allow delete: if isVerified()
+        allow update: if isVerified()
           && isValidId(threadId)
           && isValidDocId(msgId)
-          && existing().senderId == request.auth.uid;
+          && existing().senderId == request.auth.uid
+          && (!('deleted' in existing()) || existing().deleted == false)
+          && incoming().deleted == true
+          && incoming().deletedAt == request.time
+          && isValidDmMessage(incoming(), threadId, msgId)
+          && incoming().id == existing().id
+          && incoming().threadId == existing().threadId
+          && incoming().participants == existing().participants
+          && incoming().senderId == existing().senderId
+          && incoming().senderName == existing().senderName
+          && incoming().recipientId == existing().recipientId
+          && incoming().senderPubKeyJwk == existing().senderPubKeyJwk
+          && incoming().recipientPubKeyJwk == existing().recipientPubKeyJwk
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'iv', 'deleted', 'deletedAt']);
+        allow delete: if false;
       }
     }
 

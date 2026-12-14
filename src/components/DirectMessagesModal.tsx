@@ -34,6 +34,7 @@ import {
   PartyChatMessage,
   PartyInviteRecord,
   UserPublicKeyRecord,
+  deleteDmMessage,
   deletePartyChatMessage,
   getUserPublicKey,
   makeDmThreadId,
@@ -90,6 +91,7 @@ interface DecryptedMessageItem {
   text: string;
   imageData?: string;
   ok: boolean;
+  deleted?: boolean;
   createdAtMs: number;
 }
 
@@ -393,6 +395,17 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     let cancelled = false;
     void Promise.all(
       rawMessages.map(async (m) => {
+        if (m.deleted) {
+          return {
+            id: m.id,
+            senderId: m.senderId,
+            senderName: m.senderName,
+            text: '',
+            ok: true,
+            deleted: true,
+            createdAtMs: m.createdAtMs,
+          };
+        }
         const res = await decryptDirectMessage(identity, m);
         const decoded = res.ok ? decodeDmPayload(res.text) : { text: res.text };
         return {
@@ -402,6 +415,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
           text: decoded.text,
           imageData: decoded.imageData,
           ok: res.ok,
+          deleted: false,
           createdAtMs: m.createdAtMs,
         };
       })
@@ -541,6 +555,15 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
       await deletePartyChatMessage(activePartyCode, msgId);
     } catch (err) {
       setPartyError(err instanceof Error ? err.message : 'Could not delete message.');
+    }
+  };
+
+  const handleDeleteDmMsg = async (msgId: string) => {
+    if (!activeThreadId) return;
+    try {
+      await deleteDmMessage(activeThreadId, msgId);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Could not delete message.');
     }
   };
 
@@ -723,8 +746,8 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
               <div
                 className={
                   embedded
-                    ? 'border-b border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 shrink-0'
-                    : 'sm:col-span-4 border-b sm:border-b-0 sm:border-r border-[var(--border-line)] bg-[var(--bg-canvas)] overflow-y-auto p-2 space-y-1'
+                    ? 'border-b border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 shrink-0 min-w-0'
+                    : 'sm:col-span-4 border-b sm:border-b-0 sm:border-r border-[var(--border-line)] bg-[var(--bg-canvas)] overflow-y-auto overscroll-contain p-2 space-y-1'
                 }
               >
                 <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] px-1">
@@ -823,7 +846,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                           void attachDmImageFile(file);
                         }
                       }}
-                      className={`relative flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs ${
+                      className={`relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-2 text-xs ${
                         dmFeedDragOver ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''
                       }`}
                     >
@@ -839,6 +862,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                       ) : (
                         decryptedMessages.map((m) => {
                           const mine = m.senderId === myUid;
+                          const isDeleted = Boolean(m.deleted);
                           const timeLabel = m.createdAtMs
                             ? new Date(m.createdAtMs).toLocaleTimeString([], {
                                 hour: '2-digit',
@@ -852,38 +876,60 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                             >
                               <div
                                 className={`max-w-[82%] px-3 py-2 border space-y-1.5 ${
-                                  mine
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
-                                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
+                                  isDeleted
+                                    ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                    : mine
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
                                 }`}
                               >
-                                <div className="text-[10px] font-mono-num text-[var(--ink-muted)] flex items-center gap-1.5">
-                                  <span>{mine ? 'You' : m.senderName}</span>
-                                  {timeLabel && <span>· {timeLabel}</span>}
+                                <div className="text-[10px] font-mono-num text-[var(--ink-muted)] flex items-center justify-between gap-3">
+                                  <span className="inline-flex items-center gap-1">
+                                    <span>{mine ? 'You' : m.senderName}</span>
+                                    {timeLabel && <span>· {timeLabel}</span>}
+                                  </span>
+                                  {mine && !isDeleted && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteDmMsg(m.id)}
+                                      className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                      title="Delete message"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </div>
-                                {m.imageData && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setLightboxImg(m.imageData!)}
-                                    className="block border border-[var(--border-line)] bg-[var(--bg-well)] overflow-hidden cursor-pointer"
-                                    title="Click to inspect full image"
-                                  >
-                                    <img
-                                      src={m.imageData}
-                                      alt="Encrypted attachment"
-                                      onLoad={() => scrollFeedToBottom(dmScrollRef.current)}
-                                      className="max-h-56 max-w-full object-contain bg-[var(--bg-well)]"
-                                    />
-                                  </button>
-                                )}
-                                {m.text && (
-                                  m.ok ? (
-                                    <MarkdownMessage text={m.text} />
-                                  ) : (
-                                    <div className="whitespace-pre-wrap break-words italic text-[var(--ink-muted)] text-[11px]">
-                                      {m.text}
-                                    </div>
-                                  )
+                                {isDeleted ? (
+                                  <div className="italic text-[11px] text-[var(--ink-muted)] select-none">
+                                    User deleted message.
+                                  </div>
+                                ) : (
+                                  <>
+                                    {m.imageData && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setLightboxImg(m.imageData!)}
+                                        className="block border border-[var(--border-line)] bg-[var(--bg-well)] overflow-hidden cursor-pointer"
+                                        title="Click to inspect full image"
+                                      >
+                                        <img
+                                          src={m.imageData}
+                                          alt="Encrypted attachment"
+                                          onLoad={() => scrollFeedToBottom(dmScrollRef.current)}
+                                          className="max-h-56 max-w-full object-contain bg-[var(--bg-well)]"
+                                        />
+                                      </button>
+                                    )}
+                                    {m.text && (
+                                      m.ok ? (
+                                        <MarkdownMessage text={m.text} />
+                                      ) : (
+                                        <div className="whitespace-pre-wrap break-words italic text-[var(--ink-muted)] text-[11px]">
+                                          {m.text}
+                                        </div>
+                                      )
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -1008,7 +1054,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                       void attachPartyImageFile(file);
                     }
                   }}
-                  className={`relative flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs ${
+                  className={`relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-2 text-xs ${
                     partyFeedDragOver ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''
                   }`}
                 >
@@ -1024,6 +1070,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                   ) : (
                     effectivePartyMessages.map((m) => {
                       const mine = m.senderId === myUid;
+                      const isDeleted = Boolean(m.deleted);
                       const isRoll = m.kind === 'roll';
                       const isSystem = m.kind === 'system';
                       const timeLabel = m.createdAtMs
@@ -1041,22 +1088,24 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                         >
                           <div
                             className={`max-w-[84%] px-3 py-2 border space-y-1.5 ${
-                              isSystem
-                                ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] text-[11px] italic'
-                                : isRoll
-                                  ? 'border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--ink-main)]'
-                                  : mine
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
-                                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
+                              isDeleted
+                                ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                : isSystem
+                                  ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] text-[11px] italic'
+                                  : isRoll
+                                    ? 'border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--ink-main)]'
+                                    : mine
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
                               <span className="inline-flex items-center gap-1">
-                                {isRoll && <Dices className="w-3 h-3 text-[var(--accent-sec)]" />}
+                                {!isDeleted && isRoll && <Dices className="w-3 h-3 text-[var(--accent-sec)]" />}
                                 <strong>{mine ? 'You' : m.senderName}</strong>
                                 {timeLabel && <span>· {timeLabel}</span>}
                               </span>
-                              {mine && (
+                              {mine && !isDeleted && (
                                 <button
                                   type="button"
                                   onClick={() => void handleDeletePartyMsg(m.id)}
@@ -1067,26 +1116,34 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                 </button>
                               )}
                             </div>
-                            {m.imageData && (
-                              <button
-                                type="button"
-                                onClick={() => setLightboxImg(m.imageData)}
-                                className="block border border-[var(--border-line)] bg-[var(--bg-well)] overflow-hidden cursor-pointer"
-                                title="Click to inspect full image"
-                              >
-                                <img
-                                  src={m.imageData}
-                                  alt="Party chat attachment"
-                                  onLoad={() => scrollFeedToBottom(partyScrollRef.current)}
-                                  className="max-h-60 max-w-full object-contain bg-[var(--bg-well)]"
-                                />
-                              </button>
-                            )}
-                            {m.text && (
-                              <MarkdownMessage
-                                text={m.text}
-                                className={isRoll ? 'font-mono-num text-[11.5px]' : ''}
-                              />
+                            {isDeleted ? (
+                              <div className="italic text-[11px] text-[var(--ink-muted)] select-none">
+                                User deleted message.
+                              </div>
+                            ) : (
+                              <>
+                                {m.imageData && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setLightboxImg(m.imageData)}
+                                    className="block border border-[var(--border-line)] bg-[var(--bg-well)] overflow-hidden cursor-pointer"
+                                    title="Click to inspect full image"
+                                  >
+                                    <img
+                                      src={m.imageData}
+                                      alt="Party chat attachment"
+                                      onLoad={() => scrollFeedToBottom(partyScrollRef.current)}
+                                      className="max-h-60 max-w-full object-contain bg-[var(--bg-well)]"
+                                    />
+                                  </button>
+                                )}
+                                {m.text && (
+                                  <MarkdownMessage
+                                    text={m.text}
+                                    className={isRoll ? 'font-mono-num text-[11.5px]' : ''}
+                                  />
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1144,7 +1201,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
           </div>
         ) : (
           /* Requests, Invites & Cross-Player Actions Tab */
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-4 text-xs bg-[var(--bg-surface)]">
+          <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 sm:p-4 space-y-4 text-xs bg-[var(--bg-surface)]">
             {/* Incoming Friend Requests */}
             {incomingFriendReqs.filter((r) => r.toUid === myUid && r.status === 'pending').length > 0 && (
               <div className="space-y-2">

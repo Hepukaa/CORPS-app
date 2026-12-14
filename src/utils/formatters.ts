@@ -1326,7 +1326,7 @@ export function formatCharacterDiscord(
           const modTag = costModTag(s.costMultMode);
           const subs = s.secondaryComputed
             .filter((sec) => sec.level > 0)
-            .map((sec) => `${sec.name} +${sec.level}`)
+            .map((sec) => `${sec.name} ${sec.totalLevel} (+${sec.level})`)
             .join(', ');
           return `${s.name} ${s.level}${modTag ? ` ${modTag}` : ''}${subs ? ` (${subs})` : ''}`;
         })
@@ -1421,10 +1421,10 @@ export function formatCharacterDiscord(
         );
         for (const sec of sk.secondaryComputed) {
           lines.push(
-            `      > ${sec.name || 'Secondary'} +${sec.level} [${sec.cost} SP${sec.costShift !== 0 ? `, Diff ${signed(sec.costShift)}` : ''}]`
+            `      > ${sec.name || 'Secondary'} Lv ${sec.totalLevel} (+${sec.level}) [${sec.cost} SP${sec.costShift !== 0 ? `, Diff ${signed(sec.costShift)}` : ''}]`
           );
           for (const ter of sec.tertiaryComputed) {
-            lines.push(`          >> ${ter.name || 'Tertiary'} +${ter.level} [${ter.cost} SP]`);
+            lines.push(`          >> ${ter.name || 'Tertiary'} Lv ${ter.totalLevel} (+${ter.level}) [${ter.cost} SP]`);
           }
         }
       }
@@ -1576,11 +1576,11 @@ export function formatCharacterDiscord(
       );
       for (const sec of sk.secondaryComputed) {
         skLines.push(
-          `  ↳ ${sec.name || 'Secondary'} **+${sec.level}** \`${sec.cost} SP\`${sec.costShift !== 0 ? ` *(Diff ${signed(sec.costShift)})*` : ''}`
+          `  ↳ ${sec.name || 'Secondary'} **Lv ${sec.totalLevel}** (+${sec.level}) \`${sec.cost} SP\`${sec.costShift !== 0 ? ` *(Diff ${signed(sec.costShift)})*` : ''}`
         );
         for (const ter of sec.tertiaryComputed) {
           skLines.push(
-            `    ↳↳ ${ter.name || 'Tertiary'} **+${ter.level}** \`${ter.cost} SP\`${ter.costShift !== 0 ? ` *(Diff ${signed(ter.costShift)})*` : ''}`
+            `    ↳↳ ${ter.name || 'Tertiary'} **Lv ${ter.totalLevel}** (+${ter.level}) \`${ter.cost} SP\`${ter.costShift !== 0 ? ` *(Diff ${signed(ter.costShift)})*` : ''}`
           );
         }
       }

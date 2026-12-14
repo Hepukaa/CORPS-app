@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { CompactNumInput } from './FormFields';
 import {
   CHAR_ATTR_KEYS,
   CharAttrKey,
@@ -107,6 +108,7 @@ import {
 } from './PartyCollaborationPanels';
 
 interface PartyAndSharesPanelProps {
+  compactSidebar?: boolean;
   user: User | null;
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
@@ -421,6 +423,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onOpenInLiveTab,
   onSignIn,
   onNotify,
+  compactSidebar = false,
 }) => {
   const displayName = user?.displayName || user?.email?.split('@')[0] || 'Player';
   const cloudChars = useMemo(
@@ -1019,9 +1022,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+    <div
+      className={
+        compactSidebar
+          ? 'grid grid-cols-1 gap-3 text-xs min-w-0'
+          : 'grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs min-w-0'
+      }
+    >
       {/* LEFT SIDEBAR: Join, Create, Saved Bookmarks & My Parties/Shares */}
-      <div className="lg:col-span-4 space-y-3">
+      <div className={compactSidebar ? 'space-y-3 min-w-0' : 'lg:col-span-4 space-y-3 min-w-0'}>
         {/* Join by Code / Link */}
         <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -1088,7 +1097,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] text-[var(--ink-muted)]">Starting Party Cr:</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   value={newPartyCredits}
                   onChange={(e) => setNewPartyCredits(e.target.value)}
                   className="w-28 px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-surface)]"
@@ -1230,9 +1240,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       </div>
 
       {/* RIGHT MAIN AREA: Active Party OR Active Character Share */}
-      <div className="lg:col-span-8 space-y-3">
+      <div className={compactSidebar ? 'space-y-3 min-w-0' : 'lg:col-span-8 space-y-3 min-w-0'}>
         {activePartyCode ? (
-          <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3.5 space-y-3">
+          <div className={`border border-[var(--border-line)] bg-[var(--bg-surface)] ${compactSidebar ? 'p-2.5' : 'p-3.5'} space-y-3 min-w-0`}>
             {partyError && (
               <div className="border border-[var(--danger)] bg-[var(--danger)]/10 p-3 text-[var(--danger)]">
                 {partyError}
@@ -1841,13 +1851,12 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           <label className="block text-[10px] text-[var(--ink-muted)] mb-0.5">
                             Task Difficulty (CORPS 1d10)
                           </label>
-                          <input
-                            type="number"
+                          <CompactNumInput
                             min={0}
                             max={20}
                             value={taskDifficulty}
-                            onChange={(e) =>
-                              setTaskDifficulty(Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))))
+                            onChange={(n) =>
+                              setTaskDifficulty(Math.max(0, Math.min(20, Math.round(n))))
                             }
                             className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
                           />
@@ -1979,7 +1988,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             </button>
                           ))}
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             value={creditsDeltaInput}
                             onChange={(e) => setCreditsDeltaInput(e.target.value)}
                             placeholder="±Cr"
@@ -2040,25 +2050,24 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               className="col-span-2 sm:col-span-4 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             />
                             <input
-                              type="number"
-                              min={1}
+                              type="text"
+                              inputMode="numeric"
                               value={customStashQty}
                               onChange={(e) => setCustomStashQty(e.target.value)}
                               placeholder="Qty"
                               className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             />
                             <input
-                              type="number"
-                              min={0}
+                              type="text"
+                              inputMode="decimal"
                               value={customStashCost}
                               onChange={(e) => setCustomStashCost(e.target.value)}
                               placeholder="Cr"
                               className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             />
                             <input
-                              type="number"
-                              min={0}
-                              step="0.1"
+                              type="text"
+                              inputMode="decimal"
                               value={customStashMass}
                               onChange={(e) => setCustomStashMass(e.target.value)}
                               placeholder="kg"

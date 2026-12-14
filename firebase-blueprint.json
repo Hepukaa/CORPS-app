@@ -1151,15 +1151,15 @@
         },
         "ciphertext": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 160000,
-          "description": "Base64-encoded AES-GCM 256 ciphertext (supports encrypted text + compressed images; never plaintext)."
+          "description": "Base64-encoded AES-GCM 256 ciphertext (empty when soft-deleted; never plaintext)."
         },
         "iv": {
           "type": "string",
-          "minLength": 8,
+          "minLength": 0,
           "maxLength": 64,
-          "description": "Base64-encoded 12-byte AES-GCM initialization vector."
+          "description": "Base64-encoded 12-byte AES-GCM initialization vector (empty when soft-deleted)."
         },
         "senderPubKeyJwk": {
           "type": "string",
@@ -1177,6 +1177,15 @@
           "type": "string",
           "format": "date-time",
           "description": "Server creation timestamp."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "True when the sender soft-deleted this message, leaving a permanent non-deletable tombstone."
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the sender soft-deleted this message."
         }
       },
       "required": [
@@ -1438,7 +1447,9 @@
         "text": { "type": "string", "maxLength": 2000 },
         "imageData": { "type": "string", "maxLength": 120000 },
         "kind": { "type": "string", "enum": ["text", "roll", "system"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "partyId", "senderId", "senderName", "text", "imageData", "kind", "createdAt"]
     },

@@ -273,7 +273,9 @@ export const CompactNumInput: React.FC<{
   placeholder?: string;
   className?: string;
   ariaLabel?: string;
+  title?: string;
   disabled?: boolean;
+  style?: React.CSSProperties;
 }> = ({
   value,
   onChange,
@@ -286,7 +288,9 @@ export const CompactNumInput: React.FC<{
   placeholder,
   className = '',
   ariaLabel,
+  title,
   disabled,
+  style,
 }) => {
   const { text, handleFocus, handleChange, handleKeyDown, handleBlur } = useNumericDraft(
     value,
@@ -303,6 +307,7 @@ export const CompactNumInput: React.FC<{
       type="text"
       inputMode={allowFloat ? 'decimal' : 'numeric'}
       aria-label={ariaLabel}
+      title={title}
       disabled={disabled}
       placeholder={ph}
       value={text}
@@ -315,6 +320,7 @@ export const CompactNumInput: React.FC<{
       onKeyDown={handleKeyDown}
       onBlur={handleBlur}
       className={className}
+      style={style}
     />
   );
 };

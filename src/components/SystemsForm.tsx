@@ -1,7 +1,11 @@
 import React from 'react';
 import {
+  ARMOR_LIMB_META,
+  ARMOR_MATERIALS,
   ArmorConstruction,
   ArmorInput,
+  ArmorLimbKey,
+  ArmorMaterialKey,
   BUG_SEV_OPTS,
   BUILDING_WALLS,
   BugSeverityKey,
@@ -14,7 +18,9 @@ import {
   PRECISION_OPTS,
   PowerPlantInput,
   QA_OPTS,
+  SHIELD_TYPES,
   SOURCING_OPTS,
+  ShieldTypeKey,
   SourcingModeKey,
   SystemSubTab,
   TIME_MOD_OPTS,
@@ -26,6 +32,8 @@ import {
   VehicleWeaponInput,
   WORK_ENV_OPTS,
   WorkEnvKey,
+  isArmorLimbEnabled,
+  resolveArmorMaterialDef,
 } from '../engine/systemsMath';
 import {
   FUEL_TYPES,
@@ -777,6 +785,7 @@ export const ArmorForm: React.FC<{
     }));
 
   const isSplit = v.protectionMode === 'split';
+  const resolvedMat = resolveArmorMaterialDef(v.material);
 
   const setAllSplit = (soak: number, bt: number) =>
     setV((prev) => ({
@@ -789,24 +798,61 @@ export const ArmorForm: React.FC<{
       soakFeet: soak, btFeet: bt,
     }));
 
+  const toggleLimb = (limb: ArmorLimbKey) => {
+    setV((prev) => {
+      const current = isArmorLimbEnabled(prev, limb);
+      return {
+        ...prev,
+        coveredLimbs: {
+          ...(prev.coveredLimbs || {}),
+          [limb]: !current,
+        },
+      };
+    });
+  };
+
+  const setLimbPreset = (enabledSet: ArmorLimbKey[]) => {
+    const next: Partial<Record<ArmorLimbKey, boolean>> = {};
+    for (const lm of ARMOR_LIMB_META) {
+      next[lm.key] = enabledSet.includes(lm.key);
+    }
+    upd('coveredLimbs', next);
+  };
+
   return (
     <div>
-      <GroupHeader title="Armor, Clothing & Material (CORPS pp. 64–66, 83 · VDS pp. 48–54)" />
+      <GroupHeader title="Armor, Shield, Clothing & Material (CORPS pp. 64–66, 83)" />
       <SelField
-        label="Armor / Clothing mode"
+        label="Armor / Shield / Clothing mode"
         value={v.mode}
         options={[
-          ['personal', 'Personal Body Armor / Clothing / Suit (6 hit locations)'],
-          ['panel', 'Armor Plate / Ballistic Shield (single panel)'],
+          ['personal', 'Personal Body Armor / Clothing / Suit (Per-Limb)'],
+          ['shield', 'Medieval / Modern Shield (+Block/Parry Bonus)'],
+          ['panel', 'Standalone Armor Plate / Wall Panel'],
         ]}
-        onChange={(x) => upd('mode', x as ArmorInput['mode'])}
+        onChange={(x) => {
+          const nextMode = x as ArmorInput['mode'];
+          if (nextMode === 'shield') {
+            const def = SHIELD_TYPES.find((s) => s.id === (v.shieldType || 'heater')) || SHIELD_TYPES[2];
+            setV((prev) => ({
+              ...prev,
+              mode: 'shield',
+              shieldType: prev.shieldType || def.id,
+              shieldBlockBonus: prev.shieldBlockBonus || def.blockBonus,
+              panelAreaM2: prev.panelAreaM2 || def.defaultAreaM2,
+              panelAv: prev.panelAv || def.defaultAv,
+            }));
+          } else {
+            upd('mode', nextMode);
+          }
+        }}
       />
       <NumField label="Tech Level (1–19)" value={v.tl} onChange={(x) => upd('tl', x)} min={1} max={19} />
       <SelField
-        label="Armor material"
-        value={v.material}
-        options={MATERIAL_CLASSES.map((m) => [m.id, m.label])}
-        onChange={(x) => upd('material', x as MaterialClassKey)}
+        label="Armor / Shield material"
+        value={resolvedMat.id}
+        options={ARMOR_MATERIALS.map((m) => [m.id, m.label])}
+        onChange={(x) => upd('material', x as ArmorMaterialKey)}
       />
       <NumField label="Outdated armor TL offset (−5 to 0)" value={v.tlOffset} onChange={(x) => upd('tlOffset', x)} min={-5} max={0} />
       <SelField
@@ -814,9 +860,10 @@ export const ArmorForm: React.FC<{
         value={v.construction}
         options={[
           ['soft', 'Flexible Ballistic Weave (Kevlar / Aramid, TL9+, ×1.5 Cr)'],
-          ['rigid', 'Rigid Plate / Composite Shell (full AV vs all damage)'],
+          ['rigid', 'Rigid Plate / Wood / Composite Shell (full AV vs all damage)'],
+          ['scale_lamellar', 'Scale / Lamellar / Brigandine (TL3+, ×0.92 mass)'],
           ['chain', 'Chainmail / Linked Metal (TL4+, ½ AV vs blunt/guns)'],
-          ['archaic_soft', 'Padded / Heavy Leather (×0.7 mass, ½ AV vs pierce/guns)'],
+          ['archaic_soft', 'Padded Gambeson / Heavy Leather (×0.7 mass, ½ AV vs pierce/guns)'],
           ['common_clothing', 'Common / Civilian Clothing (light cloth, everyday wear)'],
         ]}
         onChange={(x) => upd('construction', x as ArmorConstruction)}
@@ -839,7 +886,7 @@ export const ArmorForm: React.FC<{
           />
           {(Boolean(v.winterClothing) || v.construction === 'common_clothing') && (
             <NumField
-              label="Custom thermal shift °C (0 = auto from TL)"
+              label="Custom thermal shift °C (0 = auto from TL & limbs)"
               value={v.thermalBonusC || 0}
               onChange={(x) => upd('thermalBonusC', x)}
               min={-30}
@@ -855,9 +902,72 @@ export const ArmorForm: React.FC<{
           <NumField label="Wearer height (m)" value={v.wearerHeightM} onChange={(x) => upd('wearerHeightM', x)} step={0.05} min={0.8} max={3.5} />
           <NumField label="Wearer STR (encumbrance)" value={v.wearerStr} onChange={(x) => upd('wearerStr', x)} min={1} max={20} />
 
+          {/* Granular Individual Limb Coverage Toggles */}
+          <div className="mt-1.5 mb-2 p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+              <span className="font-semibold text-[var(--ink-main)]">Covered Limbs (Asymmetric / Exclude Head)</span>
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setLimbPreset(ARMOR_LIMB_META.map((l) => l.key))}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimbPreset(ARMOR_LIMB_META.map((l) => l.key).filter((k) => k !== 'head'))}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Full − Head
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimbPreset(['torso', 'abdomen'])}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Torso Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimbPreset(['lArm', 'lHand'])}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  L. Arm Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimbPreset(['rArm', 'rHand'])}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  R. Arm Only
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {ARMOR_LIMB_META.map((lm) => {
+                const on = isArmorLimbEnabled(v, lm.key);
+                return (
+                  <button
+                    key={lm.key}
+                    type="button"
+                    onClick={() => toggleLimb(lm.key)}
+                    className={`px-2 py-0.5 text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                      on
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] line-through opacity-70'
+                    }`}
+                  >
+                    {lm.short}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {!isSplit ? (
             <>
-              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-1 text-[11px]">
                 <span className="text-[var(--ink-muted)]">Quick fill:</span>
                 <button
                   type="button"
@@ -884,7 +994,7 @@ export const ArmorForm: React.FC<{
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-1.5 py-1.5">
                 <MiniNumField label="Head AV (8%)" value={v.avHead} onChange={(x) => upd('avHead', x)} />
-                <MiniNumField label="Torso AV (36%)" value={v.avTorso} onChange={(x) => upd('avTorso', x)} />
+                <MiniNumField label="Torso/Abd AV (36%)" value={v.avTorso} onChange={(x) => upd('avTorso', x)} />
                 <MiniNumField label="Arms AV (18%)" value={v.avArms} onChange={(x) => upd('avArms', x)} />
                 <MiniNumField label="Hands AV (5%)" value={v.avHands} onChange={(x) => upd('avHands', x)} />
                 <MiniNumField label="Legs AV (27%)" value={v.avLegs} onChange={(x) => upd('avLegs', x)} />
@@ -893,7 +1003,7 @@ export const ArmorForm: React.FC<{
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-1 text-[11px]">
                 <span className="text-[var(--ink-muted)]">Quick fill:</span>
                 <button
                   type="button"
@@ -922,7 +1032,7 @@ export const ArmorForm: React.FC<{
                 {(
                   [
                     ['Head (8%)', 'soakHead', 'btHead'],
-                    ['Torso (36%)', 'soakTorso', 'btTorso'],
+                    ['Torso / Abd (36%)', 'soakTorso', 'btTorso'],
                     ['Arms (18%)', 'soakArms', 'btArms'],
                     ['Hands (5%)', 'soakHands', 'btHands'],
                     ['Legs (27%)', 'soakLegs', 'btLegs'],
@@ -943,18 +1053,60 @@ export const ArmorForm: React.FC<{
         </>
       ) : (
         <>
-          <GroupHeader title="Armor Plate / Shield Dimensions (VDS pp. 48–51)" />
-          <NumField label="Plate / shield area (m²)" value={v.panelAreaM2} onChange={(x) => upd('panelAreaM2', x)} step={0.05} min={0.05} />
+          <GroupHeader title={v.mode === 'shield' ? 'Shield Type, Block/Parry & Dimensions' : 'Armor Plate Dimensions (VDS pp. 48–51)'} />
+          {v.mode === 'shield' && (
+            <>
+              <SelField
+                label="Shield pattern"
+                value={v.shieldType || 'heater'}
+                options={SHIELD_TYPES.map((s) => [s.id, s.label])}
+                onChange={(x) => {
+                  const st = x as ShieldTypeKey;
+                  const def = SHIELD_TYPES.find((s) => s.id === st) || SHIELD_TYPES[2];
+                  setV((prev) => ({
+                    ...prev,
+                    shieldType: st,
+                    shieldBlockBonus: def.blockBonus,
+                    panelAreaM2: def.defaultAreaM2,
+                    panelAv: def.defaultAv,
+                  }));
+                }}
+              />
+              <NumField
+                label="Block / Parry skill bonus (+1 to +4)"
+                value={v.shieldBlockBonus ?? 2}
+                onChange={(x) => upd('shieldBlockBonus', Math.max(1, Math.min(4, Math.round(x))))}
+                min={1}
+                max={4}
+              />
+              <SelField
+                label="Grip & carry straps"
+                value={v.shieldStrapMode || 'strapped'}
+                options={[
+                  ['center_grip', 'Center Boss Grip (fast active parry)'],
+                  ['strapped', 'Forearm Straps + Sling (secure)'],
+                  ['pavise_prop', 'Pavise Prop Stake + Straps (deployable cover)'],
+                ]}
+                onChange={(x) => upd('shieldStrapMode', x as ArmorInput['shieldStrapMode'])}
+              />
+              <CheckField
+                label="Reinforced iron/steel boss & rim (+1 AV, +15% mass, +20% Cr)"
+                checked={Boolean(v.shieldRimReinforced)}
+                onChange={(x) => upd('shieldRimReinforced', x)}
+              />
+            </>
+          )}
+          <NumField label={v.mode === 'shield' ? 'Shield face area (m²)' : 'Plate area (m²)'} value={v.panelAreaM2} onChange={(x) => upd('panelAreaM2', x)} step={0.05} min={0.05} />
           {!isSplit ? (
             <NumField label="Base Armor Value (AV)" value={v.panelAv} onChange={(x) => upd('panelAv', x)} min={1} />
           ) : (
             <div className="grid grid-cols-2 gap-2 py-1">
-              <MiniNumField label="Panel Soak" value={Number(v.panelSoak || 0)} onChange={(x) => upd('panelSoak', x)} />
-              <MiniNumField label="Panel B.T." value={Number(v.panelBt || 0)} onChange={(x) => upd('panelBt', x)} />
+              <MiniNumField label="Soak" value={Number(v.panelSoak || 0)} onChange={(x) => upd('panelSoak', x)} />
+              <MiniNumField label="B.T." value={Number(v.panelBt || 0)} onChange={(x) => upd('panelBt', x)} />
             </div>
           )}
           <SelField
-            label="Armor slope angle"
+            label="Curvature / Slope angle"
             value={v.slopeDeg}
             options={SLOPE_OPTS.map((s) => [s.id, s.label])}
             onChange={(x) => upd('slopeDeg', +x)}
@@ -962,7 +1114,7 @@ export const ArmorForm: React.FC<{
         </>
       )}
 
-      <CollapsibleGroup title="Enhancements, Visor, HUD & Environment (VDS pp. 52–72)" defaultOpen={true}>
+      <CollapsibleGroup title="Enhancements, Visor, HUD & Environment (VDS pp. 52–72)" defaultOpen={v.mode !== 'shield'}>
         <SelField
           label="Energy-hardened armor"
           value={v.hardened}
@@ -984,7 +1136,7 @@ export const ArmorForm: React.FC<{
           onChange={(x) => upd('specialArmor', x as ArmorInput['specialArmor'])}
         />
         <CheckField label="Super-plastic / anti-spall layering (×3 Cr)" checked={v.superPlastic} onChange={(x) => upd('superPlastic', x)} />
-        <CheckField label={v.mode === 'panel' ? 'Transparent armored glass / viewport (×2 mass/Cr)' : 'Transparent armored helmet visor (×2 faceplate mass/Cr)'} checked={Boolean(v.transparentVisor)} onChange={(x) => upd('transparentVisor', x)} />
+        <CheckField label={v.mode !== 'personal' ? 'Transparent armored glass / viewport (×2 mass/Cr)' : 'Transparent armored helmet visor (×2 faceplate mass/Cr)'} checked={Boolean(v.transparentVisor)} onChange={(x) => upd('transparentVisor', x)} />
         <SelField
           label="Stealth / thermal camouflage"
           value={v.stealthLevel}

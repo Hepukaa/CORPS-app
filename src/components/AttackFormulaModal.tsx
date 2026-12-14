@@ -6,6 +6,7 @@ import {
   CharAttrKey,
   evalAttackFormula,
 } from '../engine/characterMath';
+import { CompactNumInput } from './FormFields';
 
 interface AttackFormulaModalProps {
   open: boolean;
@@ -179,11 +180,10 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
                   <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
                     Flat Base Number
                   </label>
-                  <input
-                    type="number"
-                    step="any"
+                  <CompactNumInput
+                    allowFloat
                     value={cfg.flatBase ?? 0}
-                    onChange={(e) => setCfg({ ...cfg, flatBase: parseFloat(e.target.value) || 0 })}
+                    onChange={(n) => setCfg({ ...cfg, flatBase: n })}
                     className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -193,11 +193,10 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
                 <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
                   Flat Increase BEFORE Multiply/Divide
                 </label>
-                <input
-                  type="number"
-                  step="any"
+                <CompactNumInput
+                  allowFloat
                   value={cfg.preAdd}
-                  onChange={(e) => setCfg({ ...cfg, preAdd: parseFloat(e.target.value) || 0 })}
+                  onChange={(n) => setCfg({ ...cfg, preAdd: n })}
                   className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                 />
                 {autoPreBonus !== 0 && (
@@ -236,15 +235,13 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
                 <label className="block text-[10px] font-semibold text-[var(--ink-muted)] mb-1">
                   Factor
                 </label>
-                <input
-                  type="number"
-                  step="any"
+                <CompactNumInput
+                  allowFloat
                   min={0.01}
+                  fallback={1}
                   disabled={cfg.op === 'none'}
                   value={cfg.factor}
-                  onChange={(e) =>
-                    setCfg({ ...cfg, factor: Math.max(0.01, parseFloat(e.target.value) || 1) })
-                  }
+                  onChange={(n) => setCfg({ ...cfg, factor: Math.max(0.01, n || 1) })}
                   className="w-full px-2 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] disabled:opacity-40"
                 />
               </div>
@@ -277,11 +274,10 @@ export const AttackFormulaModal: React.FC<AttackFormulaModalProps> = ({
               <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
                 3. Flat Bonus AFTER Op
               </label>
-              <input
-                type="number"
-                step="any"
+              <CompactNumInput
+                allowFloat
                 value={cfg.postAdd}
-                onChange={(e) => setCfg({ ...cfg, postAdd: parseFloat(e.target.value) || 0 })}
+                onChange={(n) => setCfg({ ...cfg, postAdd: n })}
                 className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
               />
             </div>
