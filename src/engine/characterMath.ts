@@ -44,6 +44,12 @@ export interface CharPhoto {
 
 export type TraitModTarget =
   | 'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW'
+  | 'STR_lift' | 'STR_lift_arms' | 'STR_lift_legs' | 'STR_damage'
+  | 'AGL_movement' | 'AGL_fine'
+  | 'AWR_cognitive' | 'AWR_senses'
+  | 'WIL_resist'
+  | 'HLT_movement' | 'HLT_healing' | 'HLT_resist'
+  | 'POW_custom'
   | 'movement'
   | 'sizeLevel'
   | 'heightCm'
@@ -66,13 +72,33 @@ export type TraitModTarget =
   | 'soak_rLeg' | 'bt_rLeg'
   | 'bankCr' | 'incomeCr' | 'goodsCr';
 
-export const TRAIT_MOD_TARGET_META: { target: TraitModTarget; label: string; group: string; unit?: string }[] = [
-  { target: 'STR', label: 'Strength (STR)', group: 'Attributes' },
-  { target: 'AGL', label: 'Agility (AGL)', group: 'Attributes' },
-  { target: 'AWR', label: 'Awareness (AWR)', group: 'Attributes' },
-  { target: 'WIL', label: 'Willpower (WIL)', group: 'Attributes' },
-  { target: 'HLT', label: 'Health (HLT)', group: 'Attributes' },
-  { target: 'POW', label: 'Power (POW)', group: 'Attributes' },
+export const TRAIT_MOD_TARGET_META: {
+  target: TraitModTarget;
+  label: string;
+  shortLabel?: string;
+  group: string;
+  unit?: string;
+  parentAttr?: CharAttrKey;
+}[] = [
+  { target: 'STR', label: 'Strength (STR — Full)', group: 'Attributes' },
+  { target: 'AGL', label: 'Agility (AGL — Full)', group: 'Attributes' },
+  { target: 'AWR', label: 'Awareness (AWR — Full)', group: 'Attributes' },
+  { target: 'WIL', label: 'Willpower (WIL — Full)', group: 'Attributes' },
+  { target: 'HLT', label: 'Health (HLT — Full)', group: 'Attributes' },
+  { target: 'POW', label: 'Power (POW — Full)', group: 'Attributes' },
+  { target: 'STR_lift', label: 'STR — Lifting / Carrying', shortLabel: 'Lifting', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_lift_arms', label: 'STR — Lifting (Arms Only)', shortLabel: 'Arm Lift', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_lift_legs', label: 'STR — Lifting (Legs Only)', shortLabel: 'Leg Lift', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_damage', label: 'STR — Damage Only (Melee/Unarmed)', shortLabel: 'Damage Only', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'AGL_movement', label: 'AGL — Movement / Footwork', shortLabel: 'Movement', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_fine', label: 'AGL — Fine Dexterity / Hands', shortLabel: 'Fine Dex', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AWR_cognitive', label: 'AWR — Cognitive / Deduction', shortLabel: 'Cognitive', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_senses', label: 'AWR — Senses / Perception', shortLabel: 'Senses', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'WIL_resist', label: 'WIL — Mental Resistance / Focus', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'HLT_movement', label: 'HLT — Movement / Running Stamina', shortLabel: 'Movement', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_healing', label: 'HLT — Healing / Recovery', shortLabel: 'Healing', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_resist', label: 'HLT — Toxin / Disease Resistance', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'POW_custom', label: 'POW — Specialized Power Pool', shortLabel: 'Power Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
   { target: 'movement', label: 'Max Movement', group: 'Body & Mobility', unit: 'm/s' },
   { target: 'sizeLevel', label: 'Size Level', group: 'Body & Mobility' },
   { target: 'heightCm', label: 'Height', group: 'Body & Mobility', unit: 'cm' },
@@ -106,16 +132,40 @@ export const TRAIT_MOD_TARGET_META: { target: TraitModTarget; label: string; gro
   { target: 'goodsCr', label: 'Material Goods', group: 'Points & Wealth', unit: 'Cr' },
 ];
 
+export function getParentAttrForTarget(target: TraitModTarget): CharAttrKey | null {
+  const meta = TRAIT_MOD_TARGET_META.find((m) => m.target === target);
+  return meta?.parentAttr ?? null;
+}
+
 export interface TraitStatModifier {
   id: string;
   target: TraitModTarget;
   delta: number;
+  /** Optional custom name shown in the Attributes panel and skill dropdown */
+  customLabel?: string;
+  /** Allow selecting this specialized attribute attachment for skills (default true for sub-attributes) */
+  allowForSkills?: boolean;
+}
+
+export interface AttrSubAttachment {
+  id: string;
+  sourceKind: 'trait' | 'power';
+  sourceId: string;
+  sourceName: string;
+  parentAttr: CharAttrKey;
+  target: TraitModTarget;
+  label: string;
+  delta: number;
+  effectiveValue: number;
+  effectiveApt: number;
+  color: string;
+  allowForSkills: boolean;
 }
 
 export interface TraitModEntry {
   total: number;
   color: string;
-  sources: { traitId: string; traitName: string; delta: number; color: string }[];
+  sources: { traitId: string; traitName: string; delta: number; color: string; sourceKind?: 'trait' | 'power'; customLabel?: string }[];
 }
 
 export interface AttackFormulaConfig {
@@ -408,6 +458,8 @@ export interface CharSubSkill {
   costShift: number; // Difficulty modifier (+1 harder, -1 easier)
   misc: number;
   exp: number;
+  costMultMode?: TraitCostModValue; // CORPS p. 23: Natural Aptitude (÷N ceil) / Natural Debility (×N)
+  checkDiffPenalty?: boolean;       // CORPS p. 23: Natural Debility (+4 difficulty on checks, does NOT alter learning cost)
   tertiary?: CharSubSkill[];
 }
 
@@ -544,6 +596,9 @@ export interface CharSkill {
   isFree?: boolean;      // CORPS p. 12: Native Language / Native Culture (0 SP)
   familiarity?: boolean; // CORPS p. 7: Familiarity (2 SP, credited when raising past Aptitude)
   costMultMode?: TraitCostModValue; // CORPS p. 23: Natural Aptitude (÷N ceil) / Natural Debility (×N)
+  checkDiffPenalty?: boolean;       // CORPS p. 23: Natural Debility (+4 difficulty on checks, does NOT alter learning cost)
+  /** Optional ID of a specialized Trait/Power attribute attachment (e.g. Movement HLT, Cognitive AWR) */
+  customAttrModId?: string;
   secondary?: CharSubSkill[];
 }
 
@@ -921,6 +976,7 @@ export interface CharEquipmentItem {
   sourceBuildId?: string;
   sourceCategory?: string;
   name: string;
+  tl?: string | number;
   summaryText: string;
   size: number;
   massKg: number;
@@ -1258,12 +1314,14 @@ export interface CharPowerEntry {
   name: string;
   category: string;
   powerLevel: number;
-  attrSource?: 'pow' | 'hlt' | 'item_pow';
+  attrSource?: 'pow' | 'hlt' | 'item_pow' | CharAttrKey;
   baseEffect: string;
   rangeLabel: string;
   areaLabel: string;
   durationLabel: string;
   activationLabel: string;
+  visibleLabel?: 'Visible' | 'Invisible';
+  categoryBreakdown?: string;
   limitationsText: string;
   apCost: number;
   spCost: number;
@@ -1273,6 +1331,9 @@ export interface CharPowerEntry {
   difficulty: number;
   rollAttr?: CharAttrKey;
   rollHint?: string;
+  castingSkillKey?: string;
+  combatSkillKey?: string;
+  combatSkillName?: string;
   conditionalStates?: CharPowerConditionalState[];
   summary: string;
   notes?: string;
@@ -1280,6 +1341,10 @@ export interface CharPowerEntry {
   /** Optional ID of the Powers Forge library entry this power was copied from (edits stay local to the character) */
   sourceBuildId?: string;
   sourceBuildName?: string;
+  /** Optional structured stat/attribute attachments (just like Traits), active when modsActive !== false */
+  statModifiers?: TraitStatModifier[];
+  highlightColor?: string;
+  modsActive?: boolean;
 }
 
 export interface CorpsCharacter {
@@ -1419,9 +1484,13 @@ export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
   }
   const d = Math.abs(s);
   const roundedMass = r(massMult, 4);
-  const heightMult = Math.pow(0.5, d);
-  const roundedHeightMult = r(heightMult, 4);
-  const summary = `Size −${d}: ×${roundedMass} mass, ×${roundedHeightMult} height, −${d} melee reach, +${d} to be hit, −${d} move`;
+  // Every -2 Size halves height, with ×1.5 intermediate steps on odd levels:
+  // 0 -> /1, -1 -> /1.5, -2 -> /2, -3 -> /3, -4 -> /4, -5 -> /6, -6 -> /8 ...
+  const heightDivisor =
+    d % 2 === 0 ? Math.pow(2, d / 2) : 1.5 * Math.pow(2, (d - 1) / 2);
+  const heightMult = 1 / heightDivisor;
+  const divisorLabel = Number.isInteger(heightDivisor) ? `${heightDivisor}` : `${r(heightDivisor, 2)}`;
+  const summary = `Size −${d}: ×${roundedMass} mass, ÷${divisorLabel} height, −${d} melee reach, +${d} to be hit, −${d} move`;
   return {
     sizeLevel: s,
     massMult: roundedMass,
@@ -1699,6 +1768,12 @@ export interface CharSecondaryComputed extends CharSubSkill {
 export interface CharSkillComputed extends CharSkill {
   apt: number;
   attrMax: number;
+  /** Effective skill level including any active Power Aptitude boost (does not add SP cost) */
+  effectiveLevel: number;
+  /** Bonus/delta granted by Power attribute boosts that raised governing Aptitude */
+  powerSkillBoost: number;
+  powerBoostColor?: string;
+  activeAttrMod?: AttrSubAttachment;
   cost: number;
   subSkillCost: number;
   totalSp: number;
@@ -1731,6 +1806,8 @@ export interface CharHitLocComputed {
 export interface CharDerived {
   effectiveAttrs: Record<CharAttrKey, number>;
   traitMods: Partial<Record<TraitModTarget, TraitModEntry>>;
+  attrAttachments: Record<CharAttrKey, AttrSubAttachment[]>;
+  powerAptSkillBoost: Record<CharAttrKey, number>;
   attrApt: Record<CharAttrKey, number>;
   attrCost: Record<CharAttrKey, number>;
   attrApSpent: number;
@@ -1833,45 +1910,137 @@ export function calcItemTotalMassKg(it: CharEquipmentItem): number {
 }
 
 export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjustment): CharDerived {
-  // 0. Collect structured stat modifiers from Advantages & Disadvantages
+  // 0. Collect structured stat modifiers from Advantages/Disadvantages AND active Powers
   const traitMods: Partial<Record<TraitModTarget, TraitModEntry>> = {};
+  const traitOnlyAttrDelta: Record<CharAttrKey, number> = { STR: 0, AGL: 0, AWR: 0, WIL: 0, HLT: 0, POW: 0 };
+  const powerAttrDelta: Record<CharAttrKey, number> = { STR: 0, AGL: 0, AWR: 0, WIL: 0, HLT: 0, POW: 0 };
+  const powerAttrColor: Partial<Record<CharAttrKey, string>> = {};
+  const rawAttachments: Array<{
+    id: string;
+    sourceKind: 'trait' | 'power';
+    sourceId: string;
+    sourceName: string;
+    parentAttr: CharAttrKey;
+    target: TraitModTarget;
+    label: string;
+    delta: number;
+    color: string;
+    allowForSkills: boolean;
+  }> = [];
+
+  const pushModifier = (
+    sourceKind: 'trait' | 'power',
+    sourceId: string,
+    sourceName: string,
+    color: string,
+    m: TraitStatModifier
+  ) => {
+    const delta = Number(m.delta) || 0;
+    if (!m.target || delta === 0) return;
+    const cur = traitMods[m.target];
+    const srcEntry = {
+      traitId: sourceId,
+      traitName: sourceName,
+      delta,
+      color,
+      sourceKind,
+      customLabel: m.customLabel?.trim() || undefined,
+    };
+    if (!cur) {
+      traitMods[m.target] = {
+        total: delta,
+        color,
+        sources: [srcEntry],
+      };
+    } else {
+      cur.total = r(cur.total + delta, 3);
+      cur.sources.push(srcEntry);
+    }
+    if ((CHAR_ATTR_KEYS as string[]).includes(m.target)) {
+      const ak = m.target as CharAttrKey;
+      if (sourceKind === 'power') {
+        powerAttrDelta[ak] = r(powerAttrDelta[ak] + delta, 3);
+        if (!powerAttrColor[ak]) powerAttrColor[ak] = color;
+      } else {
+        traitOnlyAttrDelta[ak] = r(traitOnlyAttrDelta[ak] + delta, 3);
+      }
+    }
+    const parentAttr = getParentAttrForTarget(m.target);
+    if (parentAttr) {
+      const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === m.target);
+      rawAttachments.push({
+        id: m.id || `${sourceId}_${m.target}`,
+        sourceKind,
+        sourceId,
+        sourceName,
+        parentAttr,
+        target: m.target,
+        label: m.customLabel?.trim() || meta?.shortLabel || meta?.label || m.target,
+        delta,
+        color,
+        allowForSkills: m.allowForSkills !== false,
+      });
+    }
+  };
+
   for (const ad of ch.advDisads || []) {
     const color = ad.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
     for (const m of ad.modifiers || []) {
-      const delta = Number(m.delta) || 0;
-      if (!m.target || delta === 0) continue;
-      const cur = traitMods[m.target];
-      if (!cur) {
-        traitMods[m.target] = {
-          total: delta,
-          color,
-          sources: [{ traitId: ad.id, traitName: ad.name || 'Trait', delta, color }],
-        };
-      } else {
-        cur.total = r(cur.total + delta, 3);
-        cur.sources.push({ traitId: ad.id, traitName: ad.name || 'Trait', delta, color });
-      }
+      pushModifier('trait', ad.id, ad.name || 'Trait', color, m);
+    }
+  }
+  for (const p of ch.powers || []) {
+    if (p.modsActive === false) continue;
+    const color = p.highlightColor || '#8b5cf6';
+    for (const m of p.statModifiers || []) {
+      pushModifier('power', p.id, p.name || 'Power', color, m);
     }
   }
   const getMod = (t: TraitModTarget): number => traitMods[t]?.total ?? 0;
 
   const effectiveAttrs = {} as Record<CharAttrKey, number>;
+  const prePowerAttrs = {} as Record<CharAttrKey, number>;
+  const prePowerAttrApt = {} as Record<CharAttrKey, number>;
   const attrApt = {} as Record<CharAttrKey, number>;
+  const powerAptSkillBoost = {} as Record<CharAttrKey, number>;
   const attrCost = {} as Record<CharAttrKey, number>;
   let attrApSpent = 0;
 
   for (const k of CHAR_ATTR_KEYS) {
     const baseLvl = Math.max(0, Math.round(Number(ch.attrs[k]) || 0));
-    const effLvl = Math.max(0, Math.round(baseLvl + getMod(k)));
+    const prePwrLvl = Math.max(0, Math.round(baseLvl + traitOnlyAttrDelta[k]));
+    const effLvl = Math.max(0, Math.round(baseLvl + traitOnlyAttrDelta[k] + powerAttrDelta[k]));
+    prePowerAttrs[k] = prePwrLvl;
     effectiveAttrs[k] = effLvl;
     // CORPS p. 6: Aptitude = 1/4 of effective Attribute, rounded nearest
+    prePowerAttrApt[k] = Math.round(prePwrLvl / 4);
     attrApt[k] = Math.round(effLvl / 4);
+    // CORPS Power rule: Power attribute increases that raise Aptitude grant that Aptitude increase to every skill using the attribute!
+    powerAptSkillBoost[k] = attrApt[k] - prePowerAttrApt[k];
     const basePts = baseLvl * baseLvl;
     // CORPS p. 23: Natural Aptitude = ÷N cost rounded up; Natural Debility = ×N cost (paid on base attribute)
     const pts = applyTraitCostMod(basePts, ch.attrCostMods?.[k]);
     attrCost[k] = pts;
     attrApSpent += pts;
   }
+
+  const attrAttachments: Record<CharAttrKey, AttrSubAttachment[]> = {
+    STR: [],
+    AGL: [],
+    AWR: [],
+    WIL: [],
+    HLT: [],
+    POW: [],
+  };
+  for (const att of rawAttachments) {
+    const effVal = Math.max(0, Math.round((effectiveAttrs[att.parentAttr] ?? 0) + att.delta));
+    attrAttachments[att.parentAttr].push({
+      ...att,
+      effectiveValue: effVal,
+      effectiveApt: Math.round(effVal / 4),
+    });
+  }
+  const allAttrAttachments = CHAR_ATTR_KEYS.flatMap((k) => attrAttachments[k]);
 
   // CORPS p. 16 + Flipped Mechanical vs Physical (Apparent) Age Rules:
   // Inputted Age ALWAYS drives mechanical points/aging brackets,
@@ -1951,46 +2120,72 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const skillWarnings: string[] = [];
 
   const skillsComputed: CharSkillComputed[] = (ch.skills || []).map((sk) => {
-    const apt = attrApt[sk.attr] ?? 0;
-    const attrMax = effectiveAttrs[sk.attr] ?? 0;
+    const activeAttrMod = sk.customAttrModId
+      ? allAttrAttachments.find((a) => a.id === sk.customAttrModId && a.allowForSkills)
+      : undefined;
+    const governingAttr: CharAttrKey = activeAttrMod ? activeAttrMod.parentAttr : sk.attr;
+    const prePwrApt = activeAttrMod
+      ? activeAttrMod.sourceKind === 'power'
+        ? prePowerAttrApt[governingAttr] ?? 0
+        : activeAttrMod.effectiveApt
+      : prePowerAttrApt[governingAttr] ?? 0;
+    const apt = activeAttrMod ? activeAttrMod.effectiveApt : (attrApt[governingAttr] ?? 0);
+    const attrMax = activeAttrMod ? activeAttrMod.effectiveValue : (effectiveAttrs[governingAttr] ?? 0);
+    const powerSkillBoost = activeAttrMod
+      ? activeAttrMod.sourceKind === 'power'
+        ? activeAttrMod.effectiveApt - prePwrApt
+        : powerAptSkillBoost[governingAttr] ?? 0
+      : powerAptSkillBoost[governingAttr] ?? 0;
+    const powerBoostColor =
+      powerSkillBoost !== 0
+        ? (activeAttrMod?.sourceKind === 'power' ? activeAttrMod.color : powerAttrColor[governingAttr]) || '#8b5cf6'
+        : undefined;
+
     const lvl = Math.max(0, Math.round(Number(sk.level) || 0));
+    const effectiveSkillLevel = Math.max(0, lvl + powerSkillBoost);
     const shift = Number(sk.costShift) || 0;
     const effectiveLvl = Math.max(0, lvl + shift);
-    const rawBaseCost = sk.isFree ? 0 : (lvl <= 0 ? 0 : Math.max(0, effectiveLvl * effectiveLvl - apt * apt));
+    // SP cost uses bought skill level & pre-power Aptitude so active buff Powers don't distort spent SP
+    const rawBaseCost = sk.isFree ? 0 : (lvl <= 0 ? 0 : Math.max(0, effectiveLvl * effectiveLvl - prePwrApt * prePwrApt));
     // CORPS p. 23: Natural Aptitude (÷N ceil) / Natural Debility (×N) applied BEFORE Familiarity
     const baseCost = sk.isFree ? 0 : applyTraitCostMod(rawBaseCost, sk.costMultMode);
     // CORPS p. 7: Familiarity (2 SP) applies toward raising the skill past Aptitude
     const cost =
       !sk.isFree && sk.familiarity
-        ? lvl <= apt || baseCost === 0
+        ? lvl <= prePwrApt || baseCost === 0
           ? 2
           : Math.max(2, baseCost)
         : baseCost;
-    const exceedsAttr = lvl > attrMax;
+    const exceedsAttr = effectiveSkillLevel > attrMax;
     const easyZeroWarning = !sk.isFree && lvl > 0 && shift < 0 && baseCost <= 0;
 
     if (exceedsAttr) {
-      skillWarnings.push(`${sk.name || 'Primary skill'} (${lvl}) exceeds governing ${sk.attr} (${attrMax}).`);
+      skillWarnings.push(
+        `${sk.name || 'Primary skill'} (${effectiveSkillLevel}) exceeds governing ${
+          activeAttrMod ? `${governingAttr}:${activeAttrMod.label}` : governingAttr
+        } (${attrMax}).`
+      );
     }
     if (easyZeroWarning) {
       skillWarnings.push(`${sk.name || 'Easy skill'} has negative difficulty (${shift}) at 0 SP cost — CORPS p.8 requires paying at least Aptitude+1 SP.`);
     }
 
-    const secMax = (!sk.isFree && lvl <= apt) || lvl <= 0 ? 0 : Math.max(1, Math.floor(lvl / 2));
+    const secMax = (!sk.isFree && lvl <= prePwrApt) || lvl <= 0 ? 0 : Math.max(1, Math.floor(lvl / 2));
 
     const secondaryComputed: CharSecondaryComputed[] = (sk.secondary || []).map((sec) => {
       const secLvl = Math.max(0, Math.round(Number(sec.level) || 0));
       const secShift = Number(sec.costShift) || 0;
       const secEff = Math.max(0, secLvl + secShift);
       // CORPS p.8: Secondary cost = (level + difficulty)^2, NO Aptitude subtracted
-      const secCost = secLvl <= 0 ? 0 : secEff * secEff;
+      const rawSecCost = secLvl <= 0 ? 0 : secEff * secEff;
+      const secCost = applyTraitCostMod(rawSecCost, sec.costMultMode);
       const secExceeds = secLvl > secMax;
       const secEasyZero = secLvl > 0 && secShift < 0 && secCost <= 0;
 
       if (secExceeds) {
         skillWarnings.push(
           secMax === 0
-            ? `Secondary "${sec.name || 'Sub-skill'}" (${secLvl}) requires at least 1 level above Aptitude (${apt}) in ${sk.name || 'Primary'} (CORPS p. 8).`
+            ? `Secondary "${sec.name || 'Sub-skill'}" (${secLvl}) requires at least 1 level above Aptitude (${prePwrApt}) in ${sk.name || 'Primary'} (CORPS p. 8).`
             : `Secondary "${sec.name || 'Sub-skill'}" (${secLvl}) exceeds max ${secMax} (half of ${sk.name || 'Primary'} ${lvl}).`
         );
       }
@@ -2001,7 +2196,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         const terLvl = Math.max(0, Math.round(Number(ter.level) || 0));
         const terShift = Number(ter.costShift) || 0;
         const terEff = Math.max(0, terLvl + terShift);
-        const terCost = terLvl <= 0 ? 0 : terEff * terEff;
+        const rawTerCost = terLvl <= 0 ? 0 : terEff * terEff;
+        const terCost = applyTraitCostMod(rawTerCost, ter.costMultMode);
         const terExceeds = terLvl > terMax;
         const terEasyZero = terLvl > 0 && terShift < 0 && terCost <= 0;
         if (terExceeds) {
@@ -2011,7 +2207,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         }
         return {
           ...ter,
-          totalLevel: lvl + secLvl + terLvl,
+          totalLevel: effectiveSkillLevel + secLvl + terLvl,
           cost: terCost,
           maxAllowed: terMax,
           exceedsLimit: terExceeds,
@@ -2023,7 +2219,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
       return {
         ...sec,
-        totalLevel: lvl + secLvl,
+        totalLevel: effectiveSkillLevel + secLvl,
         cost: secCost,
         subCostSum,
         maxAllowed: secMax,
@@ -2040,6 +2236,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       ...sk,
       apt,
       attrMax,
+      effectiveLevel: effectiveSkillLevel,
+      powerSkillBoost,
+      powerBoostColor,
+      activeAttrMod,
       cost,
       subSkillCost,
       totalSp: cost + subSkillCost + misc,
@@ -2136,8 +2336,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       .reduce((s, it) => s + Math.max(0, Number(it.monthlyCostCr) || 0), 0) + companionUpkeepCr
   );
 
-  // Carrying Capacity (CORPS p. 5: STR^2 base)
-  const strSq = str * str;
+  // Carrying Capacity (CORPS p. 5: STR^2 base, incorporating STR_lift sub-attribute mods)
+  const carryStr = Math.max(1, Math.round(str + getMod('STR_lift')));
+  const strSq = carryStr * carryStr;
   const carryDefs = [
     { label: 'Unencumbered', maxKg: Math.round(strSq * 0.25), penalty: 0 },
     { label: 'Half Encumbered', maxKg: Math.round(strSq * 0.5), penalty: -1 },
@@ -2199,18 +2400,23 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const punchSkillEffective = Math.max(0, bestPunchSkill + (Number(ch.martialPunchBonus) || 0));
   const kickSkillEffective = Math.max(0, bestKickSkill + (Number(ch.martialKickBonus) || 0));
 
+  const dmgEffectiveAttrs: Record<CharAttrKey, number> = {
+    ...effectiveAttrs,
+    STR: Math.max(1, Math.round(effectiveAttrs.STR + getMod('STR_damage'))),
+  };
+
   const punchEval = ch.punchFormula
-    ? evalAttackFormula(ch.punchFormula, effectiveAttrs, punchSkillEffective)
+    ? evalAttackFormula(ch.punchFormula, dmgEffectiveAttrs, punchSkillEffective)
     : evalAttackFormula(
         { baseMode: 'attr', attr: 'STR', preAdd: 0, op: 'divide', factor: 4, roundMode: 'nearest', postAdd: 0, unit: 'DV' },
-        effectiveAttrs,
+        dmgEffectiveAttrs,
         punchSkillEffective
       );
   const kickEval = ch.kickFormula
-    ? evalAttackFormula(ch.kickFormula, effectiveAttrs, kickSkillEffective)
+    ? evalAttackFormula(ch.kickFormula, dmgEffectiveAttrs, kickSkillEffective)
     : evalAttackFormula(
         { baseMode: 'attr', attr: 'STR', preAdd: 0, op: 'divide', factor: 3, roundMode: 'nearest', postAdd: 0, unit: 'DV' },
-        effectiveAttrs,
+        dmgEffectiveAttrs,
         kickSkillEffective
       );
 
@@ -2432,6 +2638,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   return {
     effectiveAttrs,
     traitMods,
+    attrAttachments,
+    powerAptSkillBoost,
     attrApt,
     attrCost,
     attrApSpent,
@@ -2990,6 +3198,7 @@ export function savedBuildToEquipment(
     sourceBuildId: build.id,
     sourceCategory: `${build.category}${build.subTab ? `:${build.subTab}` : ''}`,
     name: build.name,
+    tl: build.tl,
     summaryText: summaryBits.join(' · ') || s.primaryStat || '',
     size,
     massKg,
@@ -3380,33 +3589,41 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const walkMs = Math.max(1, Math.round(maxRunMs * 0.25));
 
   // CORPS Carrying & Lift/Push Capacities (pp. 83, 92–93)
-  const fullLoadKg = str * str;
+  // Support granular Lifting STR, Arm-Only Lifting STR, and Leg-Only Lifting STR attachments
+  const liftStr = Math.max(1, Math.round(str + (derived.traitMods?.STR_lift?.total ?? 0)));
+  const armLiftStr = Math.max(1, Math.round(liftStr + (derived.traitMods?.STR_lift_arms?.total ?? 0)));
+  const legLiftStr = Math.max(1, Math.round(liftStr + (derived.traitMods?.STR_lift_legs?.total ?? 0)));
+  const legStrApt = Math.floor((legLiftStr + 2) / 4);
+
+  const fullLoadKg = liftStr * liftStr;
   const unencumberedKg = Math.round(fullLoadKg * 0.25);
   const maxCapKg = 5 * fullLoadKg;
+  const armMaxCapKg = 5 * armLiftStr * armLiftStr;
+  const legMaxCapKg = 5 * legLiftStr * legLiftStr;
 
-  // Hold / Pull / Deadlift: 2-Arm = maxCap, 1-Arm = maxCap / 2
-  const holdPullDeadlift2ArmKg = r(maxCapKg, 2);
-  const holdPullDeadlift1ArmKg = r(maxCapKg / 2, 2);
-  // Arm Push / Press: 2-Arm = maxCap / 2, 1-Arm = maxCap / 4
-  const armPushPress2ArmKg = r(maxCapKg / 2, 2);
-  const armPushPress1ArmKg = r(maxCapKg / 4, 2);
-  // Leg Push, Braced: 2-Leg = maxCap * 4, 1-Leg = maxCap * 2
-  const legPush2LegKg = r(maxCapKg * 4, 2);
-  const legPush1LegKg = r(maxCapKg * 2, 2);
+  // Hold / Pull / Deadlift: 2-Arm = armMaxCap, 1-Arm = armMaxCap / 2
+  const holdPullDeadlift2ArmKg = r(armMaxCapKg, 2);
+  const holdPullDeadlift1ArmKg = r(armMaxCapKg / 2, 2);
+  // Arm Push / Press: 2-Arm = armMaxCap / 2, 1-Arm = armMaxCap / 4
+  const armPushPress2ArmKg = r(armMaxCapKg / 2, 2);
+  const armPushPress1ArmKg = r(armMaxCapKg / 4, 2);
+  // Leg Push, Braced: 2-Leg = legMaxCap * 4, 1-Leg = legMaxCap * 2
+  const legPush2LegKg = r(legMaxCapKg * 4, 2);
+  const legPush1LegKg = r(legMaxCapKg * 2, 2);
 
   // CORPS Jumping (p. 92–93):
-  // standingHoriz = 2 * strApt m
+  // standingHoriz = 2 * legStrApt m
   // runningHoriz = standingHoriz + (maxMove / 2) m
   // standingVert = standingHoriz / 4 m (4m horiz sacrificed per 1m up)
   // runningVert = runningHoriz / 4 m (rounded to nearest 2 decimals, e.g. 8.5 / 4 = 2.125 -> 2.13)
-  const standingHorizJumpM = r(2 * strApt, 2);
+  const standingHorizJumpM = r(2 * legStrApt, 2);
   const runningHorizJumpM = r(standingHorizJumpM + maxRunMs / 2, 2);
   const standingVertJumpM = r(standingHorizJumpM / 4, 2);
   const runningVertJumpM = r(runningHorizJumpM / 4, 2);
 
-  // CORPS Throwing (p. 92): min(100, (STR * STR) / (2 * mass_kg))
-  const maxThrow1KgM = r(Math.min(100, (str * str) / 2), 1);
-  const maxThrow5KgM = r(Math.min(100, (str * str) / 10), 1);
+  // CORPS Throwing (p. 92): min(100, (armLiftStr^2) / (2 * mass_kg))
+  const maxThrow1KgM = r(Math.min(100, (armLiftStr * armLiftStr) / 2), 1);
+  const maxThrow5KgM = r(Math.min(100, (armLiftStr * armLiftStr) / 10), 1);
 
   // CORPS Swimming Task Readout (p. 41, 93): 1 m/s = Diff 3 vs Swimming (HLT)
   let swimSkillLevel = hltApt;

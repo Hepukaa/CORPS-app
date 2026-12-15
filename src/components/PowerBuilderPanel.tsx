@@ -48,24 +48,47 @@ import {
   charEntryToPowerInput,
   cloneModifierBlock,
   createDefaultMultiple,
+  formatPowerAttrLabel,
+  normalizePowerAttrSource,
   normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
-import { CharPowerEntry } from '../engine/characterMath';
+import {
+  CharAttrKey,
+  CharPowerEntry,
+  TRAIT_MOD_TARGET_META,
+  TraitModTarget,
+  TraitStatModifier,
+  getParentAttrForTarget,
+} from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 
+export interface PowerSheetSkillOption {
+  key: string;
+  label: string;
+  level: number;
+}
+
 interface PowerBuilderPanelProps {
-  /** Character's current POW attribute (used as default rating) */
+  /** Character's current POW attribute (used as fallback rating) */
   characterPow?: number;
+  /** Character's effective attributes (STR, AGL, AWR, WIL, HLT, POW) */
+  characterAttrs?: Record<CharAttrKey, number>;
+  /** Optional list of skills on the active character sheet for Casting / Combat Roll dropdowns */
+  sheetSkillOptions?: PowerSheetSkillOption[];
   /** Optional existing entry being edited (local character variant) */
   editingEntry?: CharPowerEntry | null;
   /** Optional loaded power input from Powers Library */
   loadedLibraryInput?: { key: string; input: PowerBuilderInput; buildId?: string; buildName?: string } | null;
+  /** Incrementing this counter resets the builder to a clean detached blank power */
+  blankResetSeq?: number;
+  /** Optional sessionStorage key to cache unsaved forge drafts across tab switches */
+  draftStorageKey?: string;
   /** Called when user clicks Add/Save Power to Character */
   onSaveToCharacter?: (entry: CharPowerEntry, isEdit: boolean) => void;
   /** Optional label for the character save button */
   saveToCharacterLabel?: string;
-  /** Called when user saves power to Powers Library (Powers Forge mode) */
+  /** Called when user saves power to Powers Library (Powers Forge mode or Local Variant -> Library) */
   onSaveToLibrary?: (
     input: PowerBuilderInput,
     result: PowerBuilderResult,
@@ -171,8 +194,9 @@ const ModifierBlockEditor: React.FC<{
   mods: PowerModifierBlock;
   isBase: boolean;
   usableOnOthers: boolean;
+  sheetSkillOptions?: PowerSheetSkillOption[];
   onChange: (next: PowerModifierBlock) => void;
-}> = ({ mods, isBase, usableOnOthers, onChange }) => {
+}> = ({ mods, isBase, usableOnOthers, sheetSkillOptions, onChange }) => {
   const [subTab, setSubTab] = useState<'prep' | 'general' | 'focus' | 'custom'>('prep');
   const [newCause, setNewCause] = useState('');
   const [newPrevent, setNewPrevent] = useState('');
@@ -370,7 +394,7 @@ const ModifierBlockEditor: React.FC<{
               <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
                 Knowledge / Casting Skill Roll
               </span>
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
                 <select
                   value={mods.castingRollDiff}
                   onChange={(e) => patch({ castingRollDiff: Number(e.target.value) as CastingRollDiff })}
@@ -386,12 +410,34 @@ const ModifierBlockEditor: React.FC<{
                   <input
                     type="text"
                     value={mods.castingSkillName}
-                    onChange={(e) => patch({ castingSkillName: e.target.value })}
+                    onChange={(e) => patch({ castingSkillName: e.target.value, castingSkillKey: '' })}
                     placeholder="Skill name…"
-                    className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    className="flex-1 min-w-[90px] px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                   />
                 )}
               </div>
+              {mods.castingRollDiff > 0 && sheetSkillOptions && sheetSkillOptions.length > 0 && (
+                <select
+                  aria-label="Bind character sheet skill for casting or skill roll"
+                  value={mods.castingSkillKey || ''}
+                  onChange={(e) => {
+                    const key = e.target.value;
+                    const found = sheetSkillOptions.find((s) => s.key === key);
+                    patch({
+                      castingSkillKey: key,
+                      ...(found ? { castingSkillName: found.label.replace(/\s*\(Lvl.*\)$/i, '') } : {}),
+                    });
+                  }}
+                  className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
+                >
+                  <option value="">Use sheet skill for roll (optional)…</option>
+                  {sheetSkillOptions.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -404,34 +450,58 @@ const ModifierBlockEditor: React.FC<{
                 <span>Combat Skill Roll (−3 SP)</span>
               </label>
               {mods.combatRollEnabled && (
-                <div className="flex items-center gap-1">
-                  <select
-                    value={mods.combatRollType}
-                    onChange={(e) =>
-                      patch({
-                        combatRollType: e.target.value as 'melee' | 'ranged',
-                        ...(e.target.value === 'melee' ? { combatRollExtraRm: 0 } : {}),
-                      })
-                    }
-                    className="flex-1 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                  >
-                    <option value="ranged">Ranged (RM 0)</option>
-                    <option value="melee">Melee</option>
-                  </select>
-                  {mods.combatRollType === 'ranged' && (
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] text-[var(--ink-muted)]">+RM</span>
-                      <CompactNumInput
-                        ariaLabel="Extra Range Mod (+1 SP each)"
-                        value={mods.combatRollExtraRm}
-                        min={0}
-                        max={20}
-                        onChange={(v) => patch({ combatRollExtraRm: v })}
-                        className="w-11 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
-                      />
-                    </div>
+                <>
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={mods.combatRollType}
+                      onChange={(e) =>
+                        patch({
+                          combatRollType: e.target.value as 'melee' | 'ranged',
+                          ...(e.target.value === 'melee' ? { combatRollExtraRm: 0 } : {}),
+                        })
+                      }
+                      className="flex-1 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                    >
+                      <option value="ranged">Ranged (RM 0)</option>
+                      <option value="melee">Melee</option>
+                    </select>
+                    {mods.combatRollType === 'ranged' && (
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-[var(--ink-muted)]">+RM</span>
+                        <CompactNumInput
+                          ariaLabel="Extra Range Mod (+1 SP each)"
+                          value={mods.combatRollExtraRm}
+                          min={0}
+                          max={20}
+                          onChange={(v) => patch({ combatRollExtraRm: v })}
+                          className="w-11 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {sheetSkillOptions && sheetSkillOptions.length > 0 && (
+                    <select
+                      aria-label="Bind character sheet skill for combat roll"
+                      value={mods.combatSkillKey || ''}
+                      onChange={(e) => {
+                        const key = e.target.value;
+                        const found = sheetSkillOptions.find((s) => s.key === key);
+                        patch({
+                          combatSkillKey: key,
+                          combatSkillName: found ? found.label.replace(/\s*\(Lvl.*\)$/i, '') : '',
+                        });
+                      }}
+                      className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
+                    >
+                      <option value="">Use sheet skill for combat roll (optional)…</option>
+                      {sheetSkillOptions.map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
                   )}
-                </div>
+                </>
               )}
             </div>
           </div>
@@ -1090,8 +1160,12 @@ const ModifierBlockEditor: React.FC<{
 
 export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   characterPow,
+  characterAttrs,
+  sheetSkillOptions,
   editingEntry,
   loadedLibraryInput,
+  blankResetSeq = 0,
+  draftStorageKey,
   onSaveToCharacter,
   saveToCharacterLabel,
   onSaveToLibrary,
@@ -1102,6 +1176,27 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   onNotify,
   isModal = false,
 }) => {
+  const resolveCharAttr = (src: PowerAttrSource): number | null => {
+    const norm = normalizePowerAttrSource(src);
+    if (norm === 'item_pow') return null;
+    if (characterAttrs && typeof characterAttrs[norm] === 'number' && Number.isFinite(characterAttrs[norm])) {
+      return Math.max(1, Math.min(30, Math.round(characterAttrs[norm])));
+    }
+    if (norm === 'POW' && typeof characterPow === 'number' && Number.isFinite(characterPow)) {
+      return Math.max(1, Math.min(30, Math.round(characterPow)));
+    }
+    return null;
+  };
+
+  const makeBlankInput = (): PowerBuilderInput => {
+    const defaultPow = resolveCharAttr('POW') ?? DEFAULT_POWER_INPUT.powLevel;
+    return normalizePowerInput({
+      ...DEFAULT_POWER_INPUT,
+      attrSource: 'POW',
+      powLevel: Math.max(1, defaultPow),
+    });
+  };
+
   const [input, setInput] = useState<PowerBuilderInput>(() => {
     if (editingEntry) {
       const parsed = charEntryToPowerInput(editingEntry);
@@ -1109,22 +1204,57 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       return normalizePowerInput({
         ...DEFAULT_POWER_INPUT,
         name: editingEntry.name,
-        powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 5),
+        attrSource: normalizePowerAttrSource(editingEntry.attrSource),
+        powLevel: Math.max(1, editingEntry.powerLevel || resolveCharAttr(editingEntry.attrSource || 'POW') || 5),
         baseDifficulty: editingEntry.difficulty || 4,
         notes: editingEntry.notes || '',
+        statModifiers: editingEntry.statModifiers,
+        highlightColor: editingEntry.highlightColor,
       });
     }
     if (loadedLibraryInput) {
-      return normalizePowerInput(loadedLibraryInput.input);
+      const norm = normalizePowerInput(loadedLibraryInput.input);
+      const synced = resolveCharAttr(norm.attrSource);
+      return synced !== null ? { ...norm, powLevel: synced } : norm;
     }
-    return normalizePowerInput({
-      ...DEFAULT_POWER_INPUT,
-      powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
-    });
+    if (draftStorageKey) {
+      try {
+        const raw = sessionStorage.getItem(draftStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            const norm = normalizePowerInput(parsed as Partial<PowerBuilderInput>);
+            const synced = resolveCharAttr(norm.attrSource);
+            return synced !== null ? { ...norm, powLevel: synced } : norm;
+          }
+        }
+      } catch {
+        // ignore corrupted cache
+      }
+    }
+    return makeBlankInput();
   });
 
   const [expandedMultIds, setExpandedMultIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
+
+  // Persist Powers Forge draft across tab switches
+  useEffect(() => {
+    if (!draftStorageKey || editingEntry) return;
+    try {
+      sessionStorage.setItem(draftStorageKey, JSON.stringify(input));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [draftStorageKey, editingEntry, input]);
+
+  // Explicit clean reset when parent clicks "+ New Blank Power"
+  useEffect(() => {
+    if (blankResetSeq <= 0) return;
+    setInput(makeBlankInput());
+    setExpandedMultIds({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blankResetSeq]);
 
   useEffect(() => {
     if (!editingEntry) return;
@@ -1136,24 +1266,65 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
         normalizePowerInput({
           ...DEFAULT_POWER_INPUT,
           name: editingEntry.name,
-          powLevel: Math.max(1, editingEntry.powerLevel || characterPow || 5),
+          attrSource: normalizePowerAttrSource(editingEntry.attrSource),
+          powLevel: Math.max(1, editingEntry.powerLevel || resolveCharAttr(editingEntry.attrSource || 'POW') || 5),
           baseDifficulty: editingEntry.difficulty || 4,
           notes: editingEntry.notes || '',
+          statModifiers: editingEntry.statModifiers,
+          highlightColor: editingEntry.highlightColor,
         })
       );
     }
-  }, [editingEntry, characterPow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingEntry]);
 
   useEffect(() => {
     if (!loadedLibraryInput) return;
-    setInput(normalizePowerInput(loadedLibraryInput.input));
+    const norm = normalizePowerInput(loadedLibraryInput.input);
+    const synced = resolveCharAttr(norm.attrSource);
+    setInput(synced !== null ? { ...norm, powLevel: synced } : norm);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedLibraryInput]);
+
+  // Follow the selected character's chosen attribute (STR/AGL/AWR/WIL/HLT/POW), never overwriting standalone item_pow
+  useEffect(() => {
+    if (editingEntry) return;
+    setInput((prev) => {
+      const norm = normalizePowerAttrSource(prev.attrSource);
+      if (norm === 'item_pow') return prev;
+      const synced = resolveCharAttr(norm);
+      if (synced === null || synced === prev.powLevel) return prev;
+      return { ...prev, powLevel: synced };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    characterPow,
+    characterAttrs?.STR,
+    characterAttrs?.AGL,
+    characterAttrs?.AWR,
+    characterAttrs?.WIL,
+    characterAttrs?.HLT,
+    characterAttrs?.POW,
+    editingEntry,
+  ]);
 
   const result = useMemo(() => calcCorpsPower(input), [input]);
 
   const setField = <K extends keyof PowerBuilderInput>(key: K, val: PowerBuilderInput[K]) => {
     setInput((prev) => ({ ...prev, [key]: val }));
   };
+
+  const handleAttrSourceChange = (nextSrc: PowerAttrSource) => {
+    const norm = normalizePowerAttrSource(nextSrc);
+    const synced = resolveCharAttr(norm);
+    setInput((prev) => ({
+      ...prev,
+      attrSource: norm,
+      ...(norm !== 'item_pow' && synced !== null ? { powLevel: synced } : {}),
+    }));
+  };
+
+  const activeLinkedCharVal = resolveCharAttr(input.attrSource);
 
   const addMultiple = (type: PowerMultipleType) => {
     const countOfType = input.multiples.filter((m) => m.type === type).length + 1;
@@ -1263,14 +1434,17 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
           </select>
           <button
             type="button"
-            onClick={() =>
-              setInput(
-                normalizePowerInput({
-                  ...DEFAULT_POWER_INPUT,
-                  powLevel: Math.max(1, characterPow || DEFAULT_POWER_INPUT.powLevel),
-                })
-              )
-            }
+            onClick={() => {
+              if (draftStorageKey) {
+                try {
+                  sessionStorage.removeItem(draftStorageKey);
+                } catch {
+                  // ignore
+                }
+              }
+              setInput(makeBlankInput());
+              setExpandedMultIds({});
+            }}
             className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" /> Reset
@@ -1346,18 +1520,42 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <label className="sm:col-span-2">
                 <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">Attr Source</span>
                 <select
-                  value={input.attrSource}
-                  onChange={(e) => setField('attrSource', e.target.value as PowerAttrSource)}
+                  value={normalizePowerAttrSource(input.attrSource)}
+                  onChange={(e) => handleAttrSourceChange(e.target.value as PowerAttrSource)}
                   className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
                 >
-                  <option value="pow">POW (Std)</option>
-                  <option value="hlt">HLT (Natural p.114)</option>
-                  <option value="item_pow">Item/Cyber POW (p.112)</option>
+                  <option value="POW">POW (Std){characterAttrs ? ` · ${characterAttrs.POW}` : ''}</option>
+                  <option value="HLT">HLT (Natural p.114){characterAttrs ? ` · ${characterAttrs.HLT}` : ''}</option>
+                  <option value="STR">STR{characterAttrs ? ` · ${characterAttrs.STR}` : ''}</option>
+                  <option value="AGL">AGL{characterAttrs ? ` · ${characterAttrs.AGL}` : ''}</option>
+                  <option value="AWR">AWR{characterAttrs ? ` · ${characterAttrs.AWR}` : ''}</option>
+                  <option value="WIL">WIL{characterAttrs ? ` · ${characterAttrs.WIL}` : ''}</option>
+                  <option value="item_pow">Item/Cyber POW (Standalone)</option>
                 </select>
               </label>
               <label className="sm:col-span-2">
-                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block">
-                  {result.attrLabel}{characterPow && input.attrSource === 'pow' ? ` (${characterPow})` : ''}
+                <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] flex items-center justify-between gap-1">
+                  <span className="truncate">
+                    {formatPowerAttrLabel(input.attrSource)}
+                    {normalizePowerAttrSource(input.attrSource) === 'item_pow'
+                      ? ' (Item)'
+                      : activeLinkedCharVal !== null
+                        ? ` (Char ${activeLinkedCharVal})`
+                        : ''}
+                  </span>
+                  {activeLinkedCharVal !== null && input.powLevel !== activeLinkedCharVal && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setField('powLevel', activeLinkedCharVal);
+                      }}
+                      className="text-[9px] px-1 border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
+                      title={`Sync to character's ${formatPowerAttrLabel(input.attrSource)} (${activeLinkedCharVal})`}
+                    >
+                      Sync
+                    </button>
+                  )}
                 </span>
                 <CompactNumInput
                   ariaLabel="Base power attribute rating"
@@ -1522,6 +1720,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               mods={input.modifiers}
               isBase
               usableOnOthers={result.baseEval.effectiveCategories.others}
+              sheetSkillOptions={sheetSkillOptions}
               onChange={(mods) => setField('modifiers', mods)}
             />
           </div>
@@ -1866,7 +2065,145 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             )}
           </div>
 
-          {/* 5. Power Notes */}
+          {/* 5. Attached Characteristic / Stat Modifiers (Optional — works like Traits) */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+              <div>
+                <span className="font-bold text-xs uppercase tracking-wide block">
+                  5. Attached Characteristic / Stat Modifiers (Optional)
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  Attach attribute or sub-stat boosts (e.g., +2 STR, +3 Lifting, +2 AWR Cognitive). Full attribute boosts automatically raise CORPS Aptitude and dependent skills!
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMod: TraitStatModifier = {
+                    id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                    target: 'STR',
+                    delta: 1,
+                    allowForSkills: true,
+                  };
+                  setField('statModifiers', [...(input.statModifiers || []), nextMod]);
+                }}
+                className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer inline-flex items-center gap-1"
+              >
+                <Plus className="w-3 h-3" /> Add Stat Boost / Penalty
+              </button>
+            </div>
+            {(input.statModifiers || []).length === 0 ? (
+              <div className="text-[11px] text-[var(--ink-muted)] italic">
+                No attached stat modifiers. You can also attach or toggle stat boosts directly from the Character Sheet using the power&apos;s Stats button.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {(input.statModifiers || []).map((mod) => {
+                  const isAspect = Boolean(getParentAttrForTarget(mod.target));
+                  return (
+                    <div
+                      key={mod.id}
+                      className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5"
+                    >
+                      <div className="grid grid-cols-12 gap-1.5 items-center">
+                        <select
+                          aria-label="Power stat modifier target"
+                          value={mod.target}
+                          onChange={(e) => {
+                            const nextTarget = e.target.value as TraitModTarget;
+                            setField(
+                              'statModifiers',
+                              (input.statModifiers || []).map((m) =>
+                                m.id === mod.id
+                                  ? {
+                                      ...m,
+                                      target: nextTarget,
+                                      allowForSkills: m.allowForSkills ?? Boolean(getParentAttrForTarget(nextTarget)),
+                                    }
+                                  : m
+                              )
+                            );
+                          }}
+                          className="col-span-7 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                        >
+                          {TRAIT_MOD_TARGET_META.map((t) => (
+                            <option key={t.target} value={t.target}>
+                              {t.group}: {t.label}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="col-span-3 flex items-center gap-1">
+                          <span className="text-[10px] text-[var(--ink-muted)]">±</span>
+                          <CompactNumInput
+                            ariaLabel="Power stat modifier delta"
+                            allowFloat
+                            min={-50}
+                            max={50}
+                            value={mod.delta}
+                            onChange={(v) =>
+                              setField(
+                                'statModifiers',
+                                (input.statModifiers || []).map((m) => (m.id === mod.id ? { ...m, delta: v } : m))
+                              )
+                            }
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-center"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setField(
+                              'statModifiers',
+                              (input.statModifiers || []).filter((m) => m.id !== mod.id)
+                            )
+                          }
+                          className="col-span-2 px-1.5 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer inline-flex items-center justify-center"
+                          title="Remove stat modifier"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {isAspect && (
+                        <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                          <input
+                            type="text"
+                            value={mod.customLabel || ''}
+                            onChange={(e) =>
+                              setField(
+                                'statModifiers',
+                                (input.statModifiers || []).map((m) =>
+                                  m.id === mod.id ? { ...m, customLabel: e.target.value } : m
+                                )
+                              )
+                            }
+                            placeholder="Custom label in Attributes panel (optional)…"
+                            className="flex-1 min-w-[150px] px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                          />
+                          <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--ink-muted)]">
+                            <input
+                              type="checkbox"
+                              checked={mod.allowForSkills !== false}
+                              onChange={(e) =>
+                                setField(
+                                  'statModifiers',
+                                  (input.statModifiers || []).map((m) =>
+                                    m.id === mod.id ? { ...m, allowForSkills: e.target.checked } : m
+                                  )
+                                )
+                              }
+                            />
+                            <span>Usable for Skills</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 6. Power Notes */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
             <label className="block">
               <span className="text-[10.5px] font-semibold uppercase text-[var(--ink-muted)] block mb-1">
@@ -2002,7 +2339,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               </div>
             </div>
 
-            {/* Drain & Roll Profile */}
+            {/* Drain, Visibility & Roll Profile */}
             <div className="border-t border-[var(--border-line)] pt-2 space-y-1 text-[10.5px]">
               <div className="text-[var(--ink-muted)]">
                 <strong className="text-[var(--ink-main)]">Drain:</strong> {result.drainRuleText}
@@ -2010,11 +2347,16 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <div className="text-[var(--ink-muted)]">
                 <strong className="text-[var(--ink-main)]">Roll:</strong> {result.rollHint} ({result.rollAttr} · Diff {result.difficulty})
               </div>
-              {!result.baseEval.effectiveCategories.invisible && (
-                <div className="text-[var(--ink-muted)]">
-                  <strong className="text-[var(--ink-main)]">Visibility:</strong> Visible (AWR spot bonus = {result.attrLabel} used)
-                </div>
-              )}
+              <div className="text-[var(--ink-muted)]">
+                <strong className="text-[var(--ink-main)]">Visibility:</strong>{' '}
+                <span className={result.visibleLabel === 'Invisible' ? 'text-[var(--ok)] font-semibold' : 'text-[var(--warn)] font-semibold'}>
+                  {result.visibleLabel}
+                </span>
+                {result.visibleLabel === 'Visible' ? ` (AWR spot bonus = ${result.attrLabel} used)` : ' (No overt signature)'}
+              </div>
+              <div className="text-[10px] text-[var(--ink-muted)] font-mono-num leading-snug pt-0.5">
+                {result.categoryBreakdown}
+              </div>
             </div>
 
             {/* Detailed SP Cost Ledger */}

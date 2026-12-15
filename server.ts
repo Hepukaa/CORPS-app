@@ -1,10 +1,16 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
+import {
+  SHARE_CODE_RE,
+  fetchCharShareEmbed,
+  injectCharShareOgMeta,
+} from './server/shareEmbedHelpers.ts';
 import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
@@ -527,6 +533,25 @@ async function startServer() {
     });
   });
 
+  // ── Public Share Embed Portrait Endpoint (for Discord/OpenGraph link previews) ─
+  app.get('/api/share-embed/portrait/:code', async (req: Request, res: Response) => {
+    const rawCode = typeof req.params.code === 'string' ? req.params.code.trim() : '';
+    if (!SHARE_CODE_RE.test(rawCode)) {
+      res.status(400).send('Invalid share code');
+      return;
+    }
+    const embed = await fetchCharShareEmbed(rawCode);
+    if (!embed?.portrait) {
+      res.status(404).send('Portrait not found');
+      return;
+    }
+    res.setHeader('Content-Type', embed.portrait.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline');
+    res.status(200).send(embed.portrait.buffer);
+  });
+
   const httpServer = http.createServer(app);
 
   // ── Frontend Vite middleware (dev) or dist/ static assets (prod) ───────────
@@ -543,12 +568,49 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    app.get('/', async (req, res, next) => {
+      const shareCode = typeof req.query.charShare === 'string' ? req.query.charShare.trim() : '';
+      if (!shareCode || !SHARE_CODE_RE.test(shareCode)) {
+        next();
+        return;
+      }
+      try {
+        const embed = await fetchCharShareEmbed(shareCode);
+        if (!embed) {
+          next();
+          return;
+        }
+        const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withOg = injectCharShareOgMeta(transformed, embed, getAppBaseUrl(req));
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withOg);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexPath = path.join(distDir, 'index.html');
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (req, res) => {
+      const shareCode = typeof req.query.charShare === 'string' ? req.query.charShare.trim() : '';
+      if (shareCode && SHARE_CODE_RE.test(shareCode)) {
+        try {
+          const embed = await fetchCharShareEmbed(shareCode);
+          if (embed) {
+            const rawHtml = fs.readFileSync(distIndexPath, 'utf8');
+            const withOg = injectCharShareOgMeta(rawHtml, embed, getAppBaseUrl(req));
+            res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withOg);
+            return;
+          }
+        } catch {
+          // Fall back to default SPA shell
+        }
+      }
+      res.sendFile(distIndexPath);
     });
   }
 

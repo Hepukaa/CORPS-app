@@ -82,7 +82,11 @@ import {
 import { signed } from '../engine/weaponMath';
 import {
   PowerBuilderInput,
+  PowerBuilderResult,
   calcCorpsPower,
+  charEntryToPowerInput,
+  formatPowerAttrLabel,
+  normalizePowerAttrSource,
   normalizePowerInput,
   powerToCharEntry,
   resolveCharPowerEntry,
@@ -163,6 +167,7 @@ interface CharacterSheetViewProps {
   onSelectCharTab: (tabId: string) => void;
   onCloseCharTab: (tabId: string) => void;
   onNewCharTab: () => void;
+  onReorderCharTabs?: (fromTabId: string, toTabId: string, position: 'before' | 'after') => void;
   onToggleTabLock: (tabId: string) => void;
   onOpenSharedCharTab: (
     sourceType: 'char_share' | 'party',
@@ -204,6 +209,7 @@ interface CharacterSheetViewProps {
   onNewCharacter: (tpl: CorpsCharacter) => void;
   onOpenForge: () => void;
   onOpenPowersForge?: () => void;
+  onSavePowerBuild?: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   activePartyMembers?: SharedCharacterSnapshot[];
   activePartyCarries?: PartyCarryRecord[];
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
@@ -433,6 +439,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onSelectCharTab,
   onCloseCharTab,
   onNewCharTab,
+  onReorderCharTabs,
   onToggleTabLock,
   onOpenSharedCharTab,
   onSavePersonalCopyFromTab,
@@ -464,6 +471,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onNewCharacter,
   onOpenForge,
   onOpenPowersForge,
+  onSavePowerBuild,
   activePartyMembers,
   activePartyCarries,
   onOpenDmWithUser,
@@ -518,6 +526,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     | { kind: 'item'; itemId: string }
   >(null);
   const [traitModModalId, setTraitModModalId] = useState<string | null>(null);
+  const [powerModModalId, setPowerModModalId] = useState<string | null>(null);
   const [collapsedPrimaries, setCollapsedPrimaries] = useState<Record<string, boolean>>({});
   const [collapsedSecondaries, setCollapsedSecondaries] = useState<Record<string, boolean>>({});
 
@@ -598,7 +607,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const list = prev.powers || [];
       return {
         ...prev,
-        powers: isEdit ? list.map((p) => (p.id === entry.id ? entry : p)) : [...list, entry],
+        powers: isEdit
+          ? list.map((p) =>
+              p.id === entry.id
+                ? {
+                    ...entry,
+                    statModifiers: entry.statModifiers ?? p.statModifiers,
+                    highlightColor: entry.highlightColor ?? p.highlightColor,
+                    modsActive: p.modsActive ?? entry.modsActive,
+                  }
+                : p
+            )
+          : [...list, entry],
       };
     });
     setEditingPowerId(null);
@@ -608,6 +628,77 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         ? `Updated local variant "${entry.name}" (Powers Library unchanged).`
         : `Added local power "${entry.name}" (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
     );
+  };
+
+  const handleSavePowerVariantToLibrary = async (
+    rawInput: PowerBuilderInput,
+    result: PowerBuilderResult,
+    _mode: 'new' | 'update',
+    storageTarget: 'local' | 'cloud'
+  ) => {
+    if (!onSavePowerBuild) return;
+    const input = normalizePowerInput(rawInput);
+    const target: 'local' | 'cloud' = storageTarget === 'cloud' && user ? 'cloud' : 'local';
+    const cleanName = input.name.trim() || result.typeDef.shortLabel;
+    const now = Date.now();
+    const build: SavedBuild = {
+      id: makeSafeId('pwr'),
+      ownerId: target === 'cloud' && user ? user.uid : 'local',
+      name: cleanName.slice(0, 100),
+      category: 'power',
+      subTab: input.powerType,
+      folder: 'Powers',
+      notes: (input.notes || '').trim().slice(0, 500),
+      tl: 1,
+      summary: {
+        primaryStat: `${result.typeDef.shortLabel} · ${result.aptitudeOnly ? `${result.attrLabel} Apt` : result.attrLabel} ${result.effectivePow}`,
+        secondaryStat: `${result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}${result.finalSpCost} SP · Diff ${result.difficulty}`,
+        massKg: 0,
+        costCr: result.objectEnchantment.enabled ? result.objectEnchantment.creationCostCr : 0,
+        rangeM: 0,
+        blastM: 0,
+        lengthM: 0,
+        widthM: 0,
+        speedMs: 0,
+        sizeMod: 0,
+        avSummary: `${result.visibleLabel} · ${result.rangeLabel}`.slice(0, 80),
+        dvSummary: result.effectSummary.slice(0, 80),
+        speedSummary: `${result.areaLabel} · ${result.durationLabel}`.slice(0, 80),
+      },
+      payload: input as unknown as Record<string, unknown>,
+      imageData: '',
+      storage: target,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    await onSavePowerBuild(build, target, false);
+    onNotify?.(`Saved "${cleanName}" to your ${target === 'cloud' ? 'Cloud' : 'Local'} Powers Forge Library.`);
+  };
+
+  const handleExportCharPowerToLibrary = async (rawPwr: CharPowerEntry, storageTarget: 'local' | 'cloud') => {
+    if (!onSavePowerBuild) return;
+    const parsed =
+      charEntryToPowerInput(rawPwr) ||
+      normalizePowerInput({
+        name: rawPwr.name,
+        attrSource: normalizePowerAttrSource(rawPwr.attrSource),
+        powLevel: Math.max(1, rawPwr.powerLevel || 5),
+        baseDifficulty: rawPwr.difficulty || 4,
+        notes: rawPwr.notes || '',
+        statModifiers: rawPwr.statModifiers,
+        highlightColor: rawPwr.highlightColor,
+      });
+    const calc = calcCorpsPower(parsed);
+    await handleSavePowerVariantToLibrary(parsed, calc, 'new', storageTarget);
+  };
+
+  const handleTogglePowerModsActive = (id: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      powers: (prev.powers || []).map((p) =>
+        p.id === id ? { ...p, modsActive: p.modsActive === false ? true : false } : p
+      ),
+    }));
   };
 
   const handleAddLibraryPowerCopy = (b: SavedBuild) => {
@@ -1001,6 +1092,55 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       ),
     [character, activeCarryInfo]
   );
+
+  const sheetSkillOptions = useMemo(() => {
+    const out: Array<{ key: string; label: string; level: number }> = [];
+    for (const sk of derived.skillsComputed) {
+      out.push({
+        key: `skill:${sk.id}`,
+        label: `${sk.name || 'Unnamed Skill'} (${sk.attr} · Lvl ${sk.effectiveLevel})`,
+        level: sk.effectiveLevel,
+      });
+      for (const sec of sk.secondaryComputed) {
+        out.push({
+          key: `sec:${sk.id}:${sec.id}`,
+          label: `${sk.name} → ${sec.name} (Lvl ${sec.totalLevel})`,
+          level: sec.totalLevel,
+        });
+        for (const ter of sec.tertiaryComputed) {
+          out.push({
+            key: `ter:${sk.id}:${sec.id}:${ter.id}`,
+            label: `${sk.name} → ${sec.name} → ${ter.name} (Lvl ${ter.totalLevel})`,
+            level: ter.totalLevel,
+          });
+        }
+      }
+    }
+    return out;
+  }, [derived.skillsComputed]);
+
+  const resolvePowerRollTarget = (
+    pwr: CharPowerEntry,
+    fallbackAttrKey: CharAttrKey,
+    fallbackLevel: number
+  ): { skillKey: string; level: number; boundLabel?: string } => {
+    const preferredKey = pwr.combatSkillKey || pwr.castingSkillKey;
+    if (preferredKey) {
+      const found = sheetSkillOptions.find((s) => s.key === preferredKey);
+      if (found) {
+        return {
+          skillKey: found.key,
+          level: found.level,
+          boundLabel: found.label,
+        };
+      }
+    }
+    return {
+      skillKey: `attr:${fallbackAttrKey}`,
+      level: fallbackLevel,
+    };
+  };
+
   const physLimits = useMemo(() => calcPhysicalLimits(character, derived), [character, derived]);
   const calcResults = useMemo(
     () => computeAllFieldCalcs(calcInputs, character, derived),
@@ -1748,16 +1888,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     );
   };
 
-  // Trait Modifier visual highlight helper across the sheet
+  // Trait & Power Modifier visual highlight helper across the sheet
   const getTraitModHighlight = (target: TraitModTarget) => {
     const entry = derived.traitMods?.[target];
     if (!entry || entry.total === 0) return null;
     const tip = entry.sources
-      .map((s) => `${s.traitName}: ${s.delta > 0 ? `+${s.delta}` : s.delta}`)
+      .map((s) => `${s.sourceKind === 'power' ? 'Power: ' : ''}${s.traitName}: ${s.delta > 0 ? `+${s.delta}` : s.delta}`)
       .join(' | ');
     return {
       entry,
-      title: `Trait Modifier (${entry.total > 0 ? `+${entry.total}` : entry.total}): ${tip}`,
+      title: `Modifier (${entry.total > 0 ? `+${entry.total}` : entry.total}): ${tip}`,
       color: entry.color || DEFAULT_TRAIT_HIGHLIGHT_COLOR,
     };
   };
@@ -2278,6 +2418,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           setSubTab('sheet');
         }}
         onCloseTab={onCloseCharTab}
+        onReorderTabs={onReorderCharTabs}
         onNewTab={() => {
           onNewCharTab();
           setSubTab('sheet');
@@ -3203,76 +3344,132 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 {CHAR_ATTR_KEYS.map((k) => {
                   const attrMod = getTraitModHighlight(k);
                   const effVal = derived.effectiveAttrs[k];
+                  const subAtts = derived.attrAttachments[k] || [];
+                  const pwrAptBoost = derived.powerAptSkillBoost[k] || 0;
                   return (
-                    <div
-                      key={k}
-                      title={attrMod?.title}
-                      className="grid grid-cols-12 items-center px-2 py-1 text-xs border-b last:border-b-0 border-[var(--border-line)]"
-                      style={attrMod ? { boxShadow: `inset 3px 0 0 ${attrMod.color}` } : undefined}
-                    >
-                      <div className="col-span-4 flex items-center gap-1 min-w-0">
+                    <React.Fragment key={k}>
+                      <div
+                        title={[
+                          attrMod?.title,
+                          pwrAptBoost !== 0
+                            ? `Power Aptitude boost: ${pwrAptBoost > 0 ? `+${pwrAptBoost}` : pwrAptBoost} to all ${k}-based skills`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || undefined}
+                        className="grid grid-cols-12 items-center px-2 py-1 text-xs border-b last:border-b-0 border-[var(--border-line)]"
+                        style={attrMod ? { boxShadow: `inset 3px 0 0 ${attrMod.color}` } : undefined}
+                      >
+                        <div className="col-span-4 flex items-center gap-1 min-w-0">
+                          <span
+                            className="font-bold text-[var(--ink-main)]"
+                            style={attrMod ? { color: attrMod.color } : undefined}
+                          >
+                            {k}
+                          </span>
+                          <TraitCostModPopover
+                            value={character.attrCostMods?.[k]}
+                            onChange={(nextMod) => updAttrCostMod(k, nextMod)}
+                            labelContext={k}
+                            locked={isLocked}
+                          />
+                        </div>
+                        <div className="col-span-3 flex items-center justify-center gap-1">
+                          <BufferedNumInput
+                            value={character.attrs[k]}
+                            min={0}
+                            max={30}
+                            fallback={1}
+                            locked={isLocked}
+                            lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
+                            onChange={(v) => updAttr(k, v)}
+                            className="w-10 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
+                          />
+                          {attrMod && (
+                            <span
+                              className="font-mono-num font-bold text-[11px]"
+                              style={{ color: attrMod.color }}
+                            >
+                              →{effVal}
+                            </span>
+                          )}
+                        </div>
                         <span
-                          className="font-bold text-[var(--ink-main)]"
+                          className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold"
                           style={attrMod ? { color: attrMod.color } : undefined}
                         >
-                          {k}
+                          {derived.attrApt[k]}
                         </span>
-                        <TraitCostModPopover
-                          value={character.attrCostMods?.[k]}
-                          onChange={(nextMod) => updAttrCostMod(k, nextMod)}
-                          labelContext={k}
-                          locked={isLocked}
-                        />
-                      </div>
-                      <div className="col-span-3 flex items-center justify-center gap-1">
-                        <BufferedNumInput
-                          value={character.attrs[k]}
-                          min={0}
-                          max={30}
-                          fallback={1}
-                          locked={isLocked}
-                          lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
-                          onChange={(v) => updAttr(k, v)}
-                          className="w-10 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
-                        />
-                        {attrMod && (
-                          <span
-                            className="font-mono-num font-bold text-[11px]"
-                            style={{ color: attrMod.color }}
-                          >
-                            →{effVal}
+                        <div className="col-span-3 flex items-center justify-end gap-1">
+                          <span className="font-mono-num font-semibold bg-[var(--bg-well)] px-1.5 py-0.5">
+                            {derived.attrCost[k]}
                           </span>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openQuickRoll({
+                                mode: 'corps_test',
+                                skillKey: `attr:${k}`,
+                                label: `${k} Attribute Test`,
+                                statValue: effVal,
+                                autoRoll: true,
+                              })
+                            }
+                            title={`Roll CORPS 1d10 test for ${k} (${effVal})`}
+                            aria-label={`Roll ${k} test`}
+                            className="p-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                          >
+                            <Dices className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
-                      <span
-                        className="col-span-2 text-center font-mono-num text-[var(--ink-muted)] font-semibold"
-                        style={attrMod ? { color: attrMod.color } : undefined}
-                      >
-                        {derived.attrApt[k]}
-                      </span>
-                      <div className="col-span-3 flex items-center justify-end gap-1">
-                        <span className="font-mono-num font-semibold bg-[var(--bg-well)] px-1.5 py-0.5">
-                          {derived.attrCost[k]}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openQuickRoll({
-                              mode: 'corps_test',
-                              skillKey: `attr:${k}`,
-                              label: `${k} Attribute Test`,
-                              statValue: effVal,
-                              autoRoll: true,
-                            })
-                          }
-                          title={`Roll CORPS 1d10 test for ${k} (${effVal})`}
-                          aria-label={`Roll ${k} test`}
-                          className="p-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                      {subAtts.map((att) => (
+                        <div
+                          key={`${k}-att-${att.id}`}
+                          title={`${att.sourceKind === 'power' ? 'Power' : 'Trait'}: ${att.sourceName} (${att.delta > 0 ? `+${att.delta}` : att.delta} ${k} · ${att.label}) → Effective ${att.effectiveValue} (Apt ${att.effectiveApt})${att.allowForSkills ? ' · Selectable in Skills Attr dropdown' : ''}`}
+                          className="grid grid-cols-12 items-center pl-4 pr-2 py-0.5 text-[11px] bg-[var(--bg-canvas)]/70 border-b last:border-b-0 border-[var(--border-line)]"
+                          style={{ boxShadow: `inset 3px 0 0 ${att.color}` }}
                         >
-                          <Dices className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
+                          <div className="col-span-4 flex items-center gap-1 min-w-0">
+                            <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                            <span className="truncate font-semibold" style={{ color: att.color }}>
+                              {att.label}
+                            </span>
+                          </div>
+                          <div className="col-span-3 text-center font-mono-num font-bold" style={{ color: att.color }}>
+                            {att.effectiveValue}{' '}
+                            <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">
+                              ({att.delta > 0 ? `+${att.delta}` : att.delta})
+                            </span>
+                          </div>
+                          <span className="col-span-2 text-center font-mono-num text-[var(--ink-muted)]">
+                            {att.effectiveApt}
+                          </span>
+                          <div className="col-span-3 flex items-center justify-end gap-1">
+                            <span className="text-[9.5px] text-[var(--ink-muted)] truncate max-w-[56px]">
+                              {att.sourceKind === 'power' ? 'Pwr' : 'Trait'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openQuickRoll({
+                                  mode: 'corps_test',
+                                  skillKey: `att:${att.id}`,
+                                  label: `${k}: ${att.label}`,
+                                  statValue: att.effectiveValue,
+                                  autoRoll: true,
+                                })
+                              }
+                              title={`Roll ${k}: ${att.label} (${att.effectiveValue})`}
+                              aria-label={`Roll ${k} ${att.label}`}
+                              className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                            >
+                              <Dices className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -3744,25 +3941,30 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {(character.powers || []).map((rawPwr) => {
                       const pwr = resolveCharPowerEntry(rawPwr);
                       const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
-                      const baseAttrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                      const normAttr = normalizePowerAttrSource(pwr.attrSource);
+                      const baseAttrTag = formatPowerAttrLabel(normAttr);
                       const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
-                      const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
+                      const rollAttrKey: CharAttrKey =
+                        pwr.rollAttr || (normAttr !== 'item_pow' ? normAttr : 'POW');
+                      const rollTarget = resolvePowerRollTarget(pwr, rollAttrKey, pwr.powerLevel);
+                      const pwrMods = pwr.statModifiers || [];
+                      const pwrModsActive = pwr.modsActive !== false;
                       return (
                       <div key={pwr.id} className="px-2 py-1.5 space-y-1 hover:bg-[var(--bg-well)]/60">
                         <div className="flex items-center justify-between gap-1.5">
-                          <div className="min-w-0 flex items-center gap-1.5">
+                          <div className="min-w-0 flex flex-wrap items-center gap-1">
                             <button
                               type="button"
                               onClick={() =>
                                 openQuickRoll({
                                   mode: 'corps_test',
-                                  label: `Power: ${pwr.name} (${attrTag} ${pwr.powerLevel})`,
-                                  level: pwr.powerLevel,
+                                  label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
+                                  level: rollTarget.level,
                                   difficulty: pwr.difficulty || 4,
-                                  skillKey: `attr:${rollAttrKey}`,
+                                  skillKey: rollTarget.skillKey,
                                 })
                               }
-                              title={`Roll ${pwr.name} (${attrTag} ${pwr.powerLevel}, Diff ${pwr.difficulty || 4}${pwr.rollHint ? ` · ${pwr.rollHint}` : ''})`}
+                              title={`Roll ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`}, Diff ${pwr.difficulty || 4}${pwr.rollHint ? ` · ${pwr.rollHint}` : ''})`}
                               className="p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
                             >
                               <Dices className="w-3.5 h-3.5" />
@@ -3771,6 +3973,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             <span className="text-[10px] px-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num shrink-0">
                               {pwr.category} · {attrTag} {pwr.powerLevel}
                             </span>
+                            {pwr.visibleLabel && (
+                              <span
+                                className={`text-[9px] px-1 border font-semibold shrink-0 ${
+                                  pwr.visibleLabel === 'Invisible'
+                                    ? 'bg-[var(--ok-soft)]/50 text-[var(--ok)] border-[var(--ok)]/40'
+                                    : 'bg-[var(--warn-soft)]/60 text-[var(--warn)] border-[var(--warn)]/40'
+                                }`}
+                                title={pwr.categoryBreakdown || undefined}
+                              >
+                                {pwr.visibleLabel}
+                              </span>
+                            )}
                             {pwr.religiousMagicDiff ? (
                               <span
                                 className="text-[9px] px-1 bg-[var(--warn-soft)] text-[var(--warn)] border border-[var(--warn)]/40 font-mono-num shrink-0"
@@ -3792,8 +4006,34 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             <span className="text-[var(--accent)] font-bold">
                               {pwr.apCost > 0 ? `${pwr.apCost}AP/` : ''}{pwr.spCost}SP
                             </span>
+                            {pwrMods.length > 0 && !isLocked && (
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePowerModsActive(pwr.id)}
+                                title={pwrModsActive ? 'Power stat modifiers active (click to toggle off)' : 'Power stat modifiers inactive (click to toggle on)'}
+                                className={`px-1 py-0.5 text-[9px] font-bold border cursor-pointer ${
+                                  pwrModsActive
+                                    ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
+                                    : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                {pwrModsActive ? 'ON' : 'OFF'}
+                              </button>
+                            )}
                             {!isLocked && (
                               <>
+                                <button
+                                  type="button"
+                                  onClick={() => setPowerModModalId(pwr.id)}
+                                  title="Attach or edit characteristic/stat modifiers on this power"
+                                  className={`px-1 py-0.5 text-[9.5px] border cursor-pointer ${
+                                    pwrMods.length > 0
+                                      ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]/60 font-bold'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                  }`}
+                                >
+                                  Stats{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3822,6 +4062,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <span className="text-[var(--ink-main)]">{pwr.baseEffect}</span> · {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel}
                           {pwr.exertionCost > 0 ? ` · ${pwr.exertionCost} Exert` : ' · Constant'}
                         </div>
+                        {pwr.categoryBreakdown && (
+                          <div className="text-[9.5px] text-[var(--ink-muted)] font-mono-num leading-snug pl-5">
+                            {pwr.categoryBreakdown}
+                          </div>
+                        )}
+                        {pwrMods.length > 0 && (
+                          <div className={`pl-5 flex flex-wrap gap-1 ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
+                            {pwrMods.map((m) => (
+                              <span
+                                key={m.id}
+                                className="text-[9.5px] px-1 py-0.25 border border-[var(--accent)]/40 bg-[var(--accent-soft)]/40 text-[var(--ink-main)] font-mono-num"
+                              >
+                                {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.customLabel || m.target}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
                           <div className="pl-5 pt-0.5 space-y-0.5">
                             {pwr.conditionalStates.map((st, sIdx) => (
@@ -3838,15 +4095,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     openQuickRoll({
                                       mode: 'corps_test',
                                       label: `${pwr.name} — ${st.label}`,
-                                      level: st.effectivePow,
+                                      level: rollTarget.boundLabel ? rollTarget.level : st.effectivePow,
                                       difficulty: pwr.difficulty || 4,
-                                      skillKey: `attr:${rollAttrKey}`,
+                                      skillKey: rollTarget.skillKey,
                                     })
                                   }
                                   className="text-[9.5px] font-mono-num text-[var(--accent)] font-bold hover:underline cursor-pointer shrink-0"
-                                  title={`Roll ${pwr.name} under ${st.label} (Eff. ${attrTag} ${st.effectivePow})`}
+                                  title={`Roll ${pwr.name} under ${st.label}`}
                                 >
-                                  Roll ({st.effectivePow})
+                                  Roll ({rollTarget.boundLabel ? rollTarget.level : st.effectivePow})
                                 </button>
                               </div>
                             ))}
@@ -4428,6 +4685,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 >
                                   {it.name}
                                 </span>
+                                {(() => {
+                                  const resolvedTl =
+                                    it.tl ??
+                                    it.sourceBuildSnapshot?.tl ??
+                                    (it.sourceBuildId ? allBuilds.find((b) => b.id === it.sourceBuildId)?.tl : undefined) ??
+                                    (it.sourceCategory?.startsWith('core:')
+                                      ? CORPS_CORE_ITEMS.find((ci) => ci.name === it.name)?.tl
+                                      : undefined);
+                                  if (resolvedTl === undefined || resolvedTl === '') return null;
+                                  return (
+                                    <span className="text-[9.5px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] shrink-0">
+                                      TL {resolvedTl}
+                                    </span>
+                                  );
+                                })()}
                                 <span
                                   className={`text-[9.5px] font-mono-num px-1 border shrink-0 ${
                                     effStowed
@@ -5209,7 +5481,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   Broken
                                 </span>
                               )}
-                              {!isLocked && !isWhole && (
+                              {!isLocked && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5220,7 +5492,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       setQuickHitDv(5);
                                     }
                                   }}
-                                  title={`Quick apply incoming hit to ${loc.label} (CORPS pp. 47–48 stacking)`}
+                                  title={`Quick apply incoming hit to ${isWhole ? 'Entire Body (All)' : loc.label} (CORPS pp. 47–48 stacking)`}
                                   className={`ml-auto px-1 text-[9.5px] font-semibold border cursor-pointer shrink-0 ${
                                     isQuickHitOpen
                                       ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
@@ -5702,17 +5974,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       : 'No skills added yet. Open "Skill Catalog", click "+ Free Skills", or "+ Primary".'}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full table-fixed border-collapse text-[11px]">
+                  <div className="overflow-x-auto -mx-0.5 px-0.5">
+                    <table className="w-full min-w-[560px] table-fixed border-collapse text-[11px]">
                       <colgroup>
-                        <col />
-                        <col className="w-[74px]" />
+                        <col className="min-w-[190px]" />
+                        <col className="w-[82px]" />
                         <col className="w-[40px]" />
                         <col className="w-[40px]" />
-                        <col className="w-[34px]" />
+                        <col className="w-[36px]" />
                         <col className="w-[38px]" />
                         <col className="w-[38px]" />
-                        <col className={isLocked ? 'w-[30px]' : 'w-[68px]'} />
+                        <col className={isLocked ? 'w-[30px]' : 'w-[76px]'} />
                       </colgroup>
                       <thead>
                         <tr className="text-[11px] text-[var(--ink-muted)] border-b border-[var(--border-line)] bg-[var(--bg-surface)] select-none">
@@ -5942,44 +6214,102 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   <TraitCostModPopover
                                     value={sk.costMultMode}
                                     onChange={(nextMod) => updSkill(sk.id, { costMultMode: nextMod })}
+                                    checkDiffPenalty={Boolean(sk.checkDiffPenalty)}
+                                    onToggleCheckDiffPenalty={(next) => updSkill(sk.id, { checkDiffPenalty: next })}
                                     labelContext={sk.name || 'Skill'}
                                     locked={isLocked}
                                   />
                                 </div>
                               </td>
                               <td className="px-0.5 py-1 text-center align-middle">
-                                {isLocked ? (
-                                  <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">
-                                    {sk.attr}({derived.attrApt[sk.attr]})
-                                  </span>
-                                ) : (
-                                  <select
-                                    value={sk.attr}
-                                    aria-label={`Attribute for ${sk.name || 'skill'}`}
-                                    onChange={(e) => updSkill(sk.id, { attr: e.target.value as CharAttrKey })}
-                                    className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[10.5px] min-w-0"
-                                  >
-                                    {CHAR_ATTR_KEYS.map((ak) => (
-                                      <option key={ak} value={ak}>
-                                        {ak}({derived.attrApt[ak]})
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
+                                {(() => {
+                                  const skillUsableAtts = CHAR_ATTR_KEYS.flatMap((ak) =>
+                                    (derived.attrAttachments[ak] || []).filter((a) => a.allowForSkills)
+                                  );
+                                  const selectVal = sk.activeAttrMod ? `att:${sk.activeAttrMod.id}` : sk.attr;
+                                  if (isLocked) {
+                                    return (
+                                      <span
+                                        className="font-mono-num text-[10.5px] text-[var(--ink-muted)] truncate block"
+                                        style={sk.activeAttrMod ? { color: sk.activeAttrMod.color } : undefined}
+                                        title={
+                                          sk.activeAttrMod
+                                            ? `${sk.attr}: ${sk.activeAttrMod.label} (${sk.activeAttrMod.effectiveValue}, Apt ${sk.apt})`
+                                            : `${sk.attr} (Apt ${sk.apt})`
+                                        }
+                                      >
+                                        {sk.activeAttrMod
+                                          ? `${sk.attr}:${sk.activeAttrMod.label.slice(0, 6)}(${sk.apt})`
+                                          : `${sk.attr}(${sk.apt})`}
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <select
+                                      value={selectVal}
+                                      aria-label={`Attribute for ${sk.name || 'skill'}`}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (val.startsWith('att:')) {
+                                          const attId = val.slice(4);
+                                          const found = skillUsableAtts.find((a) => a.id === attId);
+                                          if (found) {
+                                            updSkill(sk.id, { attr: found.parentAttr, customAttrModId: found.id });
+                                          }
+                                        } else {
+                                          updSkill(sk.id, { attr: val as CharAttrKey, customAttrModId: undefined });
+                                        }
+                                      }}
+                                      style={sk.activeAttrMod ? { color: sk.activeAttrMod.color, borderColor: sk.activeAttrMod.color } : undefined}
+                                      className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[10px] min-w-0"
+                                    >
+                                      {CHAR_ATTR_KEYS.map((ak) => (
+                                        <option key={ak} value={ak}>
+                                          {ak}({derived.attrApt[ak]})
+                                        </option>
+                                      ))}
+                                      {skillUsableAtts.length > 0 && (
+                                        <optgroup label="Trait / Power Aspects">
+                                          {skillUsableAtts.map((att) => (
+                                            <option key={att.id} value={`att:${att.id}`}>
+                                              {att.parentAttr}: {att.label} ({att.effectiveApt})
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                    </select>
+                                  );
+                                })()}
                               </td>
                               <td className="px-0.5 py-1 text-center align-middle">
-                                <BufferedNumInput
-                                  value={sk.level}
-                                  min={0}
-                                  fallback={0}
-                                  locked={isLocked}
-                                  lockedClassName={`w-full text-center font-mono-num font-bold ${sk.exceedsAttr ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
-                                  onChange={(v) => updSkill(sk.id, { level: v })}
-                                  className={`w-full bg-[var(--bg-canvas)] border text-center font-mono-num min-w-0 py-0.5 ${
-                                    sk.exceedsAttr ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
-                                  }`}
-                                  title={`Max equal to ${sk.attr} (${sk.attrMax})`}
-                                />
+                                <div className="flex flex-col items-center">
+                                  <BufferedNumInput
+                                    value={sk.level}
+                                    min={0}
+                                    fallback={0}
+                                    locked={isLocked}
+                                    lockedDisplay={
+                                      sk.powerSkillBoost !== 0
+                                        ? `${sk.effectiveLevel}`
+                                        : `${sk.level}`
+                                    }
+                                    lockedClassName={`w-full text-center font-mono-num font-bold ${sk.exceedsAttr ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}
+                                    onChange={(v) => updSkill(sk.id, { level: v })}
+                                    className={`w-full bg-[var(--bg-canvas)] border text-center font-mono-num min-w-0 py-0.5 ${
+                                      sk.exceedsAttr ? 'border-[var(--danger)] text-[var(--danger)] font-bold' : 'border-[var(--border-line)]'
+                                    }`}
+                                    title={`Max equal to ${sk.activeAttrMod ? `${sk.attr}:${sk.activeAttrMod.label}` : sk.attr} (${sk.attrMax})${sk.powerSkillBoost !== 0 ? ` · Power Aptitude boost: ${sk.powerSkillBoost > 0 ? `+${sk.powerSkillBoost}` : sk.powerSkillBoost} → Eff. Lv ${sk.effectiveLevel} (no extra SP)` : ''}`}
+                                  />
+                                  {sk.powerSkillBoost !== 0 && (
+                                    <span
+                                      className="text-[9.5px] font-mono-num font-bold leading-none mt-0.5"
+                                      style={{ color: sk.powerBoostColor || '#8b5cf6' }}
+                                      title={`Power Aptitude boost (${sk.powerSkillBoost > 0 ? `+${sk.powerSkillBoost}` : sk.powerSkillBoost}) raises effective skill level to ${sk.effectiveLevel} without extra SP cost`}
+                                    >
+                                      →{sk.effectiveLevel}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-0.5 py-1 text-center align-middle">
                                 <BufferedNumInput
@@ -6034,11 +6364,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         mode: 'corps_test',
                                         skillKey: `sk:${sk.id}`,
                                         label: sk.name || 'Primary Skill',
-                                        statValue: sk.level,
+                                        statValue: sk.effectiveLevel,
                                         autoRoll: true,
                                       })
                                     }
-                                    title={`Roll ${sk.name || 'Primary'} (Lv ${sk.level})`}
+                                    title={`Roll ${sk.name || 'Primary'} (Lv ${sk.effectiveLevel}${sk.checkDiffPenalty ? ', +4 Diff Debility' : ''})`}
                                     aria-label={`Roll ${sk.name || 'Primary'}`}
                                     className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                                   >
@@ -6163,6 +6493,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           +{sec.tertiaryComputed.length} 3°
                                         </span>
                                       )}
+                                      <TraitCostModPopover
+                                        value={sec.costMultMode}
+                                        onChange={(nextMod) => updSecondarySkill(sk.id, sec.id, { costMultMode: nextMod })}
+                                        checkDiffPenalty={Boolean(sec.checkDiffPenalty)}
+                                        onToggleCheckDiffPenalty={(next) =>
+                                          updSecondarySkill(sk.id, sec.id, { checkDiffPenalty: next })
+                                        }
+                                        labelContext={sec.name || 'Secondary Skill'}
+                                        locked={isLocked}
+                                      />
                                     </div>
                                   </td>
                                   <td className="px-0.5 py-0.5 text-center align-middle font-mono-num text-[10.5px] text-[var(--ink-muted)]">
@@ -6239,11 +6579,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                             mode: 'corps_test',
                                             skillKey: `sec:${sk.id}:${sec.id}`,
                                             label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'}`,
-                                            statValue: sk.level + sec.level,
+                                            statValue: sec.totalLevel,
                                             autoRoll: true,
                                           })
                                         }
-                                        title={`Roll ${sec.name || 'Secondary'} (Eff ${sk.level + sec.level} = ${sk.level}+${sec.level})`}
+                                        title={`Roll ${sec.name || 'Secondary'} (Eff ${sec.totalLevel} = ${sk.effectiveLevel}+${sec.level})`}
                                         aria-label={`Roll ${sec.name || 'Secondary'}`}
                                         className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                                       >
@@ -6346,6 +6686,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                             className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
                                           />
                                         )}
+                                        <TraitCostModPopover
+                                          value={ter.costMultMode}
+                                          onChange={(nextMod) =>
+                                            updTertiarySkill(sk.id, sec.id, ter.id, { costMultMode: nextMod })
+                                          }
+                                          checkDiffPenalty={Boolean(ter.checkDiffPenalty)}
+                                          onToggleCheckDiffPenalty={(next) =>
+                                            updTertiarySkill(sk.id, sec.id, ter.id, { checkDiffPenalty: next })
+                                          }
+                                          labelContext={ter.name || 'Tertiary Skill'}
+                                          locked={isLocked}
+                                        />
                                       </div>
                                     </td>
                                     <td className="px-0.5 py-0.5 text-center align-middle font-mono-num text-[10.5px] text-[var(--ink-muted)]">
@@ -6422,11 +6774,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                               mode: 'corps_test',
                                               skillKey: `ter:${sk.id}:${sec.id}:${ter.id}`,
                                               label: `${sk.name || 'Primary'} / ${sec.name || 'Secondary'} / ${ter.name || 'Tertiary'}`,
-                                              statValue: sk.level + sec.level + ter.level,
+                                              statValue: ter.totalLevel,
                                               autoRoll: true,
                                             })
                                           }
-                                          title={`Roll ${ter.name || 'Tertiary'} (Eff ${sk.level + sec.level + ter.level})`}
+                                          title={`Roll ${ter.name || 'Tertiary'} (Eff ${ter.totalLevel})`}
                                           aria-label={`Roll ${ter.name || 'Tertiary'}`}
                                           className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] hover:border-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                                         >
@@ -7586,9 +7938,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 {(character.powers || []).map((rawPwr) => {
                   const pwr = resolveCharPowerEntry(rawPwr);
                   const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
-                  const baseAttrTag = pwr.attrSource === 'hlt' ? 'HLT' : pwr.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+                  const normAttr = normalizePowerAttrSource(pwr.attrSource);
+                  const baseAttrTag = formatPowerAttrLabel(normAttr);
                   const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
-                  const rollAttrKey = pwr.rollAttr || (pwr.attrSource === 'hlt' ? 'HLT' : 'POW');
+                  const rollAttrKey: CharAttrKey =
+                    pwr.rollAttr || (normAttr !== 'item_pow' ? normAttr : 'POW');
+                  const rollTarget = resolvePowerRollTarget(pwr, rollAttrKey, pwr.powerLevel);
+                  const pwrMods = pwr.statModifiers || [];
+                  const pwrModsActive = pwr.modsActive !== false;
                   return (
                   <div
                     key={pwr.id}
@@ -7600,8 +7957,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-sm text-[var(--ink-main)] truncate flex items-center gap-1.5">
+                        <div className="font-bold text-sm text-[var(--ink-main)] truncate flex flex-wrap items-center gap-1.5">
                           <span className="truncate">{pwr.name}</span>
+                          {pwr.visibleLabel && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 border font-semibold shrink-0 ${
+                                pwr.visibleLabel === 'Invisible'
+                                  ? 'bg-[var(--ok-soft)]/50 text-[var(--ok)] border-[var(--ok)]/40'
+                                  : 'bg-[var(--warn-soft)]/60 text-[var(--warn)] border-[var(--warn)]/40'
+                              }`}
+                            >
+                              {pwr.visibleLabel}
+                            </span>
+                          )}
                           {pwr.sourceBuildId && (
                             <span
                               className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--accent)]/40 text-[var(--accent)] font-normal shrink-0"
@@ -7628,24 +7996,51 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           ) : null}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() =>
                             openQuickRoll({
                               mode: 'corps_test',
-                              label: `Power: ${pwr.name} (${attrTag} ${pwr.powerLevel})`,
-                              level: pwr.powerLevel,
+                              label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
+                              level: rollTarget.level,
                               difficulty: pwr.difficulty || 4,
-                              skillKey: `attr:${rollAttrKey}`,
+                              skillKey: rollTarget.skillKey,
                             })
                           }
+                          title={rollTarget.boundLabel ? `Roll using ${rollTarget.boundLabel}` : `Roll ${pwr.name}`}
                           className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Dices className="w-3 h-3" /> Roll
                         </button>
                         {!isLocked && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => setPowerModModalId(pwr.id)}
+                              title="Attach or edit characteristic/stat modifiers on this power"
+                              className={`px-2 py-1 text-[11px] border cursor-pointer ${
+                                pwrMods.length > 0
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                              }`}
+                            >
+                              Stats{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
+                            </button>
+                            {pwrMods.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePowerModsActive(pwr.id)}
+                                title="Toggle whether this power's attached stat modifiers are active"
+                                className={`px-1.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                                  pwrModsActive
+                                    ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
+                                    : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                {pwrModsActive ? 'Active' : 'Off'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -7657,6 +8052,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             >
                               Edit Variant
                             </button>
+                            {onSavePowerBuild && (
+                              <button
+                                type="button"
+                                onClick={() => void handleExportCharPowerToLibrary(pwr, user ? 'cloud' : 'local')}
+                                title={`Save this local variant as a reusable power in your ${user ? 'Cloud' : 'Local'} Powers Forge Library`}
+                                className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                              >
+                                Save to Library
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDeleteCharacterPower(pwr.id)}
@@ -7674,6 +8079,29 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
                       {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel} · {pwr.activationLabel}
                     </div>
+                    {pwr.categoryBreakdown && (
+                      <div className="text-[10.5px] text-[var(--ink-muted)] font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1">
+                        <strong className="font-sans text-[var(--ink-main)]">6-Category SP:</strong> {pwr.categoryBreakdown}
+                      </div>
+                    )}
+                    {rollTarget.boundLabel && (
+                      <div className="text-[10.5px] text-[var(--accent)]">
+                        <strong>Bound Roll Skill:</strong> {rollTarget.boundLabel}
+                      </div>
+                    )}
+                    {pwrMods.length > 0 && (
+                      <div className={`flex flex-wrap items-center gap-1 text-[10.5px] ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
+                        <span className="font-semibold text-[var(--ink-muted)]">Stat Mods:</span>
+                        {pwrMods.map((m) => (
+                          <span
+                            key={m.id}
+                            className="px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--ink-main)] font-mono-num"
+                          >
+                            {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.customLabel || m.target}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
                       <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] divide-y divide-[var(--border-line)] text-[10.5px]">
                         <div className="px-2 py-0.5 bg-[var(--bg-well)] font-semibold text-[var(--ink-muted)]">
@@ -7691,14 +8119,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 openQuickRoll({
                                   mode: 'corps_test',
                                   label: `${pwr.name} — ${st.label}`,
-                                  level: st.effectivePow,
+                                  level: rollTarget.boundLabel ? rollTarget.level : st.effectivePow,
                                   difficulty: pwr.difficulty || 4,
-                                  skillKey: `attr:${rollAttrKey}`,
+                                  skillKey: rollTarget.skillKey,
                                 })
                               }
                               className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
                             >
-                              Roll ({st.effectivePow})
+                              Roll ({rollTarget.boundLabel ? rollTarget.level : st.effectivePow})
                             </button>
                           </div>
                         ))}
@@ -7726,11 +8154,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3.5">
               <PowerBuilderPanel
                 characterPow={derived.effectiveAttrs.POW}
+                characterAttrs={derived.effectiveAttrs}
+                sheetSkillOptions={sheetSkillOptions}
                 editingEntry={editingPowerEntry}
+                isCloudSignedIn={Boolean(user)}
+                onSaveToLibrary={
+                  onSavePowerBuild
+                    ? (inp, res, mode, target) => void handleSavePowerVariantToLibrary(inp, res, mode, target)
+                    : undefined
+                }
                 localVariantBanner={
                   editingPowerEntry
-                    ? `Editing Local Variant for ${character.name || 'this character'} — Changes saved here only apply to this character sheet and will NOT alter the core power in your Powers Library.`
-                    : `Creating a Local-Only Power for ${character.name || 'this character'} — To build reusable powers saved to your Library, use the Powers Forge top tab.`
+                    ? `Editing Local Variant for ${character.name || 'this character'} — Changes saved to character only affect this sheet. Use "Save Local / Cloud" to also export this variant into your Powers Forge Library.`
+                    : `Creating a Local Power for ${character.name || 'this character'} — You can apply it to this character or also save it directly into your Powers Forge Library.`
                 }
                 onSaveToCharacter={handleSaveCharacterPower}
                 onCancel={() => {
@@ -8388,6 +8824,37 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           />
         );
       })()}
+
+      {/* ── POWER STAT MODIFIER MODAL ── */}
+      {(() => {
+        if (!powerModModalId) return null;
+        const targetPower = (character.powers || []).find((p) => p.id === powerModModalId) || null;
+        if (!targetPower) return null;
+        return (
+          <TraitModifierModal
+            open
+            trait={{
+              id: targetPower.id,
+              name: targetPower.name,
+              modifiers: targetPower.statModifiers,
+              highlightColor: targetPower.highlightColor || '#8b5cf6',
+            }}
+            kindLabel="Power"
+            onSave={(statModifiers, highlightColor) => {
+              setCharacter((prev) => ({
+                ...prev,
+                powers: (prev.powers || []).map((p) =>
+                  p.id === targetPower.id
+                    ? { ...p, statModifiers, highlightColor, modsActive: p.modsActive ?? true }
+                    : p
+                ),
+              }));
+              setPowerModModalId(null);
+            }}
+            onClose={() => setPowerModModalId(null)}
+          />
+        );
+      })()}
     </div>
   );
 };
@@ -8532,6 +8999,21 @@ const EquipmentItemCard: React.FC<{
         <div className="flex-1 min-w-[140px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-bold text-[var(--ink-main)] truncate">{item.name}</span>
+            {(() => {
+              const resolvedTl =
+                item.tl ??
+                item.sourceBuildSnapshot?.tl ??
+                (item.sourceBuildId ? allBuilds.find((b) => b.id === item.sourceBuildId)?.tl : undefined) ??
+                (item.sourceCategory?.startsWith('core:')
+                  ? CORPS_CORE_ITEMS.find((ci) => ci.name === item.name)?.tl
+                  : undefined);
+              if (resolvedTl === undefined || resolvedTl === '') return null;
+              return (
+                <span className="text-[10px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] font-semibold">
+                  TL {resolvedTl}
+                </span>
+              );
+            })()}
             {item.isContainer && (
               <span
                 className={`text-[10px] font-mono-num px-1 border font-semibold ${

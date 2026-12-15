@@ -1,4 +1,4 @@
-import { CharAttrKey, CharPowerConditionalState, CharPowerEntry } from './characterMath';
+import { CharAttrKey, CharPowerConditionalState, CharPowerEntry, TraitStatModifier } from './characterMath';
 
 /** CORPS standard round-half-up (e.g. 2.5 -> 3) */
 export function roundHalfUp(n: number): number {
@@ -30,8 +30,23 @@ export type CorpsPowerType =
   | 'custom'
   | 'divine_miracle';
 
-export type PowerAttrSource = 'pow' | 'hlt' | 'item_pow';
+export type PowerAttrSource = 'pow' | 'hlt' | 'item_pow' | CharAttrKey;
 export type PowerFundingMode = 'character_pow' | 'dedicated_pow' | 'divine_skill';
+
+const VALID_POWER_ATTR_KEYS: ReadonlySet<string> = new Set(['STR', 'AGL', 'AWR', 'WIL', 'HLT', 'POW']);
+
+export function normalizePowerAttrSource(src?: string | null): CharAttrKey | 'item_pow' {
+  if (!src) return 'POW';
+  if (src === 'item_pow') return 'item_pow';
+  const upper = src.toUpperCase();
+  if (VALID_POWER_ATTR_KEYS.has(upper)) return upper as CharAttrKey;
+  return 'POW';
+}
+
+export function formatPowerAttrLabel(src?: string | null): string {
+  const norm = normalizePowerAttrSource(src);
+  return norm === 'item_pow' ? 'Item POW' : norm;
+}
 
 export interface CorpsPowerTypeDef {
   id: CorpsPowerType;
@@ -435,9 +450,12 @@ export interface PowerModifierBlock {
   // Skill / Combat Roll Requirements
   castingRollDiff: CastingRollDiff; // 0, -1, -2, -3, -4 SP
   castingSkillName: string;
+  castingSkillKey?: string;
   combatRollEnabled: boolean;       // -3 SP
   combatRollType: 'melee' | 'ranged';
   combatRollExtraRm: number;        // +1 SP per extra RM (ranged only)
+  combatSkillKey?: string;
+  combatSkillName?: string;
 
   // General Modifiers
   omniPower: boolean;               // +10 SP (locks 6 cats to 30 SP max, final cost capped at 30 unless offset by limits)
@@ -484,9 +502,12 @@ export const DEFAULT_MODIFIER_BLOCK: PowerModifierBlock = {
 
   castingRollDiff: 0,
   castingSkillName: '',
+  castingSkillKey: '',
   combatRollEnabled: false,
   combatRollType: 'ranged',
   combatRollExtraRm: 0,
+  combatSkillKey: '',
+  combatSkillName: '',
 
   omniPower: false,
   preparedTripwire: false,
@@ -625,6 +646,10 @@ export interface PowerBuilderInput {
   damageMode: 'lethal' | 'nonlethal';
   baseDifficulty: number;
   notes: string;
+
+  // Optional stat/attribute modifiers attached directly to this power (just like Traits)
+  statModifiers?: TraitStatModifier[];
+  highlightColor?: string;
 
   // Legacy fields retained only for seamless migration of previously saved powers
   fundingMode?: PowerFundingMode;
@@ -986,11 +1011,11 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
     };
   }
 
-  // Migrate attrSource from legacy fundingMode
-  let attrSource: PowerAttrSource = raw.attrSource || 'pow';
+  // Migrate attrSource from legacy fundingMode / lowercase 'pow' / 'hlt'
+  let attrSource: PowerAttrSource = normalizePowerAttrSource(raw.attrSource);
   if (!raw.attrSource && raw.fundingMode) {
     if (raw.fundingMode === 'dedicated_pow') attrSource = 'item_pow';
-    else attrSource = 'pow';
+    else attrSource = 'POW';
   }
 
   let powerType: CorpsPowerType = raw.powerType || 'blast';
@@ -1115,6 +1140,8 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
     damageMode: raw.damageMode === 'nonlethal' ? 'nonlethal' : 'lethal',
     baseDifficulty: Math.max(1, Math.min(25, Math.round(Number(raw.baseDifficulty) || 4))),
     notes: typeof raw.notes === 'string' ? raw.notes : '',
+    statModifiers: Array.isArray(raw.statModifiers) ? raw.statModifiers : undefined,
+    highlightColor: typeof raw.highlightColor === 'string' ? raw.highlightColor : undefined,
   };
 }
 
@@ -1462,7 +1489,9 @@ export interface ObjectEnchantmentStats {
 
 export interface PowerBuilderResult {
   typeDef: CorpsPowerTypeDef;
-  attrLabel: 'POW' | 'HLT' | 'Item POW';
+  attrLabel: string;
+  visibleLabel: 'Visible' | 'Invisible';
+  categoryBreakdown: string;
   baseEval: EvaluatedBlockCost;
   baseRawSp: number;
   baseFinalSp: number;
@@ -1537,9 +1566,10 @@ function formatEffectForPower(
   const apNote = input.modifiers.causesSpecialEffects.some((s) => /armor[- ]?piercing|\bap\b/i.test(s))
     ? ' (AP)'
     : '';
+  const attrTag = formatPowerAttrLabel(input.attrSource);
   const levelTag = input.modifiers.aptitudeOnly
-    ? `${input.attrSource === 'hlt' ? 'HLT' : 'POW'} Apt`
-    : 'Eff. POW';
+    ? `${attrTag} Apt`
+    : `Eff. ${attrTag}`;
   switch (input.powerType) {
     case 'blast':
       return `DV ${effPow} ${dmgMode}${apNote}`;
@@ -1913,11 +1943,21 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     input.powerType
   );
 
-  const attrLabel: 'POW' | 'HLT' | 'Item POW' =
-    input.attrSource === 'hlt' ? 'HLT' : input.attrSource === 'item_pow' ? 'Item POW' : 'POW';
+  const normalizedAttr = normalizePowerAttrSource(input.attrSource);
+  const attrLabel = formatPowerAttrLabel(normalizedAttr);
+
+  const visibleLabel: 'Visible' | 'Invisible' = baseEval.effectiveCategories.invisible ? 'Invisible' : 'Visible';
+  const categoryBreakdown = [
+    `${baseEval.effectiveCategories.ranged ? 'Ranged' : 'Non-Ranged'} (+${baseEval.effectiveCategories.ranged ? 5 : 2})`,
+    `${baseEval.effectiveCategories.others ? 'Others' : 'Self'} (+${baseEval.effectiveCategories.others ? 5 : 2})`,
+    `${baseEval.effectiveCategories.invisible ? 'Invisible' : 'Visible'} (+${baseEval.effectiveCategories.invisible ? 5 : 2})`,
+    `${baseEval.effectiveCategories.constant ? 'No Drain' : `Drains ${attrLabel}`} (+${baseEval.effectiveCategories.constant ? 5 : 2})`,
+    `${baseEval.effectiveCategories.conscious ? 'Conscious' : 'Automatic'} (+${baseEval.effectiveCategories.conscious ? 5 : 2})`,
+    `${baseEval.effectiveCategories.inherent ? 'Inherent' : 'Focused'} (+${baseEval.effectiveCategories.inherent ? 5 : 2})`,
+  ].join(' · ');
 
   const drainRuleText = baseEval.effectiveCategories.constant
-    ? 'Constant — No POW/HLT drain'
+    ? 'Constant — No attribute drain'
     : aptitudeOnly
       ? `Aptitude Only (${attrLabel} Apt ${aptitudePow}) — At or below Aptitude, no ${attrLabel} drain roll required`
       : `Drains ${attrLabel}: Apt task vs ${attrLabel} used each second or lose 1 pt (no roll ≤ Apt)${
@@ -1926,7 +1966,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
 
   const exertionCost = baseEval.effectiveCategories.constant ? 0 : 1;
 
-  const activationLabel = `${baseEval.effectiveCategories.conscious ? 'Conscious' : 'Automatic'} · ${
+  const activationLabel = `${visibleLabel} · ${baseEval.effectiveCategories.conscious ? 'Conscious' : 'Automatic'} · ${
     baseEval.effectiveCategories.constant ? 'No Drain' : `Drains ${attrLabel}`
   } · ${baseEval.effectiveCategories.inherent ? 'Inherent' : 'Focused'}`;
 
@@ -1942,8 +1982,8 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     ? input.modifiers.combatRollType === 'ranged'
       ? 'AWR'
       : 'AGL'
-    : input.attrSource === 'hlt'
-      ? 'HLT'
+    : normalizedAttr !== 'item_pow' && normalizedAttr !== 'POW'
+      ? normalizedAttr
       : baseEval.effectiveCategories.ranged
         ? 'AWR'
         : typeDef.defaultAttr;
@@ -1952,8 +1992,8 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     ? `Casting Roll Diff ${input.modifiers.castingRollDiff}${input.modifiers.castingSkillName ? ` (${input.modifiers.castingSkillName})` : ''}`
     : input.modifiers.combatRollEnabled
       ? input.modifiers.combatRollType === 'ranged'
-        ? `Ranged Combat (RM ${input.modifiers.combatRollExtraRm})`
-        : 'Melee Combat Roll'
+        ? `Ranged Combat (RM ${input.modifiers.combatRollExtraRm})${input.modifiers.combatSkillName ? ` · ${input.modifiers.combatSkillName}` : ''}`
+        : `Melee Combat Roll${input.modifiers.combatSkillName ? ` · ${input.modifiers.combatSkillName}` : ''}`
       : baseEval.effectiveCategories.ranged
         ? 'AWR vs CORPS Range Diff'
         : 'Touch / Same Hex';
@@ -1966,6 +2006,8 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   return {
     typeDef,
     attrLabel,
+    visibleLabel,
+    categoryBreakdown,
     baseEval,
     baseRawSp: baseEval.rawBuiltSp,
     baseFinalSp,
@@ -2014,12 +2056,17 @@ export function powerToCharEntry(
     name: input.name.trim() || result.typeDef.shortLabel,
     category: result.typeDef.shortLabel,
     powerLevel: result.effectivePow,
-    attrSource: input.attrSource,
+    attrSource: normalizePowerAttrSource(input.attrSource),
     baseEffect: result.effectSummary,
     rangeLabel: result.rangeLabel,
     areaLabel: result.areaLabel,
     durationLabel: result.durationLabel,
     activationLabel: result.activationLabel,
+    visibleLabel: result.visibleLabel,
+    categoryBreakdown: result.categoryBreakdown,
+    castingSkillKey: input.modifiers.castingSkillKey || undefined,
+    combatSkillKey: input.modifiers.combatSkillKey || undefined,
+    combatSkillName: input.modifiers.combatSkillName || undefined,
     limitationsText: result.limitationsSummary,
     apCost: result.finalApCost,
     spCost: result.finalSpCost,
@@ -2030,6 +2077,9 @@ export function powerToCharEntry(
     rollAttr: result.rollAttr,
     rollHint: result.rollHint,
     conditionalStates: result.conditionalStates,
+    statModifiers: input.statModifiers && input.statModifiers.length > 0 ? input.statModifiers : undefined,
+    highlightColor: input.highlightColor || undefined,
+    modsActive: input.statModifiers && input.statModifiers.length > 0 ? true : undefined,
     summary: `${result.typeDef.shortLabel} · ${result.effectSummary} · ${result.rangeLabel} · ${result.areaLabel} · ${result.durationLabel}`,
     notes: input.notes.trim() || undefined,
     payloadJson: JSON.stringify(input),
@@ -2039,21 +2089,33 @@ export function powerToCharEntry(
 }
 
 /**
- * Ensures saved CharPowerEntry items with `aptitudeOnly` enabled always display
- * only the Aptitude level for their power effect, even for entries saved prior
- * to the Aptitude-Only effect cap fix.
+ * Ensures saved CharPowerEntry items always display up-to-date metadata
+ * (Aptitude-Only level cap, Visible/Invisible badge, 6-category SP breakdown,
+ * and linked sheet skills), even for entries saved prior to this update.
  */
 export function resolveCharPowerEntry(pwr: CharPowerEntry): CharPowerEntry {
   if (!pwr.payloadJson) return pwr;
   try {
     const parsed = normalizePowerInput(JSON.parse(pwr.payloadJson) as Partial<PowerBuilderInput>);
-    if (!parsed.modifiers.aptitudeOnly) return pwr;
+    const needsAptFix = Boolean(parsed.modifiers.aptitudeOnly);
+    const needsMeta = !pwr.visibleLabel || !pwr.categoryBreakdown;
+    if (!needsAptFix && !needsMeta) return pwr;
     const calc = calcCorpsPower(parsed);
     return {
       ...pwr,
-      powerLevel: calc.effectivePow,
-      baseEffect: calc.effectSummary,
-      conditionalStates: calc.conditionalStates,
+      attrSource: normalizePowerAttrSource(parsed.attrSource),
+      visibleLabel: pwr.visibleLabel || calc.visibleLabel,
+      categoryBreakdown: pwr.categoryBreakdown || calc.categoryBreakdown,
+      castingSkillKey: pwr.castingSkillKey ?? (parsed.modifiers.castingSkillKey || undefined),
+      combatSkillKey: pwr.combatSkillKey ?? (parsed.modifiers.combatSkillKey || undefined),
+      combatSkillName: pwr.combatSkillName ?? (parsed.modifiers.combatSkillName || undefined),
+      ...(needsAptFix
+        ? {
+            powerLevel: calc.effectivePow,
+            baseEffect: calc.effectSummary,
+            conditionalStates: calc.conditionalStates,
+          }
+        : {}),
     };
   } catch {
     return pwr;
@@ -2065,7 +2127,12 @@ export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput 
   try {
     const parsed = JSON.parse(entry.payloadJson);
     if (parsed && typeof parsed === 'object') {
-      return normalizePowerInput(parsed);
+      const normalized = normalizePowerInput(parsed);
+      return {
+        ...normalized,
+        statModifiers: entry.statModifiers ?? normalized.statModifiers,
+        highlightColor: entry.highlightColor ?? normalized.highlightColor,
+      };
     }
   } catch {
     // ignore malformed payload

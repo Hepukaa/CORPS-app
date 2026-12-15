@@ -104,7 +104,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const [sharingId, setSharingId] = useState<string | null>(null);
 
   const skillOptions = useMemo(() => {
-    const opts: { key: string; label: string; level: number; group: string }[] = [];
+    const opts: { key: string; label: string; level: number; group: string; checkDiffPenalty?: boolean }[] = [];
     for (const k of CHAR_ATTR_KEYS) {
       const eff = derived.effectiveAttrs[k];
       opts.push({
@@ -113,38 +113,54 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
         level: eff,
         group: 'Attributes',
       });
+      for (const att of derived.attrAttachments[k] || []) {
+        opts.push({
+          key: `att:${att.id}`,
+          label: `${k}: ${att.label} (${att.effectiveValue}, ${att.delta >= 0 ? `+${att.delta}` : att.delta} ${att.sourceName})`,
+          level: att.effectiveValue,
+          group: 'Attributes',
+        });
+      }
     }
     for (const sk of derived.skillsComputed) {
       const pName = sk.name.trim() || 'Unnamed Skill';
+      const pEff = sk.effectiveLevel;
+      const pBoostTag = sk.powerSkillBoost !== 0 ? ` [${sk.powerSkillBoost > 0 ? `+${sk.powerSkillBoost}` : sk.powerSkillBoost} Pwr]` : '';
+      const pDebTag = sk.checkDiffPenalty ? ' [+4 Diff]' : '';
       opts.push({
         key: `sk:${sk.id}`,
-        label: `${pName} (${sk.attr}) — Lv ${sk.level}`,
-        level: sk.level,
+        label: `${pName} (${sk.activeAttrMod ? `${sk.attr}:${sk.activeAttrMod.label}` : sk.attr}) — Lv ${pEff}${pBoostTag}${pDebTag}`,
+        level: pEff,
         group: 'Skills',
+        checkDiffPenalty: Boolean(sk.checkDiffPenalty),
       });
       for (const sec of sk.secondaryComputed) {
         const sName = sec.name.trim() || 'Secondary';
-        const secEff = sk.level + sec.level;
+        const secEff = sec.totalLevel;
+        const secDeb = Boolean(sec.checkDiffPenalty || sk.checkDiffPenalty);
         opts.push({
           key: `sec:${sk.id}:${sec.id}`,
-          label: `${pName} ↳ ${sName} — Lv ${secEff} (${sk.level}+${sec.level})`,
+          label: `${pName} ↳ ${sName} — Lv ${secEff} (${pEff}+${sec.level})${secDeb ? ' [+4 Diff]' : ''}`,
           level: secEff,
           group: 'Skills',
+          checkDiffPenalty: secDeb,
         });
         for (const ter of sec.tertiaryComputed) {
           const tName = ter.name.trim() || 'Tertiary';
-          const terEff = sk.level + sec.level + ter.level;
+          const terEff = ter.totalLevel;
+          const terDeb = Boolean(ter.checkDiffPenalty || sec.checkDiffPenalty || sk.checkDiffPenalty);
           opts.push({
             key: `ter:${sk.id}:${sec.id}:${ter.id}`,
-            label: `${pName} ↳ ${sName} ↳ ${tName} — Lv ${terEff}`,
+            label: `${pName} ↳ ${sName} ↳ ${tName} — Lv ${terEff}${terDeb ? ' [+4 Diff]' : ''}`,
             level: terEff,
             group: 'Skills',
+            checkDiffPenalty: terDeb,
           });
         }
       }
     }
     return opts;
-  }, [derived.effectiveAttrs, derived.skillsComputed]);
+  }, [derived.effectiveAttrs, derived.attrAttachments, derived.skillsComputed]);
 
   const [customCorpsLabel, setCustomCorpsLabel] = useState<string>('');
   const [customCorpsLevel, setCustomCorpsLevel] = useState<number | null>(null);
@@ -210,7 +226,9 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const wholeImpPen = includeWholeImp ? Math.max(0, Number(character.hitLocs?.wholeBody?.imp) || 0) : 0;
   const encPen = includeEncumbrance ? Math.abs(derived.encumbrancePenalty) : 0;
   const effectiveLevel = baseLevel + situationalMod - wholeImpPen - encPen;
-  const corpsCalc = corpsRollTarget(effectiveLevel, difficulty);
+  const skillDebilityDiffPen = customCorpsLevel === null && activeSkillOpt?.checkDiffPenalty ? 4 : 0;
+  const effectiveDifficulty = difficulty + skillDebilityDiffPen;
+  const corpsCalc = corpsRollTarget(effectiveLevel, effectiveDifficulty);
 
   const pushRecord = (rec: DiceRollRecord) => {
     setHistory((prev) => [rec, ...prev].slice(0, 40));
@@ -221,24 +239,25 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
     const r = rollDie(10);
     let outcome: DiceRollRecord['outcome'] = 'failure';
     let detail = '';
+    const diffLabel = skillDebilityDiffPen > 0 ? `${effectiveDifficulty} (${difficulty}+4 Deb)` : `${effectiveDifficulty}`;
     if (corpsCalc.oddsPct >= 100) {
       outcome = 'auto_success';
-      detail = `Lv ${effectiveLevel} vs Diff ${difficulty} → AUTO SUCCESS (1d10 rolled ${r})`;
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → AUTO SUCCESS (1d10 rolled ${r})`;
     } else if (corpsCalc.oddsPct <= 0 || corpsCalc.target === null) {
       outcome = 'impossible';
-      detail = `Lv ${effectiveLevel} vs Diff ${difficulty} → IMPOSSIBLE (0% — 1d10 rolled ${r})`;
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → IMPOSSIBLE (0% — 1d10 rolled ${r})`;
     } else {
       const ok = r <= corpsCalc.target;
       outcome = ok ? 'success' : 'failure';
       const margin = corpsCalc.target - r;
-      detail = `Lv ${effectiveLevel} vs Diff ${difficulty} (Target ≤ ${corpsCalc.target}, ${corpsCalc.oddsPct}%) → Rolled ${r} (${ok ? `SUCCESS by ${margin}` : `FAIL by ${Math.abs(margin)}`})`;
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} (Target ≤ ${corpsCalc.target}, ${corpsCalc.oddsPct}%) → Rolled ${r} (${ok ? `SUCCESS by ${margin}` : `FAIL by ${Math.abs(margin)}`})`;
     }
     pushRecord({
       id: makeSafeId('roll'),
       timestampMs: Date.now(),
       characterName: character.name || 'Operative',
       label: activeLabel.split(' — ')[0],
-      formula: `1d10 (CORPS Lv ${effectiveLevel} vs Diff ${difficulty})`,
+      formula: `1d10 (CORPS Lv ${effectiveLevel} vs Diff ${diffLabel})`,
       rolls: [r],
       modifier: situationalMod - wholeImpPen - encPen,
       total: r,
@@ -418,7 +437,9 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 </label>
 
                 <label className="sm:col-span-2">
-                  <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Difficulty</span>
+                  <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">
+                    Difficulty{skillDebilityDiffPen > 0 ? <strong className="text-[var(--danger)] ml-1">+4</strong> : null}
+                  </span>
                   <CompactNumInput
                     min={0}
                     max={30}

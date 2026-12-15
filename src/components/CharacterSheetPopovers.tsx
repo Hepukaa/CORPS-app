@@ -52,7 +52,16 @@ export const TraitCostModPopover: React.FC<{
   onChange: (next: TraitCostMod) => void;
   labelContext: string;
   locked?: boolean;
-}> = ({ value, onChange, labelContext, locked = false }) => {
+  checkDiffPenalty?: boolean;
+  onToggleCheckDiffPenalty?: (next: boolean) => void;
+}> = ({
+  value,
+  onChange,
+  labelContext,
+  locked = false,
+  checkDiffPenalty = false,
+  onToggleCheckDiffPenalty,
+}) => {
   const norm = normalizeTraitCostMod(value);
   const label = formatTraitCostModLabel(norm);
   const [open, setOpen] = useState(false);
@@ -89,19 +98,31 @@ export const TraitCostModPopover: React.FC<{
   }, [open]);
 
   if (locked) {
-    if (norm.kind === 'normal') return null;
+    if (norm.kind === 'normal' && !checkDiffPenalty) return null;
     return (
-      <span
-        className={`shrink-0 text-[10px] font-mono-num font-semibold ${
-          norm.kind === 'divide' ? 'text-[var(--accent)]' : 'text-[var(--danger)]'
-        }`}
-        title={
-          norm.kind === 'divide'
-            ? `Natural Aptitude (${label} cost, rounded up)`
-            : `Natural Debility (${label} cost)`
-        }
-      >
-        {label}
+      <span className="inline-flex items-center gap-0.5 shrink-0">
+        {norm.kind !== 'normal' && (
+          <span
+            className={`text-[10px] font-mono-num font-semibold ${
+              norm.kind === 'divide' ? 'text-[var(--accent)]' : 'text-[var(--danger)]'
+            }`}
+            title={
+              norm.kind === 'divide'
+                ? `Natural Aptitude (${label} cost, rounded up)`
+                : `Natural Debility (${label} cost)`
+            }
+          >
+            {label}
+          </span>
+        )}
+        {checkDiffPenalty && (
+          <span
+            className="px-1 text-[9.5px] font-mono-num font-bold border border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]"
+            title="CORPS p. 23 Natural Debility: All checks using this skill suffer +4 difficulty (learning SP cost unchanged)."
+          >
+            +4 Diff
+          </span>
+        )}
       </span>
     );
   }
@@ -116,33 +137,40 @@ export const TraitCostModPopover: React.FC<{
     setOpen(false);
   };
 
+  const buttonText =
+    checkDiffPenalty && norm.kind === 'normal'
+      ? '+4D'
+      : checkDiffPenalty
+        ? `${label}·+4D`
+        : label;
+
   return (
     <div ref={boxRef} className="relative inline-flex shrink-0">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        aria-label={`${labelContext} cost multiplier: ${label}`}
-        title={`CORPS p. 23 Natural Aptitude / Debility (${label}) — click to pick preset or enter any custom multiplier`}
+        aria-label={`${labelContext} cost multiplier: ${label}${checkDiffPenalty ? ', +4 check difficulty' : ''}`}
+        title={`CORPS p. 23 Natural Aptitude / Debility (${label}${checkDiffPenalty ? ', +4 Diff on checks' : ''}) — click to configure`}
         className={`px-1 py-0.5 text-[10px] leading-tight font-mono-num border cursor-pointer transition-colors ${
-          norm.kind === 'divide'
+          norm.kind === 'divide' && !checkDiffPenalty
             ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-bold'
-            : norm.kind === 'multiply'
+            : norm.kind === 'multiply' || checkDiffPenalty
               ? 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)] font-bold'
               : 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
         }`}
       >
-        {label}
+        {buttonText}
       </button>
 
       {open && (
         <div
-          className="absolute left-0 top-full mt-1 z-40 w-56 border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
+          className="absolute left-0 top-full mt-1 z-40 w-60 border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
             <span className="font-bold text-[var(--ink-main)] truncate">
-              {labelContext} Cost Mod
+              {labelContext} Apt / Deb
             </span>
             <button
               type="button"
@@ -163,7 +191,7 @@ export const TraitCostModPopover: React.FC<{
                   type="button"
                   onClick={() => {
                     onChange(p.mod);
-                    setOpen(false);
+                    if (!onToggleCheckDiffPenalty) setOpen(false);
                   }}
                   className={`py-1 font-mono-num text-[10px] border cursor-pointer ${
                     active
@@ -221,7 +249,7 @@ export const TraitCostModPopover: React.FC<{
                     applyCustom();
                   }
                 }}
-                placeholder="e.g. 2000"
+                placeholder="e.g. 2"
                 className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-[var(--ink-main)]"
               />
               <button
@@ -233,9 +261,28 @@ export const TraitCostModPopover: React.FC<{
               </button>
             </div>
             <div className="text-[10px] text-[var(--ink-muted)] leading-tight">
-              CORPS p. 23: Apt divides cost (rounded up); Deb multiplies cost.
+              CORPS p. 23: Natural Aptitude divides SP cost (rounded up); Debility multiplies SP cost.
             </div>
           </div>
+
+          {onToggleCheckDiffPenalty && (
+            <div className="pt-1.5 border-t border-[var(--border-line)] space-y-1">
+              <label className="flex items-start gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(checkDiffPenalty)}
+                  onChange={(e) => onToggleCheckDiffPenalty(e.target.checked)}
+                  className="mt-0.5 accent-[var(--danger)]"
+                />
+                <span className="text-[10.5px] leading-tight text-[var(--ink-main)]">
+                  <strong className="text-[var(--danger)]">+4 Difficulty on all checks</strong> (Natural Debility)
+                </span>
+              </label>
+              <div className="text-[9.5px] text-[var(--ink-muted)] leading-tight">
+                Applies +4 difficulty to rolls made with this skill without increasing its SP learning cost.
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -500,9 +547,12 @@ export const CharacterTabStrip: React.FC<{
   onDoubleClickTab?: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: () => void;
-}> = ({ tabs, activeTabId, onSelectTab, onDoubleClickTab, onCloseTab, onNewTab }) => {
+  onReorderTabs?: (fromTabId: string, toTabId: string, position: 'before' | 'after') => void;
+}> = ({ tabs, activeTabId, onSelectTab, onDoubleClickTab, onCloseTab, onNewTab, onReorderTabs }) => {
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{ tabId: string; position: 'before' | 'after' } | null>(null);
   const lastTabClickRef = useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
 
   useEffect(() => {
@@ -528,24 +578,72 @@ export const CharacterTabStrip: React.FC<{
   };
 
   return (
-    <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 flex items-center gap-1 overflow-x-auto">
+    <div
+      className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 flex items-center gap-1 overflow-x-auto"
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDropIndicator(null);
+        }
+      }}
+    >
       {tabs.map((tab) => {
         const isActive = tab.tabId === activeTabId;
         const displayName = tab.character.name.trim() || 'Untitled Operative';
         const isConfirming = confirmCloseId === tab.tabId;
         const sharedInfo = tab.kind === 'shared' ? tab.shareSource : undefined;
         const presenceStatus = sharedInfo ? resolveSharedTabPresenceStatus(sharedInfo, nowTick) : null;
+        const isDragging = dragTabId === tab.tabId;
+        const isDropBefore = dropIndicator?.tabId === tab.tabId && dropIndicator.position === 'before';
+        const isDropAfter = dropIndicator?.tabId === tab.tabId && dropIndicator.position === 'after';
 
         return (
           <div
             key={tab.tabId}
-            className={`group flex items-center gap-1.5 px-2.5 py-1 text-xs border shrink-0 max-w-[260px] transition-colors ${
+            draggable={Boolean(onReorderTabs && tabs.length > 1)}
+            onDragStart={(e) => {
+              if (!onReorderTabs || tabs.length <= 1) return;
+              setDragTabId(tab.tabId);
+              e.dataTransfer.effectAllowed = 'move';
+              try {
+                e.dataTransfer.setData('text/plain', tab.tabId);
+              } catch {
+                // ignore
+              }
+            }}
+            onDragOver={(e) => {
+              if (!onReorderTabs || !dragTabId || dragTabId === tab.tabId) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pos: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+              setDropIndicator((prev) =>
+                prev && prev.tabId === tab.tabId && prev.position === pos ? prev : { tabId: tab.tabId, position: pos }
+              );
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const fromId = dragTabId || e.dataTransfer.getData('text/plain');
+              if (onReorderTabs && fromId && fromId !== tab.tabId) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                onReorderTabs(fromId, tab.tabId, pos);
+              }
+              setDragTabId(null);
+              setDropIndicator(null);
+            }}
+            onDragEnd={() => {
+              setDragTabId(null);
+              setDropIndicator(null);
+            }}
+            className={`group relative flex items-center gap-1.5 px-2.5 py-1 text-xs border shrink-0 max-w-[260px] transition-colors ${
               isActive
                 ? tab.kind === 'shared'
                   ? 'border-[var(--accent-sec)] bg-[var(--bg-surface)] text-[var(--ink-main)] font-semibold border-b-2'
                   : 'border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--ink-main)] font-semibold border-b-2'
                 : 'border-[var(--border-line)] bg-[var(--bg-canvas)]/70 text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-surface)]'
-            }`}
+            } ${isDragging ? 'opacity-45' : ''} ${onReorderTabs && tabs.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''} ${
+              isDropBefore ? 'border-l-[3px] border-l-[var(--accent)]' : ''
+            } ${isDropAfter ? 'border-r-[3px] border-r-[var(--accent)]' : ''}`}
           >
             <button
               type="button"
@@ -555,8 +653,8 @@ export const CharacterTabStrip: React.FC<{
                 sharedInfo
                   ? `${sharedInfo.sourceType === 'party' ? 'Live Party Member' : 'Live Shared Operative'} (${sharedInfo.code})${
                       sharedInfo.presencePrivacy !== 'hidden' ? ` · Player: ${sharedInfo.ownerName}` : ''
-                    } — Double-click to open Dossier`
-                  : `${displayName}${tab.dirty ? ' (Unsaved changes)' : ''} — Double-click to open Dossier`
+                    } — Drag to reorder · Double-click to open Dossier`
+                  : `${displayName}${tab.dirty ? ' (Unsaved changes)' : ''} — Drag to reorder · Double-click to open Dossier`
               }
             >
               {sharedInfo ? (

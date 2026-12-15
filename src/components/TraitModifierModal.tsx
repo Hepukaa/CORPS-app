@@ -1,19 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Palette, Plus, Sliders, Trash2, X } from 'lucide-react';
 import {
-  CharAdvDisad,
   DEFAULT_TRAIT_HIGHLIGHT_COLOR,
   TRAIT_MOD_TARGET_META,
   TraitModTarget,
   TraitStatModifier,
+  getParentAttrForTarget,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 
+export interface ModifiableTraitLike {
+  id: string;
+  name: string;
+  modifiers?: TraitStatModifier[];
+  highlightColor?: string;
+}
+
 interface TraitModifierModalProps {
   open: boolean;
-  trait: CharAdvDisad | null;
-  kindLabel: 'Advantage' | 'Disadvantage';
+  trait: ModifiableTraitLike | null;
+  kindLabel: 'Advantage' | 'Disadvantage' | 'Power';
   onSave: (modifiers: TraitStatModifier[], highlightColor: string) => void;
   onClose: () => void;
 }
@@ -40,6 +47,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
   const [color, setColor] = useState<string>(DEFAULT_TRAIT_HIGHLIGHT_COLOR);
   const [newTarget, setNewTarget] = useState<TraitModTarget>('STR');
   const [newDelta, setNewDelta] = useState<number>(1);
+  const [newCustomLabel, setNewCustomLabel] = useState<string>('');
 
   useEffect(() => {
     if (open && trait) {
@@ -48,9 +56,13 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
           ? trait.modifiers.map((m) => ({ ...m }))
           : []
       );
-      setColor(trait.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR);
+      setColor(
+        trait.highlightColor ||
+          (kindLabel === 'Power' ? '#8b5cf6' : DEFAULT_TRAIT_HIGHLIGHT_COLOR)
+      );
       setNewTarget('STR');
       setNewDelta(kindLabel === 'Disadvantage' ? -1 : 1);
+      setNewCustomLabel('');
     }
   }, [open, trait, kindLabel]);
 
@@ -66,6 +78,8 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
 
   if (!open || !trait) return null;
 
+  const newTargetParentAttr = getParentAttrForTarget(newTarget);
+
   const addModifier = () => {
     const d = Number(newDelta);
     if (!Number.isFinite(d) || d === 0) return;
@@ -75,8 +89,11 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
         id: `tm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         target: newTarget,
         delta: d,
+        customLabel: newCustomLabel.trim() || undefined,
+        allowForSkills: newTargetParentAttr ? true : undefined,
       },
     ]);
+    setNewCustomLabel('');
   };
 
   const updateModifier = (id: string, patch: Partial<TraitStatModifier>) => {
@@ -88,7 +105,12 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
   };
 
   const handleSave = () => {
-    const clean = modifiers.filter((m) => Number.isFinite(m.delta) && m.delta !== 0);
+    const clean = modifiers
+      .filter((m) => Number.isFinite(m.delta) && m.delta !== 0)
+      .map((m) => ({
+        ...m,
+        customLabel: m.customLabel?.trim() || undefined,
+      }));
     onSave(clean, color || DEFAULT_TRAIT_HIGHLIGHT_COLOR);
     onClose();
   };
@@ -102,7 +124,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
       {...backdropDismissProps(onClose)}
     >
       <div
-        className="w-full max-w-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col max-h-[88vh]"
+        className="w-full max-w-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -114,7 +136,9 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                 {trait.name || `Unnamed ${kindLabel}`}
               </h3>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                Attach stat modifiers &amp; highlight color shown across the Character Sheet
+                {kindLabel === 'Power'
+                  ? 'Attach attribute, aspect, armor, or movement boosts from this Power (raising Aptitude automatically boosts linked skills)'
+                  : 'Attach stat & named attribute aspect modifiers shown in the Attributes window & across the sheet'}
               </p>
             </div>
           </div>
@@ -177,13 +201,13 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
           {/* Add New Modifier Row */}
           <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Add Stat Modifier
+              Add Stat or Named Attribute Attachment
             </div>
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <select
                 value={newTarget}
                 onChange={(e) => setNewTarget(e.target.value as TraitModTarget)}
-                className="flex-1 min-w-[160px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                className="flex-1 min-w-[180px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
               >
                 {groupedTargets.map(([group, items]) => (
                   <optgroup key={group} label={group}>
@@ -207,73 +231,107 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                 type="button"
                 onClick={addModifier}
                 disabled={!Number.isFinite(newDelta) || newDelta === 0}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40 shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add</span>
               </button>
             </div>
+            {newTargetParentAttr && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newCustomLabel}
+                  onChange={(e) => setNewCustomLabel(e.target.value)}
+                  placeholder={`Custom name in ${newTargetParentAttr} window (e.g. "Sprint Legs", "Cyber Arms", "Deduction")`}
+                  className="flex-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                />
+              </div>
+            )}
           </div>
 
           {/* Active Modifiers List */}
           <div className="space-y-1.5">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Active Modifiers on This Trait ({modifiers.length})
+              Active Modifiers ({modifiers.length})
             </div>
             {modifiers.length === 0 ? (
               <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 text-center text-[11px] text-[var(--ink-muted)]">
-                No stat modifiers attached yet. Pick any stat above (Attributes, Movement, Soak/B.T., Dodge, Punch/Kick, Points, Wealth…) and click Add.
+                No stat modifiers attached yet. Pick a full Attribute, a named Attribute Aspect (e.g. Lifting, Arms Only, Damage Only, Cognitive AWR, Movement HLT), Movement, Soak/B.T., or Combat stat above and click Add.
               </div>
             ) : (
               <div className="space-y-1.5">
                 {modifiers.map((mod) => {
                   const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === mod.target);
+                  const parentAttr = getParentAttrForTarget(mod.target);
                   return (
                     <div
                       key={mod.id}
-                      className="flex items-center gap-2 px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                      className="px-2.5 py-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] space-y-1.5"
                     >
-                      <span
-                        className="w-2 h-2 shrink-0"
-                        style={{ backgroundColor: color }}
-                      />
-                      <select
-                        value={mod.target}
-                        onChange={(e) =>
-                          updateModifier(mod.id, { target: e.target.value as TraitModTarget })
-                        }
-                        className="flex-1 min-w-0 px-1.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
-                      >
-                        {groupedTargets.map(([group, items]) => (
-                          <optgroup key={group} label={group}>
-                            {items.map((it) => (
-                              <option key={it.target} value={it.target}>
-                                {it.label}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
-                      <CompactNumInput
-                        allowFloat
-                        value={mod.delta}
-                        onChange={(n) => updateModifier(mod.id, { delta: n })}
-                        className="w-20 px-1.5 py-1 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                        style={{ color, fontWeight: 700 }}
-                      />
-                      {meta?.unit && (
-                        <span className="text-[10px] font-mono-num text-[var(--ink-muted)] w-8">
-                          {meta.unit}
-                        </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2 h-2 shrink-0"
+                          style={{ backgroundColor: color }}
+                        />
+                        <select
+                          value={mod.target}
+                          onChange={(e) =>
+                            updateModifier(mod.id, { target: e.target.value as TraitModTarget })
+                          }
+                          className="flex-1 min-w-0 px-1.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        >
+                          {groupedTargets.map(([group, items]) => (
+                            <optgroup key={group} label={group}>
+                              {items.map((it) => (
+                                <option key={it.target} value={it.target}>
+                                  {it.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <CompactNumInput
+                          allowFloat
+                          value={mod.delta}
+                          onChange={(n) => updateModifier(mod.id, { delta: n })}
+                          className="w-20 px-1.5 py-1 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                          style={{ color, fontWeight: 700 }}
+                        />
+                        {meta?.unit && (
+                          <span className="text-[10px] font-mono-num text-[var(--ink-muted)] w-8">
+                            {meta.unit}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeModifier(mod.id)}
+                          title="Remove modifier"
+                          className="p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {parentAttr && (
+                        <div className="flex flex-wrap items-center gap-2 pl-4">
+                          <input
+                            type="text"
+                            value={mod.customLabel || ''}
+                            onChange={(e) => updateModifier(mod.id, { customLabel: e.target.value })}
+                            placeholder={`Custom label (default: ${meta?.shortLabel || meta?.label})`}
+                            className="flex-1 min-w-[160px] px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          />
+                          <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer select-none shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={mod.allowForSkills !== false}
+                              onChange={(e) => updateModifier(mod.id, { allowForSkills: e.target.checked })}
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Usable for Skills</span>
+                          </label>
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => removeModifier(mod.id)}
-                        title="Remove modifier"
-                        className="p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   );
                 })}

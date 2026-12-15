@@ -17,10 +17,13 @@ import {
   normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
-import { CharPowerEntry } from '../engine/characterMath';
+import { CharAttrKey, CharPowerEntry } from '../engine/characterMath';
 import { SavedBuild, makeSafeId } from '../lib/storage';
 import { User } from '../lib/firebase';
 import { PowerBuilderPanel } from './PowerBuilderPanel';
+
+const POWERS_FORGE_DRAFT_KEY = 'corps_powers_forge_draft_v1';
+const POWERS_FORGE_FOLDER_KEY = 'corps_powers_forge_folder_v1';
 
 interface PowersForgeViewProps {
   powerBuilds: SavedBuild[];
@@ -29,6 +32,7 @@ interface PowersForgeViewProps {
   user: User | null;
   activeCharacterName?: string;
   activeCharacterPow?: number;
+  activeCharacterAttrs?: Record<CharAttrKey, number>;
   canAddToActiveCharacter: boolean;
   onSavePowerBuild: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   onDeletePowerBuild: (build: SavedBuild) => Promise<void>;
@@ -43,18 +47,48 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   user,
   activeCharacterName,
   activeCharacterPow,
+  activeCharacterAttrs,
   canAddToActiveCharacter,
   onSavePowerBuild,
   onDeletePowerBuild,
   onAddPowerToActiveCharacter,
   onNotify,
 }) => {
-  const [folderName, setFolderName] = useState<string>(() => loadedPowerBuild?.folder || 'Powers');
+  const [folderName, setFolderName] = useState<string>(() => {
+    if (loadedPowerBuild?.folder) return loadedPowerBuild.folder;
+    try {
+      return sessionStorage.getItem(POWERS_FORGE_FOLDER_KEY) || 'Powers';
+    } catch {
+      return 'Powers';
+    }
+  });
   const [search, setSearch] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('ALL');
   const [storageFilter, setStorageFilter] = useState<'all' | 'local' | 'cloud'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loadSeq, setLoadSeq] = useState(0);
+  const [blankResetSeq, setBlankResetSeq] = useState(0);
+
+  const handleFolderChange = (nextFolder: string) => {
+    setFolderName(nextFolder);
+    try {
+      sessionStorage.setItem(POWERS_FORGE_FOLDER_KEY, nextFolder);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleNewBlankPower = () => {
+    onSelectLoadedPowerBuild(null);
+    handleFolderChange('Powers');
+    try {
+      sessionStorage.removeItem(POWERS_FORGE_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+    setBlankResetSeq((n) => n + 1);
+    onNotify('Started a clean blank power (detached from any library/character copy).');
+  };
 
   const folders = useMemo(() => {
     const set = new Set<string>(['Powers']);
@@ -206,7 +240,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
               type="text"
               list="powers-forge-folders"
               value={folderName}
-              onChange={(e) => setFolderName(e.target.value)}
+              onChange={(e) => handleFolderChange(e.target.value)}
               placeholder="Powers"
               className="w-36 px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
             />
@@ -216,18 +250,14 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
               ))}
             </datalist>
           </label>
-          {loadedPowerBuild && (
-            <button
-              type="button"
-              onClick={() => {
-                onSelectLoadedPowerBuild(null);
-                setLoadSeq((n) => n + 1);
-              }}
-              className="px-2.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
-            >
-              + New Blank Power
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleNewBlankPower}
+            className="px-2.5 py-1 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--bg-well)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
+            title="Start a clean blank power detached from any loaded library power or character sheet"
+          >
+            <Plus className="w-3.5 h-3.5" /> New Blank Power
+          </button>
         </div>
       </div>
 
@@ -235,7 +265,10 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5">
         <PowerBuilderPanel
           characterPow={activeCharacterPow}
+          characterAttrs={activeCharacterAttrs}
           loadedLibraryInput={loadedInputProp}
+          blankResetSeq={blankResetSeq}
+          draftStorageKey={POWERS_FORGE_DRAFT_KEY}
           editingLibraryBuildName={loadedPowerBuild?.name || null}
           isCloudSignedIn={Boolean(user)}
           onSaveToLibrary={(inp, res, mode, target) => void handleSaveToLibrary(inp, res, mode, target)}

@@ -362,6 +362,7 @@ export function coreItemToEquipment(
     id: `eq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     sourceCategory: `core:${item.category}`,
     name: item.name,
+    tl: item.tl,
     summaryText: summaryParts.join(' · ') || item.notes,
     size: item.size,
     massKg: item.massKg,

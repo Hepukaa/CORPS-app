@@ -851,22 +851,23 @@ function WorkbenchApp() {
     }
   }, [a11yLarge]);
 
-  // Keep ?share= / ?charShare= / ?party= synced in browser URL without reloading
+  // Keep ?share= / ?charShare= / ?party= synced in browser URL only while viewing that workspace
+  // so refreshing/reloading from Start or other tabs always opens Start instead of Campaign/GM.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
       const url = new URL(window.location.href);
-      if (activeShareCode) {
+      if (workspaceMode === 'forge' && activeShareCode) {
         url.searchParams.set('share', activeShareCode);
       } else {
         url.searchParams.delete('share');
       }
-      if (activeCharShareCode) {
+      if (workspaceMode === 'campaign' && activeCharShareCode) {
         url.searchParams.set('charShare', activeCharShareCode);
       } else {
         url.searchParams.delete('charShare');
       }
-      if (activePartyCode) {
+      if (workspaceMode === 'campaign' && activePartyCode) {
         url.searchParams.set('party', activePartyCode);
       } else {
         url.searchParams.delete('party');
@@ -875,7 +876,7 @@ function WorkbenchApp() {
     } catch {
       // ignore history errors in sandboxed iframes
     }
-  }, [activeShareCode, activeCharShareCode, activePartyCode]);
+  }, [workspaceMode, activeShareCode, activeCharShareCode, activePartyCode]);
 
   // Startup Firestore connectivity check & auth listener
   useEffect(() => {
@@ -3862,6 +3863,20 @@ function WorkbenchApp() {
             }}
             onNewCharTab={handleNewCharTab}
             onCloseCharTab={handleCloseCharTab}
+            onReorderCharTabs={(fromTabId, toTabId, position) => {
+              setCharTabs((prev) => {
+                const fromIdx = prev.findIndex((t) => t.tabId === fromTabId);
+                const toIdx = prev.findIndex((t) => t.tabId === toTabId);
+                if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+                const next = [...prev];
+                const [moved] = next.splice(fromIdx, 1);
+                const newTargetIdx = next.findIndex((t) => t.tabId === toTabId);
+                if (newTargetIdx < 0) return prev;
+                const insertAt = position === 'after' ? newTargetIdx + 1 : newTargetIdx;
+                next.splice(insertAt, 0, moved);
+                return next;
+              });
+            }}
             onToggleTabLock={handleToggleTabLock}
             onOpenSharedCharTab={handleOpenSharedCharTab}
             onSavePersonalCopyFromTab={handleSavePersonalCopyFromTab}
@@ -3908,6 +3923,7 @@ function WorkbenchApp() {
               setWizardOpen(false);
             }}
             onOpenPowersForge={() => setWorkspaceMode('powers')}
+            onSavePowerBuild={handleSaveBuild}
             activePartyMembers={activePartyMembers}
             activePartyCarries={activePartyCarries}
             onOpenDmWithUser={handleOpenDmWithUser}
@@ -3969,6 +3985,7 @@ function WorkbenchApp() {
             user={user}
             activeCharacterName={character.name || undefined}
             activeCharacterPow={character.attrs.POW}
+            activeCharacterAttrs={calcCharacter(character).effectiveAttrs}
             canAddToActiveCharacter={activeCharTab.kind === 'own' && !activeCharTab.locked}
             onSavePowerBuild={handleSaveBuild}
             onDeletePowerBuild={handleDeleteBuild}
