@@ -477,9 +477,8 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                   </span>
                   <CompactNumInput
                     min={0}
-                    max={30}
                     value={difficulty}
-                    onChange={(n) => setDifficulty(Math.max(0, Math.min(30, n)))}
+                    onChange={(n) => setDifficulty(Math.max(0, n))}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                   />
                 </label>
@@ -487,10 +486,8 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 <label className="sm:col-span-3">
                   <span className="text-[11px] text-[var(--ink-muted)] block mb-0.5">Situational Mod</span>
                   <CompactNumInput
-                    min={-20}
-                    max={20}
                     value={situationalMod}
-                    onChange={(n) => setSituationalMod(Math.max(-20, Math.min(20, n)))}
+                    onChange={(n) => setSituationalMod(n)}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                   />
                 </label>

@@ -2221,10 +2221,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           </label>
                           <CompactNumInput
                             min={0}
-                            max={20}
                             value={taskDifficulty}
                             onChange={(n) =>
-                              setTaskDifficulty(Math.max(0, Math.min(20, Math.round(n))))
+                              setTaskDifficulty(Math.max(0, Math.round(n)))
                             }
                             className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
                           />

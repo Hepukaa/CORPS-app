@@ -2917,7 +2917,7 @@ function WorkbenchApp() {
         folder: sanitizeCharFolder(rec.folder || parsed.folder),
         presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy || parsed.presencePrivacy),
         sizeLevel: Number.isFinite(Number(parsed.sizeLevel))
-          ? Math.max(-10, Math.min(20, Math.round(Number(parsed.sizeLevel))))
+          ? Math.round(Number(parsed.sizeLevel))
           : 0,
         agingConfig: parsed.agingConfig ? resolveAgingConfig(parsed.agingConfig) : undefined,
         locked: Boolean(parsed.locked),
@@ -5500,7 +5500,7 @@ const MeleeForm: React.FC<{
         onChange={(x) => upd('qual', +x)}
       />
       <NumField label="TL cost diff (−4 to +3)" value={v.tld} onChange={(x) => upd('tld', x)} />
-      <NumField label="User STR (CORPS DV / throw)" value={v.str ?? 4} onChange={(x) => upd('str', x)} min={1} max={30} />
+      <NumField label="User STR (CORPS DV / throw)" value={v.str ?? 4} onChange={(x) => upd('str', x)} min={1} />
       <SelField
         label="Energy-enhanced"
         value={v.en}

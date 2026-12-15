@@ -961,7 +961,7 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
         .map((c, idx) => ({
           id: typeof c.id === 'string' && c.id ? c.id : `cenh_${idx}_${Date.now().toString(36)}`,
           label: typeof c.label === 'string' ? c.label : '',
-          spAddition: Math.max(-30, Math.min(100, Math.round(Number(c.spAddition) || 0))),
+          spAddition: Math.round(Number(c.spAddition) || 0),
           valueText: typeof c.valueText === 'string' ? c.valueText : undefined,
           note: typeof c.note === 'string' ? c.note : undefined,
         }))
@@ -973,7 +973,7 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
         .map((c, idx) => ({
           id: typeof c.id === 'string' && c.id ? c.id : `clim_${idx}_${Date.now().toString(36)}`,
           label: typeof c.label === 'string' ? c.label : '',
-          spReduction: Math.max(-30, Math.min(100, Math.round(Number(c.spReduction) || 0))),
+          spReduction: Math.round(Number(c.spReduction) || 0),
           valueText: typeof c.valueText === 'string' ? c.valueText : undefined,
           note: typeof c.note === 'string' ? c.note : undefined,
         }))
@@ -982,8 +982,8 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
   return {
     ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
     ...raw,
-    minAttrThreshold: Math.max(1, Math.min(30, Math.round(Number(raw.minAttrThreshold) || 4))),
-    combatRollExtraRm: Math.max(0, Math.min(20, Math.round(Number(raw.combatRollExtraRm) || 0))),
+    minAttrThreshold: Math.max(1, Math.round(Number(raw.minAttrThreshold) || 4)),
+    combatRollExtraRm: Math.max(0, Math.round(Number(raw.combatRollExtraRm) || 0)),
     limitedEffectSp: Math.max(0, Math.min(5, Math.round(Number(raw.limitedEffectSp) || 0))),
     similarPowerSp: Math.max(0, Math.min(5, Math.round(Number(raw.similarPowerSp) || 0))),
     similarSchoolPenaltySp: Math.max(
@@ -1037,7 +1037,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
           legacyCustom.push({
             id: c.id || `clim_mig_${Math.random().toString(36).slice(2, 6)}`,
             label: c.label || '',
-            spReduction: Math.max(0, Math.min(20, Math.round(Number(c.spReduction) || 0))),
+            spReduction: Math.max(0, Math.round(Number(c.spReduction) || 0)),
             note: c.note,
           });
         }
@@ -1046,7 +1046,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
       legacyCustom.push({
         id: 'clim_legacy',
         label: raw.customLimitationLabel || 'Custom Limitation',
-        spReduction: Math.max(0, Math.min(20, Math.round(Number(raw.customLimitationSp) || 0))),
+        spReduction: Math.max(0, Math.round(Number(raw.customLimitationSp) || 0)),
       });
     }
     if (Array.isArray(raw.limitations)) {
@@ -1089,7 +1089,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
             : 'power';
         const maxF = mType === 'time' ? 4.0 : 2.0;
         const factor = Math.max(1.05, Math.min(maxF, Number(m.factor) || maxF));
-        const count = Math.max(1, Math.min(10, Math.round(Number(m.count) || 1)));
+        const count = Math.max(1, Math.round(Number(m.count) || 1));
         return {
           id: typeof m.id === 'string' && m.id ? m.id : `mult_${i}_${Date.now().toString(36)}`,
           label: typeof m.label === 'string' && m.label.trim() ? m.label : `${mType[0].toUpperCase()}${mType.slice(1)} Multiple #${i + 1}`,
@@ -1120,14 +1120,14 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
   }
 
   const multNum = Number(raw.campaignCostMultiplier);
-  const campaignCostMultiplier = Number.isFinite(multNum) && multNum > 0 ? Math.min(10, multNum) : 1.0;
+  const campaignCostMultiplier = Number.isFinite(multNum) && multNum > 0 ? multNum : 1.0;
 
   return {
     name: typeof raw.name === 'string' ? raw.name : DEFAULT_POWER_INPUT.name,
     powerType,
     customPowerLabel: typeof raw.customPowerLabel === 'string' ? raw.customPowerLabel : '',
     attrSource,
-    powLevel: Math.max(1, Math.min(30, Math.round(Number(raw.powLevel) || DEFAULT_POWER_INPUT.powLevel))),
+    powLevel: Math.max(1, Math.round(Number(raw.powLevel) || DEFAULT_POWER_INPUT.powLevel)),
     campaignCostMultiplier,
     minCostOrder: raw.minCostOrder === 'after_multiplier' ? 'after_multiplier' : 'before_multiplier',
     allowFractionalBelow5Sp: Boolean(raw.allowFractionalBelow5Sp),
@@ -1138,7 +1138,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
     modifiers,
     multiples,
     damageMode: raw.damageMode === 'nonlethal' ? 'nonlethal' : 'lethal',
-    baseDifficulty: Math.max(1, Math.min(25, Math.round(Number(raw.baseDifficulty) || 4))),
+    baseDifficulty: Math.max(1, Math.round(Number(raw.baseDifficulty) || 4)),
     notes: typeof raw.notes === 'string' ? raw.notes : '',
     statModifiers: Array.isArray(raw.statModifiers) ? raw.statModifiers : undefined,
     highlightColor: typeof raw.highlightColor === 'string' ? raw.highlightColor : undefined,
@@ -1669,7 +1669,7 @@ function applyMinAndCampaign(
 export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult {
   const input = normalizePowerInput(rawInput);
   const typeDef = CORPS_POWER_TYPES.find((t) => t.id === input.powerType) || CORPS_POWER_TYPES[0];
-  const sourcePow = Math.max(1, Math.min(30, Math.round(Number(input.powLevel) || 5)));
+  const sourcePow = Math.max(1, Math.round(Number(input.powLevel) || 5));
   const aptitudeOnly = Boolean(input.modifiers.aptitudeOnly);
   // CORPS p. 6 / p. 98: Aptitude = round_half_up(Attr / 4); Aptitude-Only powers only operate at Aptitude level
   const aptitudePow = roundHalfUp(sourcePow / 4);
@@ -1699,7 +1699,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
       warnings.push(`"${m.label}": Power Multiples are disallowed when "Aptitude Only (−3 SP)" is checked (Basic p. 98).`);
     }
 
-    const count = Math.max(1, Math.min(10, Math.round(Number(m.count) || 1)));
+    const count = Math.max(1, Math.round(Number(m.count) || 1));
     const fullStep = m.type === 'time' ? 4.0 : 2.0;
     const factor = Math.max(1.05, Math.min(fullStep, Number(m.factor) || fullStep));
     const isFractional = factor < fullStep - 0.0001;
@@ -1976,7 +1976,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
       ? input.modifiers.castingRollDiff
       : religiousMagicDiff !== null
         ? religiousMagicDiff
-        : Math.max(1, Math.min(25, Math.round(Number(input.baseDifficulty) || 4)));
+        : Math.max(1, Math.round(Number(input.baseDifficulty) || 4));
 
   const rollAttr: CharAttrKey = input.modifiers.combatRollEnabled
     ? input.modifiers.combatRollType === 'ranged'

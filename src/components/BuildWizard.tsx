@@ -685,7 +685,7 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
                 <SelField label="Mount" value={conv.mt} options={MNT.map((m, i) => [i, m[1]])} onChange={(x) => setConv((p) => ({ ...p, mt: +x }))} />
               </GuideBlock>
               <GuideBlock explain="Used only to calculate how hard the gun kicks in your character's hands (average adult CORPS Strength is 4). Changing STR does not alter the gun itself.">
-                <NumField label="User STR" value={conv.str} onChange={(x) => setConv((p) => ({ ...p, str: x }))} min={1} max={20} />
+                <NumField label="User STR" value={conv.str} onChange={(x) => setConv((p) => ({ ...p, str: x }))} min={1} />
               </GuideBlock>
             </div>
           )}
@@ -1031,8 +1031,8 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
               {arm.mode === 'personal' && (
                 <GuideBlock explain="Used to calculate total body surface area (1.75 m = 1.80 m² adult human) and how much unpowered armor weight your wearer can carry without Agility penalties (average STR is 4).">
                   <div className="space-y-1">
-                    <NumField label="Wearer height (m)" value={arm.wearerHeightM} onChange={(x) => setArm((p) => ({ ...p, wearerHeightM: x }))} step={0.05} min={0.8} max={3.5} />
-                    <NumField label="Wearer STR (encumbrance)" value={arm.wearerStr} onChange={(x) => setArm((p) => ({ ...p, wearerStr: x }))} min={1} max={20} />
+                    <NumField label="Wearer height (m)" value={arm.wearerHeightM} onChange={(x) => setArm((p) => ({ ...p, wearerHeightM: x }))} step={0.05} min={0.05} />
+                    <NumField label="Wearer STR (encumbrance)" value={arm.wearerStr} onChange={(x) => setArm((p) => ({ ...p, wearerStr: x }))} min={1} />
                   </div>
                 </GuideBlock>
               )}

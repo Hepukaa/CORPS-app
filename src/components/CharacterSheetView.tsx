@@ -1405,7 +1405,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const updAttr = (k: CharAttrKey, val: number) =>
     setCharacter((prev) => ({
       ...prev,
-      attrs: { ...prev.attrs, [k]: Math.max(0, Math.min(30, val)) },
+      attrs: { ...prev.attrs, [k]: Math.max(0, val) },
     }));
 
   const updAttrCostMod = (k: CharAttrKey, nextMod: TraitCostMod) =>
@@ -3011,7 +3011,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="flex items-center gap-1">
                       <BufferedNumInput
                         value={character.heightCm}
-                        min={10}
+                        min={0}
+                        allowFloat
                         fallback={derived.normalHeightCm}
                         locked={isLocked}
                         lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
@@ -3052,12 +3053,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <BufferedNumInput
                     value={character.age}
                     min={0}
-                    max={10000}
                     fallback={20}
                     locked={isLocked}
                     lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
                     onChange={(v) => upd('age', v)}
-                    className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
+                    className="w-14 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
                   />
                   <span className="text-[11px] text-[var(--ink-muted)] shrink-0">yrs</span>
                   {derived.apparentAge !== character.age && (
@@ -3132,7 +3132,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="flex items-center gap-1">
                       <BufferedNumInput
                         value={character.weightKg}
-                        min={1}
+                        min={0}
                         allowFloat
                         fallback={derived.normalWeightKg}
                         locked={isLocked}
@@ -3163,7 +3163,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     title={
                       szMod
                         ? `${szMod.title} — ${derived.sizeEffects.summary}`
-                        : `CORPS p. 26 Size Level (−10 to +20, 5 AP/lvl). ${derived.sizeEffects.summary}`
+                        : `CORPS p. 26 Size Level (5 AP/lvl). ${derived.sizeEffects.summary}`
                     }
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -3179,14 +3179,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="flex items-center gap-1.5">
                       <BufferedNumInput
                         value={derived.sizeLevel}
-                        min={-10}
-                        max={20}
                         fallback={0}
                         locked={isLocked}
                         lockedDisplay={derived.sizeLevel === 0 ? '0 (Normal)' : signed(derived.sizeLevel)}
                         lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
                         onChange={(v) => {
-                          const nextSize = Math.max(-10, Math.min(20, Math.round(v)));
+                          const nextSize = Math.round(v);
                           setCharacter((prev) => {
                             const prevSize = Number.isFinite(Number(prev.sizeLevel))
                               ? Math.round(Number(prev.sizeLevel))
@@ -3538,12 +3536,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <BufferedNumInput
                             value={character.attrs[k]}
                             min={0}
-                            max={30}
                             fallback={1}
                             locked={isLocked}
                             lockedClassName="font-mono-num font-bold text-[var(--ink-main)]"
                             onChange={(v) => updAttr(k, v)}
-                            className="w-10 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
+                            className="w-12 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] py-0.5 text-[var(--ink-main)]"
                           />
                           {attrMod && (
                             <span
@@ -5846,10 +5843,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 <BufferedNumInput
                                   value={quickHitDv}
                                   min={0}
-                                  max={200}
                                   fallback={0}
                                   onChange={setQuickHitDv}
-                                  className="w-11 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                  className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
                                 />
                               </label>
                               <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
@@ -5926,7 +5922,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <BufferedNumInput
                             value={character.exertionUsed}
                             min={0}
-                            max={derived.exertionMax}
                             fallback={0}
                             locked={isLocked}
                             lockedClassName="col-span-2 text-center font-mono-num"
@@ -6591,14 +6586,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               <td className="px-0.5 py-1 text-center align-middle">
                                 <BufferedNumInput
                                   value={sk.costShift}
-                                  min={-4}
-                                  max={4}
                                   fallback={0}
                                   locked={isLocked}
                                   lockedDisplay={sk.costShift === 0 ? '0' : signed(sk.costShift)}
                                   lockedClassName="w-full text-center font-mono-num text-[var(--ink-muted)]"
                                   onChange={(v) => updSkill(sk.id, { costShift: v })}
-                                  title="Difficulty modifier (-2..+4, e.g. +1 Medicine)"
+                                  title="Difficulty modifier (e.g. +1 Medicine)"
                                   className="w-full bg-[var(--bg-canvas)] border border-[var(--border-line)] text-center font-mono-num min-w-0 py-0.5"
                                 />
                               </td>
@@ -6810,8 +6803,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   <td className="px-0.5 py-0.5 text-center align-middle">
                                     <BufferedNumInput
                                       value={sec.costShift}
-                                      min={-4}
-                                      max={4}
                                       fallback={0}
                                       locked={isLocked}
                                       lockedDisplay={sec.costShift === 0 ? '0' : signed(sec.costShift)}
@@ -7005,8 +6996,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     <td className="px-0.5 py-0.5 text-center align-middle">
                                       <BufferedNumInput
                                         value={ter.costShift}
-                                        min={-4}
-                                        max={4}
                                         fallback={0}
                                         locked={isLocked}
                                         lockedDisplay={ter.costShift === 0 ? '0' : signed(ter.costShift)}
@@ -9935,7 +9924,6 @@ const EquipmentItemCard: React.FC<{
                 <BufferedNumInput
                   value={item.shieldBlockBonus ?? 0}
                   min={0}
-                  max={8}
                   fallback={0}
                   onChange={(v) => onUpdate({ shieldBlockBonus: v })}
                   className="w-10 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"

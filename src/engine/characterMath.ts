@@ -1458,13 +1458,14 @@ export interface SizeEffectsSummary {
 }
 
 export function sizeMassMultiplier(sizeLevel: number): number {
-  const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
-  return s >= 0 ? Math.pow(1.5, s) : Math.pow(0.5, Math.abs(s));
+  const s = Math.round(Number(sizeLevel) || 0);
+  const raw = s >= 0 ? Math.pow(1.5, s) : Math.pow(0.5, Math.abs(s));
+  return Number.isFinite(raw) ? raw : s >= 0 ? Number.MAX_VALUE : 0;
 }
 
-/** CORPS Size rules (Core p. 26) with per-level automatic Height scaling (+50cm/lvl up, ×0.5/lvl down) */
+/** CORPS Size rules (Core p. 26) with per-level automatic Height scaling (+50cm/lvl up, ÷1.5/÷2 down) */
 export function calcSizeEffects(sizeLevel: number): SizeEffectsSummary {
-  const s = Math.max(-10, Math.min(20, Math.round(Number(sizeLevel) || 0)));
+  const s = Math.round(Number(sizeLevel) || 0);
   const massMult = sizeMassMultiplier(s);
   if (s >= 0) {
     const pairs = Math.floor(s / 2);
@@ -1520,8 +1521,8 @@ export function scaleBodyForSizeChange(
   oldSizeLevel: number,
   newSizeLevel: number
 ): { weightKg: number; heightCm: number; sizeLevel: number } {
-  const prevS = Math.max(-10, Math.min(20, Math.round(Number(oldSizeLevel) || 0)));
-  const nextS = Math.max(-10, Math.min(20, Math.round(Number(newSizeLevel) || 0)));
+  const prevS = Math.round(Number(oldSizeLevel) || 0);
+  const nextS = Math.round(Number(newSizeLevel) || 0);
   if (prevS === nextS) {
     return { weightKg, heightCm, sizeLevel: nextS };
   }
@@ -1529,23 +1530,34 @@ export function scaleBodyForSizeChange(
   const nextFx = calcSizeEffects(nextS);
 
   // Exact CORPS mass scaling: 1.5^n for positive size, 0.5^|n| for negative size
-  const massRatio = nextFx.massMult / Math.max(1e-6, prevFx.massMult);
-  const rawWeight = Math.max(0.1, (Number(weightKg) || 60) * massRatio);
-  const scaledWeight = rawWeight < 10 ? r(rawWeight, 2) : Math.round(rawWeight * 10) / 10;
+  const massRatio =
+    prevFx.massMult > 0 && Number.isFinite(nextFx.massMult / prevFx.massMult)
+      ? nextFx.massMult / prevFx.massMult
+      : 1;
+  const rawWeight = Math.max(0, (Number(weightKg) || 60) * massRatio);
+  const scaledWeight = !Number.isFinite(rawWeight)
+    ? weightKg
+    : rawWeight < 10
+      ? r(rawWeight, 3)
+      : Math.round(rawWeight * 10) / 10;
 
   // Per-level automatic height scaling:
   // Positive size: +50cm (+0.5m) per level (+1m per 2 levels)
-  // Negative size: half height (×0.5) per level
-  const curH = Math.max(1, Number(heightCm) || 175);
+  // Negative size: every -2 halves height with ×1.5 odd steps
+  const curH = Math.max(0.01, Number(heightCm) || 175);
   const baseH =
     prevS >= 0
-      ? Math.max(20, curH - prevFx.heightDeltaCm)
-      : Math.max(20, curH / Math.max(1e-6, prevFx.heightMult));
+      ? Math.max(1, curH - prevFx.heightDeltaCm)
+      : Math.max(1, prevFx.heightMult > 0 ? curH / prevFx.heightMult : curH);
   const rawHeight =
     nextS >= 0
       ? baseH + nextFx.heightDeltaCm
       : baseH * nextFx.heightMult;
-  const scaledHeight = rawHeight < 10 ? Math.max(1, r(rawHeight, 1)) : Math.max(1, Math.round(rawHeight));
+  const scaledHeight = !Number.isFinite(rawHeight)
+    ? heightCm
+    : rawHeight < 10
+      ? r(Math.max(0, rawHeight), 2)
+      : Math.round(rawHeight);
 
   return {
     weightKg: scaledWeight,
@@ -2284,19 +2296,21 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   // Height, Size Level (exact CORPS p. 26) & Weight (optional detach from STR)
   const str = Math.max(1, effectiveAttrs.STR || 1);
-  const sizeLevel = Math.max(-10, Math.min(20, Math.round((Number(ch.sizeLevel) || 0) + getMod('sizeLevel'))));
+  const sizeLevel = Math.round((Number(ch.sizeLevel) || 0) + getMod('sizeLevel'));
   const sizeEffects = calcSizeEffects(sizeLevel);
   const weightDetachedFromStr = Boolean(ch.weightDetachedFromStr);
-  const effectiveHeightCm = Math.max(5, Math.round((Number(ch.heightCm) || 175) + getMod('heightCm')));
-  const effectiveWeightKg = Math.max(0.1, r((Number(ch.weightKg) || 60) + getMod('weightKg'), 1));
+  const rawEffH = (Number(ch.heightCm) || 175) + getMod('heightCm');
+  const effectiveHeightCm = rawEffH < 10 ? r(Math.max(0, rawEffH), 2) : Math.round(rawEffH);
+  const effectiveWeightKg = Math.max(0, r((Number(ch.weightKg) || 60) + getMod('weightKg'), 2));
 
   const normalWeightKg = weightDetachedFromStr
     ? effectiveWeightKg
-    : r(str * 15 * sizeEffects.massMult, 1);
-  const normalHeightCm =
+    : r(str * 15 * sizeEffects.massMult, 2);
+  const rawNormalH =
     sizeLevel >= 0
-      ? Math.max(10, Math.round(175 + sizeEffects.heightDeltaCm))
-      : Math.max(5, Math.round(175 * sizeEffects.heightMult));
+      ? 175 + sizeEffects.heightDeltaCm
+      : 175 * sizeEffects.heightMult;
+  const normalHeightCm = rawNormalH < 10 ? r(Math.max(0, rawNormalH), 2) : Math.round(rawNormalH);
   const sizeToHitMod = sizeEffects.toHitDiffMod;
   const sizeReachMod = sizeEffects.meleeReachMod;
   const sizeReachHexBonus = sizeEffects.hexReachBonus;

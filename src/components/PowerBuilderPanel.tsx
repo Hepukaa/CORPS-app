@@ -335,7 +335,6 @@ const ModifierBlockEditor: React.FC<{
                     ariaLabel="Minimum attribute rating required"
                     value={mods.minAttrThreshold}
                     min={1}
-                    max={30}
                     onChange={(v) => patch({ minAttrThreshold: v })}
                     className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
                   />
@@ -472,7 +471,6 @@ const ModifierBlockEditor: React.FC<{
                           ariaLabel="Extra Range Mod (+1 SP each)"
                           value={mods.combatRollExtraRm}
                           min={0}
-                          max={20}
                           onChange={(v) => patch({ combatRollExtraRm: v })}
                           className="w-11 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-center"
                         />
@@ -1180,10 +1178,10 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     const norm = normalizePowerAttrSource(src);
     if (norm === 'item_pow') return null;
     if (characterAttrs && typeof characterAttrs[norm] === 'number' && Number.isFinite(characterAttrs[norm])) {
-      return Math.max(1, Math.min(30, Math.round(characterAttrs[norm])));
+      return Math.max(1, Math.round(characterAttrs[norm]));
     }
     if (norm === 'POW' && typeof characterPow === 'number' && Number.isFinite(characterPow)) {
-      return Math.max(1, Math.min(30, Math.round(characterPow)));
+      return Math.max(1, Math.round(characterPow));
     }
     return null;
   };
@@ -1587,7 +1585,6 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                   ariaLabel="Base power attribute rating"
                   value={input.powLevel}
                   min={1}
-                  max={30}
                   onChange={(v) => setField('powLevel', v)}
                   className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs"
                 />

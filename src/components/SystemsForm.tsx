@@ -352,7 +352,7 @@ export const CraftingForm: React.FC<{
       <CheckField label="Complementary skills (−1 Diff)" checked={v.complementarySkills} onChange={(x) => upd('complementarySkills', x)} />
 
       <GroupHeader title="Bug Prediction & Debugging (VDS pp. 109–113)" />
-      <NumField label="Technician / engineer skill" value={v.techSkill ?? 6} onChange={(x) => upd('techSkill', x)} min={1} max={20} />
+      <NumField label="Technician / engineer skill" value={v.techSkill ?? 6} onChange={(x) => upd('techSkill', x)} min={1} />
       <NumField
         label={attachedBugCount > 0 ? `Manual bug count (using ${attachedBugCount} attached)` : 'Bugs to debug (0–50)'}
         value={v.bugCount ?? 1}
@@ -899,8 +899,8 @@ export const ArmorForm: React.FC<{
       {v.mode === 'personal' ? (
         <>
           <GroupHeader title={isSplit ? 'Wearer & Independent Soak / B.T. Coverage' : 'Wearer & Hit Location Coverage (CORPS pp. 64–65)'} />
-          <NumField label="Wearer height (m)" value={v.wearerHeightM} onChange={(x) => upd('wearerHeightM', x)} step={0.05} min={0.8} max={3.5} />
-          <NumField label="Wearer STR (encumbrance)" value={v.wearerStr} onChange={(x) => upd('wearerStr', x)} min={1} max={20} />
+          <NumField label="Wearer height (m)" value={v.wearerHeightM} onChange={(x) => upd('wearerHeightM', x)} step={0.05} min={0.05} />
+          <NumField label="Wearer STR (encumbrance)" value={v.wearerStr} onChange={(x) => upd('wearerStr', x)} min={1} />
 
           {/* Granular Individual Limb Coverage Toggles */}
           <div className="mt-1.5 mb-2 p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5">

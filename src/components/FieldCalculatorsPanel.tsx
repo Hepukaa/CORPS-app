@@ -722,8 +722,6 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <NumBox
               ariaLabel="Weapon range modifier"
               value={resolvedWeaponRm}
-              min={-4}
-              max={25}
               onChange={(v) => setInputs((prev) => ({ ...prev, shotWeaponId: 'custom', shotWeaponRm: v }))}
             />
           </label>

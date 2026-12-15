@@ -777,7 +777,7 @@ export function calcCrafting(v: CraftingInput, attachedBugs: AttachedBug[] = [])
   const qaDays = qaOpt.timeFrac > 0 ? buildDays * qaOpt.timeFrac * (1 + Math.max(0, buildDiff - 4) * 0.08) : 0;
 
   // Expected Margin-of-Failure Bugs & Bug-Fixing Time (VDS pp. 109–113)
-  const techSkill = Math.max(1, Math.min(20, Math.round(v.techSkill ?? 6)));
+  const techSkill = Math.max(1, Math.round(v.techSkill ?? 6));
   const designMoF = Math.max(0, designDiff - techSkill);
   const buildMoF = Math.max(0, buildDiff - techSkill);
   const latentBugBias = Math.max(0, (v.prototype ? 1 : 0) + (v.cuttingEdge ? 1 : 0) + precOpt.bugBias);
@@ -2589,9 +2589,9 @@ export function calcArmor(v: ArmorInput): CalcResult {
   }
 
   // ── PERSONAL BODY ARMOR / CLOTHING / BATTLESUIT MODE ───────────────────────
-  const heightM = Math.max(0.8, Math.min(3.5, v.wearerHeightM || 1.75));
+  const heightM = Math.max(0.05, Number(v.wearerHeightM) || 1.75);
   const bodyAreaM2 = 1.8 * Math.pow(heightM / 1.75, 2);
-  const str = Math.max(1, Math.min(20, Math.round(v.wearerStr || 4)));
+  const str = Math.max(1, Math.round(v.wearerStr || 4));
 
   let coveredAreaM2 = 0;
   let coveredFrac = 0;
