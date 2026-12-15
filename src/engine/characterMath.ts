@@ -272,6 +272,8 @@ export interface CharAdvDisad {
   note?: string;
   modifiers?: TraitStatModifier[];
   highlightColor?: string;
+  /** Lock trait to top of list in user's custom order (excluded from auto-sorting) */
+  pinned?: boolean;
 }
 
 export interface CorpsTraitPreset {
@@ -599,6 +601,8 @@ export interface CharSkill {
   checkDiffPenalty?: boolean;       // CORPS p. 23: Natural Debility (+4 difficulty on checks, does NOT alter learning cost)
   /** Optional ID of a specialized Trait/Power attribute attachment (e.g. Movement HLT, Cognitive AWR) */
   customAttrModId?: string;
+  /** Lock skill to top of list in user's custom order (excluded from auto-sorting) */
+  pinned?: boolean;
   secondary?: CharSubSkill[];
 }
 
@@ -711,6 +715,8 @@ export interface HitLocationDamage {
   maxLt?: number;
   /** Temporary turn-shock impairment from a Non-Lethal hit (cleared on End Turn) */
   turnShock?: number;
+  /** Partial healing progress (0..3 HLT) banked toward healing 1 pt of Broken Bone lethal impairment (4 HLT per 1 LT) */
+  ltHealProgress?: number;
   manualArmor: number; // legacy Soak modifier fallback
   modSoak?: number;    // +/- power / innate / environmental Soak modifier
   modBt?: number;      // +/- power / innate / environmental Blunt Trauma modifier
@@ -1383,6 +1389,8 @@ export interface CorpsCharacter {
   customStats: string[];
   customStatFormulas?: (AttackFormulaConfig | null)[];
   hitLocs: Record<HitLocKey, HitLocationDamage>;
+  /** When true, disables all automatic penalties/changes caused by taking damage (movement drop, bleed HLT loss, impairment & spillover penalties) */
+  disableAutoDamageEffects?: boolean;
   exertionUsed: number;
   injuries: string[];
   advDisads: CharAdvDisad[];
@@ -2442,10 +2450,11 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2);
   const exertionHltLost = Math.max(0, exertionBaseHlt - exertionCurrentHlt);
 
+  const autoDamageDisabled = Boolean(ch.disableAutoDamageEffects);
   const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
   const rawBleedHltLost = bleeders.reduce((s, w) => s + Math.max(0, Math.round(Number(w.hltLost) || 0)), 0);
-  // Cap bleeding HLT penalty to Base HLT (once HLT reaches 0 the character is already dead)
-  const bleedHltLost = Math.min(hlt, rawBleedHltLost);
+  // Cap bleeding HLT penalty to Base HLT (once HLT reaches 0 the character is already dead); 0 when auto damage effects disabled
+  const bleedHltLost = autoDamageDisabled ? 0 : Math.min(hlt, rawBleedHltLost);
   const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
   const activeBleedersCount = activeBleeders.length;
   const currentHlt = Math.max(0, hlt - exertionHltLost - bleedHltLost);
@@ -2584,34 +2593,42 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const impByKey = new Map<HitLocKey, number>(baseHitLocs.map((row) => [row.key, row.imp]));
   const wholeBodyImp = impByKey.get('wholeBody') || 0;
   const lostHltPenalty = Math.max(0, hlt - currentHlt);
-  const globalPenalty = wholeBodyImp + lostHltPenalty;
+  const globalPenalty = autoDamageDisabled ? 0 : wholeBodyImp + lostHltPenalty;
 
   const hitLocRows: CharHitLocComputed[] = baseHitLocs.map((row) => {
     const adjKeys = HIT_LOC_ADJACENCY[row.key] || [];
     const adjParts: string[] = [];
     let adjSpillover = 0;
-    for (const ak of adjKeys) {
-      const aImp = impByKey.get(ak) || 0;
-      const spill = Math.floor(aImp / 2);
-      if (spill > 0) {
-        adjSpillover += spill;
-        const aMeta = HIT_LOCATION_META.find((m) => m.key === ak);
-        adjParts.push(`+${spill} ${aMeta ? aMeta.label.split(' (')[0] : ak}`);
+    if (!autoDamageDisabled) {
+      for (const ak of adjKeys) {
+        const aImp = impByKey.get(ak) || 0;
+        const spill = Math.floor(aImp / 2);
+        if (spill > 0) {
+          adjSpillover += spill;
+          const aMeta = HIT_LOCATION_META.find((m) => m.key === ak);
+          adjParts.push(`+${spill} ${aMeta ? aMeta.label.split(' (')[0] : ak}`);
+        }
       }
     }
-    const ownEffImp = Math.min(10, row.imp + row.turnShock);
-    const totalSkillPenalty =
-      row.key === 'wholeBody'
+    const ownEffImp = autoDamageDisabled ? 0 : Math.min(10, row.imp + row.turnShock);
+    const totalSkillPenalty = autoDamageDisabled
+      ? 0
+      : row.key === 'wholeBody'
         ? globalPenalty
         : ownEffImp + adjSpillover + globalPenalty;
     const parts: string[] = [];
-    if (row.key !== 'wholeBody' && row.imp > 0) parts.push(`Own Imp ${row.imp}`);
-    if (row.key !== 'wholeBody' && row.turnShock > 0) parts.push(`Turn Shock +${row.turnShock}`);
-    if (adjSpillover > 0) parts.push(`Adj Spillover ${adjSpillover} (${adjParts.join(', ')})`);
-    if (wholeBodyImp > 0) parts.push(`Entire Body ${wholeBodyImp}`);
-    if (lostHltPenalty > 0) parts.push(`Lost HLT ${lostHltPenalty}`);
-    const skillPenaltyBreakdown =
-      parts.length > 0 ? `Skill Penalty −${totalSkillPenalty}: ${parts.join(' + ')}` : 'No skill penalty (0)';
+    if (!autoDamageDisabled) {
+      if (row.key !== 'wholeBody' && row.imp > 0) parts.push(`Own Imp ${row.imp}`);
+      if (row.key !== 'wholeBody' && row.turnShock > 0) parts.push(`Turn Shock +${row.turnShock}`);
+      if (adjSpillover > 0) parts.push(`Adj Spillover ${adjSpillover} (${adjParts.join(', ')})`);
+      if (wholeBodyImp > 0) parts.push(`Entire Body ${wholeBodyImp}`);
+      if (lostHltPenalty > 0) parts.push(`Lost HLT ${lostHltPenalty}`);
+    }
+    const skillPenaltyBreakdown = autoDamageDisabled
+      ? 'Auto damage effects disabled (manual tracking)'
+      : parts.length > 0
+        ? `Skill Penalty −${totalSkillPenalty}: ${parts.join(' + ')}`
+        : 'No skill penalty (0)';
 
     return {
       ...row,
@@ -3603,10 +3620,11 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
       Math.max(0, Math.round(Number(cell?.nl) || 0)) + Math.max(0, Math.round(Number(cell?.lt) || 0))
     );
   };
+  const autoDamageDisabled = Boolean(ch.disableAutoDamageEffects);
   const lLegImp = findLocImp('lLeg');
   const rLegImp = findLocImp('rLeg');
-  const legInjuryMovePenalty = Math.floor((lLegImp + rLegImp) / 2);
-  const wholeBodyMovePenalty = findLocImp('wholeBody');
+  const legInjuryMovePenalty = autoDamageDisabled ? 0 : Math.floor((lLegImp + rLegImp) / 2);
+  const wholeBodyMovePenalty = autoDamageDisabled ? 0 : findLocImp('wholeBody');
   const injuryMovePenalty = legInjuryMovePenalty + wholeBodyMovePenalty;
 
   // Max movement (base 9 m/s adjusted for Size, custom bonus, trait/power Movement Speed mods,
@@ -4551,8 +4569,8 @@ export function calcCombatRecovery(inp: {
   const exPts = Math.max(0, Number(inp.exertionUsed) || 0);
   const nlPts = Math.max(0, Number(inp.nlDamage) || 0);
   const rawLtPts = Math.max(0, Number(inp.ltDamage) || 0);
-  // CORPS p. 51: Broken bone requires 4 healing points before the first point heals (+3 extra pts)
-  const ltPtsNeeded = rawLtPts <= 0 ? 0 : rawLtPts + (inp.brokenBone ? 3 : 0);
+  // Broken bones require 4 HLT (healing points) per 1 point of lethal impairment healed
+  const ltPtsNeeded = rawLtPts <= 0 ? 0 : inp.brokenBone ? rawLtPts * 4 : rawLtPts;
 
   const exTimeMin = exPts <= 0 ? 0 : (exPts / curHlt) * tm.exUnitMin;
   const nlTimeMin = nlPts <= 0 ? 0 : (nlPts / curHlt) * tm.nlUnitMin;

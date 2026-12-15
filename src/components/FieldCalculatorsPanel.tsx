@@ -344,8 +344,12 @@ export function computeAllFieldCalcs(
   const totalNl = derived.hitLocRows.reduce((s, l) => s + l.nl, 0);
   const largestSingleLtImp = derived.hitLocRows.reduce((mx, l) => Math.max(mx, l.lt > 0 ? l.imp : 0), 0);
 
+  const hasSheetBrokenBone =
+    derived.hitLocRows.some((l) => l.brokenBone) ||
+    (character.bleedingWounds || []).some((w) => w.brokenBone);
+
   const recoveryResult = calcCombatRecovery({
-    hlt: character.attrs.HLT,
+    hlt: derived.effectiveAttrs.HLT,
     currentHlt: derived.currentHlt,
     exertionUsed: character.exertionUsed,
     nlDamage: totalNl,
@@ -410,6 +414,7 @@ export function computeAllFieldCalcs(
     detectedSealed,
     htsResult,
     exertionResult,
+    hasSheetBrokenBone,
     recoveryResult,
     alcoholResult,
     accelResult,
@@ -537,6 +542,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     detectedSealed,
     htsResult,
     exertionResult,
+    hasSheetBrokenBone,
     recoveryResult,
     alcoholResult,
     accelResult,
@@ -1216,7 +1222,12 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               onChange={(e) => set('recBrokenBone', e.target.checked)}
               className="accent-[var(--accent)]"
             />
-            <span>Broken Bone (requires 4 healing pts before 1st lethal pt heals)</span>
+            <span>
+              Broken Bone (requires 4 HLT per 1 pt of lethal impairment healed)
+              {hasSheetBrokenBone && !inputs.recBrokenBone && (
+                <span className="ml-1 text-[var(--danger)] font-semibold">[Active on sheet]</span>
+              )}
+            </span>
           </label>
           <div className="grid grid-cols-3 gap-1.5 font-mono-num text-[11px] bg-[var(--bg-well)] p-2 border border-[var(--border-line)]">
             <div>

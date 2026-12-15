@@ -129,12 +129,22 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
 
   // Interactive Profile Picture Resize / Crop state
   const [resizeOpen, setResizeOpen] = useState(false);
-  const [avatarZoom, setAvatarZoom] = useState(100); // percentage 50..250
+  const [avatarCropSource, setAvatarCropSource] = useState('');
+  const [avatarSourceFile, setAvatarSourceFile] = useState<File | null>(null);
+  const [cropImgDims, setCropImgDims] = useState<{ w: number; h: number } | null>(null);
+  const [avatarZoom, setAvatarZoom] = useState(100); // percentage (dynamic min..300)
   const [avatarPanX, setAvatarPanX] = useState(0);   // -100..100 %
   const [avatarPanY, setAvatarPanY] = useState(0);   // -100..100 %
   const [avatarOutputPx, setAvatarOutputPx] = useState<128 | 256 | 384>(256);
   const [resizingBusy, setResizingBusy] = useState(false);
-  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{
+    x: number;
+    y: number;
+    panX: number;
+    panY: number;
+    maxPanX: number;
+    maxPanY: number;
+  } | null>(null);
 
   // Friends & Requests state
   const [addFriendUid, setAddFriendUid] = useState('');
@@ -164,22 +174,124 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     setDisplayName(myProfile?.displayName || user.displayName || user.email?.split('@')[0] || '');
     setAbout(myProfile?.about || '');
     setAvatarData(myProfile?.avatarData || user.photoURL || '');
+    setAvatarCropSource('');
+    setAvatarSourceFile(null);
+    setCropImgDims(null);
     setResizeOpen(false);
     setAvatarZoom(100);
     setAvatarPanX(0);
     setAvatarPanY(0);
   }, [myProfile, user]);
 
+  const activeCropSrc = avatarCropSource || avatarData;
+
+  // Measure natural dimensions of the active crop source whenever cropper opens or source changes
+  useEffect(() => {
+    if (!resizeOpen || !activeCropSrc) return;
+    let cancelled = false;
+    const el = new Image();
+    el.onload = () => {
+      if (!cancelled) {
+        setCropImgDims({
+          w: Math.max(1, el.naturalWidth),
+          h: Math.max(1, el.naturalHeight),
+        });
+      }
+    };
+    el.src = activeCropSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [resizeOpen, activeCropSrc]);
+
+  const CROP_PREVIEW_PX = 160;
+  const computeCropLayout = (boxSize: number, dims: { w: number; h: number } | null) => {
+    const nw = dims?.w || boxSize;
+    const nh = dims?.h || boxSize;
+    const coverScale = Math.max(boxSize / nw, boxSize / nh);
+    const containScale = Math.min(boxSize / nw, boxSize / nh);
+    const fitZoomPct = Math.max(15, Math.min(100, Math.floor((containScale / coverScale) * 100)));
+    const scale = coverScale * (avatarZoom / 100);
+    const drawW = nw * scale;
+    const drawH = nh * scale;
+    const maxPanX = Math.max(boxSize * 0.5, Math.abs(drawW - boxSize) / 2 + boxSize * 0.25);
+    const maxPanY = Math.max(boxSize * 0.5, Math.abs(drawH - boxSize) / 2 + boxSize * 0.25);
+    const dx = (boxSize - drawW) / 2 + (avatarPanX / 100) * maxPanX;
+    const dy = (boxSize - drawH) / 2 + (avatarPanY / 100) * maxPanY;
+    return { drawW, drawH, dx, dy, maxPanX, maxPanY, fitZoomPct };
+  };
+
+  const previewLayout = computeCropLayout(CROP_PREVIEW_PX, cropImgDims);
+
+  async function handleUseFullUncroppedImage() {
+    if (!activeCropSrc) return;
+    setResizingBusy(true);
+    try {
+      if (avatarSourceFile) {
+        // Preserves full uncropped aspect ratio (and preserves animated GIFs cleanly within 210 KB)
+        const data = await readImagePreservingGif(avatarSourceFile, 210_000, 512);
+        setAvatarData(data);
+        setResizeOpen(false);
+        onNotify(
+          avatarSourceFile.type === 'image/gif'
+            ? 'Loaded full animated GIF without cropping! Click "Save Profile" to publish.'
+            : 'Saved full uncropped image! Click "Save Profile" to publish.'
+        );
+        return;
+      }
+      if (activeCropSrc.startsWith('data:image/gif') && activeCropSrc.length <= 210_000) {
+        setAvatarData(activeCropSrc);
+        setResizeOpen(false);
+        onNotify('Kept full animated GIF without cropping! Click "Save Profile" to publish.');
+        return;
+      }
+      // Re-compress full uncropped image keeping exact aspect ratio
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode full image.'));
+        el.src = activeCropSrc;
+      });
+      const maxDim = 512;
+      const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth), maxDim / Math.max(1, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas not supported.');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      let dataUrl = canvas.toDataURL('image/webp', 0.88);
+      if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 205_000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      }
+      if (dataUrl.length > 205_000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+      }
+      setAvatarData(dataUrl);
+      setResizeOpen(false);
+      onNotify(`Saved full uncropped image (${w}×${h}px)! Click "Save Profile" to publish.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not save full image.');
+    } finally {
+      setResizingBusy(false);
+    }
+  }
+
   async function handleApplyAvatarResize() {
-    if (!avatarData) return;
+    if (!activeCropSrc) return;
     setResizingBusy(true);
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.crossOrigin = 'anonymous';
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Could not load image for resizing (external URLs may block canvas CORS — try uploading the image file directly).'));
-        el.src = avatarData;
+        el.onerror = () => reject(new Error('Could not load image for cropping (external URLs may block canvas CORS — try uploading the image file directly).'));
+        el.src = activeCropSrc;
       });
 
       const outSize = avatarOutputPx;
@@ -192,32 +304,24 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       ctx.fillStyle = '#111827';
       ctx.fillRect(0, 0, outSize, outSize);
 
-      const scaleBase = Math.max(outSize / Math.max(1, img.naturalWidth), outSize / Math.max(1, img.naturalHeight));
-      const scale = scaleBase * (avatarZoom / 100);
-      const drawW = img.naturalWidth * scale;
-      const drawH = img.naturalHeight * scale;
-      const dx = (outSize - drawW) / 2 + (avatarPanX / 100) * (outSize * 0.5);
-      const dy = (outSize - drawH) / 2 + (avatarPanY / 100) * (outSize * 0.5);
+      const layout = computeCropLayout(outSize, { w: Math.max(1, img.naturalWidth), h: Math.max(1, img.naturalHeight) });
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, dx, dy, drawW, drawH);
+      ctx.drawImage(img, layout.dx, layout.dy, layout.drawW, layout.drawH);
 
       let dataUrl = canvas.toDataURL('image/webp', 0.88);
-      if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 150_000) {
+      if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 180_000) {
         dataUrl = canvas.toDataURL('image/jpeg', 0.84);
       }
-      if (dataUrl.length > 150_000) {
+      if (dataUrl.length > 180_000) {
         dataUrl = canvas.toDataURL('image/jpeg', 0.68);
       }
       setAvatarData(dataUrl);
       setResizeOpen(false);
-      setAvatarZoom(100);
-      setAvatarPanX(0);
-      setAvatarPanY(0);
-      onNotify(`Resized profile picture to ${outSize}×${outSize}px! Click "Save Profile" to publish.`);
+      onNotify(`Applied ${outSize}×${outSize}px crop! Click "Save Profile" to publish.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not resize profile picture.');
+      onNotify(err instanceof Error ? err.message : 'Could not crop profile picture.');
     } finally {
       setResizingBusy(false);
     }
@@ -675,16 +779,42 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             const f = e.target.files?.[0];
                             e.target.value = '';
                             if (!f) return;
+                            if (!f.type.startsWith('image/')) {
+                              onNotify('Please choose a valid image file (PNG, JPG, WebP, or GIF).');
+                              return;
+                            }
                             try {
-                              const data = await readImagePreservingGif(f, 210_000, 256);
-                              setAvatarData(data);
+                              // Read FULL uncropped original image into the manual cropper immediately
+                              const rawDataUrl = await new Promise<string>((resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () => resolve(String(reader.result || ''));
+                                reader.onerror = () => reject(new Error('Could not read image file.'));
+                                reader.readAsDataURL(f);
+                              });
+                              const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                                const el = new Image();
+                                el.onload = () => resolve(el);
+                                el.onerror = () => reject(new Error('Could not decode image file.'));
+                                el.src = rawDataUrl;
+                              });
+                              setAvatarCropSource(rawDataUrl);
+                              setAvatarSourceFile(f);
+                              setCropImgDims({
+                                w: Math.max(1, img.naturalWidth),
+                                h: Math.max(1, img.naturalHeight),
+                              });
+                              setAvatarZoom(100);
+                              setAvatarPanX(0);
+                              setAvatarPanY(0);
+                              setResizeOpen(true);
+                              onNotify('Image loaded at full resolution — drag/zoom to crop manually, or click "Use Full Image".');
                             } catch (err) {
                               onNotify(err instanceof Error ? err.message : 'Could not load image.');
                             }
                           }}
                         />
                       </label>
-                      {avatarData && (
+                      {(avatarData || avatarCropSource) && (
                         <div className="flex flex-col items-center gap-1">
                           <button
                             type="button"
@@ -696,12 +826,15 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             }}
                             className="w-full px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
                           >
-                            {resizeOpen ? 'Close Resizer' : 'Resize / Crop Pic'}
+                            {resizeOpen ? 'Close Cropper' : 'Resize / Crop Pic'}
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               setAvatarData('');
+                              setAvatarCropSource('');
+                              setAvatarSourceFile(null);
+                              setCropImgDims(null);
                               setResizeOpen(false);
                             }}
                             className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
@@ -713,58 +846,86 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     </div>
 
                     <div className="space-y-3">
-                      {resizeOpen && avatarData && (
+                      {resizeOpen && activeCropSrc && (
                         <div className="border-2 border-[var(--accent)] bg-[var(--bg-well)] p-3 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-bold text-xs text-[var(--ink-main)]">
-                              Resize &amp; Crop Profile Picture
+                              Crop &amp; Frame Profile Picture
+                              {cropImgDims && (
+                                <span className="ml-1.5 font-mono-num font-normal text-[10px] text-[var(--ink-muted)]">
+                                  ({cropImgDims.w}×{cropImgDims.h})
+                                </span>
+                              )}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAvatarZoom(100);
-                                setAvatarPanX(0);
-                                setAvatarPanY(0);
-                              }}
-                              className="text-[10.5px] text-[var(--accent)] hover:underline cursor-pointer"
-                            >
-                              Reset View
-                            </button>
+                            <div className="flex items-center gap-2 text-[10.5px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAvatarZoom(previewLayout.fitZoomPct);
+                                  setAvatarPanX(0);
+                                  setAvatarPanY(0);
+                                }}
+                                className="text-[var(--accent)] hover:underline cursor-pointer font-semibold"
+                                title="Zoom out so the entire uncropped image fits inside the square"
+                              >
+                                Fit Full Image
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAvatarZoom(100);
+                                  setAvatarPanX(0);
+                                  setAvatarPanY(0);
+                                }}
+                                className="text-[var(--accent)] hover:underline cursor-pointer"
+                                title="Fill 1:1 square frame"
+                              >
+                                Fill 1:1
+                              </button>
+                            </div>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-[136px_minmax(0,1fr)] gap-3 items-center">
+                          <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] gap-3 items-center">
                             <div
-                              className="w-32 h-32 mx-auto border-2 border-[var(--accent)] bg-black/80 relative overflow-hidden select-none cursor-grab active:cursor-grabbing"
-                              title="Drag to reposition image"
-                              onMouseDown={(e) => {
+                              className="w-[160px] h-[160px] mx-auto border-2 border-[var(--accent)] bg-black/90 relative overflow-hidden select-none cursor-grab active:cursor-grabbing touch-none"
+                              title="Drag to pan across the full uncropped image"
+                              onPointerDown={(e) => {
                                 e.preventDefault();
+                                (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
                                 setDragOrigin({
                                   x: e.clientX,
                                   y: e.clientY,
                                   panX: avatarPanX,
                                   panY: avatarPanY,
+                                  maxPanX: previewLayout.maxPanX,
+                                  maxPanY: previewLayout.maxPanY,
                                 });
                               }}
-                              onMouseMove={(e) => {
+                              onPointerMove={(e) => {
                                 if (!dragOrigin) return;
-                                const dx = ((e.clientX - dragOrigin.x) / 64) * 100;
-                                const dy = ((e.clientY - dragOrigin.y) / 64) * 100;
-                                setAvatarPanX(Math.max(-100, Math.min(100, Math.round(dragOrigin.panX + dx))));
-                                setAvatarPanY(Math.max(-100, Math.min(100, Math.round(dragOrigin.panY + dy))));
+                                const dxPct = ((e.clientX - dragOrigin.x) / Math.max(1, dragOrigin.maxPanX)) * 100;
+                                const dyPct = ((e.clientY - dragOrigin.y) / Math.max(1, dragOrigin.maxPanY)) * 100;
+                                setAvatarPanX(Math.max(-100, Math.min(100, Math.round(dragOrigin.panX + dxPct))));
+                                setAvatarPanY(Math.max(-100, Math.min(100, Math.round(dragOrigin.panY + dyPct))));
                               }}
-                              onMouseUp={() => setDragOrigin(null)}
-                              onMouseLeave={() => setDragOrigin(null)}
+                              onPointerUp={() => setDragOrigin(null)}
+                              onPointerCancel={() => setDragOrigin(null)}
                             >
                               <img
-                                src={avatarData}
+                                src={activeCropSrc}
                                 alt="Crop preview"
                                 draggable={false}
-                                className="w-full h-full object-cover pointer-events-none"
+                                className="pointer-events-none select-none"
                                 style={{
-                                  transform: `translate(${avatarPanX * 0.5}%, ${avatarPanY * 0.5}%) scale(${avatarZoom / 100})`,
-                                  transformOrigin: 'center center',
+                                  position: 'absolute',
+                                  maxWidth: 'none',
+                                  maxHeight: 'none',
+                                  width: `${previewLayout.drawW}px`,
+                                  height: `${previewLayout.drawH}px`,
+                                  left: `${previewLayout.dx}px`,
+                                  top: `${previewLayout.dy}px`,
                                 }}
                               />
-                              <div className="pointer-events-none absolute inset-0 rounded-full border border-white/60 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+                              <div className="pointer-events-none absolute inset-0 rounded-full border border-white/70 shadow-[0_0_0_9999px_rgba(0,0,0,0.4)]" />
                             </div>
                             <div className="space-y-2 text-[11px]">
                               <label className="block">
@@ -774,8 +935,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                                 </div>
                                 <input
                                   type="range"
-                                  min={50}
-                                  max={250}
+                                  min={Math.min(25, previewLayout.fitZoomPct)}
+                                  max={300}
                                   value={avatarZoom}
                                   onChange={(e) => setAvatarZoom(Number(e.target.value))}
                                   className="w-full accent-[var(--accent)]"
@@ -813,7 +974,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                               </div>
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                                 <div className="flex items-center gap-1">
-                                  <span className="text-[10px] text-[var(--ink-muted)]">Size:</span>
+                                  <span className="text-[10px] text-[var(--ink-muted)]">Crop Size:</span>
                                   {([128, 256, 384] as const).map((px) => (
                                     <button
                                       key={px}
@@ -829,18 +990,29 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                                     </button>
                                   ))}
                                 </div>
-                                <button
-                                  type="button"
-                                  disabled={resizingBusy}
-                                  onClick={() => void handleApplyAvatarResize()}
-                                  className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-50"
-                                >
-                                  {resizingBusy ? 'Resizing…' : 'Apply Resize'}
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={resizingBusy}
+                                    onClick={() => void handleUseFullUncroppedImage()}
+                                    className="px-2 py-1 text-[11px] font-semibold border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-50"
+                                    title="Save the entire uncropped image (preserves animated GIFs)"
+                                  >
+                                    {activeCropSrc.startsWith('data:image/gif') ? 'Use Full GIF' : 'Use Full Image'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={resizingBusy}
+                                    onClick={() => void handleApplyAvatarResize()}
+                                    className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {resizingBusy ? 'Cropping…' : 'Apply Crop'}
+                                  </button>
+                                </div>
                               </div>
-                              {avatarData.startsWith('data:image/gif') && (
+                              {activeCropSrc.startsWith('data:image/gif') && (
                                 <p className="text-[10px] text-[var(--ink-muted)]">
-                                  Note: Applying resize converts animated GIFs to a static cropped image. Leave unresized to preserve animation.
+                                  Animated GIF: Click <strong>Use Full GIF</strong> to preserve animation, or <strong>Apply Crop</strong> to save a static cropped frame.
                                 </p>
                               )}
                             </div>
@@ -878,6 +1050,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                               const u = avatarUrlInput.trim();
                               if (/^https?:\/\//i.test(u)) {
                                 setAvatarData(u);
+                                setAvatarCropSource('');
+                                setAvatarSourceFile(null);
+                                setCropImgDims(null);
                                 setAvatarUrlInput('');
                               }
                             }}

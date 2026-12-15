@@ -86,6 +86,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const [situationalMod, setSituationalMod] = useState<number>(0);
   const [includeEncumbrance, setIncludeEncumbrance] = useState<boolean>(false);
   const [includeWholeImp, setIncludeWholeImp] = useState<boolean>(false);
+  const [useAttrAptitude, setUseAttrAptitude] = useState<boolean>(false);
 
   // 1d10 vs X state
   const [vsTarget, setVsTarget] = useState<number>(5);
@@ -104,20 +105,30 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const [sharingId, setSharingId] = useState<string | null>(null);
 
   const skillOptions = useMemo(() => {
-    const opts: { key: string; label: string; level: number; group: string; checkDiffPenalty?: boolean }[] = [];
+    const opts: {
+      key: string;
+      label: string;
+      level: number;
+      aptitude?: number;
+      group: string;
+      checkDiffPenalty?: boolean;
+    }[] = [];
     for (const k of CHAR_ATTR_KEYS) {
       const eff = derived.effectiveAttrs[k];
+      const apt = derived.attrApt[k];
       opts.push({
         key: `attr:${k}`,
-        label: `${k} Attribute (${eff})`,
+        label: `${k} Attribute (${eff} · Apt ${apt})`,
         level: eff,
+        aptitude: apt,
         group: 'Attributes',
       });
       for (const att of derived.attrAttachments[k] || []) {
         opts.push({
           key: `att:${att.id}`,
-          label: `${k}: ${att.label} (${att.effectiveValue}, ${att.delta >= 0 ? `+${att.delta}` : att.delta} ${att.sourceName})`,
+          label: `${k}: ${att.label} (${att.effectiveValue}, Apt ${att.effectiveApt}, ${att.delta >= 0 ? `+${att.delta}` : att.delta} ${att.sourceName})`,
           level: att.effectiveValue,
+          aptitude: att.effectiveApt,
           group: 'Attributes',
         });
       }
@@ -189,6 +200,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
       if (matched) {
         setSelectedSkillKey(matched.key);
         setCustomCorpsLevel(null);
+        if (matched.group !== 'Attributes') setUseAttrAptitude(false);
       }
     } else if (initialRequest.mode === 'vs_target') {
       setMode('vs_target');
@@ -221,9 +233,27 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   if (!open) return null;
 
   const activeSkillOpt = skillOptions.find((o) => o.key === selectedSkillKey) || skillOptions[0];
-  const baseLevel = customCorpsLevel !== null ? customCorpsLevel : activeSkillOpt?.level ?? 4;
-  const activeLabel = customCorpsLevel !== null && customCorpsLabel ? customCorpsLabel : activeSkillOpt?.label ?? 'Skill Test';
-  const wholeImpPen = includeWholeImp ? Math.max(0, Number(character.hitLocs?.wholeBody?.imp) || 0) : 0;
+  const isAttrSelected =
+    customCorpsLevel === null &&
+    activeSkillOpt?.group === 'Attributes' &&
+    typeof activeSkillOpt.aptitude === 'number';
+  const rollingAptitude = isAttrSelected && useAttrAptitude;
+  const baseLevel =
+    customCorpsLevel !== null
+      ? customCorpsLevel
+      : rollingAptitude
+        ? activeSkillOpt!.aptitude!
+        : activeSkillOpt?.level ?? 4;
+  const activeLabel =
+    customCorpsLevel !== null && customCorpsLabel
+      ? customCorpsLabel
+      : rollingAptitude && activeSkillOpt
+        ? `${activeSkillOpt.label.split(' (')[0]} Aptitude (${activeSkillOpt.aptitude})`
+        : activeSkillOpt?.label ?? 'Skill Test';
+  const rawWholeImp = character.disableAutoDamageEffects
+    ? 0
+    : Math.max(0, Number(character.hitLocs?.wholeBody?.imp) || 0);
+  const wholeImpPen = includeWholeImp ? rawWholeImp : 0;
   const encPen = includeEncumbrance ? Math.abs(derived.encumbrancePenalty) : 0;
   const effectiveLevel = baseLevel + situationalMod - wholeImpPen - encPen;
   const skillDebilityDiffPen = customCorpsLevel === null && activeSkillOpt?.checkDiffPenalty ? 4 : 0;
@@ -414,8 +444,13 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                   <select
                     value={selectedSkillKey}
                     onChange={(e) => {
-                      setSelectedSkillKey(e.target.value);
+                      const nextKey = e.target.value;
+                      setSelectedSkillKey(nextKey);
                       setCustomCorpsLevel(null);
+                      const nextOpt = skillOptions.find((o) => o.key === nextKey);
+                      if (nextOpt?.group !== 'Attributes') {
+                        setUseAttrAptitude(false);
+                      }
                     }}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs"
                   >
@@ -474,12 +509,29 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={includeWholeImp}
+                    checked={includeWholeImp && !character.disableAutoDamageEffects}
+                    disabled={Boolean(character.disableAutoDamageEffects)}
                     onChange={(e) => setIncludeWholeImp(e.target.checked)}
-                    className="accent-[var(--accent)]"
+                    className="accent-[var(--accent)] disabled:opacity-50"
                   />
-                  <span>Apply Whole Body Imp (−{Math.max(0, Number(character.hitLocs?.wholeBody?.imp) || 0)})</span>
+                  <span className={character.disableAutoDamageEffects ? 'text-[var(--ink-muted)]' : ''}>
+                    Apply Whole Body Imp (
+                    {character.disableAutoDamageEffects ? 'Auto Off' : `−${rawWholeImp}`})
+                  </span>
                 </label>
+                {isAttrSelected && activeSkillOpt && (
+                  <label className="flex items-center gap-1.5 cursor-pointer text-[var(--accent)] font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={useAttrAptitude}
+                      onChange={(e) => setUseAttrAptitude(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>
+                      Roll Aptitude against test (Apt {activeSkillOpt.aptitude} instead of Lv {activeSkillOpt.level})
+                    </span>
+                  </label>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-line)]">
@@ -487,7 +539,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                   <span className="text-[var(--ink-muted)]">Effective Lv </span>
                   <strong className="text-sm">{effectiveLevel}</strong>
                   <span className="text-[var(--ink-muted)]"> vs Diff </span>
-                  <strong className="text-sm">{difficulty}</strong>
+                  <strong className="text-sm">{effectiveDifficulty}</strong>
                   <span className="text-[var(--ink-muted)]"> → </span>
                   <span
                     className={`font-bold ${

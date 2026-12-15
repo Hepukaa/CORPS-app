@@ -294,7 +294,7 @@ function evaluateCharacterForSkillQuery(
   const derived = calcCharacter(ch);
   const q = queryText.trim().toLowerCase();
   const penalty = factorPenalties
-    ? derived.exertionPenalty + (ch.hitLocs.wholeBody?.imp || 0)
+    ? derived.exertionPenalty + (ch.disableAutoDamageEffects ? 0 : ch.hitLocs.wholeBody?.imp || 0)
     : 0;
 
   // 1. Check direct attribute test (STR, AGL, AWR, WIL, HLT, POW)

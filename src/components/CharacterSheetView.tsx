@@ -1154,40 +1154,86 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const upd = <K extends keyof CorpsCharacter>(key: K, val: CorpsCharacter[K]) =>
     setCharacter((prev) => ({ ...prev, [key]: val }));
 
+  const compareTraitsByCol = (
+    a: CharAdvDisad,
+    b: CharAdvDisad,
+    col: 'name' | 'ap' | 'sp',
+    dir: 'asc' | 'desc'
+  ) => {
+    const mul = dir === 'asc' ? 1 : -1;
+    if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+    if (col === 'ap') return ((Number(a.ap) || 0) - (Number(b.ap) || 0)) * mul;
+    return ((Number(a.sp) || 0) - (Number(b.sp) || 0)) * mul;
+  };
+
+  const applyTraitSortPreservingPinned = (
+    list: CharAdvDisad[],
+    sort: { col: 'name' | 'ap' | 'sp'; dir: 'asc' | 'desc' } | null
+  ): CharAdvDisad[] => {
+    const pinned = list.filter((x) => x.pinned);
+    const unlocked = list.filter((x) => !x.pinned);
+    if (sort) {
+      unlocked.sort((a, b) => compareTraitsByCol(a, b, sort.col, sort.dir));
+    }
+    return [...pinned, ...unlocked];
+  };
+
   const sortTraitsBy = (col: 'name' | 'ap' | 'sp') => {
     const nextDir: 'asc' | 'desc' =
       traitSort && traitSort.col === col && traitSort.dir === 'asc' ? 'desc' : 'asc';
-    setTraitSort({ col, dir: nextDir });
-    const mul = nextDir === 'asc' ? 1 : -1;
+    const nextSort = { col, dir: nextDir };
+    setTraitSort(nextSort);
     setCharacter((prev) => ({
       ...prev,
-      advDisads: [...prev.advDisads].sort((a, b) => {
-        if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
-        if (col === 'ap') return ((Number(a.ap) || 0) - (Number(b.ap) || 0)) * mul;
-        return ((Number(a.sp) || 0) - (Number(b.sp) || 0)) * mul;
-      }),
+      advDisads: applyTraitSortPreservingPinned(prev.advDisads, nextSort),
     }));
+  };
+
+  const togglePinTrait = (id: string) => {
+    setCharacter((prev) => {
+      const target = prev.advDisads.find((x) => x.id === id);
+      if (!target) return prev;
+      const nextPinned = !target.pinned;
+      const others = prev.advDisads.filter((x) => x.id !== id);
+      const pinnedOthers = others.filter((x) => x.pinned);
+      const unlockedOthers = others.filter((x) => !x.pinned);
+      const updatedTarget: CharAdvDisad = { ...target, pinned: nextPinned || undefined };
+      const nextList = nextPinned
+        ? [...pinnedOthers, updatedTarget, ...unlockedOthers]
+        : applyTraitSortPreservingPinned([...pinnedOthers, ...unlockedOthers, updatedTarget], traitSort);
+      return { ...prev, advDisads: nextList };
+    });
   };
 
   const reorderTraitRows = (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    setTraitSort(null);
     setCharacter((prev) => {
-      const arr = [...prev.advDisads];
-      const fromIdx = arr.findIndex((x) => x.id === fromId);
-      const toIdx = arr.findIndex((x) => x.id === toId);
-      if (fromIdx < 0 || toIdx < 0) return prev;
-      const [moved] = arr.splice(fromIdx, 1);
-      arr.splice(toIdx, 0, moved);
-      return { ...prev, advDisads: arr };
+      const fromItem = prev.advDisads.find((x) => x.id === fromId);
+      const toItem = prev.advDisads.find((x) => x.id === toId);
+      if (!fromItem || !toItem) return prev;
+      const pinned = prev.advDisads.filter((x) => x.pinned);
+      const unlocked = prev.advDisads.filter((x) => !x.pinned);
+      if (fromItem.pinned) {
+        // Reorder within pinned top zone (preserve active auto-sort for unlocked items below!)
+        const fi = pinned.findIndex((x) => x.id === fromId);
+        const ti = toItem.pinned ? pinned.findIndex((x) => x.id === toId) : pinned.length - 1;
+        if (fi < 0 || ti < 0 || fi === ti) return prev;
+        const [moved] = pinned.splice(fi, 1);
+        pinned.splice(ti, 0, moved);
+        return { ...prev, advDisads: [...pinned, ...unlocked] };
+      }
+      // Unlocked item reordered manually inside unlocked zone
+      setTraitSort(null);
+      const fi = unlocked.findIndex((x) => x.id === fromId);
+      const ti = toItem.pinned ? 0 : unlocked.findIndex((x) => x.id === toId);
+      if (fi < 0 || ti < 0 || fi === ti) return prev;
+      const [moved] = unlocked.splice(fi, 1);
+      unlocked.splice(ti, 0, moved);
+      return { ...prev, advDisads: [...pinned, ...unlocked] };
     });
   };
 
-  const sortSkillsBy = (col: 'name' | 'attr' | 'level' | 'diff' | 'sp' | 'misc' | 'exp') => {
-    const nextDir: 'asc' | 'desc' =
-      skillSort && skillSort.col === col && skillSort.dir === 'asc' ? 'desc' : 'asc';
-    setSkillSort({ col, dir: nextDir });
-    const mul = nextDir === 'asc' ? 1 : -1;
+  const buildSkillSpMaps = () => {
     const spMap = new Map<string, number>();
     const secSpMap = new Map<string, number>();
     const terSpMap = new Map<string, number>();
@@ -1200,61 +1246,117 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         }
       }
     }
-    setCharacter((prev) => ({
-      ...prev,
-      skills: [...prev.skills]
-        .map((sk) => ({
-          ...sk,
-          secondary: [...(sk.secondary || [])]
-            .map((sec) => ({
-              ...sec,
-              tertiary: [...(sec.tertiary || [])].sort((a, b) => {
-                if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
-                if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
-                if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
-                if (col === 'sp') {
-                  return ((terSpMap.get(`${sk.id}:${sec.id}:${a.id}`) ?? 0) - (terSpMap.get(`${sk.id}:${sec.id}:${b.id}`) ?? 0)) * mul;
-                }
-                if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
-                if (col === 'exp') return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
-                return 0;
-              }),
-            }))
-            .sort((a, b) => {
+    return { spMap, secSpMap, terSpMap };
+  };
+
+  const applySkillSortPreservingPinned = (
+    list: CharSkill[],
+    sort: { col: 'name' | 'attr' | 'level' | 'diff' | 'sp' | 'misc' | 'exp'; dir: 'asc' | 'desc' } | null
+  ): CharSkill[] => {
+    const pinned = list.filter((x) => x.pinned);
+    const unlocked = list.filter((x) => !x.pinned);
+    if (!sort) return [...pinned, ...unlocked];
+    const { col, dir } = sort;
+    const mul = dir === 'asc' ? 1 : -1;
+    const { spMap, secSpMap, terSpMap } = buildSkillSpMaps();
+    const sortedUnlocked = unlocked
+      .map((sk) => ({
+        ...sk,
+        secondary: [...(sk.secondary || [])]
+          .map((sec) => ({
+            ...sec,
+            tertiary: [...(sec.tertiary || [])].sort((a, b) => {
               if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
               if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
               if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
               if (col === 'sp') {
-                return ((secSpMap.get(`${sk.id}:${a.id}`) ?? 0) - (secSpMap.get(`${sk.id}:${b.id}`) ?? 0)) * mul;
+                return (
+                  ((terSpMap.get(`${sk.id}:${sec.id}:${a.id}`) ?? 0) -
+                    (terSpMap.get(`${sk.id}:${sec.id}:${b.id}`) ?? 0)) *
+                  mul
+                );
               }
               if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
               if (col === 'exp') return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
               return 0;
             }),
-        }))
-        .sort((a, b) => {
-          if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
-          if (col === 'attr') return (a.attr || '').localeCompare(b.attr || '') * mul;
-          if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
-          if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
-          if (col === 'sp') return ((spMap.get(a.id) ?? 0) - (spMap.get(b.id) ?? 0)) * mul;
-          if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
-          return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
-        }),
+          }))
+          .sort((a, b) => {
+            if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+            if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
+            if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
+            if (col === 'sp') {
+              return ((secSpMap.get(`${sk.id}:${a.id}`) ?? 0) - (secSpMap.get(`${sk.id}:${b.id}`) ?? 0)) * mul;
+            }
+            if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
+            if (col === 'exp') return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
+            return 0;
+          }),
+      }))
+      .sort((a, b) => {
+        if (col === 'name') return (a.name || '').localeCompare(b.name || '') * mul;
+        if (col === 'attr') return (a.attr || '').localeCompare(b.attr || '') * mul;
+        if (col === 'level') return ((Number(a.level) || 0) - (Number(b.level) || 0)) * mul;
+        if (col === 'diff') return ((Number(a.costShift) || 0) - (Number(b.costShift) || 0)) * mul;
+        if (col === 'sp') return ((spMap.get(a.id) ?? 0) - (spMap.get(b.id) ?? 0)) * mul;
+        if (col === 'misc') return ((Number(a.misc) || 0) - (Number(b.misc) || 0)) * mul;
+        return ((Number(a.exp) || 0) - (Number(b.exp) || 0)) * mul;
+      });
+    return [...pinned, ...sortedUnlocked];
+  };
+
+  const sortSkillsBy = (col: 'name' | 'attr' | 'level' | 'diff' | 'sp' | 'misc' | 'exp') => {
+    const nextDir: 'asc' | 'desc' =
+      skillSort && skillSort.col === col && skillSort.dir === 'asc' ? 'desc' : 'asc';
+    const nextSort = { col, dir: nextDir };
+    setSkillSort(nextSort);
+    setCharacter((prev) => ({
+      ...prev,
+      skills: applySkillSortPreservingPinned(prev.skills, nextSort),
     }));
+  };
+
+  const togglePinSkill = (id: string) => {
+    setCharacter((prev) => {
+      const target = prev.skills.find((x) => x.id === id);
+      if (!target) return prev;
+      const nextPinned = !target.pinned;
+      const others = prev.skills.filter((x) => x.id !== id);
+      const pinnedOthers = others.filter((x) => x.pinned);
+      const unlockedOthers = others.filter((x) => !x.pinned);
+      const updatedTarget: CharSkill = { ...target, pinned: nextPinned || undefined };
+      const nextList = nextPinned
+        ? [...pinnedOthers, updatedTarget, ...unlockedOthers]
+        : applySkillSortPreservingPinned([...pinnedOthers, ...unlockedOthers, updatedTarget], skillSort);
+      return { ...prev, skills: nextList };
+    });
   };
 
   const reorderPrimarySkill = (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    setSkillSort(null);
     setCharacter((prev) => {
-      const arr = [...prev.skills];
-      const fi = arr.findIndex((x) => x.id === fromId);
-      const ti = arr.findIndex((x) => x.id === toId);
-      if (fi < 0 || ti < 0) return prev;
-      const [moved] = arr.splice(fi, 1);
-      arr.splice(ti, 0, moved);
-      return { ...prev, skills: arr };
+      const fromItem = prev.skills.find((x) => x.id === fromId);
+      const toItem = prev.skills.find((x) => x.id === toId);
+      if (!fromItem || !toItem) return prev;
+      const pinned = prev.skills.filter((x) => x.pinned);
+      const unlocked = prev.skills.filter((x) => !x.pinned);
+      if (fromItem.pinned) {
+        // Reorder within pinned top zone (keep active auto-sort for unlocked skills below!)
+        const fi = pinned.findIndex((x) => x.id === fromId);
+        const ti = toItem.pinned ? pinned.findIndex((x) => x.id === toId) : pinned.length - 1;
+        if (fi < 0 || ti < 0 || fi === ti) return prev;
+        const [moved] = pinned.splice(fi, 1);
+        pinned.splice(ti, 0, moved);
+        return { ...prev, skills: [...pinned, ...unlocked] };
+      }
+      // Unlocked skill reordered manually inside unlocked zone
+      setSkillSort(null);
+      const fi = unlocked.findIndex((x) => x.id === fromId);
+      const ti = toItem.pinned ? 0 : unlocked.findIndex((x) => x.id === toId);
+      if (fi < 0 || ti < 0 || fi === ti) return prev;
+      const [moved] = unlocked.splice(fi, 1);
+      unlocked.splice(ti, 0, moved);
+      return { ...prev, skills: [...pinned, ...unlocked] };
     });
   };
 
@@ -1367,6 +1469,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
       const normalized = normalizeManualHitLocEdit(cur, field, val, loc);
+      if (field === 'lt' && normalized.lt <= 0) {
+        normalized.ltHealProgress = 0;
+      }
       return {
         ...prev,
         hitLocs: {
@@ -1391,16 +1496,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     setCharacter((prev) => {
       const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey).toLowerCase();
       const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
-      const updatedBleeders = existingBleeders.map((w) => {
-        if (
-          w.status === 'bandaged' &&
-          (res.addedNl > 0 || res.addedLt > 0) &&
-          w.location.toLowerCase().includes(locMetaLabel.split(' ')[0])
-        ) {
-          return { ...w, status: 'bleeding' as const };
-        }
-        return w;
-      });
+      const updatedBleeders = prev.disableAutoDamageEffects
+        ? existingBleeders
+        : existingBleeders.map((w) => {
+            if (
+              w.status === 'bandaged' &&
+              (res.addedNl > 0 || res.addedLt > 0) &&
+              w.location.toLowerCase().includes(locMetaLabel.split(' ')[0])
+            ) {
+              return { ...w, status: 'bleeding' as const };
+            }
+            return w;
+          });
       return {
         ...prev,
         hitLocs: {
@@ -1432,6 +1539,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
     const curHlt = Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT);
     const baseHlt = Math.max(1, derived.effectiveAttrs.HLT);
+    let healedLtPts = 0;
+    let bankedBrokenHlt = 0;
     setCharacter((prev) => {
       const nextLocs = { ...prev.hitLocs };
       // Clear turn shock on any rest
@@ -1470,7 +1579,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         }
         return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
       }
-      // 30 days: clears exertion & NL, heals baseHlt pts of Lethal across injured locations
+      // 30 days: clears exertion & NL, heals baseHlt pts of Lethal across injured locations.
+      // Broken bones require 4 HLT per 1 point of lethal impairment healed (partial HLT banked in ltHealProgress).
+      const bleedBrokenLocs = (prev.bleedingWounds || [])
+        .filter((w) => w.brokenBone)
+        .map((w) => w.location.toLowerCase());
+      const isLocBroken = (k: HitLocKey, ltVal: number): boolean => {
+        if (k !== 'head' && k !== 'wholeBody' && ltVal > 5) return true;
+        const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
+        return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
+      };
       for (const k of Object.keys(nextLocs) as HitLocKey[]) {
         const cur = nextLocs[k];
         if (!cur) continue;
@@ -1480,24 +1598,53 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       while (ltBudget > 0) {
         let bestKey: HitLocKey | null = null;
         let bestLt = 0;
+        let bestCost = 1;
+        // Prefer highest LT location we can actually heal at least 1 pt of (or bank progress toward broken bone)
         for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-          const lt = Math.max(0, nextLocs[k]?.lt || 0);
-          if (lt > bestLt) {
+          const cur = nextLocs[k];
+          const lt = Math.max(0, cur?.lt || 0);
+          if (lt <= 0) continue;
+          const broken = isLocBroken(k, lt);
+          const progress = Math.max(0, Math.min(3, Math.round(Number(cur?.ltHealProgress) || 0)));
+          const needed = broken ? Math.max(1, 4 - progress) : 1;
+          if (needed <= ltBudget && lt > bestLt) {
             bestLt = lt;
             bestKey = k;
+            bestCost = needed;
           }
         }
-        if (!bestKey || bestLt <= 0) break;
-        const cur = nextLocs[bestKey];
-        const nextLt = Math.max(0, (cur.lt || 0) - 1);
-        const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
-        nextLocs[bestKey] = {
-          ...cur,
-          lt: nextLt,
-          imp: Math.min(10, nextLt),
-          maxLt: nextMaxLt,
-        };
-        ltBudget--;
+        if (bestKey && bestLt > 0) {
+          const cur = nextLocs[bestKey];
+          const nextLt = Math.max(0, (cur.lt || 0) - 1);
+          const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
+          nextLocs[bestKey] = {
+            ...cur,
+            lt: nextLt,
+            imp: Math.min(10, nextLt),
+            maxLt: nextMaxLt,
+            ltHealProgress: 0,
+          };
+          ltBudget -= bestCost;
+          healedLtPts++;
+          continue;
+        }
+        // Remaining budget < 4 HLT and only broken-bone locations remain: bank progress on highest LT broken bone
+        let bankKey: HitLocKey | null = null;
+        let bankLt = 0;
+        for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+          const lt = Math.max(0, nextLocs[k]?.lt || 0);
+          if (lt > bankLt && isLocBroken(k, lt)) {
+            bankLt = lt;
+            bankKey = k;
+          }
+        }
+        if (!bankKey) break;
+        const cur = nextLocs[bankKey];
+        const prevProg = Math.max(0, Math.min(3, Math.round(Number(cur.ltHealProgress) || 0)));
+        const nextProg = prevProg + ltBudget;
+        nextLocs[bankKey] = { ...cur, ltHealProgress: Math.min(3, nextProg) };
+        bankedBrokenHlt += ltBudget;
+        ltBudget = 0;
       }
       return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
     });
@@ -1506,7 +1653,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         ? `Rested 1 hour: recovered up to ${curHlt} Exertion.`
         : mode === '1day'
           ? `Rested 1 day: cleared Exertion & healed up to ${curHlt} NL damage.`
-          : `Rested 30 days: cleared Exertion/NL & healed up to ${baseHlt} LT damage.`
+          : `Rested 30 days (${baseHlt} HLT budget, Broken Bones = 4 HLT/pt): healed ${healedLtPts} LT${
+              bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT banked on broken bone)` : ''
+            }.`
     );
     setHealRestOpen(false);
   };
@@ -1516,7 +1665,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const item: CharAdvDisad = preset
       ? { id: makeSafeId('ad'), name: preset.name, ap: preset.defaultAp, sp: preset.defaultSp, note: '' }
       : { id: makeSafeId('ad'), name: '', ap: 0, sp: 0, note: '' };
-    setCharacter((prev) => ({ ...prev, advDisads: [...prev.advDisads, item] }));
+    setCharacter((prev) => ({
+      ...prev,
+      advDisads: preset && traitSort
+        ? applyTraitSortPreservingPinned([...prev.advDisads, item], traitSort)
+        : [...prev.advDisads, item],
+    }));
   };
 
   const updAdvDisad = (id: string, patch: Partial<CharAdvDisad>) =>
@@ -1714,7 +1868,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       exp: 0,
       secondary: [],
     };
-    setCharacter((prev) => ({ ...prev, skills: [...prev.skills, sk] }));
+    setCharacter((prev) => ({
+      ...prev,
+      skills: applySkillSortPreservingPinned([...prev.skills, sk], skillSort),
+    }));
     announce(`Added Primary skill "${entry.name}" (${entry.attr}).`);
   };
 
@@ -1729,7 +1886,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       exp: 0,
       secondary: [],
     };
-    setCharacter((prev) => ({ ...prev, skills: [...prev.skills, sk] }));
+    setCharacter((prev) => ({
+      ...prev,
+      skills: applySkillSortPreservingPinned([...prev.skills, sk], skillSort),
+    }));
     announce(`Added standalone Primary skill "${sub.name}" at −1 Diff.`);
   };
 
@@ -3732,12 +3892,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-line)]">
-                    {character.advDisads.map((a) => {
+                    {character.advDisads.map((a, aIdx) => {
                       const hasNote = Boolean(a.note && a.note.trim());
                       const noteOpen = Boolean(expandedTraitNotes[a.id]);
                       const mods = Array.isArray(a.modifiers) ? a.modifiers : [];
                       const tColor = a.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
                       const isDropTarget = dragOverTraitRowId === a.id && dragTraitRowId && dragTraitRowId !== a.id;
+                      const nextTrait = character.advDisads[aIdx + 1];
+                      const isLastPinned = Boolean(a.pinned && nextTrait && !nextTrait.pinned);
                       return (
                         <div
                           key={a.id}
@@ -3769,12 +3931,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             setDragOverTraitRowId(null);
                           }}
                           className={`px-1.5 py-1 space-y-1 text-[11px] ${
+                            a.pinned ? 'bg-[var(--accent-soft)]/25' : ''
+                          } ${isLastPinned ? 'border-b-2 border-b-[var(--accent)]/60' : ''} ${
                             isDropTarget ? 'border-t-2 border-t-[var(--accent)] bg-[var(--accent-soft)]/40' : ''
                           }`}
                         >
                           <div className="grid grid-cols-12 gap-1 items-center">
                             {isLocked ? (
                               <div className="col-span-8 min-w-0 font-medium text-[var(--ink-main)] flex items-center gap-1">
+                                {a.pinned && (
+                                  <Lock
+                                    className="w-2.5 h-2.5 text-[var(--accent)] shrink-0"
+                                    aria-label="Locked to top"
+                                  />
+                                )}
                                 {mods.length > 0 && (
                                   <span
                                     className="inline-block w-2 h-2 shrink-0"
@@ -3787,6 +3957,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             ) : (
                               <div className="col-span-5 flex items-center gap-0.5 min-w-0">
                                 <GripVertical className="w-3 h-3 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinTrait(a.id)}
+                                  title={
+                                    a.pinned
+                                      ? 'Unlock from top (return to auto-sorted traits below)'
+                                      : 'Lock to top (keep custom order when auto-sorting)'
+                                  }
+                                  aria-label={a.pinned ? 'Unlock trait from top' : 'Lock trait to top'}
+                                  className={`p-0.5 shrink-0 cursor-pointer transition-colors ${
+                                    a.pinned
+                                      ? 'text-[var(--accent)]'
+                                      : 'text-[var(--ink-muted)]/60 hover:text-[var(--accent)]'
+                                  }`}
+                                >
+                                  {a.pinned ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                                </button>
                                 <input
                                   type="text"
                                   placeholder="Trait..."
@@ -5394,11 +5581,29 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
                 {/* Hit Locations (CORPS 2nd Ed pp. 47-48: NL / LT / Auto-Imp / Spillover / +Hit / Heal) */}
                 <div className="sm:col-span-7 border border-[var(--border-strong)] text-[11px]">
-                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-1.5 py-1 flex items-center justify-between gap-1">
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-1.5 py-1 flex flex-wrap items-center justify-between gap-1">
                     <span className="font-bold italic text-[var(--ink-main)]">
                       Locations &amp; Impairment
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => upd('disableAutoDamageEffects', !character.disableAutoDamageEffects)}
+                          title={
+                            character.disableAutoDamageEffects
+                              ? 'Automatic damage effects are DISABLED. Click to re-enable movement, bleed HLT, and impairment penalties.'
+                              : 'Disable all automatic changes from taking damage (reduced movement, impairment & spillover penalties, bleeding HLT loss)'
+                          }
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                            character.disableAutoDamageEffects
+                              ? 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
+                          }`}
+                        >
+                          {character.disableAutoDamageEffects ? 'Auto Dmg: OFF' : 'Auto Dmg: ON'}
+                        </button>
+                      )}
                       {!isLocked && derived.hitLocRows.some((r) => r.turnShock > 0) && (
                         <button
                           type="button"
@@ -5413,7 +5618,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setHealRestOpen((o) => !o)}
-                          title="CORPS p. 51 healing & rest recovery shortcuts"
+                          title="CORPS p. 51 healing & rest recovery shortcuts (Broken bones = 4 HLT per 1 LT)"
                           className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
                             healRestOpen
                               ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -5425,9 +5630,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       )}
                     </div>
                   </div>
+                  {character.disableAutoDamageEffects && (
+                    <div className="px-1.5 py-1 bg-[var(--warn-soft)]/70 border-b border-[var(--warn)]/50 text-[10px] text-[var(--warn)] font-medium">
+                      Automatic damage effects disabled (movement drop, impairment/spillover penalties &amp; bleed HLT loss paused).
+                    </div>
+                  )}
                   {!isLocked && healRestOpen && (
                     <div className="px-1.5 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                      <span className="text-[var(--ink-muted)] font-semibold">Rest (p. 51):</span>
+                      <span className="text-[var(--ink-muted)] font-semibold">Rest (p. 51 · Broken = 4 HLT/LT):</span>
                       <div className="flex flex-wrap items-center gap-1">
                         <button
                           type="button"
@@ -5448,7 +5658,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           onClick={() => handleHealRest('30days')}
                           className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
                         >
-                          30 Days (−{Math.max(1, derived.effectiveAttrs.HLT)} LT)
+                          30 Days ({Math.max(1, derived.effectiveAttrs.HLT)} HLT → LT)
                         </button>
                       </div>
                     </div>
@@ -5471,6 +5681,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         getTraitModHighlight(`bt_${loc.key}` as TraitModTarget) ||
                         getTraitModHighlight('bt_all');
                       const isQuickHitOpen = quickHitLoc === loc.key;
+                      const brokenProg = Math.max(0, Math.min(3, Math.round(Number(character.hitLocs?.[loc.key]?.ltHealProgress) || 0)));
                       return (
                         <div key={loc.key}>
                           <div
@@ -5501,9 +5712,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               {!loc.ampFatal && loc.brokenBone && (
                                 <span
                                   className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
-                                  title="Broken Bone (non-head LT > 5, CORPS p. 48)"
+                                  title={`Broken Bone (non-head LT > 5, CORPS p. 48) — requires 4 HLT per 1 pt of lethal impairment healed${
+                                    brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
+                                  }`}
                                 >
-                                  Broken
+                                  Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
                                 </span>
                               )}
                               {!isLocked && (
@@ -6117,7 +6330,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-line)]">
-                        {derived.skillsComputed.map((sk) => {
+                        {derived.skillsComputed.map((sk, skIdx) => {
                           const primaryCollapsed = Boolean(collapsedPrimaries[sk.id]);
                           const hasSecondary = sk.secondaryComputed.length > 0;
                           const priKey = `p:${sk.id}`;
@@ -6125,6 +6338,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             dragOverSkillKey === priKey &&
                             dragSkillItem?.level === 'primary' &&
                             dragSkillItem.id !== sk.id;
+                          const nextSk = derived.skillsComputed[skIdx + 1];
+                          const isLastPinnedSkill = Boolean(sk.pinned && nextSk && !nextSk.pinned);
                           return (
                           <React.Fragment key={sk.id}>
                             {/* Primary Skill Row (Brightest surface tier) */}
@@ -6156,15 +6371,41 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 setDragSkillItem(null);
                                 setDragOverSkillKey(null);
                               }}
-                              className={`bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/40 ${
+                              className={`${
+                                sk.pinned ? 'bg-[var(--accent-soft)]/20' : 'bg-[var(--bg-surface)]'
+                              } hover:bg-[var(--bg-hover)]/40 ${
                                 isPriDrop ? 'border-t-2 border-t-[var(--accent)]' : ''
-                              }`}
+                              } ${isLastPinnedSkill && (!hasSecondary || primaryCollapsed) ? 'border-b-2 border-b-[var(--accent)]/60' : ''}`}
                             >
                               <td className="px-1.5 py-1 align-middle">
                                 <div className="flex items-center gap-1 min-w-0">
-                                  {!isLocked && (
-                                    <GripVertical className="w-3 h-3 text-[var(--ink-muted)] shrink-0 cursor-grab" />
-                                  )}
+                                  {!isLocked ? (
+                                    <>
+                                      <GripVertical className="w-3 h-3 text-[var(--ink-muted)] shrink-0 cursor-grab" />
+                                      <button
+                                        type="button"
+                                        onClick={() => togglePinSkill(sk.id)}
+                                        title={
+                                          sk.pinned
+                                            ? 'Unlock from top (return to auto-sorted skills below)'
+                                            : 'Lock to top (keep custom order when auto-sorting)'
+                                        }
+                                        aria-label={sk.pinned ? 'Unlock skill from top' : 'Lock skill to top'}
+                                        className={`p-0.5 shrink-0 cursor-pointer transition-colors ${
+                                          sk.pinned
+                                            ? 'text-[var(--accent)]'
+                                            : 'text-[var(--ink-muted)]/60 hover:text-[var(--accent)]'
+                                        }`}
+                                      >
+                                        {sk.pinned ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                                      </button>
+                                    </>
+                                  ) : sk.pinned ? (
+                                    <Lock
+                                      className="w-2.5 h-2.5 text-[var(--accent)] shrink-0"
+                                      aria-label="Locked to top"
+                                    />
+                                  ) : null}
                                   {hasSecondary && (
                                     <button
                                       type="button"
