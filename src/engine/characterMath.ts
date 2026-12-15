@@ -48,7 +48,7 @@ export type TraitModTarget =
   | 'AGL_movement' | 'AGL_fine'
   | 'AWR_cognitive' | 'AWR_senses'
   | 'WIL_resist'
-  | 'HLT_movement' | 'HLT_healing' | 'HLT_resist'
+  | 'HLT_exertion' | 'HLT_healing' | 'HLT_resist'
   | 'POW_custom'
   | 'movement'
   | 'sizeLevel'
@@ -95,11 +95,11 @@ export const TRAIT_MOD_TARGET_META: {
   { target: 'AWR_cognitive', label: 'AWR — Cognitive / Deduction', shortLabel: 'Cognitive', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
   { target: 'AWR_senses', label: 'AWR — Senses / Perception', shortLabel: 'Senses', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
   { target: 'WIL_resist', label: 'WIL — Mental Resistance / Focus', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
-  { target: 'HLT_movement', label: 'HLT — Movement / Running Stamina', shortLabel: 'Movement', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_exertion', label: 'HLT — Exertion', shortLabel: 'Exertion', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
   { target: 'HLT_healing', label: 'HLT — Healing / Recovery', shortLabel: 'Healing', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
   { target: 'HLT_resist', label: 'HLT — Toxin / Disease Resistance', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
   { target: 'POW_custom', label: 'POW — Specialized Power Pool', shortLabel: 'Power Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
-  { target: 'movement', label: 'Max Movement', group: 'Body & Mobility', unit: 'm/s' },
+  { target: 'movement', label: 'Movement Speed (m/s)', shortLabel: 'Move Speed', group: 'Body & Mobility', unit: 'm/s' },
   { target: 'sizeLevel', label: 'Size Level', group: 'Body & Mobility' },
   { target: 'heightCm', label: 'Height', group: 'Body & Mobility', unit: 'cm' },
   { target: 'weightKg', label: 'Weight', group: 'Body & Mobility', unit: 'kg' },
@@ -1871,6 +1871,7 @@ export interface CharDerived {
   kickDamage: number;
   punchFormulaText: string;
   kickFormulaText: string;
+  exertionBaseHlt: number;
   exertionMax: number;
   exertionRemaining: number;
   currentHlt: number;
@@ -1936,8 +1937,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     m: TraitStatModifier
   ) => {
     const delta = Number(m.delta) || 0;
-    if (!m.target || delta === 0) return;
-    const cur = traitMods[m.target];
+    const target: TraitModTarget =
+      (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
+    if (!target || delta === 0) return;
+    const cur = traitMods[target];
     const srcEntry = {
       traitId: sourceId,
       traitName: sourceName,
@@ -1947,7 +1950,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       customLabel: m.customLabel?.trim() || undefined,
     };
     if (!cur) {
-      traitMods[m.target] = {
+      traitMods[target] = {
         total: delta,
         color,
         sources: [srcEntry],
@@ -1956,8 +1959,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       cur.total = r(cur.total + delta, 3);
       cur.sources.push(srcEntry);
     }
-    if ((CHAR_ATTR_KEYS as string[]).includes(m.target)) {
-      const ak = m.target as CharAttrKey;
+    if ((CHAR_ATTR_KEYS as string[]).includes(target)) {
+      const ak = target as CharAttrKey;
       if (sourceKind === 'power') {
         powerAttrDelta[ak] = r(powerAttrDelta[ak] + delta, 3);
         if (!powerAttrColor[ak]) powerAttrColor[ak] = color;
@@ -1965,17 +1968,17 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         traitOnlyAttrDelta[ak] = r(traitOnlyAttrDelta[ak] + delta, 3);
       }
     }
-    const parentAttr = getParentAttrForTarget(m.target);
+    const parentAttr = getParentAttrForTarget(target);
     if (parentAttr) {
-      const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === m.target);
+      const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === target);
       rawAttachments.push({
-        id: m.id || `${sourceId}_${m.target}`,
+        id: m.id || `${sourceId}_${target}`,
         sourceKind,
         sourceId,
         sourceName,
         parentAttr,
-        target: m.target,
-        label: m.customLabel?.trim() || meta?.shortLabel || meta?.label || m.target,
+        target,
+        label: m.customLabel?.trim() || meta?.shortLabel || meta?.label || target,
         delta,
         color,
         allowForSkills: m.allowForSkills !== false,
@@ -2425,12 +2428,19 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const punchFormulaText = punchEval.formulaText;
   const kickFormulaText = kickEval.formulaText;
 
-  // Exertion Max = HLT * (HLT + 1) / 2 + trait bonus
-  const exertionMax = Math.max(1, Math.round((hlt * (hlt + 1)) / 2) + Math.round(getMod('exertionMax')));
+  // Exertion Max = sum(1..exertionBaseHlt) + flat Exertion Pool mod (CORPS p. 82)
+  // HLT_exertion aspect adds directly to HLT for the Exertion pool calculation.
+  const hltExertionDelta = Math.round(getMod('HLT_exertion'));
+  const exertionBaseHlt = Math.max(1, hlt + hltExertionDelta);
+  const exertionMax = Math.max(
+    1,
+    Math.round((exertionBaseHlt * (exertionBaseHlt + 1)) / 2) + Math.round(getMod('exertionMax'))
+  );
   const exertionUsed = Math.max(0, Math.round(Number(ch.exertionUsed) || 0));
   const exertionRemaining = Math.max(0, exertionMax - exertionUsed);
   const exertionCurrentHlt =
     exertionRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2);
+  const exertionHltLost = Math.max(0, exertionBaseHlt - exertionCurrentHlt);
 
   const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
   const rawBleedHltLost = bleeders.reduce((s, w) => s + Math.max(0, Math.round(Number(w.hltLost) || 0)), 0);
@@ -2438,14 +2448,14 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const bleedHltLost = Math.min(hlt, rawBleedHltLost);
   const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
   const activeBleedersCount = activeBleeders.length;
-  const currentHlt = Math.max(0, exertionCurrentHlt - bleedHltLost);
+  const currentHlt = Math.max(0, hlt - exertionHltLost - bleedHltLost);
   const exertionPenalty = Math.max(0, hlt - currentHlt);
   const exertionBt = currentHlt;
   const btBase = currentHlt;
 
   const wholeBodyNl = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0)));
   const wholeBodyLt = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0)));
-  const bleedKoHltBudget = Math.max(0, exertionCurrentHlt - wholeBodyNl);
+  const bleedKoHltBudget = Math.max(0, Math.max(0, hlt - exertionHltLost) - wholeBodyNl);
   const bleedDeathHltBudget = Math.max(0, hlt - wholeBodyLt);
 
   let bleedUnconsciousMin: number | null = null;
@@ -2703,6 +2713,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     kickDamage,
     punchFormulaText,
     kickFormulaText,
+    exertionBaseHlt,
     exertionMax,
     exertionRemaining,
     currentHlt,
@@ -3577,16 +3588,43 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
   const encSpeedDrop = Math.min(8, Math.floor(Math.abs(derived.encumbrancePenalty) / 2));
   const sizeMoveMod = derived.sizeMoveMod ?? calcSizeEffects(derived.sizeLevel ?? ch.sizeLevel ?? 0).moveMod;
-  const customMoveBonus = Math.round(Number(ch.moveBonus) || 0);
-  const traitMoveBonus = Math.round(derived.traitMods?.movement?.total ?? 0);
+  const customMoveBonus = r(Number(ch.moveBonus) || 0, 2);
+  const traitMoveBonus = r(Number(derived.traitMods?.movement?.total ?? 0), 2);
 
-  // Max movement (base 9 m/s adjusted for Size, custom bonus, trait mods, Exertion, Encumbrance, Lame)
-  const maxRunMs = Math.max(
-    1,
-    9 + sizeMoveMod + customMoveBonus + traitMoveBonus - derived.exertionPenalty - encSpeedDrop - lamePenalty
+  // Leg & Full-Body injury penalties to Movement Speed:
+  // Average of both legs' impairment rounded down: floor((lLegImp + rLegImp) / 2),
+  // plus full-body impairment applied in full.
+  const findLocImp = (k: HitLocKey): number => {
+    const row = derived.hitLocRows?.find((hr) => hr.key === k);
+    if (row) return Math.max(0, row.imp);
+    const cell = ch.hitLocs?.[k];
+    return Math.min(
+      10,
+      Math.max(0, Math.round(Number(cell?.nl) || 0)) + Math.max(0, Math.round(Number(cell?.lt) || 0))
+    );
+  };
+  const lLegImp = findLocImp('lLeg');
+  const rLegImp = findLocImp('rLeg');
+  const legInjuryMovePenalty = Math.floor((lLegImp + rLegImp) / 2);
+  const wholeBodyMovePenalty = findLocImp('wholeBody');
+  const injuryMovePenalty = legInjuryMovePenalty + wholeBodyMovePenalty;
+
+  // Max movement (base 9 m/s adjusted for Size, custom bonus, trait/power Movement Speed mods,
+  // Exertion, Encumbrance, Lame, Leg average impairment, and Full-Body impairment)
+  const rawMaxRunMs = r(
+    9 +
+      sizeMoveMod +
+      customMoveBonus +
+      traitMoveBonus -
+      derived.exertionPenalty -
+      encSpeedDrop -
+      lamePenalty -
+      injuryMovePenalty,
+    2
   );
-  const jogMs = Math.max(1, Math.round(maxRunMs * 0.5));
-  const walkMs = Math.max(1, Math.round(maxRunMs * 0.25));
+  const maxRunMs = Math.max(injuryMovePenalty > 0 ? 0 : 1, rawMaxRunMs);
+  const jogMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.5, 1);
+  const walkMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.25, 2);
 
   // CORPS Carrying & Lift/Push Capacities (pp. 83, 92–93)
   // Support granular Lifting STR, Arm-Only Lifting STR, and Leg-Only Lifting STR attachments
@@ -3655,7 +3693,7 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     : swimCheck.target !== null && swimCheck.target > 0
       ? `Roll ≤${swimCheck.target}/10`
       : 'Impossible';
-  const exertionPool = Math.round((hlt * (hlt + 1)) / 2);
+  const exertionPool = derived.exertionMax;
 
   const sleepHours = Math.max(1, 12 - hlt);
   return {
@@ -3668,6 +3706,13 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     sizeMoveMod,
     customMoveBonus,
     traitMoveBonus,
+    lLegImp,
+    rLegImp,
+    legInjuryMovePenalty,
+    wholeBodyMovePenalty,
+    injuryMovePenalty,
+    encSpeedDrop,
+    lamePenalty,
     fullLoadKg,
     unencumberedKg,
     maxCapKg,

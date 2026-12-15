@@ -318,20 +318,20 @@ export function computeAllFieldCalcs(
   });
 
   const htsResult = calcHungerThirstSleep({
-    hlt: character.attrs.HLT,
+    hlt: derived.effectiveAttrs.HLT,
     exertionMax: derived.exertionMax,
     hotOrHumid: inp.htsHotHumid || tempResult.zone === 'hot',
     resting: inp.htsResting,
     hoursAwake: inp.htsHoursAwake,
   });
 
-  const strSq = Math.max(1, character.attrs.STR * character.attrs.STR);
+  const strSq = Math.max(1, derived.effectiveAttrs.STR * derived.effectiveAttrs.STR);
   const encLevels =
     derived.carriedMassKg <= strSq ? 0 : Math.floor(derived.carriedMassKg / strSq);
   const activeTempMod = inp.exUseTempMod ? tempResult.tempExertionMod : inp.exManualTempMod;
 
   const exertionResult = calcExertionTime({
-    baseHlt: character.attrs.HLT,
+    baseHlt: derived.exertionBaseHlt,
     exertionUsed: character.exertionUsed,
     activityLevel: inp.exActivityLevel,
     encumbranceLevels: encLevels,

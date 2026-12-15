@@ -5,11 +5,19 @@ import {
   CharDerived,
   CorpsCharacter,
   EQUIP_SLOT_LABELS,
+  TRAIT_MOD_TARGET_META,
   TraitCostModValue,
+  TraitStatModifier,
   calcCharacter,
+  calcPhysicalLimits,
+  computeItemTotalDv,
   formatTraitCostModLabel,
   normalizeTraitCostMod,
 } from '../engine/characterMath';
+import {
+  formatPowerAttrLabel,
+  resolveCharPowerEntry,
+} from '../engine/powerMath';
 
 export type DiscordFormatMode = 'code_full' | 'realistic_plain' | 'corps_only' | 'g3_only' | 'fancy_md' | 'compact';
 
@@ -1197,9 +1205,44 @@ function padL(s: string, len: number): string {
   return s.length >= len ? s.slice(0, len) : ' '.repeat(len - s.length) + s;
 }
 
-function buildWeaponLine(it: CorpsCharacter['equipment'][number]): string {
+function formatStatModList(mods?: TraitStatModifier[]): string {
+  if (!mods || mods.length === 0) return '';
+  return mods
+    .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
+    .map((m) => {
+      const target = (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
+      const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === target);
+      const label = m.customLabel?.trim() || meta?.label || target;
+      const unit = meta?.unit ? ` ${meta.unit}` : '';
+      return `${signed(Number(m.delta) || 0)}${unit} ${label}`;
+    })
+    .join(', ');
+}
+
+function resolveSkillKeyLabel(derived: CharDerived, key?: string): string {
+  if (!key) return '';
+  for (const sk of derived.skillsComputed) {
+    if (`prim:${sk.id}` === key) return `${sk.name} (Lv ${sk.effectiveLevel})`;
+    for (const sec of sk.secondaryComputed) {
+      if (`sec:${sk.id}:${sec.id}` === key) return `${sk.name} → ${sec.name} (Lv ${sec.totalLevel})`;
+      for (const ter of sec.tertiaryComputed) {
+        if (`ter:${sk.id}:${sec.id}:${ter.id}` === key) {
+          return `${sk.name} → ${sec.name} → ${ter.name} (Lv ${ter.totalLevel})`;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+function buildWeaponLine(it: CorpsCharacter['equipment'][number], derived?: CharDerived): string {
   const parts: string[] = [];
-  if (it.dvSummary) parts.push(it.dvSummary);
+  const tlStr = it.tl !== undefined && it.tl !== null ? String(it.tl).trim() : '';
+  if (tlStr && tlStr !== '0') parts.push(`TL ${tlStr}`);
+  if (it.dvSummary || it.dvFormula) {
+    const dvText = derived ? computeItemTotalDv(it, derived).totalText : it.dvSummary;
+    if (dvText) parts.push(dvText);
+  }
   if (it.rm !== undefined) parts.push(`RM ${it.rm}`);
   if (it.initMod !== 0) parts.push(`Init ${signed(it.initMod)}`);
   if (it.rof) parts.push(`ROF ${it.rof}`);
@@ -1229,6 +1272,8 @@ export function formatCharacterDiscord(
   const occ = ch.occupation.trim() || 'Operative';
   const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
   const companions = Array.isArray(ch.companions) ? ch.companions : [];
+  const resolvedPowers = (ch.powers || []).map(resolveCharPowerEntry);
+  const limits = calcPhysicalLimits(ch, derived);
   const equipped = (ch.equipment || []).filter((it) => it.equipped && it.slot !== 'stowed');
   const stowed = (ch.equipment || []).filter((it) => !it.equipped || it.slot === 'stowed');
   const costModTag = (m?: TraitCostModValue | null) => {
@@ -1240,6 +1285,17 @@ export function formatCharacterDiscord(
     const norm = normalizeTraitCostMod(ch.attrCostMods?.[k]);
     return norm.kind !== 'normal';
   }).map((k) => `${k} ${costModTag(ch.attrCostMods?.[k])}`);
+
+  const effAttrs = derived.effectiveAttrs;
+  const modifiedAttrsList = CHAR_ATTR_KEYS.filter((k) => effAttrs[k] !== ch.attrs[k]).map(
+    (k) => `${k} ${ch.attrs[k]}→${effAttrs[k]} (${signed(effAttrs[k] - ch.attrs[k])})`
+  );
+  const namedAspectsList = CHAR_ATTR_KEYS.flatMap((k) =>
+    (derived.attrAttachments?.[k] || []).map(
+      (att) => `${k} — ${att.label}: ${att.effectiveValue} (${signed(att.delta)}, Apt ${att.effectiveApt})`
+    )
+  );
+
   const ageStr =
     derived.mechanicalAge !== ch.age
       ? `${ch.age} (Mech ${derived.mechanicalAge})`
@@ -1248,29 +1304,34 @@ export function formatCharacterDiscord(
     derived.sizeLevel !== 0
       ? ` · **Size:** ${signed(derived.sizeLevel)} (Hit ${signed(derived.sizeToHitMod)}, Reach ${signed(derived.sizeReachMod)})`
       : '';
+  const injuryMoveParts: string[] = [];
+  if (limits.legInjuryMovePenalty > 0) injuryMoveParts.push(`Legs −${limits.legInjuryMovePenalty}`);
+  if (limits.wholeBodyMovePenalty > 0) injuryMoveParts.push(`Full Body −${limits.wholeBodyMovePenalty}`);
+  const injuryMoveNote =
+    limits.injuryMovePenalty > 0 ? ` [Injury −${limits.injuryMovePenalty}: ${injuryMoveParts.join(', ')}]` : '';
+  const exertionHltNote =
+    derived.exertionBaseHlt !== effAttrs.HLT ? ` (Exert HLT ${derived.exertionBaseHlt})` : '';
 
   // ── MODE 2: COMPACT COMBAT CARD (< 2,000 chars) ──
   if (mode === 'compact_combat') {
     const lines: string[] = [];
     lines.push(`## ${name} — ${occ}`);
     lines.push(
-      `> **Age:** ${ageStr} · **Ht/Wt:** ${ch.heightCm}cm / ${ch.weightKg}kg${sizeStr} · **HLT:** ${derived.currentHlt}/${ch.attrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}`
+      `> **Age:** ${ageStr} · **Ht/Wt:** ${ch.heightCm}cm / ${ch.weightKg}kg${sizeStr} · **HLT:** ${derived.currentHlt}/${effAttrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote}`
+    );
+    lines.push(
+      `> **Move:** ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h; Walk ${limits.walkMs}/Jog ${limits.jogMs})${injuryMoveNote} · **Jump:** Stand ${limits.standingHorizJumpM}m/${limits.standingVertJumpM}m · Run ${limits.runningHorizJumpM}m/${limits.runningVertJumpM}m`
     );
 
     // Narrow 42-char Attributes + Defense table
-    const a = ch.attrs;
     const apt = derived.attrApt;
+    const fmtEff = (k: (typeof CHAR_ATTR_KEYS)[number]) =>
+      `${padL(String(effAttrs[k]), 2)}(${apt[k]})${effAttrs[k] !== ch.attrs[k] ? '*' : ' '}`;
     lines.push('```');
     lines.push('ATTR LV(AP)  ATTR LV(AP)  DEFENSE / MELEE');
-    lines.push(
-      `STR  ${padL(String(a.STR), 2)}(${apt.STR})   WIL  ${padL(String(a.WIL), 2)}(${apt.WIL})   BaseDef : ${derived.baseDefense}`
-    );
-    lines.push(
-      `AGL  ${padL(String(a.AGL), 2)}(${apt.AGL})   HLT  ${padL(String(a.HLT), 2)}(${apt.HLT})   +Dodge  : ${derived.plusDodge}`
-    );
-    lines.push(
-      `AWR  ${padL(String(a.AWR), 2)}(${apt.AWR})   POW  ${padL(String(a.POW), 2)}(${apt.POW})   +Block  : ${derived.plusBlock}`
-    );
+    lines.push(`STR  ${fmtEff('STR')}  WIL  ${fmtEff('WIL')}  BaseDef : ${derived.baseDefense}`);
+    lines.push(`AGL  ${fmtEff('AGL')}  HLT  ${fmtEff('HLT')}  +Dodge  : ${derived.plusDodge}`);
+    lines.push(`AWR  ${fmtEff('AWR')}  POW  ${fmtEff('POW')}  +Block  : ${derived.plusBlock}`);
     lines.push(
       `Punch: ${padR(String(derived.punchDamage), 4)}  Kick: ${padR(String(derived.kickDamage), 4)}  +Both   : ${derived.plusBoth}`
     );
@@ -1278,6 +1339,9 @@ export function formatCharacterDiscord(
       `Load : ${padR(`${derived.carriedMassKg}kg`, 8)} Enc: ${padR(String(derived.encumbrancePenalty), 3)}  Bleed   : -${derived.bleedHltLost} HLT`
     );
     lines.push('```');
+    if (namedAspectsList.length > 0) {
+      lines.push(`**Aspects:** ${namedAspectsList.join(' · ')}`);
+    }
 
     // Compact Armor & Wounds
     const locLines: string[] = ['Loc        NL LT Im  Sk/BT'];
@@ -1303,13 +1367,25 @@ export function formatCharacterDiscord(
       lines.push(`**Bleeding:** ${bStr}`);
     }
 
-    const weapons = equipped.filter((it) => it.dvSummary || it.slot === 'weapon_hand' || it.ammo?.enabled);
+    const weapons = equipped.filter((it) => it.dvSummary || it.dvFormula || it.slot === 'weapon_hand' || it.ammo?.enabled);
     if (weapons.length > 0) {
       lines.push('**Equipped Weapons**');
       for (const w of weapons.slice(0, 8)) {
-        const stats = buildWeaponLine(w);
+        const stats = buildWeaponLine(w, derived);
         lines.push(`• **${w.name}**${stats ? ` — ${stats}` : ''}`);
       }
+    }
+
+    if (resolvedPowers.length > 0) {
+      lines.push('**Paranormal Powers**');
+      for (const p of resolvedPowers.slice(0, 6)) {
+        const attrLbl = formatPowerAttrLabel(p.attrSource);
+        const vis = p.visibleLabel ? ` [${p.visibleLabel}]` : '';
+        const mods = formatStatModList(p.statModifiers);
+        const modStr = mods ? ` · Mods${p.modsActive === false ? '(OFF)' : ''}: ${mods}` : '';
+        lines.push(`• **${p.name}** (${attrLbl} ${p.powerLevel}${vis}) — ${p.baseEffect} · ${p.rangeLabel}${modStr}`);
+      }
+      if (resolvedPowers.length > 6) lines.push(`• *…+${resolvedPowers.length - 6} more powers*`);
     }
 
     if (nonNormalAttrMods.length > 0) {
@@ -1317,18 +1393,29 @@ export function formatCharacterDiscord(
     }
 
     const topSkills = [...derived.skillsComputed]
-      .filter((s) => s.level > 0)
-      .sort((x, y) => y.level - x.level)
+      .filter((s) => s.effectiveLevel > 0)
+      .sort((x, y) => y.effectiveLevel - x.effectiveLevel)
       .slice(0, 10);
     if (topSkills.length > 0) {
       const skStr = topSkills
         .map((s) => {
-          const modTag = costModTag(s.costMultMode);
+          const flags = [
+            costModTag(s.costMultMode),
+            s.checkDiffPenalty ? '+4 Diff' : '',
+            s.powerSkillBoost !== 0 ? `${signed(s.powerSkillBoost)} Pwr` : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
           const subs = s.secondaryComputed
             .filter((sec) => sec.level > 0)
-            .map((sec) => `${sec.name} ${sec.totalLevel} (+${sec.level})`)
+            .map((sec) => {
+              const sFlags = [costModTag(sec.costMultMode), sec.checkDiffPenalty ? '+4 Diff' : '']
+                .filter(Boolean)
+                .join(' ');
+              return `${sec.name} ${sec.totalLevel} (+${sec.level}${sFlags ? ` ${sFlags}` : ''})`;
+            })
             .join(', ');
-          return `${s.name} ${s.level}${modTag ? ` ${modTag}` : ''}${subs ? ` (${subs})` : ''}`;
+          return `${s.name} ${s.effectiveLevel}${flags ? ` ${flags}` : ''}${subs ? ` (${subs})` : ''}`;
         })
         .join(' · ');
       lines.push(`**Key Skills:** ${skStr}`);
@@ -1363,28 +1450,45 @@ export function formatCharacterDiscord(
     lines.push('ATTRIBUTES');
     for (const k of CHAR_ATTR_KEYS) {
       const modTag = costModTag(ch.attrCostMods?.[k]);
+      const baseNote = effAttrs[k] !== ch.attrs[k] ? ` (base ${ch.attrs[k]}, ${signed(effAttrs[k] - ch.attrs[k])})` : '';
       lines.push(
-        `  ${padR(k, 4)} Lv ${padL(String(ch.attrs[k]), 2)} | Apt ${derived.attrApt[k]} | ${padL(String(derived.attrCost[k]), 3)} AP${modTag ? ` ${modTag}` : ''}`
+        `  ${padR(k, 4)} Lv ${padL(String(effAttrs[k]), 2)}${baseNote} | Apt ${derived.attrApt[k]} | ${padL(String(derived.attrCost[k]), 3)} AP${modTag ? ` ${modTag}` : ''}`
       );
+      for (const att of derived.attrAttachments?.[k] || []) {
+        lines.push(`      ↳ ${att.label}: Lv ${att.effectiveValue} (${signed(att.delta)}, Apt ${att.effectiveApt}) [${att.sourceName}]`);
+      }
     }
     lines.push('');
 
-    lines.push('COMBAT & DEFENSE');
+    lines.push('COMBAT, MOVEMENT & PHYSICAL LIMITS');
     lines.push(
       `  Base Def: ${derived.baseDefense} | +Dodge: ${derived.plusDodge} | +Block: ${derived.plusBlock} | +Both (-2): ${derived.plusBoth}`
     );
     lines.push(
-      `  Punch: ${derived.punchDamage} | Kick: ${derived.kickDamage} | Current HLT: ${derived.currentHlt}/${ch.attrs.HLT} | Exertion: ${derived.exertionRemaining}/${derived.exertionMax}`
+      `  Punch: ${derived.punchDamage} | Kick: ${derived.kickDamage} | Current HLT: ${derived.currentHlt}/${effAttrs.HLT} | Exertion: ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote}`
     );
     lines.push(
-      `  Carried Load: ${derived.carriedMassKg} kg (${derived.encumbranceLabel}, ${derived.encumbrancePenalty})`
+      `  Movement: ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h) | Walk ${limits.walkMs} / Jog ${limits.jogMs} m/s${injuryMoveNote}`
+    );
+    lines.push(
+      `  Jump: Stand ${limits.standingHorizJumpM}m H / ${limits.standingVertJumpM}m V | Run ${limits.runningHorizJumpM}m H / ${limits.runningVertJumpM}m V`
+    );
+    lines.push(
+      `  Carried Load: ${derived.carriedMassKg} kg (${derived.encumbranceLabel}, ${derived.encumbrancePenalty}) | Carry Full ${limits.fullLoadKg}kg / Max ${limits.maxCapKg}kg`
     );
     lines.push('');
 
     lines.push('HIT LOCATIONS & ARMOR (NL / LT / Imp | Soak/BT)');
     for (const loc of derived.hitLocRows) {
+      const extra = [
+        loc.totalSkillPenalty > 0 ? `Pen -${loc.totalSkillPenalty}` : '',
+        loc.turnShock > 0 ? `Shock ${loc.turnShock}` : '',
+        loc.brokenBone ? 'BROKEN' : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
       lines.push(
-        `  ${padR(loc.label, 14)} ${padL(String(loc.nl), 2)} / ${padL(String(loc.lt), 2)} / ${padL(String(loc.imp), 2)}  |  ${loc.soak}/${loc.bt}`
+        `  ${padR(loc.label, 14)} ${padL(String(loc.nl), 2)} / ${padL(String(loc.lt), 2)} / ${padL(String(loc.imp), 2)}  |  ${loc.soak}/${loc.bt}${extra ? `  [${extra}]` : ''}`
       );
     }
     if (bleeders.length > 0) {
@@ -1408,23 +1512,45 @@ export function formatCharacterDiscord(
       lines.push('  (None)');
     } else {
       for (const sk of derived.skillsComputed) {
+        const attrDisplay = sk.activeAttrMod ? `${sk.attr} — ${sk.activeAttrMod.label}` : sk.attr;
+        const lvlDisplay =
+          sk.powerSkillBoost !== 0
+            ? `${sk.effectiveLevel} (base ${sk.level}, ${signed(sk.powerSkillBoost)} Pwr)`
+            : String(sk.effectiveLevel);
         const flags = [
           sk.costShift !== 0 ? `Diff ${signed(sk.costShift)}` : '',
           sk.isFree ? 'Free' : '',
           sk.familiarity ? 'Fam' : '',
           costModTag(sk.costMultMode),
+          sk.checkDiffPenalty ? '+4 Check Diff' : '',
         ]
           .filter(Boolean)
           .join(', ');
         lines.push(
-          `  - ${sk.name || 'Unnamed'} (${sk.attr}) Lv ${sk.level} [${sk.cost} SP${flags ? `; ${flags}` : ''}]`
+          `  - ${sk.name || 'Unnamed'} (${attrDisplay}) Lv ${lvlDisplay} [${sk.cost} SP${flags ? `; ${flags}` : ''}]`
         );
         for (const sec of sk.secondaryComputed) {
+          const sFlags = [
+            sec.costShift !== 0 ? `Diff ${signed(sec.costShift)}` : '',
+            costModTag(sec.costMultMode),
+            sec.checkDiffPenalty ? '+4 Check Diff' : '',
+          ]
+            .filter(Boolean)
+            .join(', ');
           lines.push(
-            `      > ${sec.name || 'Secondary'} Lv ${sec.totalLevel} (+${sec.level}) [${sec.cost} SP${sec.costShift !== 0 ? `, Diff ${signed(sec.costShift)}` : ''}]`
+            `      > ${sec.name || 'Secondary'} Lv ${sec.totalLevel} (+${sec.level}) [${sec.cost} SP${sFlags ? `; ${sFlags}` : ''}]`
           );
           for (const ter of sec.tertiaryComputed) {
-            lines.push(`          >> ${ter.name || 'Tertiary'} Lv ${ter.totalLevel} (+${ter.level}) [${ter.cost} SP]`);
+            const tFlags = [
+              ter.costShift !== 0 ? `Diff ${signed(ter.costShift)}` : '',
+              costModTag(ter.costMultMode),
+              ter.checkDiffPenalty ? '+4 Check Diff' : '',
+            ]
+              .filter(Boolean)
+              .join(', ');
+            lines.push(
+              `          >> ${ter.name || 'Tertiary'} Lv ${ter.totalLevel} (+${ter.level}) [${ter.cost} SP${tFlags ? `; ${tFlags}` : ''}]`
+            );
           }
         }
       }
@@ -1437,7 +1563,41 @@ export function formatCharacterDiscord(
         const costBits = [a.ap !== 0 ? `${signed(a.ap)} AP` : '', a.sp !== 0 ? `${signed(a.sp)} SP` : '']
           .filter(Boolean)
           .join(' / ');
-        lines.push(`  - ${a.name || 'Trait'} (${costBits || '0 pts'})${a.note?.trim() ? ` — ${a.note.trim()}` : ''}`);
+        const mods = formatStatModList(a.modifiers);
+        lines.push(
+          `  - ${a.name || 'Trait'} (${costBits || '0 pts'})${mods ? ` [${mods}]` : ''}${a.note?.trim() ? ` — ${a.note.trim()}` : ''}`
+        );
+      }
+    }
+
+    if (resolvedPowers.length > 0) {
+      lines.push('');
+      lines.push(`PARANORMAL POWERS (${derived.powerApSum} AP / ${derived.powerSpSum} SP)`);
+      for (const p of resolvedPowers) {
+        const attrLbl = formatPowerAttrLabel(p.attrSource);
+        const costBits = [p.apCost > 0 ? `${p.apCost} AP` : '', `${p.spCost} SP`].filter(Boolean).join(' / ');
+        const vis = p.visibleLabel ? ` | ${p.visibleLabel}` : '';
+        lines.push(`  - ${p.name} (${p.category} | ${attrLbl} Lv ${p.powerLevel}${vis} | ${costBits})`);
+        lines.push(`      Effect: ${p.baseEffect} | Range: ${p.rangeLabel} | Area: ${p.areaLabel} | Dur: ${p.durationLabel} | Act: ${p.activationLabel}`);
+        if (p.categoryBreakdown) lines.push(`      Categories: ${p.categoryBreakdown}`);
+        const boundCast = resolveSkillKeyLabel(derived, p.castingSkillKey);
+        const boundCombat = resolveSkillKeyLabel(derived, p.combatSkillKey) || p.combatSkillName || '';
+        const rollBits = [
+          boundCast ? `Skill Roll: ${boundCast}` : '',
+          boundCombat ? `Combat Roll: ${boundCombat}` : '',
+          p.religiousMagicDiff !== undefined ? `Rel. Magic Diff ${p.religiousMagicDiff}` : '',
+          p.focusCostCr ? `Focus ${p.focusCostCr.toLocaleString()} Cr` : '',
+        ].filter(Boolean);
+        if (rollBits.length > 0) lines.push(`      ${rollBits.join(' | ')}`);
+        const pMods = formatStatModList(p.statModifiers);
+        if (pMods) lines.push(`      Stat Mods${p.modsActive === false ? ' [INACTIVE]' : ''}: ${pMods}`);
+        if (p.conditionalStates && p.conditionalStates.length > 1) {
+          for (const st of p.conditionalStates) {
+            lines.push(`      * ${st.label}: ${st.effectSummary} [${st.rollHint || st.rangeLabel}]`);
+          }
+        }
+        if (p.limitationsText && p.limitationsText !== 'None') lines.push(`      Modifiers: ${p.limitationsText}`);
+        if (p.notes?.trim()) lines.push(`      Notes: ${p.notes.trim()}`);
       }
     }
 
@@ -1447,13 +1607,13 @@ export function formatCharacterDiscord(
       lines.push('  (None)');
     } else {
       for (const it of equipped) {
-        const stats = buildWeaponLine(it);
+        const stats = buildWeaponLine(it, derived);
         lines.push(
           `  [EQ] ${it.name} (${EQUIP_SLOT_LABELS[it.slot]}, ${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`
         );
       }
       for (const it of stowed) {
-        const stats = buildWeaponLine(it);
+        const stats = buildWeaponLine(it, derived);
         lines.push(`  [STOW] ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`);
       }
     }
@@ -1497,24 +1657,35 @@ export function formatCharacterDiscord(
   sections.push(headerLines.join('\n'));
 
   // Attributes & Combat Profile (narrow <=44 char monospace)
-  const a = ch.attrs;
   const apt = derived.attrApt;
   const cost = derived.attrCost;
+  const fmtAttrLvl = (k: (typeof CHAR_ATTR_KEYS)[number]) =>
+    padL(`${effAttrs[k]}${effAttrs[k] !== ch.attrs[k] ? '*' : ''}`, 3);
   const attrTable = [
     '### Attributes & Combat Profile',
     '```',
     'ATTR LVL APT  PTS   ATTR LVL APT  PTS',
-    `STR  ${padL(String(a.STR), 3)}  ${padL(String(apt.STR), 2)}  ${padL(String(cost.STR), 3)}   WIL  ${padL(String(a.WIL), 3)}  ${padL(String(apt.WIL), 2)}  ${padL(String(cost.WIL), 3)}`,
-    `AGL  ${padL(String(a.AGL), 3)}  ${padL(String(apt.AGL), 2)}  ${padL(String(cost.AGL), 3)}   HLT  ${padL(String(a.HLT), 3)}  ${padL(String(apt.HLT), 2)}  ${padL(String(cost.HLT), 3)}`,
-    `AWR  ${padL(String(a.AWR), 3)}  ${padL(String(apt.AWR), 2)}  ${padL(String(cost.AWR), 3)}   POW  ${padL(String(a.POW), 3)}  ${padL(String(apt.POW), 2)}  ${padL(String(cost.POW), 3)}`,
+    `STR  ${fmtAttrLvl('STR')}  ${padL(String(apt.STR), 2)}  ${padL(String(cost.STR), 3)}   WIL  ${fmtAttrLvl('WIL')}  ${padL(String(apt.WIL), 2)}  ${padL(String(cost.WIL), 3)}`,
+    `AGL  ${fmtAttrLvl('AGL')}  ${padL(String(apt.AGL), 2)}  ${padL(String(cost.AGL), 3)}   HLT  ${fmtAttrLvl('HLT')}  ${padL(String(apt.HLT), 2)}  ${padL(String(cost.HLT), 3)}`,
+    `AWR  ${fmtAttrLvl('AWR')}  ${padL(String(apt.AWR), 2)}  ${padL(String(cost.AWR), 3)}   POW  ${fmtAttrLvl('POW')}  ${padL(String(apt.POW), 2)}  ${padL(String(cost.POW), 3)}`,
     '-----------------------------------------',
     `Base Def  : ${padR(String(derived.baseDefense), 9)} Punch Dmg : ${derived.punchDamage}`,
     `+Dodge    : ${padR(String(derived.plusDodge), 9)} Kick Dmg  : ${derived.kickDamage}`,
     `+Block    : ${padR(derived.plusBlock, 9)} Exertion  : ${derived.exertionRemaining}/${derived.exertionMax}`,
-    `+Both(-2) : ${padR(derived.plusBoth, 9)} Curr HLT  : ${derived.currentHlt}/${a.HLT}`,
+    `+Both(-2) : ${padR(derived.plusBoth, 9)} Curr HLT  : ${derived.currentHlt}/${effAttrs.HLT}`,
+    `Move Run  : ${padR(`${limits.maxRunMs} m/s`, 9)} Walk/Jog  : ${limits.walkMs}/${limits.jogMs}`,
     `Load      : ${padR(`${derived.carriedMassKg}kg`, 9)} Encumb    : ${derived.encumbrancePenalty} (${derived.encumbranceLabel.slice(0, 8)})`,
     '```',
   ];
+  attrTable.push(
+    `> **Movement:** ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h)${injuryMoveNote} · **Jump:** Stand ${limits.standingHorizJumpM}m H / ${limits.standingVertJumpM}m V · Run ${limits.runningHorizJumpM}m H / ${limits.runningVertJumpM}m V · **Carry:** ${limits.fullLoadKg}kg Full / ${limits.maxCapKg}kg Max${exertionHltNote ? ` · **Exertion:** HLT ${derived.exertionBaseHlt}` : ''}`
+  );
+  if (modifiedAttrsList.length > 0) {
+    attrTable.push(`> **Active Stat Boosts (*):** ${modifiedAttrsList.join(' · ')}`);
+  }
+  if (namedAspectsList.length > 0) {
+    attrTable.push(`> **Attribute Aspects:** ${namedAspectsList.join(' · ')}`);
+  }
   if (nonNormalAttrMods.length > 0) {
     attrTable.push(`> **Attribute Cost Mods:** ${nonNormalAttrMods.join(' · ')}`);
   }
@@ -1528,10 +1699,10 @@ export function formatCharacterDiscord(
   const locSection = [
     '### Hit Locations & Armor',
     '```',
-    'Location      NL  LT  Imp   Soak / BT',
+    'Location      NL  LT  Imp  Pen  Soak/BT',
     ...derived.hitLocRows.map(
       (loc) =>
-        `${padR(loc.label, 13)} ${padL(String(loc.nl), 2)}  ${padL(String(loc.lt), 2)}  ${padL(String(loc.imp), 3)}   ${padL(String(loc.soak), 4)} / ${padL(String(loc.bt), 2)}`
+        `${padR(loc.label, 13)} ${padL(String(loc.nl), 2)}  ${padL(String(loc.lt), 2)}  ${padL(String(loc.imp), 3)}  ${padL(loc.totalSkillPenalty > 0 ? `-${loc.totalSkillPenalty}` : '0', 3)}  ${padL(String(loc.soak), 4)}/${padL(String(loc.bt), 2)}`
     ),
     '```',
   ];
@@ -1565,22 +1736,35 @@ export function formatCharacterDiscord(
       `### Skills (${derived.skillCostSum} SP${derived.skillMiscSum ? ` + ${derived.skillMiscSum} Misc` : ''})`,
     ];
     for (const sk of derived.skillsComputed) {
+      const attrDisplay = sk.activeAttrMod ? `${sk.attr} — ${sk.activeAttrMod.label}` : sk.attr;
       const tags: string[] = [];
       if (sk.costShift !== 0) tags.push(`Diff ${signed(sk.costShift)}`);
       if (sk.isFree) tags.push('Free');
       if (sk.familiarity) tags.push('Fam');
       const skModTag = costModTag(sk.costMultMode);
       if (skModTag) tags.push(skModTag);
+      if (sk.checkDiffPenalty) tags.push('+4 Check Diff');
+      if (sk.powerSkillBoost !== 0) tags.push(`Base ${sk.level}, ${signed(sk.powerSkillBoost)} Pwr`);
       skLines.push(
-        `• **${sk.name || 'Unnamed'}** (${sk.attr}) **Lv ${sk.level}** · \`${sk.cost} SP\`${tags.length ? ` *(${tags.join(', ')})*` : ''}`
+        `• **${sk.name || 'Unnamed'}** (${attrDisplay}) **Lv ${sk.effectiveLevel}** · \`${sk.cost} SP\`${tags.length ? ` *(${tags.join(', ')})*` : ''}`
       );
       for (const sec of sk.secondaryComputed) {
+        const sTags: string[] = [];
+        if (sec.costShift !== 0) sTags.push(`Diff ${signed(sec.costShift)}`);
+        const sModTag = costModTag(sec.costMultMode);
+        if (sModTag) sTags.push(sModTag);
+        if (sec.checkDiffPenalty) sTags.push('+4 Check Diff');
         skLines.push(
-          `  ↳ ${sec.name || 'Secondary'} **Lv ${sec.totalLevel}** (+${sec.level}) \`${sec.cost} SP\`${sec.costShift !== 0 ? ` *(Diff ${signed(sec.costShift)})*` : ''}`
+          `  ↳ ${sec.name || 'Secondary'} **Lv ${sec.totalLevel}** (+${sec.level}) \`${sec.cost} SP\`${sTags.length ? ` *(${sTags.join(', ')})*` : ''}`
         );
         for (const ter of sec.tertiaryComputed) {
+          const tTags: string[] = [];
+          if (ter.costShift !== 0) tTags.push(`Diff ${signed(ter.costShift)}`);
+          const tModTag = costModTag(ter.costMultMode);
+          if (tModTag) tTags.push(tModTag);
+          if (ter.checkDiffPenalty) tTags.push('+4 Check Diff');
           skLines.push(
-            `    ↳↳ ${ter.name || 'Tertiary'} **Lv ${ter.totalLevel}** (+${ter.level}) \`${ter.cost} SP\`${ter.costShift !== 0 ? ` *(Diff ${signed(ter.costShift)})*` : ''}`
+            `    ↳↳ ${ter.name || 'Tertiary'} **Lv ${ter.totalLevel}** (+${ter.level}) \`${ter.cost} SP\`${tTags.length ? ` *(${tTags.join(', ')})*` : ''}`
           );
         }
       }
@@ -1597,9 +1781,60 @@ export function formatCharacterDiscord(
       const pts = [t.ap !== 0 ? `${signed(t.ap)} AP` : '', t.sp !== 0 ? `${signed(t.sp)} SP` : '']
         .filter(Boolean)
         .join(', ');
-      trLines.push(`• **${t.name || 'Trait'}** (${pts || '0 pts'})${t.note?.trim() ? ` — *${t.note.trim()}*` : ''}`);
+      const mods = formatStatModList(t.modifiers);
+      trLines.push(
+        `• **${t.name || 'Trait'}** (${pts || '0 pts'})${mods ? ` · \`${mods}\`` : ''}${t.note?.trim() ? ` — *${t.note.trim()}*` : ''}`
+      );
     }
     sections.push(trLines.join('\n'));
+  }
+
+  // Paranormal Powers
+  if (resolvedPowers.length > 0) {
+    const pLines = [
+      `### Paranormal Powers (${derived.powerApSum} AP / ${derived.powerSpSum} SP)`,
+    ];
+    for (const p of resolvedPowers) {
+      const attrLbl = formatPowerAttrLabel(p.attrSource);
+      const pts = [p.apCost > 0 ? `${p.apCost} AP` : '', `${p.spCost} SP`].filter(Boolean).join(' / ');
+      const vis = p.visibleLabel ? ` · **${p.visibleLabel}**` : '';
+      pLines.push(
+        `• **${p.name}** *(${p.category})* — **${attrLbl} Lv ${p.powerLevel}**${vis} · \`${pts}\``
+      );
+      pLines.push(
+        `  ↳ **Effect:** ${p.baseEffect} · **Range:** ${p.rangeLabel} · **Area:** ${p.areaLabel} · **Duration:** ${p.durationLabel} · **Act:** ${p.activationLabel}`
+      );
+      if (p.categoryBreakdown) {
+        pLines.push(`  ↳ **Categories:** \`${p.categoryBreakdown}\``);
+      }
+      const boundCast = resolveSkillKeyLabel(derived, p.castingSkillKey);
+      const boundCombat = resolveSkillKeyLabel(derived, p.combatSkillKey) || p.combatSkillName || '';
+      const extraBits = [
+        boundCast ? `**Skill Roll:** ${boundCast}` : '',
+        boundCombat ? `**Combat Roll:** ${boundCombat}` : '',
+        p.religiousMagicDiff !== undefined ? `**Rel. Magic Diff:** ${p.religiousMagicDiff}` : '',
+        p.focusCostCr ? `**Focus:** ${p.focusCostCr.toLocaleString()} Cr` : '',
+      ].filter(Boolean);
+      if (extraBits.length > 0) {
+        pLines.push(`  ↳ ${extraBits.join(' · ')}`);
+      }
+      const pMods = formatStatModList(p.statModifiers);
+      if (pMods) {
+        pLines.push(`  ↳ **Stat Mods${p.modsActive === false ? ' (OFF)' : ''}:** \`${pMods}\``);
+      }
+      if (p.conditionalStates && p.conditionalStates.length > 1) {
+        for (const st of p.conditionalStates) {
+          pLines.push(`  ↳ *${st.label}:* ${st.effectSummary} (${st.rollHint || st.rangeLabel})`);
+        }
+      }
+      if (p.limitationsText && p.limitationsText !== 'None') {
+        pLines.push(`  ↳ *Modifiers:* ${p.limitationsText}`);
+      }
+      if (p.notes?.trim()) {
+        pLines.push(`  ↳ *Notes:* ${p.notes.trim()}`);
+      }
+    }
+    sections.push(pLines.join('\n'));
   }
 
   // Equipment
@@ -1610,7 +1845,7 @@ export function formatCharacterDiscord(
     if (equipped.length > 0) {
       eqLines.push('**Equipped / Carried**');
       for (const it of equipped) {
-        const stats = buildWeaponLine(it);
+        const stats = buildWeaponLine(it, derived);
         eqLines.push(
           `• **${it.name}** (${it.massKg}kg, Sz ${it.size})${stats ? ` — \`${stats}\`` : ''}`
         );
@@ -1619,7 +1854,7 @@ export function formatCharacterDiscord(
     if (stowed.length > 0) {
       eqLines.push('**Stowed / Owned Locker**');
       for (const it of stowed) {
-        const stats = buildWeaponLine(it);
+        const stats = buildWeaponLine(it, derived);
         eqLines.push(`• ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`);
       }
     }
@@ -1831,8 +2066,14 @@ export function formatPartyExport(opts: {
           equipment: (m.ch.equipment || []).map((e) => ({ ...e, imageData: e.imageData ? '[omitted]' : '' })),
         },
         summary: {
+          effectiveAttrs: m.derived.effectiveAttrs,
           currentHlt: m.derived.currentHlt,
-          baseHlt: m.ch.attrs.HLT,
+          baseHlt: m.derived.effectiveAttrs.HLT,
+          exertionBaseHlt: m.derived.exertionBaseHlt,
+          exertionMax: m.derived.exertionMax,
+          maxRunMs: calcPhysicalLimits(m.ch, m.derived).maxRunMs,
+          injuryMovePenalty: calcPhysicalLimits(m.ch, m.derived).injuryMovePenalty,
+          powersCount: (m.ch.powers || []).length,
           nl: m.nl,
           lt: m.lt,
           maxImp: m.maxImp,
@@ -1892,8 +2133,9 @@ export function formatPartyExport(opts: {
       } else {
         for (const it of m.ch.equipment) {
           const status = it.equipped && it.slot !== 'stowed' ? it.slot : 'stowed';
+          const stats = buildWeaponLine(it, m.derived);
           lines.push(
-            `• **${it.name}** [${status}] — ${it.massKg} kg · ${(it.costCr || 0).toLocaleString()} Cr${it.summaryText ? ` · ${it.summaryText}` : it.dvSummary ? ` · ${it.dvSummary}` : ''}`
+            `• **${it.name}** [${status}] — ${it.massKg} kg · ${(it.costCr || 0).toLocaleString()} Cr${stats ? ` · ${stats}` : it.summaryText ? ` · ${it.summaryText}` : ''}`
           );
         }
       }
@@ -1913,20 +2155,27 @@ export function formatPartyExport(opts: {
   );
 
   for (const m of computed) {
-    const a = m.ch.attrs;
+    const a = m.derived.effectiveAttrs;
+    const mLimits = calcPhysicalLimits(m.ch, m.derived);
+    const mPowers = (m.ch.powers || []).map(resolveCharPowerEntry);
     const topSkills = [...m.derived.skillsComputed]
-      .sort((x, y) => y.level - x.level)
+      .sort((x, y) => y.effectiveLevel - x.effectiveLevel)
       .slice(0, 6)
-      .map((s) => `${s.name} ${s.level}`)
+      .map((s) => `${s.name} ${s.effectiveLevel}`)
       .join(', ');
     const lines = [
       `### ${m.ch.name || 'Unnamed'} — ${m.ch.occupation || 'Operative'} *(${m.ownerName})*`,
       `> **Attrs:** STR ${a.STR} · AGL ${a.AGL} · AWR ${a.AWR} · WIL ${a.WIL} · HLT ${a.HLT} · POW ${a.POW}`,
-      `> **Vitals:** HLT ${m.derived.currentHlt}/${a.HLT} · Dmg NL ${m.nl}/LT ${m.lt} · Imp ${m.maxImp}${m.activeBleeders > 0 ? ` · **${m.activeBleeders} BLEEDING**` : ''} · Def ${m.derived.baseDefense}/Dodge ${m.derived.plusDodge} · Load ${m.derived.carriedMassKg} kg (${m.derived.encumbrancePenalty})`,
+      `> **Vitals:** HLT ${m.derived.currentHlt}/${a.HLT} · Move ${mLimits.maxRunMs} m/s${mLimits.injuryMovePenalty > 0 ? ` (−${mLimits.injuryMovePenalty} Inj)` : ''} · Dmg NL ${m.nl}/LT ${m.lt} · Imp ${m.maxImp}${m.activeBleeders > 0 ? ` · **${m.activeBleeders} BLEEDING**` : ''} · Def ${m.derived.baseDefense}/Dodge ${m.derived.plusDodge} · Load ${m.derived.carriedMassKg} kg (${m.derived.encumbrancePenalty})`,
       `> **Finances:** Bank ${m.derived.inTheBankCr.toLocaleString()} Cr · Goods ${m.derived.materialGoodsCr.toLocaleString()} Cr · Income ${m.derived.monthlyIncomeCr.toLocaleString()} Cr/mo`,
     ];
     if (topSkills) {
       lines.push(`> **Top Skills:** ${topSkills}`);
+    }
+    if (mPowers.length > 0) {
+      lines.push(
+        `> **Powers (${mPowers.length}):** ${mPowers.map((p) => `${p.name} (${formatPowerAttrLabel(p.attrSource)} ${p.powerLevel})`).join(' · ')}`
+      );
     }
     sections.push(lines.join('\n'));
   }

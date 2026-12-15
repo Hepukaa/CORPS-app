@@ -1357,11 +1357,37 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   };
 
   const handleCopySummary = () => {
+    const statModsLine = (input.statModifiers || [])
+      .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
+      .map((m) => {
+        const target = (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
+        const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === target);
+        const label = m.customLabel?.trim() || meta?.label || target;
+        const unit = meta?.unit ? ` ${meta.unit}` : '';
+        return `${m.delta >= 0 ? '+' : ''}${m.delta}${unit} ${label}`;
+      })
+      .join(', ');
+    const castSkillOpt = input.modifiers.castingSkillKey
+      ? sheetSkillOptions?.find((s) => s.key === input.modifiers.castingSkillKey)
+      : undefined;
+    const combatSkillOpt = input.modifiers.combatSkillKey
+      ? sheetSkillOptions?.find((s) => s.key === input.modifiers.combatSkillKey)
+      : undefined;
     const lines = [
-      `CORPS 2E POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label}, ${result.typeDef.refPage})`,
-      `Attribute: ${result.attrLabel} ${result.basePow} → Max Eff. ${result.maxEffectivePow} · Cost: ${
+      `CORPS 2E POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label}, ${result.typeDef.refPage}) [${result.visibleLabel}]`,
+      `Attribute: ${result.attrLabel} ${result.basePow} → Eff. ${result.effectivePow}${
+        result.maxEffectivePow !== result.effectivePow ? ` (Max ${result.maxEffectivePow})` : ''
+      } · Cost: ${
         result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''
       }${result.finalSpCost} SP (Base ${result.baseFinalSp} + Multiples ${result.multiplesTotalSp}, Campaign ×${result.campaignCostMultiplier})`,
+      `Categories: ${result.categoryBreakdown}`,
+      ...(castSkillOpt ? [`Skill Roll: ${castSkillOpt.label} (Lv ${castSkillOpt.level})`] : []),
+      ...(combatSkillOpt
+        ? [`Combat Roll: ${combatSkillOpt.label} (Lv ${combatSkillOpt.level})`]
+        : input.modifiers.combatSkillName?.trim()
+          ? [`Combat Roll: ${input.modifiers.combatSkillName.trim()}`]
+          : []),
+      ...(statModsLine ? [`Attached Stat Modifiers: ${statModsLine}`] : []),
       ...(result.religiousMagicDiff !== null ? [`Religious Magic Difficulty (Exp p.23): Diff ${result.religiousMagicDiff}`] : []),
       ...(result.objectEnchantment.enabled
         ? [

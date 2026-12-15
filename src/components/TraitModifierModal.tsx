@@ -53,7 +53,10 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
     if (open && trait) {
       setModifiers(
         Array.isArray(trait.modifiers)
-          ? trait.modifiers.map((m) => ({ ...m }))
+          ? trait.modifiers.map((m) => ({
+              ...m,
+              target: (m.target as string) === 'HLT_movement' ? ('HLT_exertion' as TraitModTarget) : m.target,
+            }))
           : []
       );
       setColor(

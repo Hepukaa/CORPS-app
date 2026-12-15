@@ -3551,7 +3551,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                     <div
                       className="pt-0.5 border-t border-[var(--border-line)] text-[10px] leading-snug"
-                      title={`CORPS pp. 41, 93: Swimming 1 m/s = Diff 3 vs ${physLimits.swimSkillSource}. Exertion Pool = sum(1..HLT ${derived.effectiveAttrs.HLT}) = ${physLimits.exertionPool}.`}
+                      title={`CORPS pp. 41, 93: Swimming 1 m/s = Diff 3 vs ${physLimits.swimSkillSource}. Exertion Pool = sum(1..HLT ${derived.exertionBaseHlt}${
+                        derived.exertionBaseHlt !== derived.effectiveAttrs.HLT ? ` [Base ${derived.effectiveAttrs.HLT} + Exertion Aspect]` : ''
+                      }) = ${physLimits.exertionPool}.`}
                     >
                       <div className="flex justify-between gap-1.5">
                         <span className="text-[var(--ink-muted)] font-sans">Swim (1 m/s = Diff 3)</span>
@@ -3561,7 +3563,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </div>
                       <div className="flex justify-between gap-1 text-[9.5px] text-[var(--ink-muted)]">
                         <span className="truncate font-sans">{physLimits.swimSkillSource}</span>
-                        <span className="shrink-0">Exert Pool {physLimits.exertionPool}</span>
+                        <span className="shrink-0">
+                          Exert Pool {physLimits.exertionPool}
+                          {derived.exertionBaseHlt !== derived.effectiveAttrs.HLT ? ` (HLT ${derived.exertionBaseHlt})` : ''}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -5143,14 +5148,25 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </span>
                             </div>
                           </div>
-                          {/* Movement Row (scaled with Size + custom bonus + trait modifiers) */}
+                          {/* Movement Row (scaled with Size + custom bonus + trait/power Movement Speed + leg/full-body injury penalties) */}
                           <div
                             className="px-2 py-1 space-y-0.5 text-[11px]"
-                            title={
-                              moveMod
-                                ? `${moveMod.title} · Base 9 m/s ${signed(derived.sizeMoveMod)} Size ${signed(character.moveBonus || 0)} Custom`
-                                : `Max Run = Base 9 m/s ${signed(derived.sizeMoveMod)} Size ${signed(character.moveBonus || 0)} Custom − Exertion/Enc`
-                            }
+                            title={[
+                              moveMod ? moveMod.title : null,
+                              `Base 9 m/s`,
+                              derived.sizeMoveMod !== 0 ? `${signed(derived.sizeMoveMod)} Size` : null,
+                              physLimits.customMoveBonus !== 0 ? `${signed(physLimits.customMoveBonus)} Custom` : null,
+                              physLimits.traitMoveBonus !== 0 ? `${signed(physLimits.traitMoveBonus)} Trait/Power` : null,
+                              derived.exertionPenalty > 0 ? `−${derived.exertionPenalty} Exertion` : null,
+                              physLimits.encSpeedDrop > 0 ? `−${physLimits.encSpeedDrop} Enc` : null,
+                              physLimits.lamePenalty > 0 ? `−${physLimits.lamePenalty} Lame` : null,
+                              physLimits.legInjuryMovePenalty > 0
+                                ? `−${physLimits.legInjuryMovePenalty} Legs (avg of L ${physLimits.lLegImp} / R ${physLimits.rLegImp})`
+                                : null,
+                              physLimits.wholeBodyMovePenalty > 0 ? `−${physLimits.wholeBodyMovePenalty} Full Body` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           >
                             <div className="flex items-center justify-between gap-1">
                               <span className="font-semibold">Movement</span>
@@ -5159,14 +5175,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   <BufferedNumInput
                                     value={character.moveBonus ?? 0}
                                     fallback={0}
-                                    title="Custom flat movement bonus/penalty (m/s)"
+                                    title="Custom flat movement speed bonus/penalty (m/s)"
                                     onChange={(v) => upd('moveBonus', v)}
                                     className="w-9 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[10.5px]"
                                   />
                                 )}
                                 <span
-                                  className="font-mono-num font-bold"
-                                  style={moveMod ? { color: moveMod.color } : undefined}
+                                  className={`font-mono-num font-bold ${
+                                    physLimits.injuryMovePenalty > 0 ? 'text-[var(--danger)]' : ''
+                                  }`}
+                                  style={!physLimits.injuryMovePenalty && moveMod ? { color: moveMod.color } : undefined}
                                 >
                                   {physLimits.maxRunMs} m/s
                                 </span>
@@ -5176,6 +5194,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               <span>Walk {physLimits.walkMs} · Jog {physLimits.jogMs} m/s</span>
                               <span>{physLimits.maxRunKph} km/h</span>
                             </div>
+                            {physLimits.injuryMovePenalty > 0 && (
+                              <div className="text-[9.5px] font-mono-num text-[var(--danger)] leading-tight">
+                                Injury −{physLimits.injuryMovePenalty} m/s
+                                {physLimits.legInjuryMovePenalty > 0 ? ` (Legs −${physLimits.legInjuryMovePenalty})` : ''}
+                                {physLimits.wholeBodyMovePenalty > 0 ? ` (Full Body −${physLimits.wholeBodyMovePenalty})` : ''}
+                              </div>
+                            )}
                           </div>
                         </>
                       );
@@ -5671,11 +5696,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       );
                     })}
                     {(() => {
-                      const exMod = getTraitModHighlight('exertionMax');
+                      const exMod = getTraitModHighlight('exertionMax') ?? getTraitModHighlight('HLT_exertion');
+                      const exTitle = [
+                        getTraitModHighlight('HLT_exertion')?.title,
+                        getTraitModHighlight('exertionMax')?.title,
+                        `Exertion Pool = Σ(1..${derived.exertionBaseHlt}) = ${derived.exertionMax}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
                       return (
                         <div
                           className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold"
-                          title={exMod?.title}
+                          title={exTitle}
                         >
                           <span className="col-span-3">Exertion</span>
                           <BufferedNumInput
@@ -5697,7 +5729,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </span>
                           <span
                             className="col-span-4 text-right font-mono-num font-bold"
-                            title="Current effective HLT remaining (CORPS p. 82)"
+                            title={`Current effective HLT remaining (CORPS p. 82)${
+                              derived.exertionBaseHlt !== derived.effectiveAttrs.HLT
+                                ? ` · Exertion HLT ${derived.exertionBaseHlt}`
+                                : ''
+                            }`}
                           >
                             HLT {derived.currentHlt}/{derived.effectiveAttrs.HLT}
                             {derived.exertionPenalty > 0 && (

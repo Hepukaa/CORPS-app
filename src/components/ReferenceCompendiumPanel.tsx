@@ -447,7 +447,16 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
                 <div className="text-[11px] text-[var(--ink-muted)]">Max Run Speed</div>
                 <div className="font-bold text-sm text-[var(--accent)]">{limits.maxRunMs} m/s ({limits.maxRunKph} km/h)</div>
-                <div className="text-[11px] text-[var(--ink-muted)]">9 m/s − Exertion({derived.exertionPenalty}) − Enc/Lame</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  9{limits.sizeMoveMod !== 0 ? ` ${limits.sizeMoveMod >= 0 ? '+' : ''}${limits.sizeMoveMod} Size` : ''}
+                  {limits.customMoveBonus + limits.traitMoveBonus !== 0
+                    ? ` ${limits.customMoveBonus + limits.traitMoveBonus >= 0 ? '+' : ''}${limits.customMoveBonus + limits.traitMoveBonus} Mod`
+                    : ''}
+                  {derived.exertionPenalty > 0 ? ` − ${derived.exertionPenalty} Exert` : ''}
+                  {limits.encSpeedDrop + limits.lamePenalty > 0 ? ` − ${limits.encSpeedDrop + limits.lamePenalty} Enc/Lame` : ''}
+                  {limits.legInjuryMovePenalty > 0 ? ` − ${limits.legInjuryMovePenalty} Legs` : ''}
+                  {limits.wholeBodyMovePenalty > 0 ? ` − ${limits.wholeBodyMovePenalty} Body` : ''}
+                </div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
                 <div className="text-[11px] text-[var(--ink-muted)]">Jump (H / V)</div>
@@ -487,7 +496,10 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <span>
                   Swim: <strong>1 m/s = Diff 3 vs {limits.swimSkillSource}</strong> ({limits.swimStatusLabel})
                 </span>
-                <span>Exertion Pool: <strong className="text-[var(--accent)]">{limits.exertionPool}</strong> (Σ1..HLT {derived.effectiveAttrs.HLT})</span>
+                <span>
+                  Exertion Pool: <strong className="text-[var(--accent)]">{limits.exertionPool}</strong> (Σ1..HLT {derived.exertionBaseHlt}
+                  {derived.exertionBaseHlt !== derived.effectiveAttrs.HLT ? ` [Base ${derived.effectiveAttrs.HLT}]` : ''})
+                </span>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] col-span-2 flex flex-wrap justify-between gap-2">
                 <span>Daily Needs: <strong>{limits.dailyFoodKg} kg food</strong> · <strong>{limits.dailyWaterL} L water</strong></span>
