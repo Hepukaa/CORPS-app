@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Lock, Plus, Settings2, Users, X } from 'lucide-react';
+import { Copy, Dices, Lock, Plus, Settings2, Trash2, Users, X } from 'lucide-react';
 import {
   AGING_PRESETS,
+  AgingRollEntry,
   CharAgingConfig,
   CorpsCharacter,
   DEFAULT_AGING_CONFIG,
   PresencePrivacy,
   TraitCostMod,
   TraitCostModValue,
+  calcAgingRollParams,
   formatTraitCostModLabel,
   normalizeTraitCostMod,
   resolveAgingConfig,
@@ -298,8 +300,30 @@ export const AgingRulesPopover: React.FC<{
   config: CharAgingConfig;
   onChange: (next: CharAgingConfig) => void;
   locked?: boolean;
-}> = ({ actualAge, mechanicalAge, apparentAge, ageBonusAp, ageBonusSp, config, onChange, locked = false }) => {
+  hlt?: number;
+  hasLongevity?: boolean;
+  shortLifespanLvls?: number;
+  isImmortal?: boolean;
+  agingRolls?: AgingRollEntry[];
+  onUpdateAgingRolls?: (next: AgingRollEntry[]) => void;
+}> = ({
+  actualAge,
+  mechanicalAge,
+  apparentAge,
+  ageBonusAp,
+  ageBonusSp,
+  config,
+  onChange,
+  locked = false,
+  hlt = 4,
+  hasLongevity = false,
+  shortLifespanLvls = 0,
+  isImmortal = false,
+  agingRolls = [],
+  onUpdateAgingRolls,
+}) => {
   const [open, setOpen] = useState(false);
+  const [blockYears, setBlockYears] = useState<1 | 5>(1);
   const boxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -336,6 +360,51 @@ export const AgingRulesPopover: React.FC<{
   const patchCfg = (patch: Partial<CharAgingConfig>) =>
     onChange(resolveAgingConfig({ ...config, ...patch }));
 
+  const agingParams = calcAgingRollParams({
+    age: apparentAge ?? actualAge,
+    hlt,
+    blockYears,
+    hasLongevity,
+    shortLifespanLvls,
+    isImmortal,
+  });
+
+  const handleRollAging = () => {
+    if (!onUpdateAgingRolls || isImmortal) return;
+    const d1 = Math.floor(Math.random() * 10) + 1;
+    let passed = false;
+    let rollNote = '';
+    if (agingParams.roll.diffDelta <= 0) {
+      passed = true;
+      rollNote = 'Auto-Pass';
+    } else if (agingParams.roll.diffDelta >= 6) {
+      const target2 = Math.max(1, 11 - 2 * (agingParams.roll.diffDelta - 5));
+      if (d1 === 1) {
+        const d2 = Math.floor(Math.random() * 10) + 1;
+        passed = d2 <= target2;
+        rollNote = `Long Shot 1 → 2nd d10=${d2} vs ${target2}-`;
+      } else {
+        passed = false;
+        rollNote = `Long Shot (needed 1, then ${target2}-)`;
+      }
+    } else {
+      passed = d1 <= (agingParams.roll.target ?? 1);
+    }
+    const entry: AgingRollEntry = {
+      id: `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      ageRolled: apparentAge ?? actualAge,
+      blockYears,
+      hltUsed: hlt,
+      diff: agingParams.diff,
+      roll: d1,
+      passed,
+      apSpLost: passed ? 0 : agingParams.apSpLossOnFail,
+      offsetWithFrailness: false,
+      note: rollNote || undefined,
+    };
+    onUpdateAgingRolls([entry, ...agingRolls]);
+  };
+
   return (
     <div ref={boxRef} className="relative inline-flex shrink-0">
       <button
@@ -345,20 +414,20 @@ export const AgingRulesPopover: React.FC<{
           e.stopPropagation();
           setOpen((o) => !o);
         }}
-        title="Configure Species Maturity Age, AP/SP per year, and Mechanical Age Scaling (CORPS p. 16)"
+        title="Configure Species Maturity Age, AP/SP per year, Mechanical Age Scaling & CORPS p. 16 Aging Rolls"
         className={`inline-flex items-center gap-0.5 px-1 py-0 text-[10px] border cursor-pointer transition-colors ${
-          isCustom
+          isCustom || agingRolls.length > 0 || agingParams.needsRoll
             ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
             : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)]'
         }`}
       >
         <Settings2 className="w-2.5 h-2.5" />
-        <span>Age Rules</span>
+        <span>Age Rules{agingRolls.length > 0 ? ` (${agingRolls.length})` : ''}</span>
       </button>
 
       {open && (
         <div
-          className="absolute right-0 sm:left-0 top-full mt-1 z-40 w-80 max-w-[92vw] border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2 text-[11px] font-normal normal-case"
+          className="absolute right-0 sm:left-0 top-full mt-1 z-40 w-[340px] max-w-[94vw] max-h-[80vh] overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2 text-[11px] font-normal normal-case"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
@@ -504,6 +573,158 @@ export const AgingRulesPopover: React.FC<{
               {signed(ageBonusAp)} AP / {signed(ageBonusSp)} SP
             </span>
           </div>
+
+          {/* CORPS p. 16 & Expansion pp. 3, 6 Aging Roll Tracker */}
+          {onUpdateAgingRolls && (
+            <div className="pt-2 border-t border-[var(--border-strong)] space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] uppercase font-bold text-[var(--ink-main)]">
+                  Aging Rolls (p. 16 · Exp. pp. 3, 6)
+                </span>
+                <div className="inline-flex border border-[var(--border-line)] text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setBlockYears(1)}
+                    className={`px-1.5 py-0.5 cursor-pointer ${
+                      blockYears === 1
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                        : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    1 Yr
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBlockYears(5)}
+                    className={`px-1.5 py-0.5 border-l border-[var(--border-line)] cursor-pointer ${
+                      blockYears === 5
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                        : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    5-Yr Block
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-[var(--bg-canvas)] border border-[var(--border-line)] p-1.5 space-y-1 text-[10px]">
+                <div className="flex flex-wrap items-center justify-between gap-1 font-mono-num">
+                  <span>
+                    HLT <strong>{hlt}</strong> vs Diff <strong>{agingParams.diff}</strong>
+                  </span>
+                  <span className="font-bold text-[var(--accent)]">
+                    {isImmortal
+                      ? 'Immortal (None)'
+                      : agingParams.roll.diffDelta <= 0
+                        ? 'Auto-Pass'
+                        : agingParams.roll.diffDelta >= 6
+                          ? `Long Shot (1, ${agingParams.roll.oddsPct}%)`
+                          : `Target ${agingParams.roll.target}- (${agingParams.roll.oddsPct}%)`}
+                  </span>
+                </div>
+                <div className="text-[var(--ink-muted)] leading-snug">{agingParams.note}</div>
+                {(hasLongevity || shortLifespanLvls > 0 || isImmortal) && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {isImmortal && (
+                      <span className="px-1 py-0 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">
+                        Immortal
+                      </span>
+                    )}
+                    {hasLongevity && (
+                      <span className="px-1 py-0 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">
+                        Longevity (Start 60, ½ rate)
+                      </span>
+                    )}
+                    {shortLifespanLvls > 0 && (
+                      <span className="px-1 py-0 bg-[var(--danger-soft)] text-[var(--danger)] font-semibold">
+                        Short Lifespan ×{shortLifespanLvls} (Start {agingParams.agingStartAge})
+                      </span>
+                    )}
+                  </div>
+                )}
+                {!isImmortal && (
+                  <button
+                    type="button"
+                    onClick={handleRollAging}
+                    className="w-full mt-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[10.5px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                  >
+                    <Dices className="w-3 h-3" />
+                    <span>
+                      Roll Aging Check (Age {apparentAge ?? actualAge} · {blockYears}yr)
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {agingRolls.length > 0 && (
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
+                    <span>
+                      Roll Log ({agingRolls.length}) · Total Lost:{' '}
+                      <strong className="font-mono-num text-[var(--danger)]">
+                        −{agingRolls.reduce((s, r) => s + (r.passed ? 0 : r.apSpLost), 0)} AP/SP
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateAgingRolls([])}
+                      className="text-[var(--danger)] hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {agingRolls.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="border border-[var(--border-line)] bg-[var(--bg-well)]/60 px-1.5 py-1 flex items-center justify-between gap-1 text-[10px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono-num flex flex-wrap items-center gap-1">
+                          <span className="font-semibold">Age {entry.ageRolled}</span>
+                          <span className="text-[var(--ink-muted)]">({entry.blockYears}y)</span>
+                          <span>
+                            d10=<strong>{entry.roll}</strong>
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              entry.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--danger)]'
+                            }`}
+                          >
+                            {entry.passed ? 'PASS' : `FAIL (−${entry.apSpLost} AP/SP)`}
+                          </span>
+                        </div>
+                        {!entry.passed && (
+                          <label className="inline-flex items-center gap-1 text-[9.5px] text-[var(--ink-muted)] cursor-pointer mt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(entry.offsetWithFrailness)}
+                              onChange={(e) =>
+                                onUpdateAgingRolls(
+                                  agingRolls.map((r) =>
+                                    r.id === entry.id ? { ...r, offsetWithFrailness: e.target.checked } : r
+                                  )
+                                )
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Offset AP loss via Frailness (−5 AP/lvl)</span>
+                          </label>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAgingRolls(agingRolls.filter((r) => r.id !== entry.id))}
+                        className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0 p-0.5"
+                        title="Delete aging roll entry"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -4,6 +4,8 @@ import {
   CHAR_ATTR_KEYS,
   CharAttrKey,
   CorpsCharacter,
+  HIT_LOCATION_META,
+  HitLocKey,
   calcCharacter,
   corpsRollTarget,
 } from '../engine/characterMath';
@@ -86,6 +88,8 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const [situationalMod, setSituationalMod] = useState<number>(0);
   const [includeEncumbrance, setIncludeEncumbrance] = useState<boolean>(false);
   const [includeWholeImp, setIncludeWholeImp] = useState<boolean>(false);
+  const [includeExertionPen, setIncludeExertionPen] = useState<boolean>(false);
+  const [damagedLocKey, setDamagedLocKey] = useState<'' | HitLocKey>('');
   const [useAttrAptitude, setUseAttrAptitude] = useState<boolean>(false);
 
   // 1d10 vs X state
@@ -254,11 +258,29 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
     ? 0
     : Math.max(0, Number(character.hitLocs?.wholeBody?.imp) || 0);
   const wholeImpPen = includeWholeImp ? rawWholeImp : 0;
+  const locImpPen =
+    !character.disableAutoDamageEffects && damagedLocKey
+      ? Math.max(0, Number(character.hitLocs?.[damagedLocKey]?.imp) || 0)
+      : 0;
+  const exertPen = includeExertionPen ? Math.max(0, derived.exertionPenalty) : 0;
   const encPen = includeEncumbrance ? Math.abs(derived.encumbrancePenalty) : 0;
-  const effectiveLevel = baseLevel + situationalMod - wholeImpPen - encPen;
+  const totalMod = situationalMod - wholeImpPen - locImpPen - encPen - exertPen;
+  const effectiveLevel = baseLevel + totalMod;
   const skillDebilityDiffPen = customCorpsLevel === null && activeSkillOpt?.checkDiffPenalty ? 4 : 0;
   const effectiveDifficulty = difficulty + skillDebilityDiffPen;
-  const corpsCalc = corpsRollTarget(effectiveLevel, effectiveDifficulty);
+  const rawCorpsCalc = corpsRollTarget(effectiveLevel, effectiveDifficulty);
+  // CORPS Basic p. 37: Unskilled Aptitude-only rolls NEVER auto-succeed; must always roll 1d10 and 10 always fails
+  const aptitudeForcedRoll = rollingAptitude && rawCorpsCalc.diffDelta <= 0;
+  const corpsCalc = aptitudeForcedRoll
+    ? {
+        ...rawCorpsCalc,
+        label: '9 or less on 1d10 (90% · Apt — 10 fails)',
+        target: 9,
+        oddsPct: 90,
+      }
+    : rawCorpsCalc;
+  const isLongShot = corpsCalc.target === 1 && corpsCalc.diffDelta >= 6 && corpsCalc.diffDelta <= 10;
+  const longShotSecondTarget = isLongShot ? 11 - 2 * (corpsCalc.diffDelta - 5) : null;
 
   const pushRecord = (rec: DiceRollRecord) => {
     setHistory((prev) => [rec, ...prev].slice(0, 40));
@@ -266,31 +288,54 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   };
 
   const handleRollCorpsTest = () => {
-    const r = rollDie(10);
+    const r1 = rollDie(10);
+    let rolls: number[] = [r1];
     let outcome: DiceRollRecord['outcome'] = 'failure';
     let detail = '';
     const diffLabel = skillDebilityDiffPen > 0 ? `${effectiveDifficulty} (${difficulty}+4 Deb)` : `${effectiveDifficulty}`;
-    if (corpsCalc.oddsPct >= 100) {
+
+    if (corpsCalc.oddsPct >= 100 && !aptitudeForcedRoll) {
       outcome = 'auto_success';
-      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → AUTO SUCCESS (1d10 rolled ${r})`;
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → AUTO SUCCESS (1d10 rolled ${r1})`;
     } else if (corpsCalc.oddsPct <= 0 || corpsCalc.target === null) {
       outcome = 'impossible';
-      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → IMPOSSIBLE (0% — 1d10 rolled ${r})`;
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} → IMPOSSIBLE (0% — 1d10 rolled ${r1})`;
+    } else if (isLongShot && longShotSecondTarget !== null) {
+      // CORPS Basic p. 39: Long Shot requires rolling a 1 on first 1d10, then confirming <= secondTarget on second 1d10
+      if (r1 !== 1) {
+        outcome = 'failure';
+        detail = `Long Shot Lv ${effectiveLevel} vs Diff ${diffLabel} (1, then ≤${longShotSecondTarget}, ${corpsCalc.oddsPct}%) → Die 1 rolled ${r1} (FAIL — needed 1)`;
+      } else {
+        const r2 = rollDie(10);
+        rolls = [r1, r2];
+        const ok = r2 <= longShotSecondTarget;
+        outcome = ok ? 'success' : 'failure';
+        const margin = longShotSecondTarget - r2;
+        detail = `Long Shot Lv ${effectiveLevel} vs Diff ${diffLabel} (1, then ≤${longShotSecondTarget}, ${corpsCalc.oddsPct}%) → Rolled [1, ${r2}] (${
+          ok ? `LONG SHOT SUCCESS by ${margin}` : `CONFIRM FAIL by ${Math.abs(margin)}`
+        })`;
+      }
     } else {
-      const ok = r <= corpsCalc.target;
+      const ok = r1 <= corpsCalc.target;
       outcome = ok ? 'success' : 'failure';
-      const margin = corpsCalc.target - r;
-      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} (Target ≤ ${corpsCalc.target}, ${corpsCalc.oddsPct}%) → Rolled ${r} (${ok ? `SUCCESS by ${margin}` : `FAIL by ${Math.abs(margin)}`})`;
+      const margin = corpsCalc.target - r1;
+      const aptTag = aptitudeForcedRoll ? ' [Aptitude — 10 fails]' : '';
+      detail = `Lv ${effectiveLevel} vs Diff ${diffLabel} (Target ≤ ${corpsCalc.target}, ${corpsCalc.oddsPct}%)${aptTag} → Rolled ${r1} (${
+        ok ? `SUCCESS by ${margin}` : `FAIL by ${Math.abs(margin)}`
+      })`;
     }
+
     pushRecord({
       id: makeSafeId('roll'),
       timestampMs: Date.now(),
       characterName: character.name || 'Operative',
       label: activeLabel.split(' — ')[0],
-      formula: `1d10 (CORPS Lv ${effectiveLevel} vs Diff ${diffLabel})`,
-      rolls: [r],
-      modifier: situationalMod - wholeImpPen - encPen,
-      total: r,
+      formula: isLongShot
+        ? `Long Shot 1d10→1d10 (Lv ${effectiveLevel} vs Diff ${diffLabel})`
+        : `1d10 (CORPS Lv ${effectiveLevel} vs Diff ${diffLabel})`,
+      rolls,
+      modifier: totalMod,
+      total: rolls[rolls.length - 1],
       target: corpsCalc.target,
       outcome,
       detail,
@@ -506,6 +551,15 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
+                    checked={includeExertionPen}
+                    onChange={(e) => setIncludeExertionPen(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>Apply Lost HLT Penalty (−{derived.exertionPenalty})</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
                     checked={includeWholeImp && !character.disableAutoDamageEffects}
                     disabled={Boolean(character.disableAutoDamageEffects)}
                     onChange={(e) => setIncludeWholeImp(e.target.checked)}
@@ -516,6 +570,25 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                     {character.disableAutoDamageEffects ? 'Auto Off' : `−${rawWholeImp}`})
                   </span>
                 </label>
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[var(--ink-muted)]">Injured Loc:</span>
+                  <select
+                    value={character.disableAutoDamageEffects ? '' : damagedLocKey}
+                    disabled={Boolean(character.disableAutoDamageEffects)}
+                    onChange={(e) => setDamagedLocKey(e.target.value as '' | HitLocKey)}
+                    className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] disabled:opacity-50"
+                  >
+                    <option value="">None (0)</option>
+                    {HIT_LOCATION_META.filter((m) => m.key !== 'wholeBody').map((m) => {
+                      const imp = Math.max(0, Number(character.hitLocs?.[m.key]?.imp) || 0);
+                      return (
+                        <option key={m.key} value={m.key}>
+                          {m.label} (−{imp})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
                 {isAttrSelected && activeSkillOpt && (
                   <label className="flex items-center gap-1.5 cursor-pointer text-[var(--accent)] font-semibold">
                     <input
@@ -525,7 +598,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                       className="accent-[var(--accent)]"
                     />
                     <span>
-                      Roll Aptitude against test (Apt {activeSkillOpt.aptitude} instead of Lv {activeSkillOpt.level})
+                      Roll Aptitude against test (Apt {activeSkillOpt.aptitude} · Basic p.37: 10 always fails)
                     </span>
                   </label>
                 )}

@@ -2,9 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   CORPS_CORE_ITEMS,
   CORE_ITEM_CATEGORY_LABELS,
+  CORE_ITEM_SOURCE_LABELS,
   CoreItemCategory,
+  CoreItemSource,
   CorpsCoreItem,
   coreItemToEquipment,
+  getCoreItemSource,
 } from '../data/corpsCoreItems';
 import {
   CHARGE_SOURCE_LABELS,
@@ -32,6 +35,7 @@ const LOCATION_MULTS = [
 
 export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ onAddItem }) => {
   const [cat, setCat] = useState<CoreItemCategory | 'all'>('pistol');
+  const [sourceFilter, setSourceFilter] = useState<CoreItemSource | 'all'>('all');
   const [search, setSearch] = useState('');
   const [chargeTo, setChargeTo] = useState<ChargeSource>('free');
   const [chargeMonthly, setChargeMonthly] = useState<boolean>(true);
@@ -40,19 +44,36 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
   const [carInsuranceOnly, setCarInsuranceOnly] = useState<boolean>(false);
   const [carRiskMult, setCarRiskMult] = useState<number>(1.0);
 
+  const sourcePool = useMemo(
+    () =>
+      sourceFilter === 'all'
+        ? CORPS_CORE_ITEMS
+        : CORPS_CORE_ITEMS.filter((it) => getCoreItemSource(it) === sourceFilter),
+    [sourceFilter]
+  );
+
+  const catCounts = useMemo(() => {
+    const counts: Partial<Record<CoreItemCategory, number>> = {};
+    for (const it of sourcePool) {
+      counts[it.category] = (counts[it.category] || 0) + 1;
+    }
+    return counts;
+  }, [sourcePool]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return CORPS_CORE_ITEMS.filter((it) => {
+    return sourcePool.filter((it) => {
       if (cat !== 'all' && it.category !== cat) return false;
       if (!q) return true;
       return (
         it.name.toLowerCase().includes(q) ||
         (it.caliber || '').toLowerCase().includes(q) ||
         it.notes.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q)
+        it.category.toLowerCase().includes(q) ||
+        getCoreItemSource(it).toLowerCase().includes(q)
       );
     });
-  }, [cat, search]);
+  }, [sourcePool, cat, search]);
 
   const computeEffectiveCosts = (it: CorpsCoreItem): { costCr: number; monthlyCr: number } => {
     let costCr = it.costCr;
@@ -89,14 +110,26 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
 
   return (
     <div className="space-y-2 text-xs">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
         <select
           value={cat}
           onChange={(e) => setCat(e.target.value as CoreItemCategory | 'all')}
           className="w-full px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] font-semibold"
         >
-          <option value="all">All Core Book Items ({CORPS_CORE_ITEMS.length})</option>
+          <option value="all">All Categories ({sourcePool.length})</option>
           {(Object.entries(CORE_ITEM_CATEGORY_LABELS) as [CoreItemCategory, string][]).map(([k, lbl]) => (
+            <option key={k} value={k}>
+              {lbl} ({catCounts[k] || 0})
+            </option>
+          ))}
+        </select>
+        <select
+          value={sourceFilter}
+          onChange={(e) => setSourceFilter(e.target.value as CoreItemSource | 'all')}
+          className="w-full px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)]"
+          title="Filter by official CORPS book"
+        >
+          {(Object.entries(CORE_ITEM_SOURCE_LABELS) as [CoreItemSource | 'all', string][]).map(([k, lbl]) => (
             <option key={k} value={k}>
               {lbl}
             </option>
@@ -197,18 +230,19 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
       )}
 
       <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)] flex justify-between">
-        <span>Showing {filtered.length} official CORPS 2nd Ed items</span>
-        <span>pp. 29, 72, 128–131</span>
+        <span>Showing {filtered.length} official CORPS items</span>
+        <span>Core · Exp · TL · DT · DiF · Apoc</span>
       </div>
 
       <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
         {filtered.length === 0 ? (
           <div className="p-4 border border-dashed border-[var(--border-line)] text-center text-[var(--ink-muted)]">
-            No Core Book items match &ldquo;{search}&rdquo;.
+            No catalog items match your filter.
           </div>
         ) : (
           filtered.map((it) => {
             const { costCr, monthlyCr } = computeEffectiveCosts(it);
+            const itemSource = getCoreItemSource(it);
             const statTokens: string[] = [];
             if (it.caliber) statTokens.push(it.caliber);
             if (it.dv) statTokens.push(`DV ${it.dv}`);
@@ -231,11 +265,24 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
                 className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-start justify-between gap-2 hover:border-[var(--accent)]"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     <span className="font-bold text-[var(--ink-main)] truncate">{it.name}</span>
                     <span className="text-[10px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)] shrink-0">
                       TL{it.tl}
                     </span>
+                    {itemSource !== 'Core' && (
+                      <span className="text-[9.5px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--accent-sec)] shrink-0">
+                        {itemSource}
+                      </span>
+                    )}
+                    {it.jumpStability !== undefined && (
+                      <span
+                        className="text-[9.5px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)] shrink-0"
+                        title="TimeLords Temporal Jump Stability Rating (1=Destroyed, 2=Minor dmg/ignites, 3=Safe if unloaded, 4=Unaffected)"
+                      >
+                        JS {it.jumpStability}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10.5px] font-mono-num text-[var(--accent)] mt-0.5 leading-snug">
                     {statTokens.join(' · ')}

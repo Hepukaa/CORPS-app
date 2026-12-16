@@ -21,6 +21,7 @@ import {
   CORPS_FRAMEWORK_PRESETS,
   CORPS_POWER_CATEGORIES,
   CORPS_POWER_TYPES,
+  CORPS_SAMPLE_POWER_PRESETS,
   CastingRollDiff,
   ConcTimeOption,
   CorpsPowerType,
@@ -45,6 +46,7 @@ import {
   WEAKNESS_OPTIONS,
   WeaknessRollOption,
   calcCorpsPower,
+  calcCovenCultSacrifice,
   charEntryToPowerInput,
   cloneModifierBlock,
   createDefaultMultiple,
@@ -520,9 +522,9 @@ const ModifierBlockEditor: React.FC<{
                     className="mt-0.5"
                   />
                   <span>
-                    <strong className="block">Omni-Power (Basic p. 98)</strong>
+                    <strong className="block">Omni-Power (Basic pp. 96–97)</strong>
                     <span className="text-[10px] text-[var(--ink-muted)]">
-                      Locks 6 categories to 30 SP; final base cost capped at 30 SP unless offset
+                      Buys full 30 SP base + 10 SP (40 SP); any shifted in-play config must total ≤ 30 SP
                     </span>
                   </span>
                 </span>
@@ -1233,6 +1235,14 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     return makeBlankInput();
   });
 
+  // Paranormal Expansion: Covens, Cults & Sacrifice (Exp. pp. 22–24)
+  const [ritualOpen, setRitualOpen] = useState(false);
+  const [covenMembers, setCovenMembers] = useState(1);
+  const [covenAvgPow, setCovenAvgPow] = useState(5);
+  const [cultBelievers, setCultBelievers] = useState(0);
+  const [cultUnbelievers, setCultUnbelievers] = useState(0);
+  const [sacrificeVictimPow, setSacrificeVictimPow] = useState(0);
+
   const [expandedMultIds, setExpandedMultIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
 
@@ -1389,9 +1399,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       ...(result.religiousMagicDiff !== null ? [`Religious Magic Difficulty (Exp p.23): Diff ${result.religiousMagicDiff}`] : []),
       ...(result.objectEnchantment.enabled
         ? [
-            `Focus Object: Enchant Diff ${
-              result.objectEnchantment.enchantDiff !== null ? result.objectEnchantment.enchantDiff : '>36 (Beyond Chart)'
-            } · Item AV +${result.objectEnchantment.itemAvBonus} · ${result.objectEnchantment.creationHours} hrs / ${result.objectEnchantment.creationCostCr.toLocaleString()} Cr`,
+            `Focus Object: Enchant Diff ${result.objectEnchantment.enchantDiff ?? '—'} · Item AV +${result.objectEnchantment.itemAvBonus} · ${result.objectEnchantment.creationHours} hrs / ${result.objectEnchantment.creationCostCr.toLocaleString()} Cr`,
           ]
         : []),
       `Drain / Profile: ${result.activationLabel} · ${result.drainRuleText}`,
@@ -1454,6 +1462,30 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <option key={p.id} value={p.id}>
                 {p.label} ({p.refPage})
               </option>
+            ))}
+          </select>
+          <select
+            aria-label="Load Official Supplement Sample Power"
+            value=""
+            onChange={(e) => {
+              const sample = CORPS_SAMPLE_POWER_PRESETS.find((s) => s.id === e.target.value);
+              if (sample) {
+                setInput((prev) => sample.apply(prev));
+                setExpandedMultIds({});
+                onNotify?.(`Loaded "${sample.name}" (${sample.refPage}, book ${sample.bookSp} SP).`);
+              }
+            }}
+            className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer max-w-[230px]"
+          >
+            <option value="">Sample Power ({CORPS_SAMPLE_POWER_PRESETS.length})…</option>
+            {(['TimeLords', 'Dreamtime', 'Apocalypse'] as const).map((src) => (
+              <optgroup key={src} label={src}>
+                {CORPS_SAMPLE_POWER_PRESETS.filter((s) => s.source === src).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} — {s.bookSp} SP ({s.categoryLabel})
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <button
@@ -2308,9 +2340,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                 <div className="flex justify-between font-mono-num">
                   <span className="font-sans text-[var(--ink-muted)]">Enchanting Diff</span>
                   <strong>
-                    {result.objectEnchantment.enchantDiff !== null
-                      ? `Diff ${result.objectEnchantment.enchantDiff}`
-                      : '>36 AP+SP (Exceeds Limit)'}
+                    Diff {result.objectEnchantment.enchantDiff ?? '—'}
                   </strong>
                 </div>
                 <div className="flex justify-between font-mono-num">
@@ -2331,6 +2361,108 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                 )}
               </div>
             )}
+
+            {/* Paranormal Expansion: Covens, Cults & Sacrifice (Exp. pp. 22–24) */}
+            {(() => {
+              const ritual = calcCovenCultSacrifice({
+                highPriestPow: result.basePow,
+                covenMembers,
+                covenAvgMemberPow: covenAvgPow,
+                cultBelievers,
+                cultUnbelievers,
+                sacrificeVictimPow,
+              });
+              return (
+                <div className="border border-[var(--border-line)] bg-[var(--bg-well)] text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setRitualOpen((o) => !o)}
+                    className="w-full px-2 py-1.5 flex items-center justify-between font-bold text-[10px] uppercase tracking-wider text-[var(--accent)] cursor-pointer hover:bg-[var(--bg-surface)]"
+                  >
+                    <span>Covens, Cults &amp; Sacrifice (Exp pp. 22–24)</span>
+                    {ritualOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                  {ritualOpen && (
+                    <div className="p-2 border-t border-[var(--border-line)] space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+                        <label>
+                          <span className="text-[var(--ink-muted)] block">Coven Members (same power)</span>
+                          <CompactNumInput
+                            value={covenMembers}
+                            min={1}
+                            fallback={1}
+                            onChange={setCovenMembers}
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                          />
+                        </label>
+                        <label>
+                          <span className="text-[var(--ink-muted)] block">Avg Member POW (≤ {result.basePow})</span>
+                          <CompactNumInput
+                            value={covenAvgPow}
+                            min={0}
+                            fallback={0}
+                            onChange={setCovenAvgPow}
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                          />
+                        </label>
+                        <label>
+                          <span className="text-[var(--ink-muted)] block">Cult Believers</span>
+                          <CompactNumInput
+                            value={cultBelievers}
+                            min={0}
+                            fallback={0}
+                            onChange={setCultBelievers}
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                          />
+                        </label>
+                        <label>
+                          <span className="text-[var(--ink-muted)] block">Unbelievers Present</span>
+                          <CompactNumInput
+                            value={cultUnbelievers}
+                            min={0}
+                            fallback={0}
+                            onChange={setCultUnbelievers}
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                          />
+                        </label>
+                        <label className="col-span-2">
+                          <span className="text-[var(--ink-muted)] block">Sacrifice Victim POW (releases POW × 2 spare energy)</span>
+                          <CompactNumInput
+                            value={sacrificeVictimPow}
+                            min={0}
+                            fallback={0}
+                            onChange={setSacrificeVictimPow}
+                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-right"
+                          />
+                        </label>
+                      </div>
+                      <div className="p-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num space-y-0.5 text-[10.5px]">
+                        <div className="flex justify-between">
+                          <span className="text-[var(--ink-muted)]">Coven Bonus:</span>
+                          <strong>
+                            +{ritual.covenExtraPowerMultiples} Power Mult (×{ritual.covenPowerFactor.toLocaleString()}) · +{ritual.covenExtraPooledPow} POW
+                          </strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--ink-muted)]">Cult Bonus ({ritual.cultNetBelievers} net):</span>
+                          <strong>+{ritual.cultExtraPow} POW</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--ink-muted)]">Sacrifice Spare Energy:</span>
+                          <strong>+{ritual.sacrificeSpareEnergy} POW</strong>
+                        </div>
+                        <div className="flex justify-between pt-1 border-t border-[var(--border-line)] text-[var(--accent)] font-bold">
+                          <span>Combined Ritual Pool:</span>
+                          <span>
+                            {ritual.combinedTotalPow} POW (×{ritual.covenPowerFactor.toLocaleString()} eff.)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Live Conditional States Summary Table */}
             <div className="border-t border-[var(--border-line)] pt-2 space-y-1.5">

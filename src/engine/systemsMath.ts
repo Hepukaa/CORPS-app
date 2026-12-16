@@ -62,7 +62,8 @@ export type SystemSubTab =
   | 'power_plant'
   | 'train'
   | 'ai_comp'
-  | 'building';
+  | 'building'
+  | 'veh_combat';
 
 export type BugSeverity = 'minor' | 'moderate' | 'major' | 'catastrophic';
 
@@ -357,6 +358,8 @@ export interface VehicleWeaponInput {
   guidedMissile: boolean;
   hardpoint: boolean; // kept for legacy saved builds
   highDensityBank: boolean;
+  turretSpeedDoublings?: number; // 0..4 (VDS p. 52 powered turret traverse speed doublings)
+  indirectFire?: boolean; // VDS p. 93 indirect fire / barrage dispersion guide
 }
 
 export const DEFAULT_VEH_WEAPON: VehicleWeaponInput = {
@@ -374,6 +377,8 @@ export const DEFAULT_VEH_WEAPON: VehicleWeaponInput = {
   guidedMissile: false,
   hardpoint: false,
   highDensityBank: true,
+  turretSpeedDoublings: 0,
+  indirectFire: false,
 };
 
 export const VEH_WEAPON_PRESETS: { name: string; input: VehicleWeaponInput }[] = [
@@ -381,7 +386,7 @@ export const VEH_WEAPON_PRESETS: { name: string; input: VehicleWeaponInput }[] =
   { name: 'TL11 120mm Tank Gun', input: { ...DEFAULT_VEH_WEAPON, tl: 11, kind: 'conv', dv: 315, rm: 38, rof: 0.2, reloadTurns: 5, ammoShots: 40, mountType: 'turret', stabilized: true, autoloader: true } },
   { name: 'TL13 Starship Pulse Laser', input: { ...DEFAULT_VEH_WEAPON, tl: 13, kind: 'laser', dv: 500, rm: 1000, rof: 1, reloadTurns: 1, ammoShots: 100, mountType: 'turret', highDensityBank: true } },
   { name: 'TL15 Railgun', input: { ...DEFAULT_VEH_WEAPON, tl: 15, kind: 'railgun', dv: 250, rm: 150, rof: 2, reloadTurns: 1, ammoShots: 100, mountType: 'fixed', highDensityBank: true } },
-  { name: 'TL11 Rocket Pod (20×)', input: { ...DEFAULT_VEH_WEAPON, tl: 11, kind: 'rocket_salvo', dv: 45, rm: 10, rof: 4, reloadTurns: 5, ammoShots: 20, mountType: 'hardpoint', hardpoint: true } },
+  { name: 'TL11 Rocket Pod (20×)', input: { ...DEFAULT_VEH_WEAPON, tl: 11, kind: 'rocket_salvo', dv: 45, rm: 10, rof: 4, reloadTurns: 5, ammoShots: 20, mountType: 'hardpoint', hardpoint: true, indirectFire: true } },
   { name: 'TL11 Guided ATGM (4×)', input: { ...DEFAULT_VEH_WEAPON, tl: 11, kind: 'rocket', dv: 180, rm: 12, rof: 0.5, reloadTurns: 2, ammoShots: 4, mountType: 'hardpoint', hardpoint: true, guidedMissile: true } },
   { name: 'TL14 Particle Cannon', input: { ...DEFAULT_VEH_WEAPON, tl: 14, kind: 'pb', dv: 400, rm: 500, rof: 2, reloadTurns: 1, ammoShots: 50, mountType: 'turret', highDensityBank: true } },
 ];
@@ -391,33 +396,37 @@ export function calcVehicleWeapon(v: VehicleWeaponInput): CalcResult {
   const dv = Math.max(1, v.dv || 10);
   const rm = Math.max(0, v.rm || 4);
   const rof = Math.max(0.05, v.rof || 1);
-  const rel = Math.max(0.1, v.reloadTurns || 1);
+  const rawRel = Math.max(0.1, v.reloadTurns || 1);
   const shots = Math.max(0, Math.round(v.ammoShots || 0));
   const count = Math.max(1, Math.round(v.count || 1));
   const mount = v.mountType || (v.hardpoint ? 'hardpoint' : 'fixed');
   const isHardpoint = mount === 'hardpoint' || v.hardpoint;
+  const turretDoublings = Math.max(0, Math.min(4, Math.round(v.turretSpeedDoublings || 0)));
   const warnings: string[] = [];
   const outliers: string[] = [];
   const rows: OutputRow[] = [];
 
+  const isRocket = v.kind === 'rocket' || v.kind === 'rocket_salvo';
+  const isEnergy = v.kind === 'laser' || v.kind === 'railgun' || v.kind === 'pb';
+  const hasAutoloader = Boolean(v.autoloader) && !isEnergy;
+  const effRel = hasAutoloader ? rawRel * 0.5 : rawRel;
+
   if (v.kind === 'laser' && tl < 8) warnings.push('Lasers normally require TL 8+.');
   if (v.kind === 'railgun' && tl < 8) warnings.push('Railguns normally require TL 8+.');
   if (v.kind === 'pb' && tl < 12) warnings.push('Particle Beams normally require TL 12+.');
-  if (v.highDensityBank && tl < 13 && (v.kind === 'laser' || v.kind === 'railgun' || v.kind === 'pb')) {
+  if (v.highDensityBank && tl < 13 && isEnergy) {
     warnings.push('High-density energy storage banks require TL 13+ (VDS p. 16); falling back to low-density capacitors.');
   }
   if (v.guidedMissile && tl < 9) warnings.push('Guided missiles / seekers normally require TL 9+.');
 
-  // VDS p. 89 exact direct-fire weapon mass formula
+  // VDS p. 89 exact direct-fire weapon mass formula (uses base reload time; autoloader adds +20% mass & halves effective reload)
   const baseMassKg =
-    (Math.pow(9 / tl, 4) * Math.pow(dv, 1.8) * Math.pow(rm + 1, 0.9) * Math.pow(rof, 0.4) * Math.pow(1 / rel, 0.1)) /
+    (Math.pow(9 / tl, 4) * Math.pow(dv, 1.8) * Math.pow(rm + 1, 0.9) * Math.pow(rof, 0.4) * Math.pow(1 / rawRel, 0.1)) /
       (Math.pow(tl, 0.4) * 100) +
     dv / tl;
 
-  const isRocket = v.kind === 'rocket' || v.kind === 'rocket_salvo';
-  const isEnergy = v.kind === 'laser' || v.kind === 'railgun' || v.kind === 'pb';
-
-  // Volume multipliers (VDS p. 90)
+  // Volume multipliers (VDS pp. 89–90):
+  // Conv ×1/×1, Siege ×2/×2, Laser ×2/×2, Railgun ×1/×2, PB ×2/×3, Rocket ×4/×4, Rocket Salvo / Volley Rack ×8/×4
   const wVolMult =
     v.kind === 'conv' || v.kind === 'railgun' ? 1 :
     v.kind === 'siege' || v.kind === 'laser' || v.kind === 'pb' ? 2 :
@@ -427,14 +436,16 @@ export function calcVehicleWeapon(v: VehicleWeaponInput): CalcResult {
     v.kind === 'siege' || v.kind === 'laser' || v.kind === 'railgun' ? 2 :
     v.kind === 'pb' ? 3 : 4;
 
-  // Rockets: 20 rockets for mass of 1 direct-fire weapon; rocket RM = floor(RM * (RM/10 + 0.1))
-  const effRm = isRocket ? Math.floor(rm * (rm / 10 + 0.1)) : rm;
+  // Rockets (VDS p. 89): 20 rockets for mass of 1 direct-fire weapon; rocket RM = floor(RM * (RM/10 + 0.1))
+  // Guided missile adds +25% effective RM and ×3 ammo cost
+  const rocketBaseRm = isRocket ? Math.floor(rm * (rm / 10 + 0.1)) : rm;
+  const effRm = isRocket && v.guidedMissile ? Math.round(rocketBaseRm * 1.25) : rocketBaseRm;
   const effRangeM = Math.pow(effRm + 8, 2);
   const ammoMassEachKg = isRocket
     ? (baseMassKg / 20) * (v.guidedMissile ? 1.2 : 1)
     : Math.pow(dv, 1.8) * Math.pow(9 / tl, 4) * Math.pow(rm + 1, 0.5) * 0.00015;
 
-  const weaponMassEachKg = baseMassKg * (v.autoloader ? 1.1 : 1);
+  const weaponMassEachKg = baseMassKg * (hasAutoloader ? 1.2 : 1);
   const weaponVolEachM3 = (weaponMassEachKg / 1000) * wVolMult;
   const totalWeaponMassKg = weaponMassEachKg * count;
   const totalWeaponVolM3 = weaponVolEachM3 * count;
@@ -453,61 +464,86 @@ export function calcVehicleWeapon(v: VehicleWeaponInput): CalcResult {
   const totalBankMassKg = isEnergy ? bankMassPerShotKg * Math.max(1, shots) * count : 0;
   const totalBankVolM3 = totalBankMassKg / 1000;
 
-  // Mount hardware (Turret machinery, Pintle, Stabilizer, Hardpoint)
+  // Mount hardware (aligned with UI & VDS p. 52):
+  // Fixed 0%, Pintle +10%, Turret +25% (+ VDS p. 52 turret volume 1.0 m³/t & powered/manual traverse), Hardpoint +14%, Stabilizer +15%
   const totalCoreMassKg = totalWeaponMassKg + physicalAmmoMassKg + totalBankMassKg;
   const mountMassKg =
     isHardpoint ? totalCoreMassKg * 0.14 :
-    mount === 'turret' ? totalWeaponMassKg * 0.15 :
-    mount === 'pintle' ? Math.max(5, totalWeaponMassKg * 0.05) : 0;
-  const stabMassKg = v.stabilized ? Math.max(10, totalWeaponMassKg * 0.05) : 0;
+    mount === 'turret' ? totalWeaponMassKg * 0.25 :
+    mount === 'pintle' ? totalWeaponMassKg * 0.10 : 0;
+  const stabMassKg = v.stabilized ? totalWeaponMassKg * 0.15 : 0;
   const stabCostCr = v.stabilized ? 5000 : 0;
-  const turretTraverseSec = mount === 'turret' ? Math.cbrt(Math.max(1, totalWeaponMassKg + mountMassKg)) : 0;
+
+  // VDS p. 52 Turret engineering: 1.0 m³/ton turret shell (+ 1000 Cr/m³), powered traverse = m^0.33 / 2^n turns, manual = m^0.5 turns
+  const turretTotalMassKg = mount === 'turret' ? totalWeaponMassKg + mountMassKg : 0;
+  const turretVolM3 = mount === 'turret' ? (turretTotalMassKg / 1000) * 1.0 : 0;
+  const turretPoweredTurns = mount === 'turret' ? Math.cbrt(Math.max(1, turretTotalMassKg)) / Math.pow(2, turretDoublings) : 0;
+  const turretManualTurns = mount === 'turret' ? Math.sqrt(Math.max(1, turretTotalMassKg)) : 0;
+  const turretSpeedCostMult = mount === 'turret' ? Math.pow(2, turretDoublings) : 1;
+  const turretShellCostCr = mount === 'turret' ? turretVolM3 * 1000 * turretSpeedCostMult : 0;
+
   const minCarrierMassKg = isEnergy && v.kind !== 'railgun' ? totalCoreMassKg * 2 : Math.max(totalCoreMassKg * 4, dv * 12);
 
   const totalSystemMassKg = totalCoreMassKg + mountMassKg + stabMassKg;
+  const baseWeaponCostCr = totalWeaponMassKg * 100 * (mount === 'turret' ? 1.5 : 1);
   const totalCostCr =
-    totalWeaponMassKg * 100 +
+    baseWeaponCostCr +
     totalBankMassKg * 100 +
     mountMassKg * (mount === 'turret' ? 50 : 20) +
+    turretShellCostCr +
     stabCostCr;
-  const ammoCostEach = Math.max(0.5, (dv * dv * 9) / 10000 + 0.1) * (isRocket ? 4 : 1) * (v.guidedMissile ? 5 : 1);
+  const ammoCostEach = Math.max(0.5, (dv * dv * 9) / 10000 + 0.1) * (isRocket ? 4 : 1) * (v.guidedMissile ? 3 : 1);
 
   for (const w of warnings) rows.push({ type: 'error', message: w });
 
   rows.push(
-    { type: 'section', label: 'VDS Vehicle Weapon Profile (VDS pp. 89–90)' },
-    { type: 'data', label: 'Weapon Mass (each / total)', value: `${r(weaponMassEachKg, 2)} kg / ${r(totalWeaponMassKg, 1)} kg (${count}× ${mount}${v.autoloader ? ', autoloader' : ''})`, accent: true },
-    { type: 'data', label: 'Weapon Volume (×' + wVolMult + ' mult)', value: `${r(weaponVolEachM3, 3)} m³ each / ${r(totalWeaponVolM3, 3)} m³ total`, accent: true },
-    { type: 'data', label: 'CORPS DV / Range Mod / Eff. Range', value: `DV ${dv} · RM ${effRm}${isRocket ? ` (base ${rm})` : ''} · ${effRangeM >= 10000 ? `${r(effRangeM / 1000, 1)} km` : `${r(effRangeM, 0)} m`}`, accent: true },
-    { type: 'data', label: 'ROF / Reload / Mount Notes', value: `${rof}/sec · Reload ${rel} turn(s)${mount === 'turret' ? ` · 360° Traverse ~${r(turretTraverseSec, 1)} s` : ''}${v.stabilized ? ' · Stabilized' : ''}` },
+    { type: 'section', label: 'VDS Vehicle Weapon Profile (VDS pp. 52, 89–90)' },
+    { type: 'data', label: 'Weapon Mass (each / total)', value: `${r(weaponMassEachKg, 2)} kg / ${r(totalWeaponMassKg, 1)} kg (${count}× ${mount}${hasAutoloader ? ', +20% autoloader' : ''})`, accent: true },
+    { type: 'data', label: 'Weapon Volume (×' + wVolMult + ' mult)', value: `${r(weaponVolEachM3, 3)} m³ each / ${r(totalWeaponVolM3, 3)} m³ total${mount === 'turret' ? ` (+${r(turretVolM3, 3)} m³ turret ring)` : ''}`, accent: true },
+    { type: 'data', label: 'CORPS DV / Range Mod / Eff. Range', value: `DV ${dv} · RM ${effRm}${isRocket ? ` (base ${rm}${v.guidedMissile ? ', +25% guided' : ''})` : ''} · ${effRangeM >= 10000 ? `${r(effRangeM / 1000, 1)} km` : `${r(effRangeM, 0)} m`}`, accent: true },
+    { type: 'data', label: 'ROF / Reload / Mount Notes', value: `${rof}/sec · Reload ${r(effRel, 2)} turn(s)${hasAutoloader ? ` (½ of ${rawRel})` : ''}${v.stabilized ? ' · Gyro-Stabilized' : ''}` },
+    ...(mount === 'turret'
+      ? [{
+          type: 'data' as const,
+          label: `Turret Traverse (VDS p. 52${turretDoublings > 0 ? `, ×${Math.pow(2, turretDoublings)} speed` : ''})`,
+          value: `Powered 360°: ${r(turretPoweredTurns, 1)} turns · Hand-crank: ${r(turretManualTurns, 1)} turns · Ring vol ${r(turretVolM3, 2)} m³ (±0.2 m³ arc)`,
+        }]
+      : []),
     { type: 'data', label: 'Min Carrier Mass & Hardware Cost', value: `Rec. carrier ≥ ${r(minCarrierMassKg, 0)} kg · ${Math.round(totalCostCr).toLocaleString()} Cr` }
   );
 
   if (!isEnergy || v.kind === 'railgun') {
     rows.push(
-      { type: 'section', label: isRocket ? (v.guidedMissile ? 'Guided Missiles Payload' : 'Rockets Payload') : 'Ammunition Load' },
-      { type: 'data', label: isRocket ? 'Per-Rocket Mass (1/20 gun)' : 'Per-Round Mass', value: `${ammoMassEachKg < 1 ? `${r(ammoMassEachKg * 1000, 1)} g` : `${r(ammoMassEachKg, 2)} kg`} · est. ${r(ammoCostEach, 1)} Cr/rd${v.guidedMissile ? ' (Guided Seeker)' : ''}` },
+      { type: 'section', label: isRocket ? (v.guidedMissile ? 'Guided Missiles Payload' : 'Rockets / Volley Brace (VDS p. 89)') : 'Ammunition Load' },
+      { type: 'data', label: isRocket ? 'Per-Rocket Mass (1/20 gun)' : 'Per-Round Mass', value: `${ammoMassEachKg < 1 ? `${r(ammoMassEachKg * 1000, 1)} g` : `${r(ammoMassEachKg, 2)} kg`} · est. ${r(ammoCostEach, 1)} Cr/rd${v.guidedMissile ? ' (Guided ×3 Cr)' : ''}` },
       { type: 'data', label: `Total Ammo (${shots}×${count} = ${shots * count} rds)`, value: `${r(physicalAmmoMassKg, 1)} kg · ${r(physicalAmmoVolM3, 3)} m³ (×${aVolMult} vol)` }
+    );
+  }
+  if (v.indirectFire || v.kind === 'siege' || isRocket) {
+    rows.push(
+      { type: 'section', label: 'Indirect Fire & Artillery Dispersion (VDS p. 93)' },
+      { type: 'data', label: 'Max Miss Radius = (Diff / 5)²', value: 'Diff 40: 64m · Diff 60: 144m · Diff 80: 256m · Diff 100: 400m · Diff 120: 576m' },
+      { type: 'data', label: 'Forward Observer Spotting Correction', value: `1st report: −${tl} Diff (max ½) · 2nd: −${Math.floor(tl / 2)} · 3rd: −${Math.floor(tl / 4)} (VDS p. 93)` }
     );
   }
   if (isEnergy) {
     rows.push(
-      { type: 'section', label: 'Energy Weapon Power, Cooling & Storage (VDS pp. 16, 23, 90)' },
+      { type: 'section', label: 'Energy / Starship Weapon Power, Cooling & Storage (VDS pp. 16, 23, 90)' },
       { type: 'data', label: 'Energy Draw per Shot', value: `${kwPerShot >= 1000 ? `${r(kwPerShot / 1000, 2)} MW` : `${r(kwPerShot, 2)} kW`} (${wattsPerShot.toLocaleString()} W = DV²×10)`, accent: true },
-      { type: 'data', label: 'Sustained Power & Cooling Area', value: `${sustainedKw >= 1000 ? `${r(sustainedKw / 1000, 2)} MW` : `${r(sustainedKw, 1)} kW`} · Air radiators ~${r(wasteHeatRadM2, 2)} m²` },
-      { type: 'data', label: `Pulse Bank (${useHighDens ? 'High-Dens' : 'Low-Dens'} @ ${bankWsPerKg.toLocaleString()} Ws/kg)`, value: `${r(bankMassPerShotKg, 2)} kg/shot · ${r(totalBankMassKg, 1)} kg (${r(totalBankVolM3, 2)} m³) for ${shots} stored shots` }
+      { type: 'data', label: 'Sustained Power & Cooling Area', value: `${sustainedKw >= 1000 ? `${r(sustainedKw / 1000, 2)} MW` : `${r(sustainedKw, 1)} kW`} · Air radiators ~${r(wasteHeatRadM2, 2)} m² (Vac ~${r(wasteHeatRadM2 * 10, 2)} m²)` },
+      { type: 'data', label: `Pulse Bank (${useHighDens ? 'High-Dens' : 'Low-Dens'} @ ${bankWsPerKg.toLocaleString()} Ws/kg)`, value: `${r(bankMassPerShotKg, 2)} kg/shot · ${r(totalBankMassKg, 1)} kg (${r(totalBankVolM3, 2)} m³) for ${shots} stored shots` },
+      { type: 'data', label: 'Starship Engagement Range Guide', value: 'RM 1,000 ≈ 1,000 km · RM 3,000 ≈ 10,000 km · RM 10,000 ≈ 100,000 km (use Accel/10 for movement mods)' }
     );
   }
   rows.push(
     { type: 'section', label: 'Integration Totals for Vehicle VDS Tab' },
-    { type: 'data', label: 'Total Mounted Mass (incl. mount/ammo/banks)', value: `${r(totalSystemMassKg, 1)} kg${mountMassKg > 0 ? ` (incl. ${r(mountMassKg + stabMassKg, 1)} kg mount/stab)` : ''}`, accent: true },
-    { type: 'data', label: 'Total Internal Volume Required', value: `${isHardpoint ? '0.00 m³ (external hardpoint)' : `${r(totalWeaponVolM3 + physicalAmmoVolM3 + totalBankVolM3, 3)} m³`}` },
-    { type: 'data', label: 'Space Engagement RM Guide (VDS p. 90)', value: 'RM 1,000 ≈ 1,000 km · RM 3,000 ≈ 10,000 km · RM 10,000 ≈ 100,000 km' },
+    { type: 'data', label: 'Total Mounted Mass (incl. mount/ammo/banks)', value: `${r(totalSystemMassKg, 1)} kg${mountMassKg + stabMassKg > 0 ? ` (incl. ${r(mountMassKg + stabMassKg, 1)} kg mount/stab)` : ''}`, accent: true },
+    { type: 'data', label: 'Total Internal Volume Required', value: `${isHardpoint ? '0.00 m³ (external hardpoint)' : `${r(totalWeaponVolM3 + physicalAmmoVolM3 + totalBankVolM3 + turretVolM3, 3)} m³`}` },
     ...buildCraftingBugRows({
       massKg: totalSystemMassKg,
       tl,
       costCr: totalCostCr,
-      complexity: isEnergy || v.autoloader || v.stabilized || v.guidedMissile ? 'complex' : 'normal',
+      complexity: isEnergy || hasAutoloader || v.stabilized || v.guidedMissile ? 'complex' : 'normal',
       cuttingEdge: v.highDensityBank && tl >= 13,
     })
   );
@@ -530,7 +566,7 @@ export function calcVehicleWeapon(v: VehicleWeaponInput): CalcResult {
     debug: {
       mode: 'veh_weapon',
       input: v,
-      derived: { weaponMassEachKg: r(weaponMassEachKg, 2), ammoMassEachKg: r(ammoMassEachKg, 4), totalSystemMassKg: r(totalSystemMassKg, 1), kwPerShot: r(kwPerShot, 2), totalCostCr: Math.round(totalCostCr) },
+      derived: { weaponMassEachKg: r(weaponMassEachKg, 2), ammoMassEachKg: r(ammoMassEachKg, 4), totalSystemMassKg: r(totalSystemMassKg, 1), kwPerShot: r(kwPerShot, 2), effRm, effRel: r(effRel, 2), totalCostCr: Math.round(totalCostCr) },
     },
   };
 }
@@ -617,66 +653,79 @@ export const CRAFTING_PRESETS: { name: string; input: CraftingInput }[] = [
   { name: 'Starship Refit (100 t)', input: { ...DEFAULT_CRAFTING, itemTl: 13, techTl: 12, massKg: 100000, baseCostCr: 12000000, teamSize: 80, phase: 'build', partiallyPrepared: true, sourcingMode: 'kit', retrofitPowerDoublings: 1, bugCount: 2, bugSeverity: 'major' } },
 ];
 
+// Official verbatim VDS pp. 109–114 Bug & Breakdown Tables
 export const VDS_BUG_TABLES: Record<string, string[]> = {
   'Power Plant (p. 109)': [
-    '1: Overheats easily — requires 2× normal radiator area or suffers heat checks.',
-    '2: High fuel draw — consumes +25% more fuel per hour than rated.',
-    '3: Difficult cold start — cold startup time is doubled.',
-    '4: Heavy maintenance — maintenance interval is halved (×0.5).',
-    '5: Underpowered — actual output is −10% below rated kW.',
-    '6: Fragile plant — Power Plant AV is reduced by 20% (min −1).',
-    '7: Loud / hot exhaust — thermal & acoustic detection −1 Difficulty (easier to spot).',
-    '8: Temperamental idling — stalls if run below Cruise without +1 skill check.',
-    '9: Expensive parts — maintenance & replacement parts cost ×2.',
-    '10: Catastrophic flaw — critical breakdown roll causes fire/explosion unless repaired.',
+    '1: Power plant needs maintenance twice as often.',
+    '2: Power plant has ×1.2 fuel consumption.',
+    '3: Power plant has minimum output of 20% of maximum, otherwise it shuts down.',
+    '4: Power plant is temperature sensitive, has 20°C smaller total operating range than normal.',
+    '5: Power plant leaks internal fluids, maintenance cost is 2× normal.',
+    '6: Power plant is bulkier than normal, takes ×1.2 normal volume inside vehicle.',
+    '7: Power plant is overly complex, maintenance takes twice as long.',
+    '8: Power plant is louder/brighter/hotter/etc. than normal, −1 Difficulty to be spotted.',
+    '9: Power plant is fragile, ×0.8 normal AV (round up).',
+    '10: Roll twice more.',
   ],
-  'Power Train (p. 109)': [
-    '1: Sluggish acceleration — base acceleration reduced by 10%.',
-    '2: Rough handling — Turn Mode reduced by 1 (min 1).',
-    '3: Weak brakes — deceleration reduced by 20%.',
-    '4: Suspension wear — terrain/suspension rating −1 off-road.',
-    '5: High friction — top speed reduced by 10%.',
-    '6: Frequent servicing — power train maintenance interval halved.',
-    '7: Control lag — Pilot/Drive skill checks suffer +1 Difficulty during hard maneuvers.',
-    '8: Fragile linkages — Power Train AV reduced by 20%.',
-    '9: Noisy transmission — easier to detect acoustically (−1 Difficulty).',
-    '10: Lock-up risk — on breakdown, drive seizes completely until workshop repair.',
+  'Power Train (p. 110)': [
+    '1: Power train needs maintenance twice as often.',
+    '2: Power train is flawed, Turn Mode is ×0.9 (round nearest).',
+    '3: Power train is flawed, Acceleration is ×0.9 (round nearest).',
+    '4: Power train is flawed, Deceleration is ×0.9 (round nearest).',
+    '5: Power train is flawed, Top Speed is ×0.9 (round nearest).',
+    '6: Power train is subtly flawed, add +1 Difficulty to any handling action with adjusted Difficulty ≥ 5.',
+    '7: Power train is overstressed, simultaneous full use of any two of Turn, Acc, or Dec counts as a maintenance interval.',
+    '8: Power train is bulky, takes up ×1.2 normal volume.',
+    '9: Power train is balky, +1 Difficulty to any delicate maneuvering tasks.',
+    '10: Roll twice more.',
   ],
-  'Structure & Surface (p. 110)': [
-    '1: Weak seams — Structure AV reduced by 10% (min −1).',
-    '2: Poor streamlining — drop effective streamlining by 1 tier (increases drag).',
-    '3: Seal leaks — watertight/pressurized hull leaks slowly after any structural hit.',
-    '4: Spalling armor — penetrating hits inflict +1 extra damage inside crew space.',
-    '5: Vibration — −1 to firing/sensor rolls when moving above 50% top speed.',
-    '6: Corrosion / fatigue — structural maintenance interval halved.',
-    '7: Cramped access panels — +1 Difficulty on all repair checks.',
-    '8: Flawed stealth coating — reduce Stealth rating by 1 (if any).',
-    '9: Brittle joints — hard landings/ramming apply +1 Difficulty to frame stress.',
-    '10: Stress fracture — pulling max Turn Mode triggers a structural check.',
+  'Structure (p. 110)': [
+    '1: Structure is inefficient, multiply effective internal volume by ×0.9 (roll randomly for which area is shorted).',
+    '2: Structure is noisy, −1 Difficulty to spot vehicle when moving (includes electrical emissions).',
+    '3: Structure is obtrusive, +1 Difficulty to any action involving moving inside the vehicle (including maintenance).',
+    '4: Structure is obtrusive, +1 Difficulty to spot things outside the vehicle (also applies to sensors).',
+    '5: Structure is poorly built, requires maintenance twice as often (including corrosion prevention).',
+    '6: Structure is ugly, +1 Difficulty to sell or promote vehicle on esthetic grounds.',
+    '7: Structure is vulnerable, ×0.5 AV vs. a particular type of attack, or any attack vs. a specific other subsystem.',
+    '8: Structure is non-standard, all collision damage or armor repairs cost ×2 normal.',
+    '9: Structure is fragile, ×0.9 to base AV for that Tech Level (round nearest).',
+    '10: Roll twice more.',
   ],
-  'Weaponry (p. 110)': [
-    '1: Jam-prone feed — worsen reliability / malfunction class by 1 row.',
-    '2: Poor bore alignment — −1 CORPS Range Mod (min 0).',
-    '3: Slow reload / cycle — reload time increased by +50% (min +1 turn).',
-    '4: Barrel overheating — firing max ROF for >3 consecutive turns causes malfunction check.',
-    '5: Power surge / recoil spike — +1 Recoil (or +20% energy draw per shot).',
-    '6: Limited traverse — turret/mount traverse speed halved.',
-    '7: Fragile targeting linkage — +1 Difficulty to aimed/called shots.',
-    '8: Ammo cook-off hazard — penetrating weapon-bay hit detonates stored ammo on 1–3/10.',
-    '9: Expensive munitions — specialized ammo costs ×1.5.',
-    '10: Dangerous breach — critical malfunction injures gunner / damages mount.',
+  'Surface Treatment (p. 110)': [
+    '1: Surface treatment is not 100% effective, or has 1% chance of complete failure each time exposed to adverse conditions.',
+    '2: Surface treatment is inefficient, has ×1.2 normal mass (adjust performance figures accordingly).',
+    '3: Surface treatment is flawed, requires maintenance twice as often.',
+    '4: Surface treatment is expensive, costs ×2.0 normal.',
+    '5: Surface treatment interacts detrimentally with another vehicle system (e.g., streamlining chokes intakes, accel breaks seals).',
+    '6: Surface treatment has a hidden vulnerability; invisibly weakens or fails in certain uncommon conditions.',
+    '7: Surface treatment places visual limitations on the vehicle (e.g., heat-resistant tiles only available in hot pink).',
+    '8: Surface treatment breaks inconveniently: any penetrating damage reduces a random performance stat by 1 until repaired.',
+    '9: Surface treatment (or part) is flammable; double the rate at which fire damage against this system increases.',
+    '10: Roll twice more.',
   ],
-  'Accessories & Electronics (p. 111)': [
-    '1: High power draw — subsystem consumes ×2 normal kW.',
-    '2: Sensor ghosting — +1 Difficulty to distinguish false contacts.',
-    '3: Comms interference — transmitting disrupts sensors (or vice versa).',
-    '4: Climate glitch — cabin temperature drifts uncomfortable (±10°C).',
-    '5: Software crash — computer requires reboot (10 sec) on failed critical roll.',
-    '6: Reduced range — sensor/comms effective range halved.',
-    '7: Delicate wiring — any shock/EMP/combat hit knocks system offline on 1–2/10.',
-    '8: Slow response — stabilizers/ECM activate 1 turn late.',
-    '9: High maintenance — requires calibration after every mission.',
-    '10: Cascade fault — failure trips main breaker, dropping aux systems for 1 turn.',
+  'Weaponry (p. 111)': [
+    '1: Partially blocked weapon arc; all attacks with this weapon are at +1 Difficulty if it suffers a random disaster (in addition to +2).',
+    '2: Weapon system is touchy and fails in certain environmental conditions (humidity shorts, cold clogs); repairs only shift the failure condition.',
+    '3: Weapon design and vehicle space clash; any repair, unjamming, or maintenance is at +2 Difficulty.',
+    '4: Hidden flaw: 1% chance any weapon malfunction is catastrophic, doing normal weapon damage to surrounding vehicle components.',
+    '5: Inconveniently mounted; requires double the time to perform normal maintenance.',
+    '6: Difficult to learn as integrated; operator takes +1 Difficulty on all weapon tasks unless spending 2 SP on this vehicle type.',
+    '7: Special requirements make using the weapon twice as expensive; practice to improve weapon skills on this vehicle costs ×2.',
+    '8: Special weapon mounts and installation headaches make the weapon system cost ×2.0 normal.',
+    '9: Weapon is unwieldy and requires 1 more crew member to operate than planned, or crew with special talents.',
+    '10: Roll twice more.',
+  ],
+  'Accessories (p. 111)': [
+    '1: An accessory has twice the expected power consumption.',
+    '2: An accessory requires twice the maintenance expected.',
+    '3: An accessory system has a subtle flaw that occasionally causes headaches.',
+    '4: Two accessories interfere with each other; one must be deactivated for the other to work properly.',
+    '5: Vehicle-based sensors require special training: spend 2 SP for this vehicle type or take +1 Difficulty.',
+    '6: An accessory is unreliable and will automatically fail maintenance checks.',
+    '7: An accessory has a 10% chance of not working any time it is used; no cause can be found, repairs not possible.',
+    '8: An accessory is obtrusive and will either break or cause repeated bruises from people bumping into it.',
+    '9: An accessory has a 10% chance of self-activating anytime a performance limit is reached (Acc, Dec, Max, Turn).',
+    '10: Roll twice more.',
   ],
   'AI & Software (VDS pp. 74–76, 111)': [
     '1: Memory drift — loses 1d10% of recently logged session data unless backed up daily.',
@@ -690,14 +739,81 @@ export const VDS_BUG_TABLES: Record<string, string[]> = {
     '9: Security vulnerability — −1 Difficulty for hostile hackers attempting intrusion.',
     '10: Core instability — critical failure triggers runaway reboot or ethics-lock fault.',
   ],
-  'Field Breakdown Table (p. 113)': [
-    '1–3: Minor glitch — −10% performance until field adjustment (Diff 4 base).',
-    '4–5: Moderate fault — −25% performance; requires tools & spare part (Diff 5 base).',
-    '6–7: Major failure — subsystem drops to 25% output (Diff 6 base).',
-    '8–9: Complete shutdown — subsystem offline until major overhaul (Diff 7 base).',
-    '10: Catastrophic breakdown — component destroyed / internal fire; full replacement needed.',
+  'Power Plant Breakdowns (p. 113)': [
+    '1–2: Minor engine failure, repairable by catching up on lost maintenance.',
+    '3–4: Moderate engine failure, requires 2× normal maintenance time and cost to repair.',
+    '5–6: Moderate engine failure, requires 3× normal maintenance time and cost to repair.',
+    '7: Major engine failure, requires 4× normal maintenance time and cost to repair.',
+    '8: Engine catastrophically fails; not repairable without full facilities and replacement parts.',
+    '9: Catastrophic failure beyond repair; marginal containment, internal fluids/parts/fuel leak around power plant.',
+    '10+: Catastrophic failure sending parts & fuel flying; containment fails; explodes with DV = output(kW)^0.5 (living plants die).',
+  ],
+  'Maintenance: Structure & Surface (p. 114)': [
+    '1–3: Cosmetic damage only.',
+    '4: Intermittent surface treatment failure; may result in minor internal damage in extreme cases.',
+    '5–6: Structure showing age, −1 effective AV (if surface AV hits 0: corrosion/rust; if structure AV hits 0: vehicle falls apart).',
+    '7: General wear & tear; +1 to all future rolls on this table until complete overhaul (4× maint time & cost).',
+    '8: Some structure or surface treatment function takes a permanent +1 Difficulty to use.',
+    '9: Structure degrades visibly, with partial failure of some surface treatment function, if any.',
+    '10+: Structure fails next time placed under greater stress than when this roll is made.',
+  ],
+  'Maintenance: Controls (p. 114)': [
+    '1–3: Cosmetic damage only.',
+    '4: Controls make annoying noises at maximum limits.',
+    '5: Random worrisome noise somewhere in control system; does not go away after maintenance.',
+    '6: Controls are worn; all but frequent users operate vehicle at +1 Difficulty.',
+    '7: General wear & tear; +1 to all future rolls until complete overhaul (4× maint time & cost).',
+    '8: Some control function takes a permanent +1 Difficulty (fixable at 4× maint time & cost).',
+    '9: Turn Mode reduced by 1 until system overhaul (4× maint time & cost).',
+    '10+: Controls fail next time max Turn is used; vehicle uncontrollable & controls lock; needs major replacement.',
+  ],
+  'Maintenance: Accessories (p. 114)': [
+    '1–3: Cosmetic damage only.',
+    '4–5: Very minor parts failure with little real effect (e.g., broken radio knob or indicator light).',
+    '6: One accessory develops a minor problem that somewhat alters operation.',
+    '7: Random malfunctioning accessory starts working again until next maintenance interval.',
+    '8: One accessory develops an annoying flaw (+1 Difficulty permanently until unit replaced).',
+    '9: One accessory has a 1-in-10 chance of failing to work for unknown reasons each time turned on.',
+    '10+: One accessory inexplicably fails next time used; requires complete replacement.',
   ],
 };
+
+export const VDS_BREAKDOWN_PLANT_MODS: Record<string, number> = {
+  biologic: -2,
+  durable: -2,
+  normal: -1,
+  enhanced: 0,
+  exotic: 1,
+  dangerous: 2,
+  ext_dangerous: 3,
+  suicidal: 4,
+};
+
+export const VDS_BREAKDOWN_FUEL_MODS: Record<string, number> = {
+  crude: -2,
+  normal: -1,
+  enhanced: 0,
+  exotic: 1,
+  dangerous: 2,
+  ext_dangerous: 3,
+  suicidal: 4,
+};
+
+export function resolveVdsBreakdown(roll: number, outputKw: number): { severity: string; text: string; explosionDv: number } {
+  const clamped = Math.max(1, Math.round(roll));
+  if (clamped <= 2) return { severity: 'Minor', text: 'Minor engine failure, repairable by catching up on lost maintenance.', explosionDv: 0 };
+  if (clamped <= 4) return { severity: 'Moderate (2×)', text: 'Moderate engine failure, requires 2× normal maintenance time and cost to repair.', explosionDv: 0 };
+  if (clamped <= 6) return { severity: 'Moderate (3×)', text: 'Moderate engine failure, requires 3× normal maintenance time and cost to repair.', explosionDv: 0 };
+  if (clamped === 7) return { severity: 'Major (4×)', text: 'Major engine failure, requires 4× normal maintenance time and cost to repair.', explosionDv: 0 };
+  if (clamped === 8) return { severity: 'Catastrophic', text: 'Engine catastrophically fails; not repairable without full facilities and replacement parts.', explosionDv: 0 };
+  if (clamped === 9) return { severity: 'Catastrophic (Leak)', text: 'Catastrophic failure beyond repair; containment marginal, fluids & fuel leak into surrounding area.', explosionDv: 0 };
+  const explosionDv = Math.round(Math.sqrt(Math.max(1, outputKw)));
+  return {
+    severity: 'Catastrophic Explosion',
+    text: `Containment fails! Engine explodes with DV ${explosionDv} (= √${r(outputKw, 1)} kW) and scatters parts & fuel (living plants die).`,
+    explosionDv,
+  };
+}
 
 export function calcCrafting(v: CraftingInput, attachedBugs: AttachedBug[] = []): CalcResult {
   const massKg = Math.max(0.1, v.massKg || 10);
@@ -971,7 +1087,7 @@ export interface PowerPlantInput {
   fuelType: FuelTypeKey;
   outputKw: number;
   plantCount: number; // 1..12 redundant/parallel power plants
-  throttle: 'full' | 'cruise' | 'trolling' | 'maint'; // VDS p. 25 operating regimes
+  throttle: 'full' | 'cruise' | 'trolling' | 'maint'; // VDS p. 14/25 operating regimes
   enduranceH: number;
   boost: boolean;
   tweak: boolean;
@@ -986,6 +1102,9 @@ export interface PowerPlantInput {
   ejectedMassCool: boolean;
   storagePulseKj: number;
   highDensityBank: boolean;
+  storedOxygen?: boolean; // VDS p. 15: vacuum/underwater combustion LOX (×2 fuel mass, half priced 9000 Cr/t)
+  multiFuel?: boolean; // VDS p. 15: 25% lower-grade fuel / 75% selected
+  magicPow?: number; // VDS p. 22: Magic power plant POW (POW² × 1000 W)
 }
 
 export const DEFAULT_POWER_PLANT: PowerPlantInput = {
@@ -1010,6 +1129,9 @@ export const DEFAULT_POWER_PLANT: PowerPlantInput = {
   ejectedMassCool: false,
   storagePulseKj: 0,
   highDensityBank: false,
+  storedOxygen: false,
+  multiFuel: false,
+  magicPow: 10,
 };
 
 export const POWER_PLANT_PRESETS: { name: string; input: PowerPlantInput }[] = [
@@ -1026,9 +1148,10 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   const totalRatedKw = perPlantKw * count;
   const endH = Math.max(0, v.enduranceH || 0);
   const throttle = v.throttle || 'full';
-  const throttlePowerMult = throttle === 'cruise' ? 0.5 : throttle === 'trolling' ? 0.1 : throttle === 'maint' ? 0 : 1.0;
-  const throttleFuelMult = throttle === 'cruise' ? 0.4 : throttle === 'trolling' ? 0.1 : throttle === 'maint' ? 0 : 1.0;
-  const throttleMaintMult = throttle === 'cruise' ? 2.0 : throttle === 'trolling' ? 4.0 : 1.0;
+  // Exact VDS p. 14 Throttle Table: Full 100%/100%, Cruise 80%/70%, Trolling 40%/30%, Maint/Idle 10%/5%
+  const throttlePowerMult = throttle === 'cruise' ? 0.8 : throttle === 'trolling' ? 0.4 : throttle === 'maint' ? 0.1 : 1.0;
+  const throttleFuelMult = throttle === 'cruise' ? 0.7 : throttle === 'trolling' ? 0.3 : throttle === 'maint' ? 0.05 : 1.0;
+  const throttleMaintMult = throttle === 'cruise' ? 2.0 : throttle === 'trolling' ? 4.0 : throttle === 'maint' ? 10.0 : 1.0;
   const warnings: string[] = [];
   const outliers: string[] = [];
   const rows: OutputRow[] = [];
@@ -1037,7 +1160,9 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   const baseTier = PLANT_TIERS[tierIdx];
   const effTier = PLANT_TIERS[Math.min(PLANT_TIERS.length - 1, tierIdx + (v.boost ? 1 : 0))];
   const sp = SPECIAL_PLANT_OPTS.find((s) => s.id === v.specialPlant) || SPECIAL_PLANT_OPTS[0];
-  const fuel = FUEL_TYPES.find((f) => f.id === v.fuelType) || FUEL_TYPES[2];
+  const fuelIdx = Math.max(0, FUEL_TYPES.findIndex((f) => f.id === v.fuelType));
+  const fuel = FUEL_TYPES[fuelIdx] || FUEL_TYPES[2];
+  const lowerFuel = FUEL_TYPES[Math.max(0, fuelIdx - 1)] || fuel;
 
   if (tl < sp.minTl) warnings.push(`${sp.label} requires TL ${sp.minTl}+.`);
   if ((sp.id === 'fission' || sp.id === 'fusion' || sp.id === 'antimatter') && baseTier.id === 'biologic') {
@@ -1055,6 +1180,10 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   let singleFuelPerHrKg = 0;
   let batteryWhKg = 0;
   let singleSailOrSolarM2 = 0;
+  let magicOutputNote = '';
+
+  const isAmbientNoFuel =
+    sp.id === 'solar' || sp.id === 'sails' || sp.id === 'windmill' || sp.id === 'solar_sail' || sp.id === 'undead' || sp.id === 'magic';
 
   if (sp.id === 'solar') {
     singleSailOrSolarM2 = (perPlantKw * 1000) / Math.max(1, 2 * tl * tl);
@@ -1067,20 +1196,45 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
     singleSailOrSolarM2 = singlePlantMassKg * 0.5;
     singlePlantVolM3 = 0;
     singlePlantCost = singlePlantMassKg * baseTier.costPerKg;
+  } else if (sp.id === 'windmill') {
+    // VDS p. 22: Windmill ~0.2 kW/m² swept rotor area @ ~10 m/s wind, 25 kg/m²
+    singleSailOrSolarM2 = perPlantKw / Math.max(0.05, 0.02 * tl);
+    singlePlantMassKg = singleSailOrSolarM2 * 25;
+    singlePlantVolM3 = singlePlantMassKg / 1000;
+    singlePlantCost = singlePlantMassKg * 15;
+  } else if (sp.id === 'solar_sail') {
+    // VDS p. 22: Solar sail ~1 km² per ~9 N thrust (~1000 m² per kW equivalent at 1 AU, 0.01 kg/m² ultrathin foil)
+    singleSailOrSolarM2 = perPlantKw * 1000;
+    singlePlantMassKg = Math.max(1, singleSailOrSolarM2 * (0.05 / Math.max(1, tl - 9)));
+    singlePlantVolM3 = singlePlantMassKg / 1000;
+    singlePlantCost = singlePlantMassKg * 200;
+  } else if (sp.id === 'magic') {
+    // VDS p. 22: Magic plant output = POW² × 1000 W (1 kW × POW²), negligible mass/fuel
+    const mPow = Math.max(1, Math.round(v.magicPow || 10));
+    const magicKw = mPow * mPow;
+    magicOutputNote = `POW ${mPow} → ${magicKw.toLocaleString()} kW (${r(magicKw / 1000, 2)} MW) arcane core`;
+    singlePlantMassKg = Math.max(1, perPlantKw * 2);
+    singlePlantVolM3 = singlePlantMassKg / 1000;
+    singlePlantCost = perPlantKw * 500;
   } else {
-    singlePlantMassKg = (perPlantKw * 1000) / Math.max(1, wPerKg);
+    const bioMult = sp.id === 'bio_bred' ? 1.5 : 1.0;
+    singlePlantMassKg = (perPlantKw * 1000) / Math.max(1, wPerKg * bioMult);
     singlePlantVolM3 = singlePlantMassKg / (v.cramped ? 2000 : 1000);
     singlePlantCost =
       singlePlantMassKg *
       baseTier.costPerKg *
+      (sp.id === 'bio_bred' ? 4 : sp.id === 'undead' ? 2 : 1) *
       (v.boost ? 1.5 : 1) *
       (v.tweak ? 1.5 : 1) *
       Math.pow(2, v.durabilityShift || 0);
     if (sp.id === 'battery') {
       batteryWhKg = (0.004 * Math.pow(tl, 4)) / Math.max(0.01, fuel.consMult);
       singleFuelPerHrKg = (perPlantKw * 1000) / Math.max(0.001, batteryWhKg);
+    } else if (sp.id === 'undead') {
+      singleFuelPerHrKg = 0;
     } else {
-      singleFuelPerHrKg = singlePlantMassKg * effTier.fuelPerKgHr * fuel.consMult * sp.consMult;
+      const effFuelConsMult = v.multiFuel ? fuel.consMult * 0.75 + lowerFuel.consMult * 0.25 : fuel.consMult;
+      singleFuelPerHrKg = singlePlantMassKg * effTier.fuelPerKgHr * effFuelConsMult * sp.consMult * (v.storedOxygen ? 2 : 1);
     }
   }
 
@@ -1096,7 +1250,10 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   const activeFuelPerHrKg = fullFuelPerHrKg * throttleFuelMult;
   const fuelMassKg = activeFuelPerHrKg * endH;
   const fuelVolM3 = fuelMassKg / (sp.id === 'battery' ? 1000 : fuel.densityKgM3);
-  const fuelCost = (fuelMassKg / 1000) * fuel.costPerTon * sp.costMult;
+  const blendedFuelCostPerTon = v.multiFuel ? fuel.costPerTon * 0.75 + lowerFuel.costPerTon * 0.25 : fuel.costPerTon;
+  const fuelCost = v.storedOxygen && !isAmbientNoFuel && sp.id !== 'battery'
+    ? (fuelMassKg / 2000) * blendedFuelCostPerTon * sp.costMult + (fuelMassKg / 2000) * 9000
+    : (fuelMassKg / 1000) * blendedFuelCostPerTon * sp.costMult;
 
   // Generator (VDS p. 18: x0.8 output, 25/TL kg/kW, 5 Cr/kg)
   const genMassKg = v.addGenerator ? (totalRatedKw * 25) / tl : 0;
@@ -1136,16 +1293,16 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   const engCrew = Math.max(0, crewBase - Math.floor((baseTier.fixedTl1 ? 1 : tl) / 2) + baseTier.crewMod) * count;
   const maintHr = effTier.baseMaintHr * (sp.id === 'battery' ? 1 : fuel.maintMult * sp.maintMult) * Math.pow(2, v.durabilityShift || 0) * throttleMaintMult;
   const startK = sp.id === 'fission' ? 1000 : sp.id === 'fusion' || sp.id === 'antimatter' ? 100 : 10;
-  const startSec = sp.id === 'solar' || sp.id === 'sails' || sp.id === 'battery' ? 1 : (Math.sqrt(Math.max(1, singlePlantMassKg)) / effTier.mult) * (startK / tl);
+  const startSec = isAmbientNoFuel || sp.id === 'battery' ? 1 : (Math.sqrt(Math.max(1, singlePlantMassKg)) / effTier.mult) * (startK / tl);
 
   for (const w of warnings) rows.push({ type: 'error', message: w });
 
   const fmtKw = (k: number) => (k >= 1000 ? `${r(k / 1000, 2)} MW` : `${r(k, 1)} kW`);
   const throttleLabels: Record<PowerPlantInput['throttle'], string> = {
     full: 'Full (100% power / 100% fuel)',
-    cruise: 'Cruise (50% power / 40% fuel / ×2 maint)',
-    trolling: 'Trolling (10% power / 10% fuel / ×4 maint)',
-    maint: 'Standby / Maintenance (0% output)',
+    cruise: 'Cruise (80% power / 70% fuel / ×2 maint)',
+    trolling: 'Trolling (40% power / 30% fuel / ×4 maint)',
+    maint: 'Maintenance / Idle (10% power / 5% fuel)',
   };
 
   rows.push(
@@ -1155,6 +1312,10 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
     { type: 'data', label: 'Plant Cost & AV', value: `${Math.round(plantCost).toLocaleString()} Cr · Armor Value ${plantAv} per core${count > 1 ? ` (${count}× redundant)` : ''}`, accent: true },
     { type: 'data', label: 'Throttle Regime & Operations', value: `${throttleLabels[throttle]} · Crew ${engCrew} · Maint ${r(maintHr, 0)} hr · Cold Start ${r(startSec, 1)} s` }
   );
+
+  if (magicOutputNote) {
+    rows.push({ type: 'data', label: 'Magic Power Plant Reference (VDS p. 22)', value: magicOutputNote, accent: true });
+  }
 
   if (ponyKw > 0) {
     rows.push({
@@ -1174,7 +1335,13 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
 
   rows.push(
     { type: 'section', label: 'Fuel / Energy Storage (VDS pp. 14–16)' },
-    { type: 'data', label: sp.id === 'battery' ? 'Battery Bank Sizing' : 'Fuel Burn & Supply', value: sp.id === 'solar' || sp.id === 'sails' ? 'Zero fuel (ambient renewable)' : `${r(activeFuelPerHrKg, 2)} kg/hr${throttle !== 'full' ? ` (full ${r(fullFuelPerHrKg, 2)} kg/hr)` : ''} · ${r(fuelMassKg, 1)} kg (${r(fuelVolM3, 2)} m³) for ${r(endH, 1)} h${batteryWhKg > 0 ? ` @ ${r(batteryWhKg, 1)} Wh/kg` : ''} · ${Math.round(fuelCost).toLocaleString()} Cr` }
+    {
+      type: 'data',
+      label: sp.id === 'battery' ? 'Battery Bank Sizing' : 'Fuel Burn & Supply',
+      value: isAmbientNoFuel
+        ? 'Zero fuel (ambient / magical / undead)'
+        : `${r(activeFuelPerHrKg, 2)} kg/hr${throttle !== 'full' ? ` (full ${r(fullFuelPerHrKg, 2)} kg/hr)` : ''}${v.storedOxygen ? ' [incl. ×2 LOX]' : ''}${v.multiFuel ? ' [25/75 multi-fuel]' : ''} · ${r(fuelMassKg, 1)} kg (${r(fuelVolM3, 2)} m³) for ${r(endH, 1)} h${batteryWhKg > 0 ? ` @ ${r(batteryWhKg, 1)} Wh/kg` : ''} · ${Math.round(fuelCost).toLocaleString()} Cr`,
+    }
   );
   if (pulseWs > 0) {
     rows.push({
@@ -2027,6 +2194,9 @@ export interface ArmorInput {
   strBonus: number; // +1 to +8 CORPS STR
   powerSource: 'battery' | 'fusion';
   powerEnduranceH: number; // operating hours
+  // Official VDS pp. 50–51 & Errata additions
+  radAbatement?: boolean; // VDS p. 51: 2×AV rads/hr (×2 Cr) vs normal floor(AV/2) rads/hr
+  vdsBodyArmorStd?: boolean; // VDS p. 50–51: 2.0 m² articulated body armor standard & Soak/BT shift
 }
 
 export const DEFAULT_ARMOR: ArmorInput = {
@@ -2437,7 +2607,9 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   const hardenedMult = v.hardened === 2 ? 4 : v.hardened === 1 ? 2 : 1;
   const specialType = v.specialArmor || 'none';
-  const specialCostMult = specialType !== 'none' ? 2 : 1;
+  // Official VDS pp. 52–53 & Errata p. 62 Q2: Reusable Special-Purpose = ×3 Cr, Single-Use Ablative = ×1 Cr!
+  const specialCostMult = specialType === 'sp' ? 3 : 1;
+  const radCostMult = v.radAbatement ? 2 : 1;
   const spMult = v.superPlastic ? 3 : 1;
   const stealthMult = Math.pow(2, Math.max(0, Math.min(4, Math.round(v.stealthLevel || 0))));
   const sealMassMult = v.sealed ? 1.1 : 1.0;
@@ -2494,12 +2666,14 @@ export function calcArmor(v: ArmorInput): CalcResult {
         areaM2 *
         hardenedMult *
         specialCostMult *
+        radCostMult *
         spMult *
         stealthMult *
         sealCostMult *
         rimCostMult *
         (v.transparentVisor ? 2 : 1) +
       (isShield ? (v.shieldStrapMode === 'pavise_prop' ? 25 : 10) : 0);
+    const radRadsHr = v.radAbatement ? effAv * 2 : Math.floor(effAv / 2);
 
     const shieldBlockBonus = isShield
       ? Math.max(1, Math.min(4, Math.round(Number(v.shieldBlockBonus) || shieldDef.blockBonus)))
@@ -2540,8 +2714,8 @@ export function calcArmor(v: ArmorInput): CalcResult {
     } else {
       rows.push(
         { type: 'section', label: 'Armor Plate / Panel Profile (VDS pp. 48–54)' },
-        { type: 'data', label: 'Effective Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${slope > 0 ? ` @ ${slope}° slope (×${r(slopeMult, 2)})` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}${specialAv > 0 ? ` · ${specialType === 'ablative' ? 'Ablative vs Laser' : 'Special-Purpose'}: AV ${specialAv}` : ''}`, accent: true },
-        { type: 'data', label: 'Plate Thickness (Actual / LOS)', value: `${r(thickMm, 2)} mm (${r(losThickMm, 2)} mm line-of-sight) · ${mat.label} (TL ${effTl})${v.transparentVisor ? ' · Transparent Armor (×2 mass/Cr)' : ''}`, accent: true },
+        { type: 'data', label: 'Effective Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${slope > 0 ? ` @ ${slope}° slope (×${r(slopeMult, 2)})` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}${specialAv > 0 ? ` · ${specialType === 'ablative' ? 'Ablative vs Laser (×1 Cr)' : 'Special-Purpose (×3 Cr)'}: AV ${specialAv}` : ''}`, accent: true },
+        { type: 'data', label: 'Plate Thickness & Radiation Shielding', value: `${r(thickMm, 2)} mm (${r(losThickMm, 2)} mm LOS) · ${mat.label} (TL ${effTl}) · Blocks ${radRadsHr} rads/hr${v.radAbatement ? ' (Rad-Abatement ×2 Cr)' : ''}${v.transparentVisor ? ' · Transparent (×2 mass/Cr)' : ''}`, accent: true },
         { type: 'data', label: 'Surface Area & Mass', value: `${r(areaM2, 2)} m² · ${r(massKg, 2)} kg (${r(massKg * 2.20462, 1)} lb) · ${r(arealKgM2, 1)} kg/m²`, accent: true },
         { type: 'data', label: 'Estimated Cost', value: `${Math.round(costCr).toLocaleString()} Cr` },
         ...buildCraftingBugRows({
@@ -2590,7 +2764,9 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   // ── PERSONAL BODY ARMOR / CLOTHING / BATTLESUIT MODE ───────────────────────
   const heightM = Math.max(0.05, Number(v.wearerHeightM) || 1.75);
-  const bodyAreaM2 = 1.8 * Math.pow(heightM / 1.75, 2);
+  // VDS p. 50–51 Articulated Body Armor Standard uses 2.0 m² reference (Full Suit ×2.5 = 2.5 m² articulated) vs standard 1.8 m² CORPS skin area
+  const baseBodyArea = v.vdsBodyArmorStd ? 2.0 : 1.8;
+  const bodyAreaM2 = baseBodyArea * Math.pow(heightM / 1.75, 2);
   const str = Math.max(1, Math.round(v.wearerStr || 4));
 
   let coveredAreaM2 = 0;
@@ -2599,12 +2775,23 @@ export function calcArmor(v: ArmorInput): CalcResult {
   let armorMassKg = 0;
   let armorCostCr = 0;
   let maxThickMm = 0;
+  let maxLimbThickMm = 0;
+  let maxTorsoThickMm = 0;
   let maxAv = 0;
   let maxSoak = 0;
   let maxBt = 0;
 
   const zoneDetails: { label: string; limb: ArmorLimbKey; av: number; soak: number; bt: number; energyAv: number; thickMm: number; massKg: number; areaM2: number }[] = [];
   const limbProtection: Record<ArmorLimbKey, { av: number; soak: number; bt: number; enabled: boolean }> = {} as Record<ArmorLimbKey, { av: number; soak: number; bt: number; enabled: boolean }>;
+
+  // VDS p. 50 articulated zone area multipliers when vdsBodyArmorStd is enabled
+  const vdsZoneArticMult = (limb: ArmorLimbKey): number => {
+    if (!v.vdsBodyArmorStd) return 1.0;
+    if (limb === 'head') return 1.2;
+    if (limb === 'torso' || limb === 'abdomen') return 1.23;
+    if (limb === 'lArm' || limb === 'rArm' || limb === 'lHand' || limb === 'rHand') return 1.8;
+    return 1.4; // legs/feet
+  };
 
   for (const lm of ARMOR_LIMB_META) {
     const enabled = isArmorLimbEnabled(v, lm.key);
@@ -2627,20 +2814,25 @@ export function calcArmor(v: ArmorInput): CalcResult {
     limbProtection[lm.key] = { av, soak, bt, enabled };
     if (!enabled || av <= 0) continue;
 
-    const area = bodyAreaM2 * lm.frac;
+    const area = bodyAreaM2 * lm.frac * vdsZoneArticMult(lm.key);
     const structuralAv = isSplitMode ? soak + bt * 0.55 : av;
     const units10mm = structuralAv / Math.max(1, av10mm);
     const thickMm = units10mm * 10 * mat.thickMult;
     const visorMult = lm.key === 'head' && v.transparentVisor ? 1.25 : 1.0;
     const mass = units10mm * 50 * mat.massMult * consMassMult * area * visorMult;
     const costUnits = Math.max(0.15, units10mm);
-    const cost = costUnits * 500 * mat.costMult * consCostMult * outdatedDisc * area * hardenedMult * specialCostMult * spMult * stealthMult * visorMult;
+    const cost = costUnits * 500 * mat.costMult * consCostMult * outdatedDisc * area * hardenedMult * specialCostMult * radCostMult * spMult * stealthMult * visorMult;
 
     coveredAreaM2 += area;
     coveredFrac += lm.frac;
     armorMassKg += mass;
     armorCostCr += cost;
     if (thickMm > maxThickMm) maxThickMm = thickMm;
+    if (lm.key === 'torso' || lm.key === 'abdomen') {
+      if (thickMm > maxTorsoThickMm) maxTorsoThickMm = thickMm;
+    } else if (lm.key !== 'head') {
+      if (thickMm > maxLimbThickMm) maxLimbThickMm = thickMm;
+    }
     if (av > maxAv) maxAv = av;
     if (soak > maxSoak) maxSoak = soak;
     if (bt > maxBt) maxBt = bt;
@@ -2788,6 +2980,12 @@ export function calcArmor(v: ArmorInput): CalcResult {
   const bulkPen = !v.powered && v.construction === 'rigid' && maxThickMm > 12 && (zoneProtection.arms.av > 0 || zoneProtection.legs.av > 0) ? 1 : 0;
   const aglPenalty = v.powered ? 0 : -(unpoweredPen + bulkPen);
 
+  if (!v.powered && maxThickMm > 10 && !isClothing) {
+    warnings.push(`Armor thickness (${r(maxThickMm, 1)} mm) exceeds 10 mm unpowered muscle-articulation comfort limit (VDS p. 51).`);
+  }
+  if (v.powered && maxThickMm > 40) {
+    warnings.push(`Armor thickness (${r(maxThickMm, 1)} mm) exceeds 40 mm powered battlesuit joint limit (VDS p. 51).`);
+  }
   if (!v.powered && totalMassKg > str * 12) {
     warnings.push(`Very heavy unpowered armor (${r(totalMassKg, 1)} kg for STR ${str}). Consider Lighter material, lower AV, or a Powered Exoskeleton.`);
   }
@@ -2804,6 +3002,11 @@ export function calcArmor(v: ArmorInput): CalcResult {
   });
   const locStr = coveredLimbNames.length > 0 ? coveredLimbNames.join(' · ') : 'None';
 
+  const vdsRigidSoak = Math.round(torsoZone.av * 1.6);
+  const vdsRigidBt = Math.max(0, Math.round(torsoZone.av * 0.4));
+  const vdsConcealOk = v.construction === 'soft' && maxTorsoThickMm <= 5 && maxLimbThickMm <= 2 && !v.powered && !v.sealed;
+  const radRadsHr = v.radAbatement ? maxAv * 2 : Math.floor(maxAv / 2);
+
   const thermalNote =
     isWinter
       ? `Winter Insulated (+${thermalShiftC}°C cold shift @ ${Math.round(clothingCoverageFrac * 100)}% limbs, TL ${tl})`
@@ -2815,16 +3018,16 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   rows.push(
     { type: 'section', label: 'Personal Armor & Clothing Combat Profile (CORPS pp. 64–66, 70, 83)' },
-    { type: 'data', label: isSplitMode ? 'Covered Limbs (Soak/B.T.)' : 'Covered Limbs (AV)', value: `${locStr}${v.hardened > 0 ? ` (×${energyAvMult} vs energy)` : ''}${specialType !== 'none' ? ` · ${specialType === 'ablative' ? 'Ablative ×3 vs laser' : 'Special-Purpose ×3'}` : ''}`, accent: true },
-    { type: 'data', label: 'Peak Torso / Max Protection', value: `Torso ${torsoZone.soak} Soak / ${torsoZone.bt} B.T. (AV ${torsoZone.av}) · Peak ${maxSoak}S / ${maxBt}BT`, accent: true },
+    { type: 'data', label: isSplitMode ? 'Covered Limbs (Soak/B.T.)' : 'Covered Limbs (AV)', value: `${locStr}${v.hardened > 0 ? ` (×${energyAvMult} vs energy)` : ''}${specialType !== 'none' ? ` · ${specialType === 'ablative' ? 'Ablative ×3 vs laser (×1 Cr)' : 'Special-Purpose ×3 (×3 Cr)'}` : ''}`, accent: true },
+    { type: 'data', label: 'Peak Torso / Max Protection', value: `Torso ${torsoZone.soak} Soak / ${torsoZone.bt} B.T. (AV ${torsoZone.av}) · Peak ${maxSoak}S / ${maxBt}BT${torsoZone.av > 0 ? ` · VDS ${v.construction === 'rigid' ? `Rigid Padded ${vdsRigidSoak}/${vdsRigidBt}` : `Flex ${torsoZone.av}/${torsoZone.av}`}` : ''}`, accent: true },
     { type: 'data', label: 'Thermal Insulation & Climate', value: `${thermalNote}${climLvl > 0 ? ` · Active Climate ±${climLvl * 20}°C` : ''}`, accent: isWinter || climLvl > 0 },
-    { type: 'data', label: 'Worn Mass & Coverage', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(effectiveCoverageFrac * 100)}% body (${r(effCoveredArea, 2)} m²)`, accent: true },
+    { type: 'data', label: 'Worn Mass & Coverage', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(effectiveCoverageFrac * 100)}% body (${r(effCoveredArea, 2)} m²${v.vdsBodyArmorStd ? ', VDS 2.0m² articulated' : ''})`, accent: true },
     { type: 'data', label: 'Encumbrance & Mobility', value: v.powered ? `Powered (+${strBonus} STR → Eff. STR ${str + strBonus}, 0 encumbrance penalty)` : `${aglPenalty === 0 ? 'Unencumbered (0 penalty)' : `${aglPenalty} AGL/Movement penalty`} (STR ${str} wearer)`, accent: true },
     { type: 'data', label: 'Damage Type Interaction', value: weaknessNote },
     { type: 'data', label: 'Explosion Blast Soak & Donning Time', value: `${blastSoak} · Don/Doff ~${donLabel}` },
-    { type: 'data', label: 'Concealability', value: concealLabel },
+    { type: 'data', label: 'Concealability (VDS p. 51)', value: `${concealLabel}${vdsConcealOk ? ' · Passes VDS flex conceal (≤5mm torso, ≤2mm limbs)' : ''}` },
     { type: 'section', label: 'Physical Plate, Textiles & Cost (VDS pp. 48–54)' },
-    { type: 'data', label: 'Armor Material & Max Thickness', value: `${mat.label} (TL ${effTl}) · up to ${r(maxThickMm, 2)} mm thick · avg ${r(arealKgM2, 1)} kg/m²${v.transparentVisor ? ' · Transparent Visor' : ''}` },
+    { type: 'data', label: 'Armor Material, Thickness & Rad Shield', value: `${mat.label} (TL ${effTl}) · up to ${r(maxThickMm, 2)} mm · avg ${r(arealKgM2, 1)} kg/m² · Blocks ${radRadsHr} rads/hr${v.radAbatement ? ' (Rad-Abatement ×2 Cr)' : ''}${v.transparentVisor ? ' · Transparent Visor' : ''}` },
     { type: 'data', label: 'Armor / Clothing Shell Mass & Cost', value: `${r(sealedArmorMassKg, 2)} kg · ${Math.round(sealedArmorCostCr).toLocaleString()} Cr${v.sealed ? ' (Sealed/NBC/Vacuum)' : ''}` },
     { type: 'data', label: 'Total Suit Cost', value: `${Math.round(totalCostCr).toLocaleString()} Cr`, accent: true }
   );
@@ -2921,4 +3124,359 @@ export function calcArmor(v: ArmorInput): CalcResult {
     },
   };
 }
+
+// ============================================================================
+// 9. VDS VEHICLE COMBAT, BREACHES, RAMMING & CAMPAIGNING (VDS pp. 95–106, 113)
+// ============================================================================
+export type VehMediumKey = 'land' | 'water' | 'air';
+export type VehFacingKey = 'front' | 'rear' | 'side' | 'top';
+export type HoleSizeKey = '1cm' | '2cm' | '5cm' | '10cm' | '20cm' | '50cm' | '1m' | '2m' | '5m' | '10m' | '20m';
+
+export interface VehicleCombatInput {
+  // 1. Hit Location & Damage Progression (VDS pp. 95–96)
+  medium: VehMediumKey;
+  facing: VehFacingKey;
+  hitRoll: number; // 1..10
+  subRoll: number; // 1..10
+  incomingDv: number;
+  targetSizeMod: number; // -1..-8
+  targetArmorAv: number;
+  targetStructAv: number;
+  bulkheads: number; // 0..10 (1 per 10% hull)
+  isLta: boolean; // Balloon/blimp: only 1 hits gondola, 2–10 hits gas bag
+  // 2. Hull Breach / Flooding / Decompression (VDS p. 97)
+  holeSize: HoleSizeKey;
+  pressureDiffAtm: number; // 1 = vacuum or 10m depth
+  nearWaterline: boolean; // ×0.1 flow near waterline
+  hullVolumeM3: number;
+  // 3. Ramming Resolver (VDS p. 99)
+  ramSpeedMs: number;
+  rammerSizeMod: number; // -1..-8
+  rammerStructAv: number;
+  rammerFrontAv: number;
+  hasBuiltInRam: boolean;
+  // 4. Vehicle Stability & Targeting (VDS pp. 100–101)
+  terrainDiff: number; // 0, 2, 4, 6, 8, 10
+  firerSizeMod: number; // -1..-8
+  waterLwRatio: number; // e.g. 8 for 8:1 ship
+  rangeM: number;
+  weaponRm: number;
+  targetSpeedMs: number;
+  starshipAccelMs2: number; // if > 0 uses Accel/10 movement penalty
+  sensorRating: number;
+  // 5. Space Travel, Ramp Jump, Charter/Depreciation & Breakdowns (VDS pp. 104–106, 113)
+  spaceDistKm: number;
+  spaceAccelMs2: number;
+  vehicleCostCr: number;
+  vehicleAgeYr: number;
+  breakdownRoll: number; // 1..10
+  breakdownPlantTier: PlantTierKey;
+  breakdownFuelType: FuelTypeKey;
+  breakdownPlantKw: number;
+  breakdownTl: number;
+  breakdownSafety: boolean; // -floor(TL/2)
+}
+
+export const DEFAULT_VEH_COMBAT: VehicleCombatInput = {
+  medium: 'land',
+  facing: 'front',
+  hitRoll: 5,
+  subRoll: 5,
+  incomingDv: 40,
+  targetSizeMod: -3,
+  targetArmorAv: 12,
+  targetStructAv: 6,
+  bulkheads: 0,
+  isLta: false,
+  holeSize: '10cm',
+  pressureDiffAtm: 1,
+  nearWaterline: false,
+  hullVolumeM3: 100,
+  ramSpeedMs: 20,
+  rammerSizeMod: -2,
+  rammerStructAv: 4,
+  rammerFrontAv: 10,
+  hasBuiltInRam: false,
+  terrainDiff: 4,
+  firerSizeMod: -3,
+  waterLwRatio: 4,
+  rangeM: 1000,
+  weaponRm: 25,
+  targetSpeedMs: 15,
+  starshipAccelMs2: 0,
+  sensorRating: 2,
+  spaceDistKm: 384400,
+  spaceAccelMs2: 10,
+  vehicleCostCr: 50000,
+  vehicleAgeYr: 2,
+  breakdownRoll: 6,
+  breakdownPlantTier: 'normal',
+  breakdownFuelType: 'normal',
+  breakdownPlantKw: 200,
+  breakdownTl: 10,
+  breakdownSafety: true,
+};
+
+export const VEH_COMBAT_PRESETS: { name: string; input: VehicleCombatInput }[] = [
+  { name: 'Tank Duel (1km Off-Road)', input: { ...DEFAULT_VEH_COMBAT, medium: 'land', facing: 'front', incomingDv: 120, targetSizeMod: -3, targetArmorAv: 60, targetStructAv: 10, terrainDiff: 6, firerSizeMod: -3, rangeM: 1000, weaponRm: 40, targetSpeedMs: 15, sensorRating: 2 } },
+  { name: 'Submarine Breach (100m Depth)', input: { ...DEFAULT_VEH_COMBAT, medium: 'water', facing: 'side', hitRoll: 7, incomingDv: 80, targetSizeMod: -5, targetArmorAv: 15, targetStructAv: 8, bulkheads: 5, holeSize: '20cm', pressureDiffAtm: 10, hullVolumeM3: 1200 } },
+  { name: 'Space Habitat Meteor Hole (10m)', input: { ...DEFAULT_VEH_COMBAT, medium: 'air', facing: 'top', holeSize: '10m', pressureDiffAtm: 1, hullVolumeM3: 3930000000, spaceDistKm: 78000000, spaceAccelMs2: 10 } },
+  { name: 'Ironclad Ship Ramming (TL7)', input: { ...DEFAULT_VEH_COMBAT, medium: 'water', facing: 'side', ramSpeedMs: 8, rammerSizeMod: -5, rammerStructAv: 10, rammerFrontAv: 30, hasBuiltInRam: true, targetSizeMod: -5, targetArmorAv: 20, targetStructAv: 10, bulkheads: 4 } },
+];
+
+const VEH_TOUGHNESS_BY_SIZE: Record<number, { mult: number; example: string }> = {
+  [-1]: { mult: 1.0, example: 'Motorcycle' },
+  [-2]: { mult: 0.5, example: 'Automobile' },
+  [-3]: { mult: 0.25, example: 'Large truck / jet fighter / tank' },
+  [-4]: { mult: 0.13, example: 'Patrol boat' },
+  [-5]: { mult: 0.06, example: 'Airliner / frigate' },
+  [-6]: { mult: 0.03, example: 'Destroyer' },
+  [-7]: { mult: 0.02, example: 'Cruiser' },
+  [-8]: { mult: 0.01, example: 'Battleship / capital ship' },
+};
+
+const HIT_LOC_TABLES: Record<VehMediumKey, Record<VehFacingKey, string[]>> = {
+  land: {
+    front: ['Body', 'Controls', 'Controls*', 'Engine', 'Engine*', 'Engine*', 'Window', 'Body', 'Window', 'Accessory'],
+    rear:  ['Body', 'Body', 'Fuel*', 'Cargo*', 'Controls', 'Window', 'Body', 'Window', 'Accessory', 'Body'],
+    side:  ['Body', 'Controls', 'Engine*', 'Window', 'Body', 'Accessory', 'Fuel*', 'Cargo*', 'Controls', 'Body'],
+    top:   ['Body', 'Controls', 'Engine*', 'Body', 'Window', 'Accessory', 'Cargo*', 'Fuel*', 'Controls', 'Body'],
+  },
+  water: {
+    front: ['Body', 'Body', 'Cargo*', 'Accessory', 'Window', 'Body(w)', 'Fuel', 'Body', 'Engine*', 'Controls'],
+    rear:  ['Controls', 'Engine*', 'Body', 'Fuel', 'Body(w)', 'Window', 'Accessory', 'Cargo*', 'Body', 'Body'],
+    side:  ['Body', 'Body', 'Cargo*', 'Body', 'Window', 'Accessory', 'Body(w)', 'Engine*', 'Body', 'Controls'],
+    top:   ['Body', 'Body', 'Cargo*', 'Window', 'Body(w)', 'Accessory', 'Fuel*', 'Engine*', 'Controls', 'Body'],
+  },
+  air: {
+    front: ['Engine*', 'Accessory', 'Controls', 'Body', 'Window', 'Body', 'Fuel*', 'Cargo*', 'Body', 'Controls'],
+    rear:  ['Controls', 'Body', 'Cargo*', 'Fuel', 'Window', 'Controls', 'Body', 'Controls', 'Accessory', 'Engine*'],
+    side:  ['Accessory', 'Body', 'Window', 'Engine*', 'Controls', 'Cargo*', 'Body', 'Fuel*', 'Controls', 'Body'],
+    top:   ['Body', 'Accessory', 'Window', 'Engine*', 'Controls', 'Fuel*', 'Cargo*', 'Body', 'Controls', 'Body'],
+  },
+};
+
+const SUB_LOC_TABLES: Record<string, string[]> = {
+  Controls: [
+    '1: Acc — Throttle or accelerator',
+    '2: Max — Transmission',
+    '3: Turn — Steering',
+    '4: Dec — Brakes / air brakes',
+    '5: Acc, Max — Throttle or accelerator',
+    '6: Max, Turn — Tires / tracks',
+    '7: Turn, Dec — Rudder / variable pitch prop',
+    '8: Max, Turn, Dec — Control surfaces + brakes',
+    '9: Acc, Max, Dec — Streamlining + brakes',
+    '10: Acc, Max, Turn, Dec — Central control console',
+  ],
+  Engine: [
+    '1: Acc — Fuel delivery problems',
+    '2: Acc — Intermittent power delivery',
+    '3: Acc — Throttle sticky',
+    '4: Max — Excess engine vibration',
+    '5: Max — Engine parts grinding on body',
+    '6: Max — Cooling system damage',
+    '7: Acc, Max — Exhaust system blockage',
+    '8: Acc, Max — Damaged ignition system',
+    '9: Acc, Max — Drive train damage',
+    '10: Acc, Max — Damaged power coupling',
+  ],
+  Fuel: [
+    '1: Max range — Fuel pump leak',
+    '2: Max range — Fuel line break',
+    '3: Max range — Fuel line break',
+    '4–10: Max range — Fuel tank puncture (−10% fuel per impairment; fatal = leak/explosion)',
+  ],
+  Body: [
+    '1: Crew — Control station',
+    '2: Crew — Engine crew station',
+    '3: Crew — Crew quarters',
+    '4: Crew — Weapon station',
+    '5: Passenger — Public area / corridors',
+    '6: Passenger — Specialty lab area',
+    '7: Passenger — Toilets / showers',
+    '8: Passenger — Kitchen / food storage',
+    '9: Passenger — Staterooms',
+    '10: Passenger — Other passenger quarters',
+  ],
+  Accessory: [
+    '1: Communication — Radio, phone, signal lantern',
+    '2: Environmental — Air conditioning, life support',
+    '3: Comfort — Galley, autopilot, quarters gear',
+    '4: Targeting — Radar, headlights, weapon mount',
+    '5: Information — Maps, computer',
+    '6: Overall safety — Flares, liferafts',
+    '7: Individual safety — Escape bubble, life vests',
+    '8: Spares & tools — Spare tire, jack, toolkit',
+    '9: External fittings — Cargo rack, mirrors, sensors',
+    '10: Personal — Fuzzy dice, good luck charm',
+  ],
+};
+
+export const HOLE_FLOW_RATES: Record<HoleSizeKey, { label: string; m3Sec: number; m3Min: number; m3Hr: number }> = {
+  '1cm':  { label: '1 cm (bullet / shrapnel)', m3Sec: 0.0008, m3Min: 0.046, m3Hr: 2.8 },
+  '2cm':  { label: '2 cm (heavy MG / 20mm)', m3Sec: 0.003, m3Min: 0.18, m3Hr: 11 },
+  '5cm':  { label: '5 cm (autocannon)', m3Sec: 0.02, m3Min: 1.2, m3Hr: 69 },
+  '10cm': { label: '10 cm (tank shell)', m3Sec: 0.08, m3Min: 4.6, m3Hr: 280 },
+  '20cm': { label: '20 cm (naval shell)', m3Sec: 0.3, m3Min: 18, m3Hr: 1110 },
+  '50cm': { label: '50 cm (torpedo / mine)', m3Sec: 1.9, m3Min: 115, m3Hr: 6930 },
+  '1m':   { label: '1 m (heavy breach)', m3Sec: 7.7, m3Min: 460, m3Hr: 27700 },
+  '2m':   { label: '2 m (massive breach)', m3Sec: 31, m3Min: 1850, m3Hr: 111000 },
+  '5m':   { label: '5 m (hull tear)', m3Sec: 190, m3Min: 11500, m3Hr: 693000 },
+  '10m':  { label: '10 m (meteor / capital hit)', m3Sec: 770, m3Min: 46200, m3Hr: 2770000 },
+  '20m':  { label: '20 m (catastrophic rip)', m3Sec: 3100, m3Min: 185000, m3Hr: 11100000 },
+};
+
+export function calcVehicleCombat(v: VehicleCombatInput): CalcResult {
+  const rows: OutputRow[] = [];
+  const warnings: string[] = [];
+  const outliers: string[] = [];
+
+  // 1. Hit Location & Damage Progression (VDS pp. 95–96)
+  const hitIdx = Math.max(0, Math.min(9, Math.round(v.hitRoll || 1) - 1));
+  const subIdx = Math.max(0, Math.min(9, Math.round(v.subRoll || 1) - 1));
+  const targetSize = Math.max(-8, Math.min(-1, Math.round(v.targetSizeMod || -2)));
+  const targetTough = VEH_TOUGHNESS_BY_SIZE[targetSize] || VEH_TOUGHNESS_BY_SIZE[-2];
+  const rawLoc = HIT_LOC_TABLES[v.medium]?.[v.facing]?.[hitIdx] || 'Body';
+  const locClean = rawLoc.replace('*', '').replace('(w)', '');
+  const subTable = SUB_LOC_TABLES[locClean];
+  const subEffect = subTable ? subTable[Math.min(subTable.length - 1, subIdx)] : `${locClean} hit (Cargo: roll 0 vs Diff 8 − 1 per 20% full; Window: occupant hit check)`;
+  const penDv = Math.max(0, (v.incomingDv || 0) - (v.targetArmorAv || 0));
+  const rawSysImp = Math.floor(penDv * targetTough.mult);
+  const bh = Math.max(0, Math.min(10, Math.round(v.bulkheads || 0)));
+  const bhCap = bh > 0 ? Math.floor(10 / bh) : 10;
+  const finalImp = Math.min(rawSysImp, bhCap);
+  const adjNextLoc = HIT_LOC_TABLES[v.medium]?.[v.facing]?.[(hitIdx + 1) % 10] || 'Body';
+  const remainAfterSys = Math.max(0, penDv - (v.targetStructAv || 0));
+
+  rows.push(
+    { type: 'section', label: '1. Advanced Hit Location & Toughness (VDS pp. 95–96)' },
+    {
+      type: 'data',
+      label: `Hit Location (${v.medium.toUpperCase()} / ${v.facing.toUpperCase()}, Roll ${hitIdx + 1})`,
+      value: v.isLta && hitIdx + 1 > 1
+        ? `LTA Gas Bag (rolls 2–10 hit envelope; roll 1 hits gondola)`
+        : `${rawLoc}${rawLoc.includes('*') ? ' (only if armor penetrated)' : ''}${rawLoc.includes('(w)') ? ' (Waterline breach!)' : ''}`,
+      accent: true,
+    },
+    { type: 'data', label: `Sub-Location Effect (Roll ${subIdx + 1})`, value: subEffect },
+    {
+      type: 'data',
+      label: `Target Toughness (Size ${targetSize}: ${targetTough.example})`,
+      value: `×${targetTough.mult.toFixed(2)} · Penetrating DV ${penDv} (${v.incomingDv} − AV ${v.targetArmorAv}) → +${finalImp} System Impairment${bh > 0 ? ` (capped at +${bhCap} by ${bh} bulkheads)` : ''}`,
+      accent: true,
+    },
+    {
+      type: 'data',
+      label: 'Damage Progression (up to 4 adjacent locations)',
+      value: remainAfterSys > 0
+        ? `${remainAfterSys} DV continues after Struct AV ${v.targetStructAv} → next location: ${adjNextLoc}`
+        : `Stopped inside primary location (0 DV remaining after Struct AV ${v.targetStructAv})`,
+    }
+  );
+
+  // 2. Hull Breach / Flooding / Decompression (VDS p. 97)
+  const hole = HOLE_FLOW_RATES[v.holeSize] || HOLE_FLOW_RATES['10cm'];
+  const pDiff = Math.max(0, v.pressureDiffAtm || 1);
+  // VDS p. 97: 1 atm = base table; each atm of difference multiplies by (pressureDiff + 1) for >1 atm (100m sub = 9 atm diff + 1 = ×10)
+  const pMult = pDiff <= 1 ? Math.max(0.1, pDiff) : pDiff;
+  const wlMult = v.nearWaterline ? 0.1 : 1.0;
+  const flowSec = hole.m3Sec * pMult * wlMult;
+  const flowMin = hole.m3Min * pMult * wlMult;
+  const flowHr = hole.m3Hr * pMult * wlMult;
+  const hullVol = Math.max(0.1, v.hullVolumeM3 || 100);
+  const fullDrainSec = flowSec > 0 ? hullVol / flowSec : 0;
+  const pct20Sec = fullDrainSec * 0.2;
+  const fmtSec = (s: number) =>
+    s < 120 ? `${r(s, 1)} sec` : s < 7200 ? `${r(s / 60, 1)} min` : s < 172800 ? `${r(s / 3600, 1)} hr` : `${r(s / 86400, 1)} days`;
+
+  rows.push(
+    { type: 'section', label: '2. Hull Breach, Flooding & Decompression (VDS p. 97)' },
+    { type: 'data', label: `Flow Rate (${hole.label} @ ${pDiff} atm${v.nearWaterline ? ', waterline ×0.1' : ''})`, value: `${r(flowSec, 4)} m³/s · ${r(flowMin, 2)} m³/min · ${r(flowHr, 1)} m³/hr`, accent: true },
+    { type: 'data', label: `Time to Flood / Vent ${hullVol.toLocaleString()} m³`, value: `100% loss: ${fmtSec(fullDrainSec)} · 20% pressure drop: ${fmtSec(pct20Sec)} (ships sink if water tons > hull m³)`, accent: true }
+  );
+
+  // 3. Ramming Resolver (VDS p. 99)
+  const ramSpd = Math.max(0, v.ramSpeedMs || 0);
+  // CORPS falling/impact DV ≈ speed(m/s) / 2 (e.g. 20 m/s = 10 DV, 40 m/s = 20 DV)
+  const baseImpactDv = Math.max(1, Math.round(ramSpd * 0.5));
+  const rammerSize = Math.max(-8, Math.min(-1, Math.round(v.rammerSizeMod || -2)));
+  const rammerTough = VEH_TOUGHNESS_BY_SIZE[rammerSize] || VEH_TOUGHNESS_BY_SIZE[-2];
+  const ramDvOnTarget = Math.round(baseImpactDv / rammerTough.mult);
+  const targetNetPen = Math.max(0, ramDvOnTarget - (v.targetStructAv || 0));
+  const targetRamImp = Math.floor(targetNetPen * targetTough.mult);
+  const majorPuncture = ramDvOnTarget > (v.targetArmorAv || 0);
+
+  const recoilDvOnRammer = Math.round(baseImpactDv / targetTough.mult);
+  const rammerProtAv = v.hasBuiltInRam ? (v.rammerFrontAv || 0) : (v.rammerStructAv || 0);
+  const rammerNetPen = Math.max(0, recoilDvOnRammer - rammerProtAv);
+  const rammerImp = Math.floor(rammerNetPen * rammerTough.mult);
+
+  rows.push(
+    { type: 'section', label: '3. Vehicle Ramming Resolver (VDS p. 99)' },
+    { type: 'data', label: `Ram Impact (${ramSpd} m/s → Base Impact DV ${baseImpactDv})`, value: `Target takes ${ramDvOnTarget} DV (÷ ${rammerTough.mult} rammer Toughness) vs Struct AV ${v.targetStructAv} → +${targetRamImp} Imp · ${majorPuncture ? 'MAJOR PUNCTURE (DV > Armor AV)' : 'Crumpling/denting (×0.1 puncture)'}`, accent: true },
+    { type: 'data', label: `Recoil to Rammer (${v.hasBuiltInRam ? `Built-in Ram Front AV ${v.rammerFrontAv}` : `Struct AV ${v.rammerStructAv}`})`, value: `Rammer takes ${recoilDvOnRammer} DV (÷ ${targetTough.mult} target Toughness) vs AV ${rammerProtAv} → +${rammerImp} Imp` }
+  );
+
+  // 4. Vehicle Stability & Targeting (VDS pp. 100–101)
+  const firerSize = Math.max(-8, Math.min(-1, Math.round(v.firerSizeMod || -3)));
+  const terrainD = Math.max(0, Math.round(v.terrainDiff || 0));
+  const lwPen = v.medium === 'water' ? Math.min(terrainD, Math.floor((v.waterLwRatio || 0) / 2)) : 0;
+  const stabilityPen = Math.max(0, terrainD + firerSize + lwPen); // never better than +0
+  const rangeDiff = v.rangeM <= 1 ? 0 : Math.ceil(Math.sqrt(Math.max(1, v.rangeM))) - 1;
+  const effRangeDiff = Math.max(0, rangeDiff - (v.weaponRm || 0));
+  const effTargetSpd = v.starshipAccelMs2 > 0 ? v.starshipAccelMs2 / 10 : Math.max(0, v.targetSpeedMs || 0);
+  const speedPen = effTargetSpd <= 2 ? 0 : Math.floor(Math.log2(effTargetSpd));
+  const totalShotDiff = effRangeDiff + targetSize + speedPen + stabilityPen - (v.sensorRating || 0);
+
+  rows.push(
+    { type: 'section', label: '4. Stability & Vehicle Targeting (VDS pp. 100–101)' },
+    { type: 'data', label: 'Platform Stability Penalty', value: `+${stabilityPen} Diff (Terrain +${terrainD}, Firer Size ${firerSize}${lwPen > 0 ? `, Water L:W +${lwPen}` : ''}; min +0)` },
+    { type: 'data', label: `Targeting Difficulty @ ${v.rangeM.toLocaleString()} m`, value: `Final Diff ${totalShotDiff} (Range ${rangeDiff} − RM ${v.weaponRm} = ${effRangeDiff}, Target Size ${targetSize}, Target Move +${speedPen}${v.starshipAccelMs2 > 0 ? ' [Starship Acc/10]' : ''}, Stability +${stabilityPen}, Sensor −${v.sensorRating || 0})`, accent: true }
+  );
+
+  // 5. Space Travel, Ramp Jump, Charter/Depreciation & Breakdowns (VDS pp. 104–106, 113)
+  const distM = Math.max(0, (v.spaceDistKm || 0) * 1000);
+  const sAcc = Math.max(0.01, v.spaceAccelMs2 || 10);
+  // Flip-and-burn: t = 2 * sqrt(d / a), peak v = sqrt(d * a)
+  const tripSec = distM > 0 ? 2 * Math.sqrt(distM / sAcc) : 0;
+  const peakVelKms = distM > 0 ? Math.sqrt(distM * sAcc) / 1000 : 0;
+  const sand2mmDv = Math.round(peakVelKms * 1.75); // VDS p. 105: 2mm sand @ 100 km/s ≈ 175 DV
+  const rampJumpM = (ramSpd * ramSpd) / 10; // VDS p. 104: 45° ramp jump = v²/10
+
+  const basePrice = Math.max(0, v.vehicleCostCr || 0);
+  const ageYr = Math.max(0, v.vehicleAgeYr || 0);
+  const resaleVal = basePrice * Math.pow(0.8, ageYr);
+  const charterDay = basePrice * 0.002;
+  const insMonth = basePrice * 0.001;
+  const taxYear = basePrice * 0.02;
+
+  const pMod = VDS_BREAKDOWN_PLANT_MODS[v.breakdownPlantTier] ?? -1;
+  const fMod = VDS_BREAKDOWN_FUEL_MODS[v.breakdownFuelType] ?? -1;
+  const safetyMod = v.breakdownSafety ? -Math.floor((v.breakdownTl || 10) / 2) : 0;
+  const finalBdRoll = (v.breakdownRoll || 5) + pMod + fMod + safetyMod;
+  const bdRes = resolveVdsBreakdown(finalBdRoll, v.breakdownPlantKw || 100);
+
+  rows.push(
+    { type: 'section', label: '5. Space Transit, Ramp Jump & Campaign Costs (VDS pp. 104–106)' },
+    { type: 'data', label: `Flip-and-Burn (${(v.spaceDistKm || 0).toLocaleString()} km @ ${sAcc} m/s²)`, value: `Trip: ${fmtSec(tripSec)} · Midpoint Peak: ${r(peakVelKms, 1)} km/s · 2mm sand debris ≈ ${sand2mmDv} DV`, accent: true },
+    { type: 'data', label: `45° Ramp Jump @ ${ramSpd} m/s`, value: `Horizontal leap ≈ ${r(rampJumpM, 1)} m (v² / 10)` },
+    { type: 'data', label: `Charter / Insurance / Tax / Resale (${ageYr} yr)`, value: `Charter ${Math.round(charterDay).toLocaleString()} Cr/day (0.2%) · Ins ${Math.round(insMonth).toLocaleString()} Cr/mo (0.1%) · Tax ${Math.round(taxYear).toLocaleString()} Cr/yr (2%) · Resale ${Math.round(resaleVal).toLocaleString()} Cr` },
+    { type: 'section', label: '6. Power Plant Breakdown Table (VDS p. 113)' },
+    { type: 'data', label: `Breakdown Result (Roll ${v.breakdownRoll} ${signed(pMod)} plant ${signed(fMod)} fuel ${safetyMod ? `${signed(safetyMod)} safety` : ''} = ${finalBdRoll})`, value: `[${bdRes.severity}] ${bdRes.text}`, accent: true }
+  );
+
+  return {
+    title: `VDS Combat · ${v.medium.toUpperCase()} ${rawLoc} / Breach ${v.holeSize} / Diff ${totalShotDiff}`,
+    rows,
+    warnings,
+    outliers,
+    debug: {
+      mode: 'veh_combat',
+      input: v,
+      derived: { rawLoc, finalImp, flowSec: r(flowSec, 4), fullDrainSec: r(fullDrainSec, 1), ramDvOnTarget, targetRamImp, totalShotDiff, tripSec: r(tripSec, 1), finalBdRoll },
+    },
+  };
+}
+
 

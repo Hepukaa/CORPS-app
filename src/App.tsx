@@ -37,7 +37,9 @@ import {
   DEFAULT_REVERSE,
   DEFAULT_SPECIAL,
   DISPOSABLE_OPTS,
+  EXT_CLIP_OPTS,
   EnergyInput,
+  FUTURE_GOODIE_OPTS,
   IGNITION_OPTS,
   ILV,
   KO_OPTS,
@@ -60,6 +62,7 @@ import {
   calcSpecial,
 } from './engine/weaponMath';
 import {
+  ANTIGRAV_ALT_OPTS,
   CONTROL_QUAL_OPTS,
   ControlQualKey,
   CustomRoom,
@@ -126,6 +129,7 @@ import {
   DEFAULT_EXPLOSION,
   DEFAULT_POWER_PLANT,
   DEFAULT_TRAIN,
+  DEFAULT_VEH_COMBAT,
   DEFAULT_VEH_WEAPON,
   EXPLOSION_PRESETS,
   ExplosionInput,
@@ -134,7 +138,9 @@ import {
   SystemSubTab,
   TRAIN_PRESETS,
   TrainInput,
+  VEH_COMBAT_PRESETS,
   VEH_WEAPON_PRESETS,
+  VehicleCombatInput,
   VehicleWeaponInput,
   calcArmor,
   calcBuilding,
@@ -143,6 +149,7 @@ import {
   calcExplosion,
   calcPowerPlant,
   calcTrain,
+  calcVehicleCombat,
   calcVehicleWeapon,
 } from './engine/systemsMath';
 import { WeaponVisual } from './components/WeaponVisual';
@@ -166,6 +173,7 @@ import {
   PowerPlantForm,
   SYSTEM_SUB_TABS,
   TrainForm,
+  VehicleCombatForm,
   VehicleWeaponForm,
 } from './components/SystemsForm';
 import { BugAttachmentPanel } from './components/BugAttachmentPanel';
@@ -801,7 +809,7 @@ function WorkbenchApp() {
   const [veh, setVeh] = useState<VehicleInput>(DEFAULT_VEHICLE);
   const [rev, setRev] = useState<ReverseInput>(DEFAULT_REVERSE);
 
-  // 8 Official Rulebook Systems (incl. Personal Armor & Battlesuits)
+  // 9 Official Rulebook Systems (incl. Personal Armor, Battlesuits & Vehicle Combat)
   const [arm, setArm] = useState<ArmorInput>(DEFAULT_ARMOR);
   const [exp, setExp] = useState<ExplosionInput>(DEFAULT_EXPLOSION);
   const [vw, setVw] = useState<VehicleWeaponInput>(DEFAULT_VEH_WEAPON);
@@ -810,6 +818,7 @@ function WorkbenchApp() {
   const [trn, setTrn] = useState<TrainInput>(DEFAULT_TRAIN);
   const [ai, setAi] = useState<ComputerAiInput>(DEFAULT_AI_COMP);
   const [bld, setBld] = useState<BuildingInput>(DEFAULT_BUILDING);
+  const [vcb, setVcb] = useState<VehicleCombatInput>(DEFAULT_VEH_COMBAT);
 
   // Directly attached design/field bugs saved with the current item
   const [attachedBugs, setAttachedBugs] = useState<AttachedBug[]>([]);
@@ -2190,8 +2199,9 @@ function WorkbenchApp() {
     if (sysSub === 'train') return calcTrain(trn);
     if (sysSub === 'ai_comp') return calcComputerAi(ai);
     if (sysSub === 'building') return calcBuilding(bld);
+    if (sysSub === 'veh_combat') return calcVehicleCombat(vcb);
     return null;
-  }, [activeCalcCategory, sysSub, arm, exp, vw, crf, pp, trn, ai, bld, attachedBugs]);
+  }, [activeCalcCategory, sysSub, arm, exp, vw, crf, pp, trn, ai, bld, vcb, attachedBugs]);
 
   const activeResult = activeCalcCategory === 'vehicle' ? vehicleResult : activeCalcCategory === 'systems' ? systemsResult : weaponResult;
 
@@ -2363,6 +2373,9 @@ function WorkbenchApp() {
         summary.sizeMod = Number.isFinite(Number(dbg.sizeMod)) ? Number(dbg.sizeMod) : 0;
         summary.lengthM = bld.lengthM;
         summary.widthM = bld.widthM;
+      } else if (sysSub === 'veh_combat') {
+        tl = vcb.breakdownTl || 10;
+        payload = vcb as unknown as Record<string, unknown>;
       }
       // Fill fallback mass/cost/primary from systemsResult rows
       if (systemsResult) {
@@ -2472,7 +2485,7 @@ function WorkbenchApp() {
       summary,
       payload: finalPayload,
     };
-  }, [activeCalcCategory, sysSub, conv, en, mel, spc, veh, rev, arm, exp, vw, crf, pp, trn, ai, bld, attachedBugs, activeResult, weaponResult, vehicleResult, systemsResult]);
+  }, [activeCalcCategory, sysSub, conv, en, mel, spc, veh, rev, arm, exp, vw, crf, pp, trn, ai, bld, vcb, attachedBugs, activeResult, weaponResult, vehicleResult, systemsResult]);
 
   const matchingLoadedBuild = useMemo(() => {
     if (!loadedBuild) return null;
@@ -2784,6 +2797,7 @@ function WorkbenchApp() {
       else if (sub === 'train') setTrn(mergeTypedPayload(DEFAULT_TRAIN, p));
       else if (sub === 'ai_comp') setAi(mergeTypedPayload(DEFAULT_AI_COMP, p));
       else if (sub === 'building') setBld(mergeTypedPayload(DEFAULT_BUILDING, p));
+      else if (sub === 'veh_combat') setVcb(mergeTypedPayload(DEFAULT_VEH_COMBAT, p));
     }
     // Restore directly attached bugs saved with the item
     const rawBugs = Array.isArray((p as Record<string, unknown>).attachedBugs)
@@ -3534,13 +3548,15 @@ function WorkbenchApp() {
     if (tab === 'systems') {
       if (sysSub === 'ai_comp') return 'AI & Software (VDS pp. 74–76, 111)';
       if (sysSub === 'power_plant') return 'Power Plant (p. 109)';
-      if (sysSub === 'train') return 'Power Train (p. 109)';
-      if (sysSub === 'armor' || sysSub === 'building') return 'Structure & Surface (p. 110)';
-      if (sysSub === 'veh_weapon' || sysSub === 'explosion') return 'Weaponry (p. 110)';
+      if (sysSub === 'train') return 'Power Train (p. 110)';
+      if (sysSub === 'armor') return 'Surface Treatment (p. 110)';
+      if (sysSub === 'building') return 'Structure (p. 110)';
+      if (sysSub === 'veh_weapon' || sysSub === 'explosion') return 'Weaponry (p. 111)';
+      if (sysSub === 'veh_combat') return 'Power Plant Breakdowns (p. 113)';
       return 'Power Plant (p. 109)';
     }
-    if (tab === 'vehicle') return 'Power Train (p. 109)';
-    return 'Weaponry (p. 110)';
+    if (tab === 'vehicle') return 'Power Train (p. 110)';
+    return 'Weaponry (p. 111)';
   }, [tab, sysSub]);
 
   const discordText = useMemo(
@@ -3631,6 +3647,7 @@ function WorkbenchApp() {
       if (sysSub === 'train') setTrn(DEFAULT_TRAIN);
       if (sysSub === 'ai_comp') setAi(DEFAULT_AI_COMP);
       if (sysSub === 'building') setBld(DEFAULT_BUILDING);
+      if (sysSub === 'veh_combat') setVcb(DEFAULT_VEH_COMBAT);
     }
     setAttachedBugs([]);
     if (matchingLoadedBuild) setLoadedBuild(null);
@@ -3651,6 +3668,7 @@ function WorkbenchApp() {
       if (sysSub === 'power_plant') return POWER_PLANT_PRESETS.map((p) => ({ name: p.name, apply: () => setPp(p.input) }));
       if (sysSub === 'train') return TRAIN_PRESETS.map((p) => ({ name: p.name, apply: () => setTrn(p.input) }));
       if (sysSub === 'ai_comp') return AI_COMP_PRESETS.map((p) => ({ name: p.name, apply: () => setAi(p.input) }));
+      if (sysSub === 'veh_combat') return VEH_COMBAT_PRESETS.map((p) => ({ name: p.name, apply: () => setVcb(p.input) }));
       return BUILDING_PRESETS.map((p) => ({ name: p.name, apply: () => setBld(p.input) }));
     }
     return [];
@@ -4593,6 +4611,7 @@ function WorkbenchApp() {
             {tab === 'systems' && sysSub === 'train' && <TrainForm v={trn} setV={setTrn} />}
             {tab === 'systems' && sysSub === 'ai_comp' && <ComputerAiForm v={ai} setV={setAi} />}
             {tab === 'systems' && sysSub === 'building' && <BuildingForm v={bld} setV={setBld} />}
+            {tab === 'systems' && sysSub === 'veh_combat' && <VehicleCombatForm v={vcb} setV={setVcb} />}
 
             {/* Universal Direct Bug Attachment Panel (Saved inside the Item!) */}
             <BugAttachmentPanel
@@ -5349,12 +5368,26 @@ const ConventionalForm: React.FC<{
           ]}
           onChange={(x) => upd('supp', +x)}
         />
-        <CheckField label="Laser sight (TL11+)" checked={v.ls} onChange={(x) => upd('ls', x)} />
+        <CheckField label="Laser sight (TL8+, +250 Cr)" checked={v.ls} onChange={(x) => upd('ls', x)} />
         <CheckField label="Tritium night sights (TL8+, +75 Cr)" checked={v.nightSights} onChange={(x) => upd('nightSights', x)} />
         <CheckField label="Aiming light (TL8+, +100 Cr)" checked={v.aimLight} onChange={(x) => upd('aimLight', x)} />
         <CheckField label="Muzzle brake / compensator" checked={v.mbrake} onChange={(x) => upd('mbrake', x)} />
         <CheckField label="Folding bipod (+400g)" checked={v.bipod} onChange={(x) => upd('bipod', x)} />
         <CheckField label="Smartgun / HUD link (TL11+)" checked={Boolean(v.smartgun)} onChange={(x) => upd('smartgun', x)} />
+        <CheckField label="Heat sensor / thermal lock (TL11+, More Guns! p.10)" checked={Boolean(v.heatSensor)} onChange={(x) => upd('heatSensor', x)} />
+        <SelField
+          label="Future goodies (More Guns! pp. 10–11)"
+          value={v.futureGoodie || 'none'}
+          options={FUTURE_GOODIE_OPTS.map((o) => [o[0], o[1]])}
+          onChange={(x) => upd('futureGoodie', x as ConventionalInput['futureGoodie'])}
+        />
+        <SelField
+          label="Extended magazine (More Guns! p. 10)"
+          value={v.extClip || 'none'}
+          options={EXT_CLIP_OPTS.map((o) => [o[0], o[1]])}
+          onChange={(x) => upd('extClip', x as ConventionalInput['extClip'])}
+        />
+        <CheckField label="Tracer mix (TL8+, autofire walk-on, +15% ammo Cr)" checked={Boolean(v.tracer)} onChange={(x) => upd('tracer', x)} />
         <SelField
           label="Underbarrel attachment"
           value={v.underbarrel || 'none'}
@@ -5436,6 +5469,8 @@ const EnergyForm: React.FC<{
       {v.kind === 'laser' && (
         <>
           <CheckField label="Chemical laser" checked={v.chem} onChange={(x) => upd('chem', x)} />
+          <CheckField label="Focusing optics (3G3 p. 42, ½ beam dia)" checked={Boolean(v.focusing)} onChange={(x) => upd('focusing', x)} />
+          <CheckField label="Semiconductor laser array (TL11+, 3G3 p. 43)" checked={Boolean(v.semicond)} onChange={(x) => upd('semicond', x)} />
           <SelField
             label="Freq. bands (laser TL12+)"
             value={v.vfreq}
@@ -5451,6 +5486,7 @@ const EnergyForm: React.FC<{
       {(v.kind === 'laser' || v.kind === 'pb') && (
         <CheckField label="Stunner mode (+10% mass/cost)" checked={v.stun} onChange={(x) => upd('stun', x)} />
       )}
+      <CheckField label="Rechargeable battery (3G3 p. 41, ×4 mass, ×2 bat Cr)" checked={Boolean(v.rechgBat)} onChange={(x) => upd('rechgBat', x)} />
       <CheckField label="Adjustable output" checked={v.adj} onChange={(x) => upd('adj', x)} />
       <CheckField label="Gyrostabilized (TL9+)" checked={v.gyro} onChange={(x) => upd('gyro', x)} />
       <CheckField label="Show max solar panel" checked={v.solar} onChange={(x) => upd('solar', x)} />
@@ -5484,6 +5520,8 @@ const EnergyForm: React.FC<{
                 ]}
                 onChange={(x) => upd('rsp', +x)}
               />
+              <CheckField label="Large-bore railgun mass exp (3G3 p. 64)" checked={Boolean(v.largeBore)} onChange={(x) => upd('largeBore', x)} />
+              <CheckField label="Coilgun / Gauss (3G3 p. 64, ×4 ammo Cr, silent)" checked={Boolean(v.coilgun)} onChange={(x) => upd('coilgun', x)} />
             </>
           )}
           <NumField label="User STR (recoil)" value={v.str} onChange={(x) => upd('str', x)} min={1} />
@@ -5523,11 +5561,18 @@ const EnergyForm: React.FC<{
           options={VISION_OPTS.map((o) => [o[0], o[1]])}
           onChange={(x) => upd('vision', +x)}
         />
-        <CheckField label="Laser sight (TL11+)" checked={Boolean(v.ls)} onChange={(x) => upd('ls', x)} />
+        <CheckField label="Laser sight (TL8+, +250 Cr)" checked={Boolean(v.ls)} onChange={(x) => upd('ls', x)} />
         <CheckField label="Tritium night sights (TL8+, +75 Cr)" checked={Boolean(v.nightSights)} onChange={(x) => upd('nightSights', x)} />
         <CheckField label="Aiming light (TL8+, +100 Cr)" checked={Boolean(v.aimLight)} onChange={(x) => upd('aimLight', x)} />
         <CheckField label="Folding bipod (+400g)" checked={Boolean(v.bipod)} onChange={(x) => upd('bipod', x)} />
         <CheckField label="Smartgun / HUD link (TL11+)" checked={Boolean(v.smartgun)} onChange={(x) => upd('smartgun', x)} />
+        <CheckField label="Heat sensor / thermal lock (TL11+, More Guns! p.10)" checked={Boolean(v.heatSensor)} onChange={(x) => upd('heatSensor', x)} />
+        <SelField
+          label="Future goodies (More Guns! pp. 10–11)"
+          value={v.futureGoodie || 'none'}
+          options={FUTURE_GOODIE_OPTS.map((o) => [o[0], o[1]])}
+          onChange={(x) => upd('futureGoodie', x as EnergyInput['futureGoodie'])}
+        />
         <CheckField label="Custom gunsmithing (+20% Cr, −1 rel)" checked={Boolean(v.gunsmith)} onChange={(x) => upd('gunsmith', x)} />
       </CollapsibleGroup>
     </div>
@@ -5621,6 +5666,7 @@ const MeleeForm: React.FC<{
       <CheckField label="Balanced for throwing" checked={Boolean(v.thrown)} onChange={(x) => upd('thrown', x)} />
       <CheckField label="Optional Defensive Guard (+1 Parry)" checked={Boolean(v.parry)} onChange={(x) => upd('parry', x)} />
       <CheckField label="Mostly wood (+2 CORPS Size)" checked={v.wood} onChange={(x) => upd('wood', x)} />
+      <NumField label="AV ↔ BP trade (±, 3G3 p. 67)" value={v.avBpTrade ?? 0} onChange={(x) => upd('avBpTrade', x)} step={1} />
     </div>
   );
 };
@@ -5708,6 +5754,7 @@ const SpecialForm: React.FC<{
               [3, 'Smoke / Gas'],
               [4, 'Incendiary / Thermite'],
               [5, 'EMP / E-Bomb (TL11+)'],
+              [6, 'Self-Forging Warhead / EFP (TL11+, 3G3 p. 25)'],
             ]}
             onChange={(x) => upd('pk', +x)}
           />
@@ -5734,6 +5781,16 @@ const SpecialForm: React.FC<{
               [2, 'Smart weapon'],
             ]}
             onChange={(x) => upd('gt', +x)}
+          />
+          <SelField
+            label="Warhead fuze (3G3 p. 34)"
+            value={v.gFuze || 'contact'}
+            options={[
+              ['contact', 'Contact Fuze (standard)'],
+              ['proximity', 'Proximity Fuze (TL8+, airburst)'],
+              ['time', 'Timed / Delay Fuze'],
+            ]}
+            onChange={(x) => upd('gFuze', x as SpecialInput['gFuze'])}
           />
           <NumField label="Control range (m)" value={v.gr} onChange={(x) => upd('gr', x)} step={100} min={50} />
           <NumField label="Weapon DV (for cost)" value={v.gdv} onChange={(x) => upd('gdv', x)} min={1} />
@@ -5784,6 +5841,18 @@ const SpecialForm: React.FC<{
             ]}
             onChange={(x) => upd('arHead', +x)}
           />
+          <SelField
+            label="Siege / carriage mount (3G3 p. 37)"
+            value={v.arMount || 'none'}
+            options={[
+              ['none', 'Hand-held / None'],
+              ['fixed', 'Fixed Emplacement (+10% mass)'],
+              ['moveable', 'Moveable / Pivot (+20% mass)'],
+              ['wheeled', 'Wheeled Carriage (+30% mass)'],
+            ]}
+            onChange={(x) => upd('arMount', x as SpecialInput['arMount'])}
+          />
+          <NumField label="Loading crew (1–20)" value={v.arCrew ?? 1} onChange={(x) => upd('arCrew', x)} min={1} max={20} />
         </>
       )}
     </div>
@@ -5982,13 +6051,30 @@ const VehicleForm: React.FC<{
               }));
             }}
           />
-          {(v.specialPlant === 'sails' || v.specialPlant === 'solar') && (
+          {(v.specialPlant === 'sails' || v.specialPlant === 'solar' || v.specialPlant === 'solar_sail' || v.specialPlant === 'windmill') && (
             <NumField
-              label={v.specialPlant === 'sails' ? 'Sail area (m², 0=auto)' : 'Solar collector (m², 0=top)'}
+              label={
+                v.specialPlant === 'sails'
+                  ? 'Sail area (m², 0=auto)'
+                  : v.specialPlant === 'solar_sail'
+                    ? 'Solar sail area (km², 0 = 1 km²)'
+                    : v.specialPlant === 'windmill'
+                      ? 'Windmill rotor swept area (m², 0=auto)'
+                      : 'Solar collector (m², 0=top)'
+              }
               value={v.sailOrSolarM2}
               onChange={(x) => upd('sailOrSolarM2', x)}
-              step={5}
+              step={v.specialPlant === 'solar_sail' ? 0.5 : 5}
               min={0}
+            />
+          )}
+          {v.specialPlant === 'magic' && (
+            <NumField
+              label="Caster / Mana POW (VDS p. 22, POW² kW)"
+              value={v.magicPow ?? 8}
+              onChange={(x) => upd('magicPow', x)}
+              min={1}
+              max={100}
             />
           )}
           <SelField
@@ -6059,6 +6145,8 @@ const VehicleForm: React.FC<{
           <CheckField label="Boost (+1 tier output, ×1.5 Cr)" checked={v.plantBoost} onChange={(x) => upd('plantBoost', x)} />
           <CheckField label="Tweak (+1 TL output, ×1.5 Cr)" checked={v.plantTweak} onChange={(x) => upd('plantTweak', x)} />
           <CheckField label="Cramped plant (2000 kg/m³)" checked={v.plantCramped} onChange={(x) => upd('plantCramped', x)} />
+          <CheckField label="Stored LOX oxidizer (VDS p. 15, sub/vacuum air-breather)" checked={Boolean(v.storedOxygen)} onChange={(x) => upd('storedOxygen', x)} />
+          <CheckField label="Multi-fuel engine (VDS pp. 14–15, 25% low / 75% high)" checked={Boolean(v.multiFuel)} onChange={(x) => upd('multiFuel', x)} />
           {(v.drive === 'jet' || v.drive === 'thin_wingless' || v.secondaryDrive === 'jet' || v.secondaryDrive === 'thin_wingless') && (
             <CheckField label="Afterburner (×1.2 mass/Cr, +50% burst)" checked={v.afterburner} onChange={(x) => upd('afterburner', x)} />
           )}
@@ -6197,15 +6285,32 @@ const VehicleForm: React.FC<{
           <CheckField label="Wide tracks / off-road tires" checked={v.wideTracks} onChange={(x) => upd('wideTracks', x)} />
           <CheckField label="Wheel / track armored skirts (×1.2 PT)" checked={v.wheelSkirts} onChange={(x) => upd('wheelSkirts', x)} />
           <CheckField label="Turn in place (+2 Cr/kg PT)" checked={v.turnInPlace} onChange={(x) => upd('turnInPlace', x)} />
+          {(v.drive === 'antigrav' || v.secondaryDrive === 'antigrav') && (
+            <SelField
+              label="Antigrav max altitude (VDS p. 31)"
+              value={v.antigravAlt ?? 0}
+              options={ANTIGRAV_ALT_OPTS.map((a) => [a.id, a.label])}
+              onChange={(x) => upd('antigravAlt', +x)}
+            />
+          )}
+          <CheckField label="Lean into turns (VDS p. 10, cycle caps H/W penalty at 1:1)" checked={Boolean(v.leanIntoTurns)} onChange={(x) => upd('leanIntoTurns', x)} />
+          <CheckField label="Articulated chassis (VDS p. 32, ½ turn radius / +1 Turn)" checked={Boolean(v.articulated)} onChange={(x) => upd('articulated', x)} />
           <CheckField label="Rail-guided drive (×2 top speed)" checked={v.railDrive} onChange={(x) => upd('railDrive', x)} />
           <CheckField label="Muscle-powered drive (×3 mass, ×2 Cr)" checked={v.muscleDrive} onChange={(x) => upd('muscleDrive', x)} />
           <CheckField label="FTL Jump Drive (TL13+, mass/TL)" checked={v.jumpDrive} onChange={(x) => upd('jumpDrive', x)} />
           {v.jumpDrive && (
-            <CheckField
-              label="Jump Drive shares main plant (VDS p. 35)"
-              checked={v.jumpSharesMainPower !== false}
-              onChange={(x) => upd('jumpSharesMainPower', x)}
-            />
+            <>
+              <CheckField
+                label="Jump Drive shares main plant (VDS p. 35)"
+                checked={v.jumpSharesMainPower !== false}
+                onChange={(x) => upd('jumpSharesMainPower', x)}
+              />
+              <CheckField
+                label="1-second ×100 transition pulse bank (VDS p. 34)"
+                checked={Boolean(v.jumpPulse)}
+                onChange={(x) => upd('jumpPulse', x)}
+              />
+            </>
           )}
           <SelField
             label="Marine hull form (VDS p. 60)"
@@ -6229,24 +6334,37 @@ const VehicleForm: React.FC<{
             onChange={(x) => upd('landingGear', x as VehicleInput['landingGear'])}
           />
           <SelField
-            label="LTA lifting gas (VDS p. 59)"
+            label="LTA lifting gas (VDS p. 40)"
             value={v.ltaGas || 'none'}
             options={[
               ['none', 'None (heavier-than-air / surface)'],
-              ['hot_air', 'Hot Air (0.25 kg/m³ lift)'],
+              ['hot_air', 'Hot Air (0.30 kg/m³ lift, VDS p. 40)'],
               ['helium', 'Helium (1.0 kg/m³ lift, inert)'],
               ['hydrogen', 'Hydrogen (1.1 kg/m³ lift, flammable)'],
             ]}
             onChange={(x) => upd('ltaGas', x as VehicleInput['ltaGas'])}
           />
           {v.ltaGas && v.ltaGas !== 'none' && (
-            <NumField
-              label="LTA gas volume m³ (0 = free hull)"
-              value={v.ltaGasM3 || 0}
-              onChange={(x) => upd('ltaGasM3', x)}
-              step={50}
-              min={0}
-            />
+            <>
+              <NumField
+                label="LTA gas volume m³ (0 = free hull)"
+                value={v.ltaGasM3 || 0}
+                onChange={(x) => upd('ltaGasM3', x)}
+                step={50}
+                min={0}
+              />
+              <SelField
+                label="LTA envelope structure (VDS p. 40)"
+                value={v.ltaHullType || 'none'}
+                options={[
+                  ['none', 'Default / Unspecified'],
+                  ['balloon', 'Free Balloon (envelope + gondola)'],
+                  ['non_rigid', 'Non-Rigid / Blimp (pressure bag)'],
+                  ['rigid', 'Rigid Dirigible (AV 1 framework envelope)'],
+                ]}
+                onChange={(x) => upd('ltaHullType', x as VehicleInput['ltaHullType'])}
+              />
+            </>
           )}
         </div>
       )}
@@ -6313,6 +6431,54 @@ const VehicleForm: React.FC<{
             <MiniNumField label="Bottom AV" value={v.avB} onChange={(x) => upd('avB', x)} />
             <MiniNumField label="Turret AV" value={v.avTurret} disabled={v.turret === 0} onChange={(x) => upd('avTurret', x)} />
           </div>
+          {v.turret > 0 && (
+            <NumField
+              label="Turret traverse speed doublings (VDS p. 52, TL10+)"
+              value={v.turretSpeedDoublings || 0}
+              onChange={(x) => upd('turretSpeedDoublings', x)}
+              min={0}
+              max={6}
+            />
+          )}
+          <NumField
+            label="Radiation abatement AV (VDS p. 50, 2×AV rads/hr)"
+            value={v.radAbatementAv || 0}
+            onChange={(x) => upd('radAbatementAv', x)}
+            min={0}
+          />
+          <CheckField
+            label="Split marine waterline armor (VDS p. 51)"
+            checked={Boolean(v.waterlineSplit)}
+            onChange={(x) => upd('waterlineSplit', x)}
+          />
+          {v.waterlineSplit && (
+            <NumField
+              label="Below-waterline AV"
+              value={v.avBelowWater || 0}
+              onChange={(x) => upd('avBelowWater', x)}
+              min={0}
+            />
+          )}
+          <NumField
+            label="Battering ram AV (VDS p. 51, 0.5× front area)"
+            value={v.ramAv || 0}
+            onChange={(x) => upd('ramAv', x)}
+            min={0}
+          />
+          {(v.ramAv || 0) > 0 && (
+            <CheckField
+              label="Retrofit ram (+ram mass added to structure)"
+              checked={Boolean(v.ramRetrofit)}
+              onChange={(x) => upd('ramRetrofit', x)}
+            />
+          )}
+          <NumField
+            label="Spoiler / downforce wing area m² (VDS p. 59)"
+            value={v.spoilerAreaM2 || 0}
+            onChange={(x) => upd('spoilerAreaM2', x)}
+            step={0.5}
+            min={0}
+          />
 
           <GroupHeader title="Windows, Canopy & Viewports (Transparent Armor)" />
           <NumField label="Window / viewport area (m²)" value={v.windowAreaM2 || 0} onChange={(x) => upd('windowAreaM2', x)} step={0.25} min={0} />
@@ -6591,6 +6757,23 @@ const VehicleForm: React.FC<{
             min={0}
             max={50}
           />
+          <NumField
+            label="Artificial gravity deck volume m³ (VDS p. 32, TL13+)"
+            value={v.artGravM3 || 0}
+            onChange={(x) => upd('artGravM3', x)}
+            step={10}
+            min={0}
+          />
+          {(v.artGravM3 || 0) > 0 && (
+            <NumField
+              label="Artificial gravity G-level (default 1.0 G)"
+              value={v.artGravG ?? 1}
+              onChange={(x) => upd('artGravG', x)}
+              step={0.1}
+              min={0.1}
+              max={5}
+            />
+          )}
         </div>
       )}
 
@@ -6624,6 +6807,30 @@ const VehicleForm: React.FC<{
           <NumField label="Force field AV (0 = none)" value={v.forceFieldAv} onChange={(x) => upd('forceFieldAv', x)} step={10} min={0} />
           <NumField label="Manipulator arms mass (kg)" value={v.manipulatorKg} onChange={(x) => upd('manipulatorKg', x)} step={25} min={0} />
           <CheckField label="Onboard maintenance tools" checked={v.maintTools} onChange={(x) => upd('maintTools', x)} />
+
+          <CollapsibleGroup title="Extra VDS Accessories & Provisions (VDS pp. 65–87)">
+            <CheckField label="Encrypted comms (VDS p. 87, ×2 comms Cr)" checked={Boolean(v.commsEncrypted)} onChange={(x) => upd('commsEncrypted', x)} />
+            <CheckField label="Headlights / searchlights (VDS p. 70)" checked={Boolean(v.headlights)} onChange={(x) => upd('headlights', x)} />
+            <NumField label="Smoke / chaff discharger tubes (VDS p. 70)" value={v.smokeDischargers || 0} onChange={(x) => upd('smokeDischargers', x)} min={0} />
+            <NumField label="External hardpoints capacity kg (VDS p. 68)" value={v.hardpointKg || 0} onChange={(x) => upd('hardpointKg', x)} step={100} min={0} />
+            <NumField label="Internal hangar / craft bay m³ (VDS p. 69)" value={v.hangarM3 || 0} onChange={(x) => upd('hangarM3', x)} step={10} min={0} />
+            <NumField label="Crane / derrick lift capacity kg (VDS p. 70)" value={v.craneKg || 0} onChange={(x) => upd('craneKg', x)} step={100} min={0} />
+            <CheckField label="Snorkel / aerial refueling probe (VDS p. 70)" checked={Boolean(v.snorkelOrProbe)} onChange={(x) => upd('snorkelOrProbe', x)} />
+            <NumField label="Food & water rations (person-days, VDS p. 72)" value={v.foodPersonDays || 0} onChange={(x) => upd('foodPersonDays', x)} step={10} min={0} />
+            <CheckField label="Spare parts kit (VDS p. 73, +2% empty mass/Cr)" checked={Boolean(v.sparePartsKit)} onChange={(x) => upd('sparePartsKit', x)} />
+            <CheckField label="Anti-theft / security system (VDS p. 75)" checked={Boolean(v.securitySystem)} onChange={(x) => upd('securitySystem', x)} />
+            <SelField
+              label="Interior opulence (VDS p. 65)"
+              value={v.opulence ?? 0}
+              options={[
+                [0, 'Standard (×1 interior Cr)'],
+                [1, 'Deluxe (×2 interior Cr)'],
+                [2, 'Luxury (×5 interior Cr)'],
+                [3, 'Opulent / Palace (×10 interior Cr)'],
+              ]}
+              onChange={(x) => upd('opulence', +x as 0 | 1 | 2 | 3)}
+            />
+          </CollapsibleGroup>
 
           <GroupHeader title="Towing Hitch & Towed Load (VDS pp. 34, 66)" />
           <SelField

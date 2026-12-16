@@ -151,16 +151,33 @@ export const FUEL_TYPES: FuelTypeDef[] = [
   { id: 'suicidal',      label: 'Suicidal — Antimatter (×0.04 cons)',  consMult: 0.04, costPerTon: 25000, maintMult: 0.04, densityKgM3: 1000 },
 ];
 
-export type SpecialPlantKey = 'none' | 'fission' | 'fusion' | 'antimatter' | 'battery' | 'sails' | 'solar';
+export type SpecialPlantKey =
+  | 'none'
+  | 'fission'
+  | 'fusion'
+  | 'antimatter'
+  | 'battery'
+  | 'sails'
+  | 'solar'
+  | 'bio_bred'
+  | 'undead'
+  | 'magic'
+  | 'windmill'
+  | 'solar_sail';
 
 export const SPECIAL_PLANT_OPTS: { id: SpecialPlantKey; label: string; consMult: number; costMult: number; maintMult: number; minTl: number }[] = [
-  { id: 'none',       label: 'Standard Chemical / Mechanical',           consMult: 1.0,    costMult: 1,    maintMult: 1,   minTl: 1 },
-  { id: 'fission',    label: 'Fission Reactor (TL9+, ×0.005 fuel)',      consMult: 0.005,  costMult: 1000, maintMult: 100, minTl: 9 },
-  { id: 'fusion',     label: 'Fusion Reactor (TL12+, ×0.002 fuel)',      consMult: 0.002,  costMult: 10,   maintMult: 100, minTl: 12 },
-  { id: 'antimatter', label: 'Antimatter Plant (TL14+, ×0.0005 fuel)',   consMult: 0.0005, costMult: 1000, maintMult: 100, minTl: 14 },
-  { id: 'battery',    label: 'Battery / Energy Cell (0.004×TL⁴ Wh/kg)',  consMult: 1.0,    costMult: 0.4,  maintMult: 1,   minTl: 8 },
-  { id: 'sails',      label: 'Wind Sails (2 kg/m², max wind 2×TL m/s)',  consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 1 },
-  { id: 'solar',      label: 'Solar Array (TL9+, 2×TL² W/m², 10 kg/m²)', consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 9 },
+  { id: 'none',       label: 'Standard Chemical / Mechanical',                 consMult: 1.0,    costMult: 1,    maintMult: 1,   minTl: 1 },
+  { id: 'fission',    label: 'Fission Reactor (TL9+, ×0.005 fuel)',            consMult: 0.005,  costMult: 1000, maintMult: 100, minTl: 9 },
+  { id: 'fusion',     label: 'Fusion Reactor (TL12+, ×0.002 fuel)',            consMult: 0.002,  costMult: 10,   maintMult: 100, minTl: 12 },
+  { id: 'antimatter', label: 'Antimatter Plant (TL14+, ×0.0005 fuel)',         consMult: 0.0005, costMult: 1000, maintMult: 100, minTl: 14 },
+  { id: 'battery',    label: 'Battery / Energy Cell (0.004×TL⁴ Wh/kg)',        consMult: 1.0,    costMult: 0.4,  maintMult: 1,   minTl: 8 },
+  { id: 'sails',      label: 'Wind Sails (2 kg/m², max wind 2×TL m/s)',        consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 1 },
+  { id: 'windmill',   label: 'Windmill Rotor (VDS p. 22, works into wind)',    consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 3 },
+  { id: 'solar',      label: 'Solar Array (TL9+, 2×TL² W/m², 10 kg/m²)',       consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 9 },
+  { id: 'solar_sail', label: 'Solar Sail (TL10+, 10 W/km², vacuum)',           consMult: 0,      costMult: 0,    maintMult: 1,   minTl: 10 },
+  { id: 'bio_bred',   label: 'Selectively Bred Biologic (13 W/kg, ×2 Cr)',     consMult: 1.0,    costMult: 1,    maintMult: 1,   minTl: 1 },
+  { id: 'undead',     label: 'Undead Biologic (×0.01 fuel, ×1000 Cr, ×10 dur)',consMult: 0.01,   costMult: 1000, maintMult: 10,  minTl: 1 },
+  { id: 'magic',      label: 'Magical Power Plant (×10 Cr, POW²×1kW)',         consMult: 0,      costMult: 1,    maintMult: 10,  minTl: 1 },
 ];
 
 export type ThrottleKey = 'full' | 'cruise' | 'trolling' | 'maint';
@@ -184,6 +201,8 @@ export type DriveTypeKey =
   | 'air_prop'
   | 'jet'
   | 'heli'
+  | 'ornithopter'
+  | 'earthborer'
   | 'reaction'
   | 'antigrav';
 
@@ -216,9 +235,26 @@ export const DRIVE_TYPES: DriveTypeDef[] = [
   { id: 'thin_wingless', label: 'Indirect to Thin — Wingless Air-Prop / Fan / Jet (×2.0)',     cat: 'air',    defRating: 0, topSpdMult: 2.0, kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 0.5, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 8 },
   { id: 'air_prop',      label: 'Indirect to Thin — Propeller Aircraft, Winged (×2.0)',        cat: 'air',    defRating: 0, topSpdMult: 2.0, kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 0.5, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 8 },
   { id: 'jet',           label: 'Indirect to Thin — Jet / Turbofan Aircraft, Winged (×2.0)',   cat: 'air',    defRating: 0, topSpdMult: 2.0, kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 0.5, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 9 },
-  { id: 'heli',          label: 'Indirect to Thin — Helicopter / Rotorcraft (×2.0)',           cat: 'air',    defRating: 0, topSpdMult: 2.0, kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 0.5, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 9 },
-  { id: 'reaction',      label: 'Indirect to Thin — Reaction / Rocket Drive (Space / Atmo)',   cat: 'space',  defRating: 0, topSpdMult: 2.0, kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 1.0, decelContact: 1.0, decelFric: 0.0, defaultMedium: 'vacuum',    minTl: 9 },
-  { id: 'antigrav',      label: 'Indirect to Thin — Antigrav / Contra-Grav (TL13+, ×1.0)',     cat: 'air',    defRating: 0, topSpdMult: 1.0, kgPerKwAtTl: 30,  costPerKg: 10, accelTransfer: 1.0, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 13 },
+  { id: 'heli',          label: 'Indirect to Thin — Helicopter / Rotorcraft (×2.0)',           cat: 'air',    defRating: 0, topSpdMult: 2.0,  kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 0.5, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 9 },
+  { id: 'ornithopter',   label: 'Indirect to Thin — Ornithopter / Flapping Wing (×1.25, 55/TL)', cat: 'air',  defRating: 0, topSpdMult: 1.25, kgPerKwAtTl: 55,  costPerKg: 5,  accelTransfer: 0.7, decelContact: 1.0, decelFric: 0.4, defaultMedium: 'air',       minTl: 10 },
+  { id: 'earthborer',    label: 'Direct — Earthborer / Tunneler (1 MW / 0.1 m/s / m²)',        cat: 'land',   defRating: 4, topSpdMult: 0.3,  kgPerKwAtTl: 100, costPerKg: 10, accelTransfer: 0.5, decelContact: 2.0, decelFric: 1.5, defaultMedium: 'air',       minTl: 10 },
+  { id: 'reaction',      label: 'Indirect to Thin — Reaction / Rocket Drive (Space / Atmo)',   cat: 'space',  defRating: 0, topSpdMult: 2.0,  kgPerKwAtTl: 30,  costPerKg: 5,  accelTransfer: 1.0, decelContact: 1.0, decelFric: 0.0, defaultMedium: 'vacuum',    minTl: 9 },
+  { id: 'antigrav',      label: 'Indirect to Thin — Antigrav / Contra-Grav (TL13+, ×1.0)',     cat: 'air',    defRating: 0, topSpdMult: 1.0,  kgPerKwAtTl: 30,  costPerKg: 10, accelTransfer: 1.0, decelContact: 1.0, decelFric: 0.2, defaultMedium: 'air',       minTl: 13 },
+];
+
+/** Official VDS p. 31 Antigrav Altitude Thrust Multiplier Table */
+export const ANTIGRAV_ALT_OPTS: { id: number; label: string; mult: number }[] = [
+  { id: 0, label: 'Auto (4× atmo / 1× space)', mult: 0 },
+  { id: 1, label: '1 m / Ground Effect (×5.0)', mult: 5.0 },
+  { id: 2, label: '10 m / Low Nap-of-Earth (×4.0)', mult: 4.0 },
+  { id: 3, label: '100 m (×3.5)', mult: 3.5 },
+  { id: 4, label: '1 km (×3.0)', mult: 3.0 },
+  { id: 5, label: '10 km (×2.5)', mult: 2.5 },
+  { id: 6, label: '100 km / Low Orbit (×2.0)', mult: 2.0 },
+  { id: 7, label: '1,000 km (×1.5)', mult: 1.5 },
+  { id: 8, label: '10,000 km (×1.0)', mult: 1.0 },
+  { id: 9, label: '100,000 km (×0.75)', mult: 0.75 },
+  { id: 10, label: '1,000,000+ km Deep Space (×0.5)', mult: 0.5 },
 ];
 
 export const MEDIUM_OPTS: { id: MediumKey; label: string; radMult: number; wingAtmoMult: number; dragDiv: [number, number, number, number, number] }[] = [
@@ -505,6 +541,35 @@ export interface VehicleInput {
   towedLengthM: number;     // 0 = auto estimate from towed mass
   towedHasBrakes: boolean;  // trailer/towed vehicle has its own brakes
   towedStreamline: number;  // 0..4 streamlining of towed load
+  // Optional official VDS 1.0 extensions (all optional for full saved-build backwards compatibility)
+  storedOxygen?: boolean; // VDS p. 15 LOX oxidizer for air-breathing engines in sealed/sub/space
+  multiFuel?: boolean; // VDS pp. 14-15 25% lower-grade / 75% higher-grade split
+  magicPow?: number; // VDS p. 22 Magical power plant caster POW (POW^2 * 1000 W)
+  ltaHullType?: 'none' | 'balloon' | 'non_rigid' | 'rigid'; // VDS p. 40 LTA hull structure rules
+  antigravAlt?: number; // 0..10 VDS p. 31 antigrav altitude multiplier index
+  artGravM3?: number; // VDS p. 32 artificial gravity deck volume (m³)
+  artGravG?: number; // VDS p. 32 artificial gravity G-level (default 1.0)
+  leanIntoTurns?: boolean; // VDS p. 10 motorcycles/bicycles cap H/W turn penalty at 1:1
+  articulated?: boolean; // VDS p. 32 articulated chassis (halves turning radius / +1 Turn)
+  jumpPulse?: boolean; // VDS p. 34 1-second ×100 transition pulse storage bank
+  radAbatementAv?: number; // VDS p. 50 radiation abatement armor (2×AV rads/hr, ×2 Cr)
+  waterlineSplit?: boolean; // VDS p. 51 split marine armor above/below waterline
+  avBelowWater?: number; // VDS p. 51 below-waterline armor AV
+  ramAv?: number; // VDS p. 51 built-in battering ram AV over 0.5× front area
+  ramRetrofit?: boolean; // VDS p. 51 retrofit ram adds +ramMass structure mass
+  turretSpeedDoublings?: number; // VDS p. 52 TL10+ traverse doublings (max TL-9)
+  spoilerAreaM2?: number; // VDS p. 59 spoilers (max 0.5× top area)
+  commsEncrypted?: boolean; // VDS p. 87 encrypted comms (×2 comms Cr)
+  headlights?: boolean; // VDS p. 70 headlights/searchlights
+  smokeDischargers?: number; // VDS p. 70 smoke/chaff discharger tubes
+  hardpointKg?: number; // VDS p. 68 external weapon/pod hardpoints
+  hangarM3?: number; // VDS p. 69 internal hangar/craft bay (3× craft vol)
+  craneKg?: number; // VDS p. 70 crane/derrick lift capacity (kg)
+  snorkelOrProbe?: boolean; // VDS p. 70 snorkel or aerial refueling probe
+  foodPersonDays?: number; // VDS p. 72 food/water rations (person-days)
+  sparePartsKit?: boolean; // VDS p. 73 spare parts kit (2% empty mass/cost)
+  securitySystem?: boolean; // VDS p. 75 anti-theft/security locks
+  opulence?: 0 | 1 | 2 | 3; // VDS p. 65 interior opulence (×1 / ×2 / ×5 / ×10)
   visualCfg: VehicleVisualConfig;
 }
 
@@ -1367,6 +1432,19 @@ function sensorR1Base(tl: number): { kg: number; kw: number } {
   return { kg: 0.5 * Math.pow(0.7, extra), kw: 0.00065 * Math.pow(0.45, extra) };
 }
 
+/** Official VDS p. 91 Active Sensor Resolution at 1 / 10 / 100 / 1,000 km by TL */
+function sensorResolutionStr(tl: number): string {
+  const baseAt1Km =
+    tl <= 9 ? 50 :
+    tl === 10 ? 20 :
+    tl === 11 ? 5 :
+    tl === 12 ? 1 :
+    tl === 13 ? 0.25 :
+    tl === 14 ? 0.05 : 0.01;
+  const fmt = (m: number) => (m >= 1000 ? `${r(m / 1000, 1)} km` : m >= 1 ? `${r(m, 1)} m` : `${r(m * 100, 1)} cm`);
+  return `1km: ${fmt(baseAt1Km)} · 10km: ${fmt(baseAt1Km * 10)} · 100km: ${fmt(baseAt1Km * 100)} · 1000km: ${fmt(baseAt1Km * 1000)}`;
+}
+
 /** Official VDS p. 20 & p. 131 Maximum Reaction Engine Fuel Multiple by TL */
 export function reactionMaxFuelMult(tl: number): number {
   const tbl: Record<number, number> = {
@@ -1561,13 +1639,13 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   const sensCost = sensMassKg * 10 * (inp.sensorPassive ? 2.0 : 1.0);
   if (sensR > 0 && tl < 9) warnings.push('Active electronic sensors require TL 9+.');
 
-  // Comms (VDS p. 87 & 153: ×0.10 mass/cost, ×0.01 power of active sensor table)
+  // Comms (VDS p. 87 & 153: ×0.10 mass/cost, ×0.01 power of active sensor table; ×2 Cr if encrypted)
   const commR = Math.max(0, Math.round(inp.commsRating || 0));
   const commScale = commR > 0 ? Math.pow(16, commR - 1) : 0;
   const commMassKg = s1.kg * commScale * 0.1;
   const commVolM3 = commMassKg / 1000;
   const commKw = s1.kw * commScale * 0.01;
-  const commCost = commMassKg * 10;
+  const commCost = commMassKg * 10 * (inp.commsEncrypted ? 2 : 1);
 
   // ECM (VDS p. 86 & 153: "target illumination only" sensor = ×0.20 mass/power/cost)
   const ecmR = Math.max(0, Math.round(inp.ecmRating || 0));
@@ -1576,6 +1654,77 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   const ecmVolM3 = ecmMassKg / 1000;
   const ecmKw = s1.kw * ecmScale * 0.2;
   const ecmCost = ecmMassKg * 10;
+
+  // Additional VDS pp. 32, 65-75 Accessories & Artificial Gravity
+  const artGravM3 = Math.max(0, inp.artGravM3 || 0);
+  const artGravG = artGravM3 > 0 ? Math.max(0.1, inp.artGravG || 1.0) : 0;
+  if (artGravM3 > 0 && tl < 13) warnings.push('Artificial Gravity Decks normally require TL 13+ (VDS p. 32).');
+  const artGravKw = artGravM3 > 0 ? 10 * (artGravM3 / 100) * artGravG * artGravG : 0;
+  const artGravMassKg = artGravM3 > 0 ? Math.max(10, (artGravM3 / 100) * 100) : 0;
+  const artGravVolM3 = artGravMassKg / 1000;
+  const artGravCost = artGravMassKg * 100;
+
+  const opulenceIdx = Math.max(0, Math.min(3, Math.round(inp.opulence || 0)));
+  const opulenceMult = [1, 2, 5, 10][opulenceIdx];
+  const opulenceExtraCost = (seatsCost + quartersCost + customRoomsCost) * (opulenceMult - 1);
+
+  const headlightsMassKg = inp.headlights ? 20 : 0;
+  const headlightsCost = inp.headlights ? 100 : 0;
+  const headlightsKw = inp.headlights ? 0.5 : 0;
+
+  const smokeCount = Math.max(0, Math.round(inp.smokeDischargers || 0));
+  const smokeMassKg = smokeCount * 10;
+  const smokeVolM3 = smokeCount * 0.02;
+  const smokeCost = smokeCount * 250;
+
+  const hardpointKg = Math.max(0, inp.hardpointKg || 0);
+  const hardpointStructKg = hardpointKg * 0.1;
+  const hardpointCost = hardpointStructKg * 10;
+
+  const hangarM3 = Math.max(0, inp.hangarM3 || 0);
+  const hangarMassKg = hangarM3 * 50;
+  const hangarCost = hangarM3 * 200;
+
+  const craneKg = Math.max(0, inp.craneKg || 0);
+  const craneMassKg = craneKg * 0.05;
+  const craneVolM3 = craneMassKg / 1000;
+  const craneCost = craneMassKg * 20;
+
+  const snorkelMassKg = inp.snorkelOrProbe ? 50 : 0;
+  const snorkelCost = inp.snorkelOrProbe ? 500 : 0;
+
+  const foodDays = Math.max(0, Math.round(inp.foodPersonDays || 0));
+  const foodMassKg = foodDays * 1.0;
+  const foodVolM3 = foodDays * 0.002;
+  const foodCost = foodDays * 5;
+
+  const secSysMassKg = inp.securitySystem ? 10 : 0;
+  const secSysVolM3 = inp.securitySystem ? 0.01 : 0;
+  const secSysCost = inp.securitySystem ? 1000 : 0;
+
+  const extraAccMassKg =
+    artGravMassKg +
+    headlightsMassKg +
+    smokeMassKg +
+    hardpointStructKg +
+    hangarMassKg +
+    craneMassKg +
+    snorkelMassKg +
+    foodMassKg +
+    secSysMassKg;
+  const extraAccVolM3 = artGravVolM3 + smokeVolM3 + hangarM3 + craneVolM3 + foodVolM3 + secSysVolM3;
+  const extraAccCost =
+    artGravCost +
+    opulenceExtraCost +
+    headlightsCost +
+    smokeCost +
+    hardpointCost +
+    hangarCost +
+    craneCost +
+    snorkelCost +
+    foodCost +
+    secSysCost;
+  const extraAccKw = artGravKw + headlightsKw;
 
   // Force Fields (T-babble VDS p. 67 & p. 88 Q1: 100kg, 0.1m³, 10kCr, TL³/10 kW per 1m² at AV=TL²; max ×5 AV)
   const ffAv = Math.max(0, inp.forceFieldAv || 0);
@@ -1749,7 +1898,7 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     auxPlantAv = Math.ceil(Math.cbrt(Math.max(0.001, auxPlantKwOut)) / (apTier.mult * 0.25)) + 1;
   }
 
-  const auxKw = climateKw + lsKw + compKw + sensKw + commKw + ecmKw + ffKw + gravCompKw + remoteLinkKw + customRoomsKw;
+  const auxKw = climateKw + lsKw + compKw + sensKw + commKw + ecmKw + ffKw + gravCompKw + remoteLinkKw + customRoomsKw + extraAccKw;
 
   // 3. Armor & Transparent Windows/Viewports Calculations (VDS pp. 48–52, 150 + Errata p. 62 Q1 minimum 5mm cost)
   const armorEffTl = Math.max(1, tl + Math.min(0, Math.round(inp.armorTlOffset || 0)));
@@ -1840,21 +1989,63 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   const specialArmorCostMult = inp.specialArmor === 'sp' ? 3 : inp.specialArmor === 'era' ? 1.5 : 1;
   const specialArmorMassMult = inp.specialArmor === 'era' ? 1.2 : 1.0;
   const superPlasticCostMult = inp.superPlastic ? 3 : 1;
-  const stealthCostMult = Math.pow(2, Math.max(0, Math.min(4, Math.round(inp.stealthLevel || 0))));
+  const stealthLvlClamped = Math.max(0, Math.min(4, Math.round(inp.stealthLevel || 0)));
+  const maxTlStealth = Math.max(0, tl - 9);
+  if (stealthLvlClamped > maxTlStealth) {
+    warnings.push(`Stealth Level ${stealthLvlClamped} exceeds TL ${tl} max vs TL9 radar (max ${maxTlStealth} = TL − 9, VDS p. 59).`);
+  }
+  const stealthCostMult = Math.pow(2, stealthLvlClamped);
 
-  const rawOpaqueMassKg = Math.max(0, af.massKg + as.massKg + ar.massKg + at.massKg + ab.massKg - displacedOpaqueMassKg) + atur.massKg;
-  const rawOpaqueVolM3 = Math.max(0, af.volM3 + as.volM3 + ar.volM3 + at.volM3 + ab.volM3 - displacedOpaqueVolM3) + atur.volM3;
-  const rawOpaqueCost = Math.max(0, af.cost + as.cost + ar.cost + at.cost + ab.cost - displacedOpaqueCost) + atur.cost;
+  // Radiation Abatement Armor (VDS p. 50: stops 2×AV rads/hr vs normal floor(AV/2); composite mass/vol, ×2 cost)
+  const radAbateAv = Math.max(0, inp.radAbatementAv || 0);
+  const radUnits10mm = radAbateAv > 0 ? radAbateAv / Math.max(1, vdsArmorAv10mm(armorEffTl)) : 0;
+  const radMassKg = radUnits10mm * 50 * hullAreaM2;
+  const radVolM3 = radUnits10mm * 0.01 * hullAreaM2;
+  const radCost = radAbateAv > 0 ? Math.max(0.5, radUnits10mm) * 500 * 2.0 * armorOutdatedDisc * hullAreaM2 : 0;
 
-  const armorMassKg = (rawOpaqueMassKg + winMassKg) * specialArmorMassMult;
-  const armorVolM3 = (rawOpaqueVolM3 + winVolM3) * specialArmorMassMult;
+  // Battering Ram (VDS p. 51: extra front armor over 0.5× front area; retrofit adds +ramMass structure mass)
+  const ramAv = Math.max(0, inp.ramAv || 0);
+  const ramAreaM2 = ramAv > 0 ? areaF * 0.5 : 0;
+  const ramStats = faceArmorStats(ramAv, ramAreaM2);
+  const ramExtraStructKg = ramAv > 0 && inp.ramRetrofit ? ramStats.massKg : 0;
+  const ramPunctureAreaM2 = areaF * 0.1;
+
+  // Rigid LTA Airship mandatory AV 1 envelope armor (VDS p. 40)
+  const ltaHullType = inp.ltaHullType || 'none';
+  const rigidEnvStats = ltaHullType === 'rigid' ? faceArmorStats(1, hullAreaM2) : { massKg: 0, volM3: 0, cost: 0, thickMm: 0 };
+
+  // Spoilers (VDS p. 59: max 0.5× top area; mass/cost = top armor equiv)
+  const spoilerAreaM2 = Math.min(areaT * 0.5, Math.max(0, inp.spoilerAreaM2 || 0));
+  const spoilerStats = spoilerAreaM2 > 0 ? faceArmorStats(Math.max(1, avT), spoilerAreaM2) : { massKg: 0, volM3: 0, cost: 0, thickMm: 0 };
+
+  const rawOpaqueMassKg =
+    Math.max(0, af.massKg + as.massKg + ar.massKg + at.massKg + ab.massKg - displacedOpaqueMassKg) +
+    atur.massKg +
+    ramStats.massKg +
+    rigidEnvStats.massKg +
+    spoilerStats.massKg;
+  const rawOpaqueVolM3 =
+    Math.max(0, af.volM3 + as.volM3 + ar.volM3 + at.volM3 + ab.volM3 - displacedOpaqueVolM3) +
+    atur.volM3 +
+    ramStats.volM3 +
+    rigidEnvStats.volM3;
+  const rawOpaqueCost =
+    Math.max(0, af.cost + as.cost + ar.cost + at.cost + ab.cost - displacedOpaqueCost) +
+    atur.cost +
+    ramStats.cost +
+    rigidEnvStats.cost +
+    spoilerStats.cost;
+
+  const armorMassKg = (rawOpaqueMassKg + winMassKg) * specialArmorMassMult + radMassKg;
+  const armorVolM3 = (rawOpaqueVolM3 + winVolM3) * specialArmorMassMult + radVolM3;
   const armorCost =
     (rawOpaqueCost + winCost) *
-    strm.armorCostMult *
-    hardenedCostMult *
-    specialArmorCostMult *
-    superPlasticCostMult *
-    stealthCostMult;
+      strm.armorCostMult *
+      hardenedCostMult *
+      specialArmorCostMult *
+      superPlasticCostMult *
+      stealthCostMult +
+    radCost;
 
   const effAv = {
     F: Math.round(avF * slopeDef.mult),
@@ -1866,8 +2057,12 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   };
 
   // 4. Iterative Solve for Structure, Power Plant, Power Train, Wings & Total Mass (10 passes → exact convergence)
-  const plantEffTl = (basePlant.fixedTl1 ? 1 : tl) + (inp.plantTweak ? 1 : 0);
-  const wattsPerKg = plantEffTl * plantEffTl * effPlant.mult;
+  const isBioBred = inp.specialPlant === 'bio_bred';
+  const isUndead = inp.specialPlant === 'undead';
+  const isMagicPlant = inp.specialPlant === 'magic';
+  const plantEffTl = (basePlant.fixedTl1 || isBioBred || isUndead ? 1 : tl) + (inp.plantTweak ? 1 : 0);
+  const effPlantMult = isBioBred ? 13 : effPlant.mult;
+  const wattsPerKg = plantEffTl * plantEffTl * effPlantMult;
 
   const structEffTl = Math.max(1, tl + Math.min(0, Math.round(inp.structTlOffset || 0)));
   const structOutdatedDisc = Math.max(0.1, 1 - 0.2 * Math.max(0, tl - structEffTl));
@@ -2000,6 +2195,8 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     ecmMassKg +
     ffMassKg +
     manipMassKg +
+    extraAccMassKg +
+    ramExtraStructKg +
     totalWeapMassKg +
     cargoMassKg +
     extCargoKg +
@@ -2009,18 +2206,27 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
 
   const redLvl = Math.max(0, Math.min(3, Math.round(inp.redundancy || 0)));
   const plantCount = Math.max(1, Math.round(inp.plantCount || 1));
+  let jumpPulseBankKg = 0;
+  let spoilerPushKg = 0;
+  let spoilerDragKw = 0;
+  let earthborerMs = 0;
+  let effDriveKw = 0;
+  let waterlineBelowFrac = 0;
+  let waterlineArmorDeltaKg = 0;
+  let waterlineArmorDeltaVol = 0;
+  let waterlineArmorDeltaCost = 0;
 
   for (let iter = 0; iter < 10; iter++) {
     // Power output (if 0 = auto, target clean VDS ratio by drive type)
     batteryWhPerKg = 0;
-    if (inp.specialPlant === 'sails') {
+    if (inp.specialPlant === 'sails' || inp.specialPlant === 'windmill') {
       // Official VDS p. 22 & p. 132: 2 kg/m², Durable(2)/Normal(4)/Enhanced(6) × TL² W/kg at max wind 2×TL m/s
       const sa = Math.max(10, inp.sailOrSolarM2 || L * L * 1.2);
       const sailMult = basePlant.mult <= 2 ? 2 : basePlant.mult <= 4 ? 4 : 6;
       plantMassKg = sa * 2;
       outputKw = (plantMassKg * tl * tl * sailMult) / 1000;
-      plantVolM3 = 0; // external sails
-      plantCost = plantMassKg * basePlant.costPerKg;
+      plantVolM3 = 0; // external sails / rotor
+      plantCost = plantMassKg * basePlant.costPerKg * (inp.specialPlant === 'windmill' ? 2 : 1);
       fuelKgPerHrFull = 0;
       fuelKgPerHr = 0;
     } else if (inp.specialPlant === 'solar') {
@@ -2032,19 +2238,30 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       plantCost = sa * 500;
       fuelKgPerHrFull = 0;
       fuelKgPerHr = 0;
+    } else if (inp.specialPlant === 'solar_sail') {
+      // Official VDS p. 22: Solar Sail 10 W/km², mass = 1000 / (TL² × 20) tons/km² = 50,000 / TL² kg/km²
+      const sailKm2 = Math.max(0.01, inp.sailOrSolarM2 || 1);
+      plantMassKg = (50000 / (tl * tl)) * sailKm2;
+      outputKw = (10 * sailKm2) / 1000;
+      plantVolM3 = plantMassKg / 500;
+      plantCost = plantMassKg * 100;
+      fuelKgPerHrFull = 0;
+      fuelKgPerHr = 0;
     } else {
       const autoKwPerTon =
         drive.id === 'jet' ? 500 :
-        drive.id === 'air_prop' ? 200 :
+        drive.id === 'air_prop' || drive.id === 'ornithopter' ? 200 :
         drive.id === 'thin_wingless' ? 120 :
         drive.id === 'heli' ? 350 :
         drive.id === 'reaction' ? 200 :
         drive.id === 'antigrav' ? 120 :
         drive.id === 'hover' ? 120 :
+        drive.id === 'earthborer' ? 400 :
         drive.id === 'water_prop' ? 35 :
         drive.id === 'tracks' ? 20 : 50;
 
-      const desiredKw = inp.powerKw > 0 ? inp.powerKw : Math.max(10, (estTotalMassKg / 1000) * autoKwPerTon);
+      const magicPowKw = isMagicPlant && (inp.magicPow || 0) > 0 ? Math.pow(inp.magicPow || 0, 2) : 0;
+      const desiredKw = magicPowKw > 0 ? magicPowKw : inp.powerKw > 0 ? inp.powerKw : Math.max(10, (estTotalMassKg / 1000) * autoKwPerTon);
       outputKw = desiredKw;
 
       const basePlantMass = (outputKw * 1000) / Math.max(1, wattsPerKg);
@@ -2054,9 +2271,11 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       plantMassKg = basePlantMass * (hasAfterburner ? 1.2 : 1.0) * irBaffleMassMult;
       plantVolM3 = plantMassKg / (inp.plantCramped ? 2000 : 1000);
       const durMult = Math.pow(2, inp.durabilityShift || 0);
+      const specialPlantPriceMult = isBioBred ? 2 : isMagicPlant ? 10 : 1;
       plantCost =
         plantMassKg *
         basePlant.costPerKg *
+        specialPlantPriceMult *
         (inp.plantBoost ? 1.5 : 1) *
         (inp.plantTweak ? 1.5 : 1) *
         durMult *
@@ -2072,7 +2291,12 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
         reactFuelKgSec = 0;
         reactThrustKg = 0;
       } else {
-        const baseFuelPerKgHr = effPlant.fuelPerKgHr * fuelDef.consMult * spPlant.consMult;
+        // VDS pp. 14–15 Multi-Fuel (25% lower-grade / 75% selected) & Stored Oxygen (×2 fuel as LOX)
+        const fuelIdx = FUEL_TYPES.findIndex((f) => f.id === fuelDef.id);
+        const lowerFuelDef = FUEL_TYPES[Math.max(0, fuelIdx - 1)] || fuelDef;
+        const effFuelConsMult = inp.multiFuel ? fuelDef.consMult * 0.75 + lowerFuelDef.consMult * 0.25 : fuelDef.consMult;
+        const loxMult = inp.storedOxygen && !isMagicPlant && inp.specialPlant !== 'fission' && inp.specialPlant !== 'fusion' && inp.specialPlant !== 'antimatter' ? 2.0 : 1.0;
+        const baseFuelPerKgHr = effPlant.fuelPerKgHr * effFuelConsMult * spPlant.consMult * loxMult;
         if (drive.id === 'reaction') {
           // Official VDS pp. 19–20 & p. 131 Reaction Engine equations (including Hybrid Reaction Mass Dilution, VDS p. 20)
           const dilFrac =
@@ -2139,7 +2363,8 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
         ((fuelMassKg * primMassShare) / 1000) * fuelDef.costPerTon * spPlant.costMult +
         ((fuelMassKg * dilMassShare) / 1000) * 9000;
     } else {
-      fuelCost = (fuelMassKg / 1000) * fuelDef.costPerTon * spPlant.costMult;
+      const loxExtraCost = inp.storedOxygen && fuelMassKg > 0 ? ((fuelMassKg * 0.5) / 1000) * 9000 : 0;
+      fuelCost = ((inp.storedOxygen ? fuelMassKg * 0.5 : fuelMassKg) / 1000) * fuelDef.costPerTon * spPlant.costMult + loxExtraCost;
     }
 
     // Power Train (VDS pp. 11, 29–35, 126–128)
@@ -2182,14 +2407,23 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     const hydroCostMult = drive.id === 'water_prop' && medium.id === 'interface' && marineHull === 'hydrofoil' ? 1.1 : 1.0;
     ptCost = (basePtMass * ptCostPerKg + secPtMass * secPtCostRate) * ctrl.costMult * heliBladeMult * vtolCostMult * hydroCostMult;
 
-    // Jump Drive (VDS p. 35: shipMass / TL, 3.33 kW/ton, 10 Cr/kg)
+    // Jump Drive (VDS pp. 34–35: shipMass / TL, 3.33 kW/ton, 10 Cr/kg; optional 1-sec ×100 pulse storage bank)
     if (inp.jumpDrive) {
       jumpMassKg = estTotalMassKg / tl;
+      jumpKw = (estTotalMassKg / 1000) * 3.33;
+      if (inp.jumpPulse) {
+        const pulseWatts = jumpKw * 1000 * 100; // 1-second ×100 pulse energy (J)
+        const wsPerKg = tl >= 13 ? (tl - 12) * 125000 : Math.max(400, (tl - 7) * 400);
+        jumpPulseBankKg = pulseWatts / wsPerKg;
+        jumpMassKg += jumpPulseBankKg;
+      } else {
+        jumpPulseBankKg = 0;
+      }
       jumpVolM3 = jumpMassKg / 1000;
       jumpCost = jumpMassKg * 10;
-      jumpKw = (estTotalMassKg / 1000) * 3.33;
     } else {
       jumpMassKg = 0;
+      jumpPulseBankKg = 0;
       jumpVolM3 = 0;
       jumpCost = 0;
       jumpKw = 0;
@@ -2203,14 +2437,46 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       hoverLiftKw = 0;
     }
 
+    // Waterline Armor Split adjustment (VDS p. 51: % below waterline = clamp(massTons / volM3, 0, 1))
+    if (inp.waterlineSplit && (drive.id === 'water_prop' || medium.id === 'interface') && (inp.avBelowWater ?? -1) >= 0) {
+      waterlineBelowFrac = Math.max(0, Math.min(1, (m / 1000) / Math.max(0.1, totalGrossVolM3)));
+      const belowAv = Math.max(0, inp.avBelowWater || 0);
+      const belowF = faceArmorStats(belowAv, areaF * waterlineBelowFrac);
+      const belowS = faceArmorStats(belowAv, 2 * areaSOne * waterlineBelowFrac);
+      const belowR = faceArmorStats(belowAv, areaR * waterlineBelowFrac);
+      const origBelowMass = (af.massKg + as.massKg + ar.massKg) * waterlineBelowFrac;
+      const origBelowVol = (af.volM3 + as.volM3 + ar.volM3) * waterlineBelowFrac;
+      const origBelowCost = (af.cost + as.cost + ar.cost) * waterlineBelowFrac;
+      waterlineArmorDeltaKg = (belowF.massKg + belowS.massKg + belowR.massKg - origBelowMass) * specialArmorMassMult;
+      waterlineArmorDeltaVol = (belowF.volM3 + belowS.volM3 + belowR.volM3 - origBelowVol) * specialArmorMassMult;
+      waterlineArmorDeltaCost =
+        (belowF.cost + belowS.cost + belowR.cost - origBelowCost) *
+        strm.armorCostMult *
+        hardenedCostMult *
+        specialArmorCostMult *
+        superPlasticCostMult *
+        stealthCostMult;
+    } else {
+      waterlineBelowFrac = 0;
+      waterlineArmorDeltaKg = 0;
+      waterlineArmorDeltaVol = 0;
+      waterlineArmorDeltaCost = 0;
+    }
+
     // Wings (VDS pp. 55–57, 151)
     const isFixedWing = drive.id === 'air_prop' || drive.id === 'jet';
     const hasAirSecondary = inp.secondaryDrive === 'air_prop' || inp.secondaryDrive === 'jet';
     wingAreaM2 = inp.wingAreaM2 > 0 ? inp.wingAreaM2 : isFixedWing || hasAirSecondary ? Math.max(6, estTotalMassKg / 320) : 0;
     const wingDragKw = wingAreaM2 > 0 ? wingAreaM2 * 2 : 0;
 
-    // Speed, Accel, Decel, Turn Mode (VDS pp. 6–12, 31–33, 58, 60, 128–129)
-    const effDriveKw = Math.max(0, motiveKw - wingDragKw - (drive.id === 'hover' ? hoverLiftKw : 0));
+    // Spoilers (VDS p. 59: maxPushKg = unstreamlinedTopMs × spoilerArea; 50 W/kg drag, 2× subtracted from top-speed power)
+    const preSpoilerDriveKw = Math.max(0, motiveKw - wingDragKw - (drive.id === 'hover' ? hoverLiftKw : 0));
+    const unstreamTopEst = (Math.pow(Math.max(1, preSpoilerDriveKw * 1000) * m, 0.61) / m) * drive.topSpdMult * tlSpeedMult(tl);
+    spoilerPushKg = spoilerAreaM2 > 0 ? unstreamTopEst * spoilerAreaM2 : 0;
+    spoilerDragKw = spoilerPushKg > 0 ? (spoilerPushKg * 50 * 2) / 1000 : 0;
+
+    // Speed, Accel, Decel, Turn Mode (VDS pp. 6–12, 31–33, 58–60, 128–129)
+    effDriveKw = Math.max(0, preSpoilerDriveKw - spoilerDragKw);
     const powerW = effDriveKw * 1000;
     const gContact = Math.max(-3, Math.min(3, inp.groundContact || 0));
     const marineSpeedMult =
@@ -2222,10 +2488,14 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
             : 1.0
         : 1.0;
 
+    // Earthborer rock boring speed (VDS p. 33: 1 MW per 0.1 m/s per m² front area)
+    earthborerMs = drive.id === 'earthborer' ? ((effDriveKw / 1000) * 0.1) / Math.max(0.1, areaF) : 0;
+
     heliVertAccel = 0;
     deltaVMs = 0;
     halfFuelTransitMs = 0;
     veMs = 0;
+    const agAltOpt = ANTIGRAV_ALT_OPTS.find((a) => a.id === (inp.antigravAlt || 0)) || ANTIGRAV_ALT_OPTS[0];
     if (drive.id === 'reaction') {
       accelMs2 = (reactThrustKg / m) * 10;
       decelMs2 = accelMs2;
@@ -2243,9 +2513,9 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       }
     } else if (drive.id === 'antigrav') {
       const baseAgAccel = Math.sqrt(Math.max(0, powerW) * m * 0.1) / (m * 0.5);
-      const proxMult = medium.id === 'vacuum' ? 1.0 : 4.0;
+      const proxMult = agAltOpt.mult > 0 ? agAltOpt.mult : medium.id === 'vacuum' ? 1.0 : 4.0;
       const hoverSub = medium.id === 'vacuum' ? 0 : 10;
-      agOneGNetMs2 = baseAgAccel * 4.0 - 10;
+      agOneGNetMs2 = baseAgAccel * (agAltOpt.mult > 0 ? agAltOpt.mult : 4.0) - 10;
       accelMs2 = Math.max(0, baseAgAccel * proxMult - hoverSub);
       decelMs2 = Math.max(1, accelMs2);
       if (medium.id === 'vacuum') {
@@ -2266,15 +2536,26 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
         marineSpeedMult *
         tlSpeedMult(tl) *
         (inp.railDrive ? 2.0 : 1.0);
-      const dragDiv = medium.dragDiv[effStrmIdx];
+      const effStrmOrni = drive.id === 'ornithopter' ? Math.min(3, effStrmIdx) : effStrmIdx;
+      const dragDiv = medium.dragDiv[effStrmOrni];
       const dragLoss = medium.id === 'vacuum' ? 0 : Math.floor(rawTop / dragDiv);
       const gSpdMod = drive.cat === 'land' && drive.id !== 'hover' ? -gContact : 0;
       topMs = Math.max(0, rawTop - dragLoss + gSpdMod);
       if (drive.id === 'heli') {
         const heliCap = Math.max(30, 300 - (inp.rotorTipVel || 200));
         topMs = Math.min(topMs, heliCap);
+      } else if (drive.id === 'ornithopter') {
+        // VDS p. 32: Ornithopters are strictly subsonic (<300 m/s)
+        topMs = Math.min(topMs, 299);
+      }
+      if (ltaHullType === 'non_rigid') {
+        // VDS p. 40: Non-rigid blimps capped at 2 × TL m/s
+        topMs = Math.min(topMs, tl * 2);
       }
       accelMs2 = (Math.sqrt(Math.max(0, powerW) * m * 0.1) / (m * 0.5)) * drive.accelTransfer;
+      if (ltaHullType === 'balloon') {
+        accelMs2 = 1;
+      }
       if (drive.id === 'heli') {
         heliVertAccel = accelMs2 * 2;
       }
@@ -2319,19 +2600,27 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
           : sBaseAcc * (inp.secondaryDrive === 'amphib' ? 0.1 : inp.secondaryDrive === 'hover' ? 0.7 : inp.secondaryDrive === 'wheels' ? 1.0 : 0.5);
     }
 
-    // Turn Mode (VDS pp. 10–11, 55, 58, 60, 129 — strict <= L/W ratio table)
+    // Turn Mode (VDS pp. 10–11, 32, 55, 58–60, 129 — strict <= L/W ratio table)
     const lwRatio = effLengthM / Math.max(0.1, W);
     const baseTurn = lwRatio <= 1 ? 7 : lwRatio <= 3 ? 6 : lwRatio <= 8 ? 5 : 4;
-    const hwRound = Math.round(D / Math.max(0.1, W));
+    const rawHwRound = Math.round(D / Math.max(0.1, W));
+    // VDS p. 10: Motorcycles/bicycles leaning into turns cap H/W penalty at 1:1 (-1)
+    const hwRound = inp.leanIntoTurns ? Math.min(1, rawHwRound) : rawHwRound;
     const hMod = hwRound >= 1 ? -hwRound : 0;
     const lMod = 3 - Math.ceil(Math.sqrt(Math.max(0.5, effLengthM)));
     const gMod = drive.cat === 'land' && drive.id !== 'hover' ? gContact : 0;
     const sMod = drive.cat === 'land' && drive.id !== 'hover' ? Math.max(-4, Math.min(1, 1 - suspRating)) : 0;
     const hydroTurnBonus = drive.id === 'water_prop' && medium.id === 'interface' && marineHull === 'hydrofoil' ? 1 : 0;
-    const rawHullTurn = Math.max(1, baseTurn + hMod + lMod + gMod + sMod + hydroTurnBonus);
-    const hullTurn = Math.max(1, Math.round(rawHullTurn * (ctrl.turnMult + tlTurnAdj(tl))));
+    const articBonus = inp.articulated && drive.cat === 'land' ? 1 : 0;
+    const rawHullTurn = Math.max(1, baseTurn + hMod + lMod + gMod + sMod + hydroTurnBonus + articBonus);
+    // VDS p. 59: Spoilers add +0.1 Turn multiplier per 10% of vehicle mass of downforce push
+    const spoilerTurnAdd = spoilerPushKg > 0 ? Math.floor((spoilerPushKg / m) * 10) * 0.1 : 0;
+    const hullTurn = Math.max(1, Math.round(rawHullTurn * (ctrl.turnMult + tlTurnAdj(tl) + spoilerTurnAdd)));
 
-    if (isFixedWing) {
+    if (ltaHullType === 'balloon') {
+      turnMode = 1;
+      secondaryTurnMode = 0;
+    } else if (isFixedWing || drive.id === 'ornithopter') {
       const baseWingTurn = topMs >= 300 ? 45 : 30;
       turnMode = Math.max(topMs >= 300 ? 50 : 30, Math.round(baseWingTurn * (ctrl.turnMult + tlTurnAdj(tl))));
       secondaryTurnMode = Math.max(1, hullTurn - 4);
@@ -2380,11 +2669,15 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     const nomStructCost =
       nomUnits10mm * 500 * structMat.costMult * structArmorModeCost * structOutdatedDisc * totalSurfaceM2;
 
-    let baseStructMass = structWaived ? 0 : sUnits10mm * 50 * structMat.massMult * totalSurfaceM2;
-    let baseStructVol = structWaived ? 0 : sUnits10mm * 0.01 * structMat.thickMult * totalSurfaceM2;
+    // LTA Hull Structure Multiplier (VDS p. 40: balloon ×0.50, non-rigid ×0.75, rigid ×0.25)
+    const ltaStructMult =
+      ltaHullType === 'balloon' ? 0.5 : ltaHullType === 'non_rigid' ? 0.75 : ltaHullType === 'rigid' ? 0.25 : 1.0;
+
+    let baseStructMass = structWaived ? 0 : sUnits10mm * 50 * structMat.massMult * totalSurfaceM2 * ltaStructMult;
+    let baseStructVol = structWaived ? 0 : sUnits10mm * 0.01 * structMat.thickMult * totalSurfaceM2 * ltaStructMult;
     let baseStructCost = structWaived
       ? 0
-      : sUnits10mm * 500 * structMat.costMult * structArmorModeCost * structOutdatedDisc * totalSurfaceM2;
+      : sUnits10mm * 500 * structMat.costMult * structArmorModeCost * structOutdatedDisc * totalSurfaceM2 * ltaStructMult;
 
     // Hull Sealing & Submersible Pressure Hull (VDS pp. 60–62 + Errata p. 62 Q4)
     let sealMass = 0;
@@ -2491,6 +2784,7 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
 
     estTotalMassKg =
       fixedMassKg +
+      waterlineArmorDeltaKg +
       structMassKg +
       gearMassKg +
       wingMassKg +
@@ -2510,14 +2804,18 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   const redVolM3 = (plantVolM3 + ptVolM3) * 0.1 * redLvl;
   const redCost = (plantCost + ptCost) * 0.2 * redLvl;
 
-  const totalMassKg = estTotalMassKg;
-  const emptyMassKg = Math.max(
+  const basePreSparesMassKg = estTotalMassKg;
+  const preSparesEmptyKg = Math.max(
     1,
-    totalMassKg - fuelMassKg - auxFuelMassKg - boosterFuelKg - cargoMassKg - extCargoKg - loadedSpaceKg - peopleMassKg
+    basePreSparesMassKg - fuelMassKg - auxFuelMassKg - boosterFuelKg - cargoMassKg - extCargoKg - loadedSpaceKg - peopleMassKg
   );
+  const sparePartsMassKg = inp.sparePartsKit ? preSparesEmptyKg * 0.02 : 0;
+  const sparePartsVolM3 = sparePartsMassKg / 1000;
+  const totalMassKg = basePreSparesMassKg + sparePartsMassKg;
+  const emptyMassKg = preSparesEmptyKg + sparePartsMassKg;
 
   // Volume Breakdown
-  const volArmorStruct = armorVolM3 + structVolM3 + gearVolM3;
+  const volArmorStruct = armorVolM3 + waterlineArmorDeltaVol + structVolM3 + gearVolM3;
   const volEngineFuel =
     plantVolM3 +
     fuelVolM3 +
@@ -2543,6 +2841,8 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     disasterVolM3 +
     maintVolM3 +
     manipVolM3 +
+    extraAccVolM3 +
+    sparePartsVolM3 +
     towHitchVolM3;
   const volUsedM3 = volArmorStruct + volEngineFuel + volCrew + volLoadedSpace + volCargoWeap;
   const freeVolM3 = totalGrossVolM3 - volUsedM3;
@@ -2600,8 +2900,8 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     });
   }
 
-  // Lighter-Than-Air (LTA) Lifting Gas Buoyancy (VDS p. 59: Hot Air 0.25, Helium 1.0, Hydrogen 1.1 kg/m³)
-  const ltaLiftPerM3 = ltaGas === 'hot_air' ? 0.25 : ltaGas === 'helium' ? 1.0 : ltaGas === 'hydrogen' ? 1.1 : 0;
+  // Lighter-Than-Air (LTA) Lifting Gas Buoyancy (VDS p. 40: Hot Air 0.30, Helium 1.0, Hydrogen 1.1 kg/m³)
+  const ltaLiftPerM3 = ltaGas === 'hot_air' ? 0.30 : ltaGas === 'helium' ? 1.0 : ltaGas === 'hydrogen' ? 1.1 : 0;
   const ltaEffVolM3 =
     ltaGas !== 'none'
       ? inp.ltaGasM3 > 0
@@ -2818,16 +3118,21 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       ? 1
       : (Math.sqrt(Math.max(1, singlePlantMassKg)) / effPlant.mult) * (startupK / tl);
 
-  // Turret Rotation Time & Machinery Cost (VDS p. 52: cbrt(turretMassKg) turns, 1,000 Cr/m³)
+  // Turret Rotation Time & Machinery Cost (VDS p. 52: cbrt(mass)/2^n powered, sqrt(mass) hand-crank, 1,000 Cr/m³ × 2^n)
+  const maxTurDoublings = Math.max(0, tl - 9);
+  const turDoublings = Math.max(0, Math.min(maxTurDoublings, Math.round(inp.turretSpeedDoublings || 0)));
+  const turSpeedMult = Math.pow(2, turDoublings);
   const turretMassKg = atur.massKg + totalWeapMassKg * (inp.turret > 0 ? 0.6 : 0);
-  const turretRotSec = inp.turret > 0 ? Math.cbrt(Math.max(1, turretMassKg)) : 0;
-  const turretMachCost = inp.turret > 0 ? turVolM3 * 1000 : 0;
+  const turretRotSec = inp.turret > 0 ? Math.cbrt(Math.max(1, turretMassKg)) / turSpeedMult : 0;
+  const turretHandSec = inp.turret > 0 ? Math.sqrt(Math.max(1, turretMassKg)) : 0;
+  const turretMachCost = inp.turret > 0 ? turVolM3 * 1000 * turSpeedMult : 0;
 
-  const totalCost =
+  const preSparesCost =
     structCost +
     gearCost +
     wingCost +
     armorCost +
+    waterlineArmorDeltaCost +
     plantCost +
     fuelTankExtraCost +
     extRadCost +
@@ -2853,9 +3158,12 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     stabCost +
     maintCost +
     manipCost +
+    extraAccCost +
     towHitchCost +
     totalWeapCost +
     redCost;
+  const sparePartsCost = inp.sparePartsKit ? preSparesCost * 0.02 : 0;
+  const totalCost = preSparesCost + sparePartsCost;
 
   // Towing Performance Simulation when pulling a trailer / towed craft (VDS pp. 34, 66)
   const towHitchAv = towHitchMassKg > 0 ? Math.max(2, Math.ceil(Math.cbrt(towHitchMassKg))) : 0;
@@ -3143,8 +3451,37 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   if (inp.turret > 0) {
     rows.push({
       type: 'data',
-      label: 'Turret Traverse & Machinery',
-      value: `${r(turretRotSec, 1)} sec / 360° (turret mass ~${r(turretMassKg, 0)} kg · ${Math.round(turretMachCost).toLocaleString()} Cr)`,
+      label: 'Turret Traverse & Machinery (VDS p. 52)',
+      value: `Powered ${r(turretRotSec, 1)} turns/360°${turDoublings > 0 ? ` (×${turSpeedMult} speedup)` : ''} · Hand-crank ${r(turretHandSec, 1)} turns · Mass ~${r(turretMassKg, 0)} kg · ${Math.round(turretMachCost).toLocaleString()} Cr`,
+    });
+  }
+  if (radAbateAv > 0) {
+    const normRadStop = Math.floor(Math.min(avF, avS, avR, avT, avB) / 2);
+    rows.push({
+      type: 'data',
+      label: 'Radiation Abatement (VDS p. 50)',
+      value: `Stops ${radAbateAv * 2} rads/hr (abate AV ${radAbateAv} ×2) + ${normRadStop} normal hull · ${r(radMassKg, 0)} kg · ${Math.round(radCost).toLocaleString()} Cr (Ref: 2/20/100/200/500 rads/hr)`,
+    });
+  }
+  if (inp.waterlineSplit && waterlineBelowFrac > 0) {
+    rows.push({
+      type: 'data',
+      label: 'Waterline Armor Split (VDS p. 51)',
+      value: `${r(waterlineBelowFrac * 100, 0)}% hull below waterline at AV ${inp.avBelowWater || 0} (Δ ${signed(r(waterlineArmorDeltaKg, 0))} kg, Δ ${signed(Math.round(waterlineArmorDeltaCost)).toLocaleString()} Cr)`,
+    });
+  }
+  if (ramAv > 0) {
+    rows.push({
+      type: 'data',
+      label: 'Battering Ram (VDS p. 51)',
+      value: `AV ${ramAv} over ${r(ramAreaM2, 2)} m² (puncture ${r(ramPunctureAreaM2, 2)} m²) · ${r(ramStats.massKg + ramExtraStructKg, 0)} kg${inp.ramRetrofit ? ' (retrofit +struct)' : ''} · ${Math.round(ramStats.cost).toLocaleString()} Cr`,
+    });
+  }
+  if (spoilerAreaM2 > 0) {
+    rows.push({
+      type: 'data',
+      label: 'Aero Spoilers (VDS p. 59)',
+      value: `${r(spoilerAreaM2, 2)} m² · Downforce ${r(spoilerPushKg, 0)} kg (+${r(Math.floor((spoilerPushKg / totalMassKg) * 10) * 0.1, 1)} Turn mult) · Drag ${r(spoilerDragKw, 1)} kW`,
     });
   }
   if (inp.sealing !== 'none' || inp.stealthLevel > 0 || inp.bulkheads > 0 || landingGear !== 'none') {
@@ -3223,17 +3560,33 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     });
   }
   if (inp.jumpDrive) {
+    const hyperPcPer100h = r(0.1 * tl * tl, 1);
     rows.push({
       type: 'data',
-      label: 'FTL Jump Drive',
-      value: `${r(jumpMassKg, 0)} kg (${r(jumpVolM3, 2)} m³) · Power ${r(jumpKw, 1)} kW (${jumpSharesMain ? 'shared w/ main plant' : 'dedicated continuous'}) · ${Math.round(jumpCost).toLocaleString()} Cr`,
+      label: 'FTL Jump Drive (VDS pp. 34–35)',
+      value: `${r(jumpMassKg, 0)} kg (${r(jumpVolM3, 2)} m³) · Power ${r(jumpKw, 1)} kW (${jumpSharesMain ? 'shared w/ main plant' : 'dedicated continuous'})${jumpPulseBankKg > 0 ? ` · Pulse Bank ${r(jumpPulseBankKg, 0)} kg (×100 1s burst)` : ''} · Hyperspace ${hyperPcPer100h} pc / 100 hr · ${Math.round(jumpCost).toLocaleString()} Cr`,
+    });
+  }
+  if (drive.id === 'earthborer') {
+    rows.push({
+      type: 'data',
+      label: 'Earthborer Rock Tunnelling (VDS p. 33)',
+      value: `${r(earthborerMs, 3)} m/s (${r(earthborerMs * 3600, 1)} m/hr) through solid rock (Front Area ${r(areaF, 2)} m² @ ${r(effDriveKw / 1000, 2)} MW)`,
+    });
+  }
+  if (drive.id === 'ornithopter') {
+    rows.push({
+      type: 'data',
+      label: 'Ornithopter Flight Profile (VDS p. 32)',
+      value: 'VTOL / zero stall speed · Subsonic (<300 m/s) · Max Partial Optimal streamlining · 60 hr exotic structural maint',
     });
   }
   if (drive.cat === 'land' && drive.id !== 'hover') {
+    const rampJumpM = topMs > 0 ? (topMs * topMs) / 10 : 0;
     rows.push({
       type: 'data',
-      label: 'Ground Pressure (Soft Terrain)',
-      value: groundPressureInfo(effLengthM, W, totalMassKg, drive.id, inp.wideTracks, inp.railDrive, suspRating),
+      label: 'Ground Pressure & 45° Ramp Jump (VDS p. 11, 105)',
+      value: `${groundPressureInfo(effLengthM, W, totalMassKg, drive.id, inp.wideTracks, inp.railDrive, suspRating)} · 45° Ramp Jump ${r(rampJumpM, 1)} m`,
     });
   }
   if (hoverLiftKw > 0) {
@@ -3250,11 +3603,12 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       value: `Density ${r(submergedDensity, 0)} kg/m³ · ${r(draftPct, 0)}% submerged · Draft ${r(draftM, 2)} m · Hull: ${marineHull}`,
     });
   }
-  if (ltaGas !== 'none') {
+  if (ltaGas !== 'none' || ltaHullType !== 'none') {
+    const stowedM3 = ltaHullType === 'balloon' || ltaHullType === 'non_rigid' ? (structMassKg + rigidEnvStats.massKg) / 100 : 0;
     rows.push({
       type: 'data',
-      label: 'Lighter-Than-Air Buoyancy (VDS p. 59)',
-      value: `${ltaGas.replace('_', ' ')} ${r(ltaEffVolM3, 0)} m³${ltaExtBagM3 > 0 ? ` (${r(ltaExtBagM3, 0)} m³ ext. envelope)` : ' (internal)'} · Lift ${r(ltaLiftKg, 0)} kg · Net ${signed(Math.round(ltaNetBuoyancyKg))} kg (${ltaNetBuoyancyKg >= 0 ? 'Buoyant' : 'Heavy'})`,
+      label: 'Lighter-Than-Air Buoyancy & Hull (VDS p. 40)',
+      value: `${ltaGas !== 'none' ? `${ltaGas.replace('_', ' ')} (${ltaLiftPerM3} kg/m³) ${r(ltaEffVolM3, 0)} m³ · Lift ${r(ltaLiftKg, 0)} kg · Net ${signed(Math.round(ltaNetBuoyancyKg))} kg` : 'No gas selected'}${ltaHullType !== 'none' ? ` · Hull: ${ltaHullType}${ltaHullType === 'non_rigid' ? ` (max ${tl * 2} m/s)` : ltaHullType === 'rigid' ? ' (×0.25 struct + AV1 skin)' : ' (unpowered, Acc/Turn 1)'}${stowedM3 > 0 ? ` · Stowed ${r(stowedM3, 1)} m³` : ''}` : ''}`,
     });
   }
   if (wingAreaM2 > 0) {
@@ -3312,14 +3666,51 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     rows.push({
       type: 'data',
       label: 'Sensors, Comms, ECM & Electronics',
-      value: `${sensR > 0 ? `Sensor R${sensR} (${inp.sensorPassive ? 'Passive' : 'Active'} ${inp.sensorArc}°, ${r(sensMassKg, 1)} kg${sensVolM3 >= 0.05 ? `, ${r(sensVolM3, 2)} m³` : ''})` : 'No Sensors'}${commR > 0 ? ` · Comms R${commR} (${r(commMassKg, 1)} kg)` : ''}${ecmR > 0 ? ` · ECM R${ecmR}` : ''}${compR > 0 ? ` · Comp R${compR} (${r(compMassKg, 1)} kg)` : ''}${inp.stabilizers > 0 ? ` · Stab +${inp.stabilizers} (${r(stabMassKg, 0)} kg)` : ''} · Aux ${r(auxKw, 1)} kW`,
+      value: `${sensR > 0 ? `Sensor R${sensR} (${inp.sensorPassive ? 'Passive' : 'Active'} ${inp.sensorArc}°, ${r(sensMassKg, 1)} kg${!inp.sensorPassive ? `, Ant ${sensR * sensR} m²` : ''})` : 'No Sensors'}${commR > 0 ? ` · Comms R${commR}${inp.commsEncrypted ? ' [Enc]' : ''} (${r(commMassKg, 1)} kg)` : ''}${ecmR > 0 ? ` · ECM R${ecmR}` : ''}${compR > 0 ? ` · Comp R${compR} (${r(compMassKg, 1)} kg)` : ''}${inp.stabilizers > 0 ? ` · Stab +${inp.stabilizers} (${r(stabMassKg, 0)} kg)` : ''} · Aux ${r(auxKw, 1)} kW`,
     });
+    if (sensR > 0 && !inp.sensorPassive) {
+      rows.push({
+        type: 'data',
+        label: 'Active Sensor Resolution (VDS p. 91)',
+        value: `Antenna ${sensR * sensR} m² · ${sensorResolutionStr(tl)}`,
+      });
+    }
+  }
+  if (extraAccMassKg > 0 || sparePartsMassKg > 0 || opulenceIdx > 0) {
+    const extParts: string[] = [];
+    if (artGravM3 > 0) extParts.push(`Art. Gravity ${r(artGravM3, 0)} m³ @ ${artGravG}G (${r(artGravKw, 1)} kW)`);
+    if (opulenceIdx > 0) extParts.push(`Opulence ×${opulenceMult} (+${Math.round(opulenceExtraCost).toLocaleString()} Cr)`);
+    if (inp.headlights) extParts.push('Headlights (20kg)');
+    if (smokeCount > 0) extParts.push(`${smokeCount}× Smoke/Chaff`);
+    if (hardpointKg > 0) extParts.push(`Hardpoints ${r(hardpointKg, 0)} kg cap`);
+    if (hangarM3 > 0) extParts.push(`Hangar ${r(hangarM3, 1)} m³ (fits ${r(hangarM3 / 3, 1)} m³ craft)`);
+    if (craneKg > 0) extParts.push(`Crane ${r(craneKg, 0)} kg lift`);
+    if (inp.snorkelOrProbe) extParts.push('Snorkel/Refuel Probe');
+    if (foodDays > 0) extParts.push(`Rations ${foodDays} person-days`);
+    if (inp.sparePartsKit) extParts.push(`Spare Parts Kit (${r(sparePartsMassKg, 0)} kg, ${Math.round(sparePartsCost).toLocaleString()} Cr)`);
+    if (inp.securitySystem) extParts.push(`Security Sys (Diff ${tl})`);
+    rows.push({ type: 'data', label: 'Extra Accessories & Fit-Out', value: extParts.join(' · ') });
   }
   rows.push({
     type: 'data',
     label: 'Cargo & Mounted Weapons',
     value: `Cargo ${r(cargoMassKg, 0)} kg (${r(cargoVolM3, 2)} m³)${extCargoKg > 0 ? ` + Ext. ${r(extCargoKg, 0)} kg` : ''} · Weapons ${r(totalWeapMassKg, 0)} kg (${r(totalWeapVolM3, 2)} m³, ${Math.round(totalWeapCost).toLocaleString()} Cr)${qwCount > 0 ? ` [incl. ${qwCount}× ${qwKind} @ ${r(qwMassEach, 1)} kg${qwEnergyKwPerShot > 0 ? `, ${r(qwEnergyKwPerShot, 1)} kW/shot, bank ${r(qwBankMassKg, 1)} kg` : `, ammo ${r(qwAmmoEachKg, 2)} kg/rd`}]` : ''}`,
   });
+  // Campaigning Economics & Space Flip-and-Burn (VDS pp. 105–106)
+  rows.push({
+    type: 'data',
+    label: 'Charter, Insurance, Tax & Resale (VDS p. 105)',
+    value: `Charter ~${Math.round(totalCost * 0.002).toLocaleString()} Cr/day (0.2%) · Ins. ~${Math.round(totalCost * 0.001).toLocaleString()} Cr/day (0.1%) · Tax ${Math.round(totalCost * 0.02).toLocaleString()} Cr/yr (2%) · Yr1/Yr5 Resale ${Math.round(totalCost * 0.8).toLocaleString()} / ${Math.round(totalCost * Math.pow(0.8, 5)).toLocaleString()} Cr`,
+  });
+  if (isVacuumSpaceDrive && accelMs2 > 0.01) {
+    const moonHrs = (2 * Math.sqrt(4e8 / accelMs2)) / 3600;
+    const marsDays = (2 * Math.sqrt(1e11 / accelMs2)) / 86400;
+    rows.push({
+      type: 'data',
+      label: 'Flip-and-Burn Space Transit (VDS p. 106)',
+      value: `Moon (400k km): ${r(moonHrs, 1)} hr · Mars (100M km): ${r(marsDays, 1)} days @ ${r(accelMs2, 2)} m/s² · Front Micrometeoroid Safe ≤${r(debrisSafeKps, 0)} km/s (175 DV / 100 km/s)`,
+    });
+  }
 
   rows.push(
     ...buildCraftingBugRows({

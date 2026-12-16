@@ -940,7 +940,914 @@ export const CORPS_FRAMEWORK_PRESETS: CorpsFrameworkPreset[] = [
       },
     }),
   },
+  {
+    id: 'dreamtime_poetic',
+    label: 'Poetic Magic (Dreamtime)',
+    refPage: 'Dreamtime p. 20',
+    summary: 'Non-ranged, Self, Visible, Drains POW, Conscious, Inherent, Vocal, Min POW ≥2, Poetry roll, Backfires, Uncommon weakness (10 SP base; all non-Afflicted PCs get 10 free SP).',
+    apply: (prev) => ({
+      ...prev,
+      frameworkPresetId: 'dreamtime_poetic',
+      attrSource: 'POW',
+      categories: {
+        ranged: false,
+        others: false,
+        invisible: false,
+        constant: false,
+        conscious: true,
+        inherent: true,
+      },
+      modifiers: {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        gesturesOrVocal: 'one',
+        minAttrRequired: true,
+        minAttrThreshold: 2,
+        castingRollDiff: 6,
+        castingSkillName: 'Poetry (Diff = POW)',
+        backfiresOnFail: true,
+        weaknessRoll: 'very_uncommon_7',
+        weaknessNote: 'Uncommon/site aspecting weakness (−1 SP); −1 SP permanent per repeat outside positively aspected sites.',
+        customLimitations: [
+          { id: 'dt_poetic_res', label: 'POW vs POW+0 (when targeting others)', spReduction: 1, note: 'Dreamtime p.20' },
+        ],
+      },
+      notes: 'Dreamtime p.20 Poetic Magic (10 SP base): Non-Afflicted PCs start with 10 free SP toward any power. Repeating the same effect reduces SP by 1 permanently outside positively aspected areas; max duration 1 week.',
+    }),
+  },
 ];
+
+export type SamplePowerSource = 'TimeLords' | 'Dreamtime' | 'Apocalypse';
+
+export interface CorpsSamplePowerPreset {
+  id: string;
+  name: string;
+  source: SamplePowerSource;
+  categoryLabel: string;
+  refPage: string;
+  bookSp: number;
+  powerType: CorpsPowerType;
+  summary: string;
+  apply: (prev: PowerBuilderInput) => PowerBuilderInput;
+}
+
+interface SamplePowerSpec {
+  id: string;
+  name: string;
+  source: SamplePowerSource;
+  categoryLabel: string;
+  refPage: string;
+  bookSp: number;
+  powerType: CorpsPowerType;
+  attrSource?: PowerAttrSource;
+  damageMode?: 'lethal' | 'nonlethal';
+  summary: string;
+  notes?: string;
+  categories: SixCategories;
+  modifiers?: Partial<PowerModifierBlock>;
+  multiples?: Array<{ type: PowerMultipleType; count?: number; label?: string; conditionNote?: string }>;
+}
+
+function makeSamplePreset(spec: SamplePowerSpec): CorpsSamplePowerPreset {
+  return {
+    id: spec.id,
+    name: spec.name,
+    source: spec.source,
+    categoryLabel: spec.categoryLabel,
+    refPage: spec.refPage,
+    bookSp: spec.bookSp,
+    powerType: spec.powerType,
+    summary: spec.summary,
+    apply: (prev) => {
+      const cats = { ...spec.categories };
+      const mods: PowerModifierBlock = {
+        ...cloneModifierBlock(DEFAULT_MODIFIER_BLOCK),
+        ...(spec.modifiers || {}),
+        causesSpecialEffects: [...(spec.modifiers?.causesSpecialEffects || [])],
+        preventsSpecialEffects: [...(spec.modifiers?.preventsSpecialEffects || [])],
+        customEnhancements: (spec.modifiers?.customEnhancements || []).map((c) => ({ ...c })),
+        customLimitations: (spec.modifiers?.customLimitations || []).map((c) => ({ ...c })),
+      };
+      const multiples: PowerMultipleEntry[] = (spec.multiples || []).map((m, idx) => {
+        const entry = createDefaultMultiple(m.type, cats, mods, idx + 1);
+        entry.count = m.count ?? 1;
+        if (m.label) entry.label = m.label;
+        if (m.conditionNote) entry.conditionNote = m.conditionNote;
+        return entry;
+      });
+      return {
+        ...prev,
+        name: spec.name,
+        powerType: spec.powerType,
+        attrSource: spec.attrSource || 'POW',
+        damageMode: spec.damageMode || 'lethal',
+        frameworkPresetId: '',
+        categories: cats,
+        modifiers: mods,
+        multiples,
+        notes: spec.notes || `${spec.source} (${spec.refPage}) — ${spec.summary}`,
+      };
+    },
+  };
+}
+
+const SAMPLE_POWER_SPECS: SamplePowerSpec[] = [
+  // ── TIMELORDS (p. 22) ───────────────────────────────────────────────────────
+  {
+    id: 'tl_temporal_sense',
+    name: 'Temporal Sense',
+    source: 'TimeLords',
+    categoryLabel: 'Temporal Ability',
+    refPage: 'TimeLords p. 22',
+    bookSp: 20,
+    powerType: 'detect',
+    attrSource: 'POW',
+    summary: 'Inherent automatic sense for temporal/dimensional anomalies (Diff 6 skill roll vs effective AWR).',
+    categories: { ranged: false, others: false, invisible: true, constant: true, conscious: false, inherent: true },
+    modifiers: { castingRollDiff: 6, castingSkillName: 'Knowing / Effective AWR' },
+  },
+
+  // ── DREAMTIME NATURAL GIFTS (pp. 14–16) ─────────────────────────────────────
+  {
+    id: 'dt_wind_bow',
+    name: 'Wind Bow',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 14',
+    bookSp: 8,
+    powerType: 'blast',
+    attrSource: 'HLT',
+    summary: 'Arrow focus driven by wind shakt (RM 4 ranged combat roll, drains HLT, Aptitude only, Immutable).',
+    categories: { ranged: true, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '1s',
+      concEachUse: true,
+      gesturesOrVocal: 'one',
+      combatRollEnabled: true,
+      combatRollType: 'ranged',
+      combatRollExtraRm: 4,
+      combatSkillName: 'Bows / Projectile weapons',
+      aptitudeOnly: true,
+      immutable: true,
+    },
+  },
+  {
+    id: 'dt_firemaker',
+    name: 'Firemaker',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 14',
+    bookSp: 5,
+    powerType: 'blast',
+    attrSource: 'HLT',
+    summary: 'Kindles flame on burnable focus with selective burn (10s conc, drains HLT, Aptitude only, Immutable).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '10s',
+      concEachUse: true,
+      gesturesOrVocal: 'one',
+      causesSpecialEffects: ['Selective burn'],
+      aptitudeOnly: true,
+      immutable: true,
+    },
+  },
+  {
+    id: 'dt_stoneskin',
+    name: 'Stoneskin',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 15',
+    bookSp: 10,
+    powerType: 'armor',
+    attrSource: 'POW',
+    summary: 'Constant independent stone-hard hide (AV = POW Aptitude, Visible, Inherent, Immutable).',
+    categories: { ranged: false, others: false, invisible: false, constant: true, conscious: false, inherent: true },
+    modifiers: { aptitudeOnly: true, immutable: true },
+  },
+  {
+    id: 'dt_seagift',
+    name: 'Seagift',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 15',
+    bookSp: 12,
+    powerType: 'protect',
+    attrSource: 'POW',
+    summary: 'Breathe & endure rivers/seas safely (Invisible, Conscious, Inherent, Psych Lim: respect water shakt).',
+    categories: { ranged: false, others: false, invisible: true, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      psychLimRequired: true,
+      limitedEffectSp: 1,
+      limitedEffectNote: 'Rivers & seas only',
+      immutable: true,
+    },
+  },
+  {
+    id: 'dt_tk_wind',
+    name: 'Telekinesis (Wind)',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 15',
+    bookSp: 9,
+    powerType: 'telekinesis',
+    attrSource: 'POW',
+    summary: 'Invisible wind-borne telekinesis (only where winds blow, Aptitude only, Immutable).',
+    categories: { ranged: false, others: false, invisible: true, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      limitedEffectSp: 1,
+      limitedEffectNote: 'Only where winds blow',
+      aptitudeOnly: true,
+      immutable: true,
+    },
+  },
+  {
+    id: 'dt_rockshaper',
+    name: 'Rockshaper',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 16',
+    bookSp: 5,
+    powerType: 'create',
+    attrSource: 'HLT',
+    summary: 'Shapes stone/earth with moisture infusion (Min POW 6, 10s, Prepared, Whole object only, Stone/earth only).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '10s',
+      concEachUse: true,
+      gesturesOrVocal: 'one',
+      preparedTripwire: true,
+      causesSpecialEffects: ['Moisture shaping'],
+      aptitudeOnly: true,
+      limitedEffectSp: 4,
+      limitedEffectNote: 'Stone/earth only',
+      customLimitations: [{ id: 'dt_whole_obj', label: 'Whole object only', spReduction: 3 }],
+      immutable: true,
+    },
+  },
+  {
+    id: 'dt_beastgift',
+    name: 'Beastgift',
+    source: 'Dreamtime',
+    categoryLabel: 'Natural Gift',
+    refPage: 'Dreamtime p. 16',
+    bookSp: 7,
+    powerType: 'clairsentience',
+    attrSource: 'POW',
+    summary: 'Share senses with one animal species (Ranged, Invisible, 10s, beast won’t harm caster, Backfires).',
+    categories: { ranged: true, others: false, invisible: true, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      concTime: '10s',
+      gesturesOrVocal: 'one',
+      causesSpecialEffects: ['Beast will not harm user'],
+      backfiresOnFail: true,
+      psychLimRequired: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Single beast type only',
+      customLimitations: [{ id: 'dt_beast_res', label: 'POW vs POW+4 (target beast resists)', spReduction: 3 }],
+      immutable: true,
+    },
+  },
+
+  // ── DREAMTIME SHAMANIC RITUALS (pp. 17–19) ──────────────────────────────────
+  {
+    id: 'dt_banish_unwholesome',
+    name: 'Banishing the Unwholesome',
+    source: 'Dreamtime',
+    categoryLabel: 'Shamanic Ritual',
+    refPage: 'Dreamtime p. 17',
+    bookSp: 10,
+    powerType: 'block',
+    attrSource: 'HLT',
+    summary: '1-hr ritual with spirit rattle to annihilate a taboo/curse (includes +1 Time Multiple).',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1h',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      castingRollDiff: 6,
+      castingSkillName: 'Spirit knowledge',
+      causesSpecialEffects: ['Permanent annihilation of curse/taboo'],
+      backfiresOnFail: true,
+      aptitudeOnly: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Taboos & curses only',
+    },
+    multiples: [{ type: 'time', count: 1, label: 'Ritual Duration (Time Mult)' }],
+  },
+  {
+    id: 'dt_speak_ancestors',
+    name: 'Speak with Ancestors',
+    source: 'Dreamtime',
+    categoryLabel: 'Shamanic Ritual',
+    refPage: 'Dreamtime p. 18',
+    bookSp: 10,
+    powerType: 'detect',
+    attrSource: 'HLT',
+    summary: '1-hr ritual using remains for two-way truthful communion with ancestral spirits.',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1h',
+      gesturesOrVocal: 'both',
+      castingRollDiff: 6,
+      castingSkillName: 'Spirit knowledge',
+      targetResistLevel: 2,
+      targetResistStat: 'POW',
+      causesSpecialEffects: ['Two-way communication', 'Compels truth'],
+      sideEffect: true,
+      sideEffectNote: 'Headache',
+      backfiresOnFail: true,
+      limitedEffectSp: 1,
+      limitedEffectNote: 'Spirits only',
+    },
+  },
+  {
+    id: 'dt_blessing_earth',
+    name: 'Blessing of the Earth Mother',
+    source: 'Dreamtime',
+    categoryLabel: 'Shamanic Ritual',
+    refPage: 'Dreamtime p. 18',
+    bookSp: 16,
+    powerType: 'add',
+    attrSource: 'POW',
+    summary: '1-hr prepared ritual blessing others for up to 1 week (+1 Time Multiple).',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1h',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      castingRollDiff: 6,
+      castingSkillName: 'Spirit knowledge',
+      targetResistLevel: 3,
+      targetResistStat: 'POW',
+      backfiresOnFail: true,
+      preparedTripwire: true,
+    },
+    multiples: [{ type: 'time', count: 1, label: 'Blessing Duration (up to 1 wk)' }],
+  },
+  {
+    id: 'dt_endless_dream',
+    name: 'Journey to the Endless Dream',
+    source: 'Dreamtime',
+    categoryLabel: 'Shamanic Ritual',
+    refPage: 'Dreamtime p. 19',
+    bookSp: 10,
+    powerType: 'block',
+    attrSource: 'POW',
+    summary: '1-hr funerary ritual using remains to permanently lay the dead to rest (+1 Time Multiple).',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1h',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      castingRollDiff: 6,
+      castingSkillName: 'Spirit knowledge',
+      targetResistLevel: 1,
+      targetResistStat: 'POW',
+      causesSpecialEffects: ['Permanent banishment to Endless Dream'],
+      backfiresOnFail: true,
+      limitedEffectSp: 4,
+      limitedEffectNote: 'The dead only',
+    },
+    multiples: [{ type: 'time', count: 1, label: 'Permanent Rest (Time Mult)' }],
+  },
+  {
+    id: 'dt_bind_angry_spirit',
+    name: 'Bind the Angry Spirit',
+    source: 'Dreamtime',
+    categoryLabel: 'Shamanic Ritual',
+    refPage: 'Dreamtime p. 19',
+    bookSp: 10,
+    powerType: 'block',
+    attrSource: 'POW',
+    summary: '1-hr inherent shamanic exorcism that breaks possession and binds angry spirits.',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1h',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      castingRollDiff: 6,
+      castingSkillName: 'Spirit knowledge',
+      targetResistLevel: 1,
+      targetResistStat: 'POW',
+      backfiresOnFail: true,
+      causesSpecialEffects: ['Breaks possession'],
+      limitedEffectSp: 4,
+      limitedEffectNote: 'Angry spirits only',
+    },
+  },
+
+  // ── APOCALYPSE PSIONICS (pp. 33–37) ─────────────────────────────────────────
+  {
+    id: 'ap_psi_leech',
+    name: 'Psychic Leech',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 33',
+    bookSp: 6,
+    powerType: 'absorb',
+    attrSource: 'POW',
+    summary: 'Absorbs incoming psionic energy only (Min POW 3, Gestures, Backfire KO, Headache side effect).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      gesturesOrVocal: 'one',
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      backfiresOnFail: true,
+      sideEffect: true,
+      sideEffectNote: 'Headache; Backfire causes KO',
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Psionics only',
+      customLimitations: [{ id: 'ap_leech_res', label: 'POW vs POW+0', spReduction: 1 }],
+    },
+  },
+  {
+    id: 'ap_psi_armor',
+    name: 'Psychic Armor',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 33',
+    bookSp: 8,
+    powerType: 'armor',
+    attrSource: 'HLT',
+    summary: 'Mental shield preventing one specific mental psionic attack (Drains HLT, Headache, Immutable).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      preventsSpecialEffects: ['Mental psionic attack'],
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Specific mental attack only',
+      sideEffect: true,
+      sideEffectNote: 'Headache',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_pyrokinesis',
+    name: 'Pyrokinesis',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 34',
+    bookSp: 7,
+    powerType: 'blast',
+    attrSource: 'HLT',
+    summary: 'Ranged fire shaping & blast from existing fire focus (5s conc, Aptitude only, Pyromania Psych Lim).',
+    categories: { ranged: true, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '5s',
+      concEachUse: true,
+      causesSpecialEffects: ['Shape & manipulate fire'],
+      aptitudeOnly: true,
+      psychLimRequired: true,
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_echolocation',
+    name: 'Echolocation',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 34',
+    bookSp: 20,
+    powerType: 'detect',
+    attrSource: 'POW',
+    summary: 'Ranged invisible sonar allowing full combat targeting (weak vs ultrasonics, Immutable).',
+    categories: { ranged: true, others: false, invisible: true, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      sideEffect: true,
+      sideEffectNote: 'Headache',
+      causesSpecialEffects: ['Usable for combat targeting'],
+      weaknessRoll: 'uncommon_5',
+      weaknessNote: 'Ultrasonics disrupt sense',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_coercion',
+    name: 'Coercion',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 35',
+    bookSp: 5,
+    powerType: 'dominate',
+    attrSource: 'POW',
+    summary: 'Ranged invisible mental domination requiring visual contact (Min POW 6, 10s, POW vs POW+4, Immutable).',
+    categories: { ranged: true, others: true, invisible: true, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '10s',
+      targetResistLevel: 3,
+      targetResistStat: 'POW',
+      weaknessRoll: 'common_3',
+      weaknessNote: 'Requires visual contact',
+      backfiresOnFail: true,
+      sideEffect: true,
+      sideEffectNote: '1-pt headache (3-pt headache on backfire)',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_psi_strike',
+    name: 'Psychic Strike',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 35',
+    bookSp: 12,
+    powerType: 'mental_blast',
+    attrSource: 'POW',
+    summary: 'Ranged mental blast bypassing armor (Min POW 3, 2s conc, POW vs POW+4, Backfires on self).',
+    categories: { ranged: true, others: true, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '2s',
+      concEachUse: true,
+      targetResistLevel: 3,
+      targetResistStat: 'POW',
+      backfiresOnFail: true,
+      sideEffect: true,
+      sideEffectNote: 'Headache',
+    },
+  },
+  {
+    id: 'ap_psi_damping',
+    name: 'Psychic Damping',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 36',
+    bookSp: 12,
+    powerType: 'block',
+    attrSource: 'POW',
+    summary: 'Invisible anti-psionic blocking field (Min POW 6, 5s conc, Psionics only, Headache).',
+    categories: { ranged: false, others: false, invisible: true, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '5s',
+      sideEffect: true,
+      sideEffectNote: 'Headache',
+      limitedEffectSp: 4,
+      limitedEffectNote: 'Psionics only',
+    },
+  },
+  {
+    id: 'ap_pain_inducement',
+    name: 'Pain Inducement',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 36',
+    bookSp: 9,
+    powerType: 'subtract',
+    attrSource: 'HLT',
+    summary: 'Touch-delivered agony subtracting target AGL (Min POW 3, 1s, Melee combat roll, weak vs Pain Tolerance).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: false, inherent: true },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 3,
+      concTime: '1s',
+      combatRollEnabled: true,
+      combatRollType: 'melee',
+      causesSpecialEffects: ['Debilitating agony (subtracts AGL)'],
+      weaknessRoll: 'very_uncommon_7',
+      weaknessNote: 'Resisted/blunted by Pain Tolerance',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_psyche_sight',
+    name: 'Psyche Sight',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 37',
+    bookSp: 5,
+    powerType: 'precognition',
+    attrSource: 'POW',
+    summary: 'Independent danger-sense precognition for immediate self-defense (Aptitude only, Unreliable 7−, Immutable).',
+    categories: { ranged: false, others: false, invisible: true, constant: false, conscious: false, inherent: true },
+    modifiers: {
+      sideEffect: true,
+      sideEffectNote: 'Breaks concentration',
+      aptitudeOnly: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Immediate self-defense only',
+      weaknessRoll: 'very_uncommon_7',
+      weaknessNote: 'Unreliable (fails on 7−)',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_schreck',
+    name: 'Schreck (Banshee Wail)',
+    source: 'Apocalypse',
+    categoryLabel: 'Psionics',
+    refPage: 'Apocalypse p. 37',
+    bookSp: 8,
+    powerType: 'blast',
+    attrSource: 'HLT',
+    damageMode: 'nonlethal',
+    summary: 'Ranged non-lethal sonic shriek (1s, whisper-only side effect, affects hearing targets only, Immutable).',
+    categories: { ranged: true, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      concTime: '1s',
+      sideEffect: true,
+      sideEffectNote: 'Voice reduced to whisper afterward',
+      weaknessRoll: 'common_3',
+      weaknessNote: 'Hearing targets only',
+      immutable: true,
+    },
+  },
+
+  // ── APOCALYPSE SORCERY / RITUAL / DEVOTIONAL (pp. 38–43) ────────────────────
+  {
+    id: 'ap_fang_spray',
+    name: 'Fang Spray',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 38',
+    bookSp: 11,
+    powerType: 'blast',
+    attrSource: 'HLT',
+    summary: 'Hurls projectile focus as single lethal blast OR POW× DV1 spray (2s, Vocal+Gestures, RM0 combat roll).',
+    categories: { ranged: true, others: false, invisible: false, constant: false, conscious: false, inherent: false },
+    modifiers: {
+      concTime: '2s',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      combatRollEnabled: true,
+      combatRollType: 'ranged',
+      combatRollExtraRm: 0,
+      causesSpecialEffects: ['Single target OR POW × DV1 spray'],
+    },
+  },
+  {
+    id: 'ap_inescapable_devourer',
+    name: 'Inescapable Devourer',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 38',
+    bookSp: 11,
+    powerType: 'shapeshift',
+    attrSource: 'HLT',
+    summary: 'Terrifying predatory transformation inducing Fear checks (Min POW 6, 1s, Diff 6 Sorcery, One purpose).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '1s',
+      castingRollDiff: 6,
+      castingSkillName: 'Sorcery',
+      gesturesOrVocal: 'both',
+      causesSpecialEffects: ['Forces Fear checks'],
+      limitedEffectSp: 4,
+      limitedEffectNote: 'Single horrific devourer form/purpose',
+    },
+  },
+  {
+    id: 'ap_spirit_aid',
+    name: 'Spirit Aid',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 39',
+    bookSp: 10,
+    powerType: 'create',
+    attrSource: 'POW',
+    summary: '10-min summoning ritual for one spirit type (+1 Power Multiple; Backfire: spirit attacks caster).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '10m',
+      castingRollDiff: 8,
+      castingSkillName: 'Sorcery',
+      backfiresOnFail: true,
+      limitedEffectSp: 5,
+      limitedEffectNote: 'One spirit type only',
+    },
+    multiples: [{ type: 'power', count: 1, label: 'Summoned Spirit Strength (Power Mult)' }],
+  },
+  {
+    id: 'ap_spirit_bane',
+    name: 'Spirit Bane',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 39',
+    bookSp: 8,
+    powerType: 'block',
+    attrSource: 'POW',
+    summary: '10-min prepared ward/banishment against spirits & conjured entities (+1 Power Multiple).',
+    categories: { ranged: true, others: false, invisible: false, constant: false, conscious: false, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      concTime: '10m',
+      concEachUse: true,
+      gesturesOrVocal: 'both',
+      preparedTripwire: true,
+      castingRollDiff: 6,
+      castingSkillName: 'Sorcery',
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Spirits & created entities only',
+    },
+    multiples: [{ type: 'power', count: 1, label: 'Banishing Force (Power Mult)' }],
+  },
+  {
+    id: 'ap_medusaemania',
+    name: 'Medusaemania',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 40',
+    bookSp: 9,
+    powerType: 'shapeshift',
+    attrSource: 'POW',
+    summary: 'Transforms target toward stone (Touch, Others, Min POW 4, 2s, Vocal+Gestures, POW vs POW+0).',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: false, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 4,
+      concTime: '2s',
+      gesturesOrVocal: 'both',
+      targetResistLevel: 1,
+      targetResistStat: 'POW',
+    },
+  },
+  {
+    id: 'ap_sword_dervish',
+    name: 'Sword Dervish',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 40',
+    bookSp: 13,
+    powerType: 'create',
+    attrSource: 'HLT',
+    summary: '10-min ritual animating 10 kg of blades into an independent whirling construct (+1 Power & +1 Time Mult).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      minAttrRequired: true,
+      minAttrThreshold: 4,
+      concTime: '10m',
+      gesturesOrVocal: 'both',
+      causesSpecialEffects: ['Independent animated construct'],
+      backfiresOnFail: true,
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Sword dervish construct only (focus: 10 kg blades)',
+    },
+    multiples: [
+      { type: 'power', count: 1, label: 'Construct Strength (Power Mult)' },
+      { type: 'time', count: 1, label: 'Animation Duration (Time Mult)' },
+    ],
+  },
+  {
+    id: 'ap_death_sight',
+    name: 'Death Sight',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 41',
+    bookSp: 5,
+    powerType: 'clairsentience',
+    attrSource: 'POW',
+    summary: 'See through an undead creature’s eyes (Ranged, Invisible, 10s, blind to own senses, Immutable).',
+    categories: { ranged: true, others: true, invisible: true, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '10s',
+      gesturesOrVocal: 'one',
+      targetResistLevel: 1,
+      targetResistStat: 'POW',
+      backfiresOnFail: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Undead only; caster blind to own senses while linked',
+      immutable: true,
+    },
+  },
+  {
+    id: 'ap_control_elements',
+    name: 'Control Elements (Weather Control)',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 41',
+    bookSp: 10,
+    powerType: 'telekinesis',
+    attrSource: 'HLT',
+    summary: '10-min weather-shaping ritual (+1 Area Multiple; see Supplements Reference for Weather Area table).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      concTime: '10m',
+      gesturesOrVocal: 'both',
+      castingRollDiff: 8,
+      castingSkillName: 'Sorcery',
+      backfiresOnFail: true,
+      causesSpecialEffects: ['Atmospheric & weather manipulation'],
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Weather only',
+    },
+    multiples: [{ type: 'area', count: 1, label: 'Weather Radius (Area Mult)' }],
+  },
+  {
+    id: 'ap_melt',
+    name: 'Melt',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 42',
+    bookSp: 18,
+    powerType: 'shapeshift',
+    attrSource: 'POW',
+    summary: 'Liquefies living tissue on touch (Min POW 5, 1s, POW vs POW+6, +2 Time Multiples; Backfire: 3pt arm).',
+    categories: { ranged: false, others: true, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '1s',
+      minAttrRequired: true,
+      minAttrThreshold: 5,
+      targetResistLevel: 4,
+      targetResistStat: 'POW',
+      backfiresOnFail: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Living targets / single liquefied form only',
+    },
+    multiples: [{ type: 'time', count: 2, label: 'Sustained Melt (2× Time Mult)' }],
+  },
+  {
+    id: 'ap_dominate_dead',
+    name: 'Dominate Dead',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 42',
+    bookSp: 10,
+    powerType: 'dominate',
+    attrSource: 'HLT',
+    summary: 'Seizes control of Living Dead at range (Min POW 4, 1s, Diff 6 Sorcery, POW vs POW+0, gaunt side effect).',
+    categories: { ranged: true, others: true, invisible: false, constant: false, conscious: true, inherent: false },
+    modifiers: {
+      concTime: '1s',
+      minAttrRequired: true,
+      minAttrThreshold: 4,
+      targetResistLevel: 1,
+      targetResistStat: 'POW',
+      castingRollDiff: 6,
+      castingSkillName: 'Sorcery',
+      backfiresOnFail: true,
+      limitedEffectSp: 3,
+      limitedEffectNote: 'Living Dead only',
+      sideEffect: true,
+      sideEffectNote: 'Gaunt, pale appearance',
+    },
+  },
+  {
+    id: 'ap_repel_dead',
+    name: 'Repel Dead',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 43',
+    bookSp: 11,
+    powerType: 'armor',
+    attrSource: 'HLT',
+    summary: 'Protective ward repelling undead & spirits (Min POW 4, 1s, Diff 6 Sorcery, Inherent).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      concTime: '1s',
+      minAttrRequired: true,
+      minAttrThreshold: 4,
+      castingRollDiff: 6,
+      castingSkillName: 'Sorcery',
+      limitedEffectSp: 4,
+      limitedEffectNote: 'Undead & spirits only',
+    },
+  },
+  {
+    id: 'ap_elemental_form',
+    name: 'Elemental Form',
+    source: 'Apocalypse',
+    categoryLabel: 'Sorcery / Ritual',
+    refPage: 'Apocalypse p. 43',
+    bookSp: 10,
+    powerType: 'shapeshift',
+    attrSource: 'HLT',
+    summary: 'Transform self into a single element (Min POW 6, 5s, Diff 10 Sorcery, +1 Time Multiple).',
+    categories: { ranged: false, others: false, invisible: false, constant: false, conscious: true, inherent: true },
+    modifiers: {
+      concTime: '5s',
+      minAttrRequired: true,
+      minAttrThreshold: 6,
+      castingRollDiff: 10,
+      castingSkillName: 'Sorcery',
+      limitedEffectSp: 5,
+      limitedEffectNote: 'Single element only',
+      sideEffect: true,
+      sideEffectNote: 'Leaves elemental traces',
+    },
+    multiples: [{ type: 'time', count: 1, label: 'Elemental Duration (Time Mult)' }],
+  },
+];
+
+export const CORPS_SAMPLE_POWER_PRESETS: CorpsSamplePowerPreset[] = SAMPLE_POWER_SPECS.map(makeSamplePreset);
 
 function normalizeSixCategories(raw: Partial<SixCategories> | undefined, legacy?: Partial<PowerBuilderInput>): SixCategories {
   return {
@@ -1433,12 +2340,15 @@ export function evaluatePowerBlock(
     else if (line.delta < 0) negativeModSp += Math.abs(line.delta);
   }
 
-  let rawBuiltSp = baseCategorySp + positiveModSp - negativeModSp;
-  let omniCapApplied = false;
-  if (mods.omniPower && rawBuiltSp > 30) {
-    // CORPS Basic p. 98: Omni-power (+10) final cost capped at 30 SP (applies consistently to base and inheriting multiples)
-    rawBuiltSp = 30;
-    omniCapApplied = true;
+  const rawBuiltSp = baseCategorySp + positiveModSp - negativeModSp;
+  // CORPS Basic pp. 96–97: Omni-Power (+10 SP) requires buying the full 30 SP base (30 + 10 = 40 SP total before extra mods).
+  // In play, any shifted configuration of the power must total <= 30 SP (not counting the +10 Omni-Power surcharge itself).
+  const nonOmniConfigSp = mods.omniPower ? rawBuiltSp - 10 : rawBuiltSp;
+  const omniCapApplied = Boolean(mods.omniPower && nonOmniConfigSp > 30);
+  if (omniCapApplied) {
+    warnings.push(
+      `Omni-Power active config totals ${nonOmniConfigSp} SP (exceeds 30 SP in-play shift cap, Basic p. 97 — add ${nonOmniConfigSp - 30} SP of limitations when shifting to this config).`
+    );
   }
   void isBasePower;
 
@@ -1602,13 +2512,13 @@ function formatEffectForPower(
     case 'protect':
       return `Protect Rating ${effPow}`;
     case 'create':
-      return `Create ${effPow} units (${durationLabel})`;
+      return `Create up to ${effPow * effPow * 5} kg normal / ${effPow * effPow} AP+SP paranormal (${durationLabel}; −5 POW w/ formula)`;
     case 'shapeshift':
-      return `Shapeshift (±${Math.ceil(effPow / 2)} Size / form)`;
+      return `Shapeshift (${effPow} POW: ±1/Size, +5 species/stats/power, +1 AV or Attr)`;
     case 'alter_probability':
-      return `Alter Probability (${levelTag} ${effPow})`;
+      return `Alter Probability (±${effPow} to any die roll in area before rolling)`;
     case 'thermokinesis':
-      return `Thermokinesis (Thermal DV ${effPow} ${dmgMode})`;
+      return `Thermokinesis (±${effPow * effPow}°C/sec · Living: HLT vs Diff ${effPow + 3} → WB dmg = fail · Object: DV ${Math.max(0, effPow - 3)})`;
     default:
       return `${input.customPowerLabel?.trim() || 'Custom Power'} (${levelTag} ${effPow})`;
   }
@@ -1780,21 +2690,22 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   // Item / Cyber-Battery POW (p. 112): POW² AP (based on item's full POW rating)
   const finalApCost = input.attrSource === 'item_pow' ? sourcePow * sourcePow : 0;
 
-  // Religious Magic Difficulty (Expansion p. 23): round_half_up(sqrt((AP + SP) / 2))
+  // Religious Magic Difficulty (Expansion p. 23 table & Delabar example): ceil(sqrt(ceil((AP + SP) / 2)))
   const religiousMagicDiff = input.showReligiousDifficulty
-    ? roundHalfUp(Math.sqrt((finalApCost + finalSpCost) / 2))
+    ? Math.ceil(Math.sqrt(Math.max(1, Math.ceil((finalApCost + finalSpCost) / 2))))
     : null;
 
-  // Focus / Object Enchantment stats (Basic pp. 99–101)
+  // Focus / Object Enchantment stats (Basic pp. 100–101):
+  // 25 hrs & 1,000 Cr per SP; 50 hrs & 2,000 Cr per AP; Difficulty & AV bonus = ceil(sqrt(AP + SP))
   const totalApSp = finalApCost + finalSpCost;
   const rawSqrt = Math.ceil(Math.sqrt(Math.max(1, totalApSp)));
   const objectEnchantment: ObjectEnchantmentStats = {
     enabled: input.modifiers.inObject,
     totalApSp,
-    enchantDiff: totalApSp <= 36 ? rawSqrt : null,
+    enchantDiff: rawSqrt,
     itemAvBonus: rawSqrt,
-    creationHours: 25 * finalSpCost,
-    creationCostCr: 1000 * finalSpCost,
+    creationHours: 25 * finalSpCost + 50 * finalApCost,
+    creationCostCr: 1000 * finalSpCost + 2000 * finalApCost,
     rechargeHoursPerCharge: input.modifiers.rechargeable ? finalSpCost : null,
   };
 
@@ -2139,3 +3050,75 @@ export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput 
   }
   return null;
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PARANORMAL EXPANSION: COVENS, CULTS & SACRIFICE (Expansion pp. 22–24)
+// ═════════════════════════════════════════════════════════════════════════════
+
+export interface CovenCultSacrificeInput {
+  /** Primary / High Priest POW rating */
+  highPriestPow: number;
+  /** Number of Coven members present who know the exact same Power + modifiers (incl. High Priest) */
+  covenMembers: number;
+  /** Average POW contributed per extra coven member (capped at highPriestPow each) */
+  covenAvgMemberPow: number;
+  /** Number of Cult believers present and praying */
+  cultBelievers: number;
+  /** Number of unbelievers present (subtracted before sqrt) */
+  cultUnbelievers: number;
+  /** POW of sacrificial victim killed by the power user (0 = none) */
+  sacrificeVictimPow: number;
+}
+
+export interface CovenCultSacrificeResult {
+  covenExtraPowerMultiples: number;
+  covenPowerFactor: number;
+  covenExtraPooledPow: number;
+  covenTotalPow: number;
+  cultNetBelievers: number;
+  cultExtraPow: number;
+  sacrificeSpareEnergy: number;
+  combinedTotalPow: number;
+  summary: string;
+}
+
+export function calcCovenCultSacrifice(input: CovenCultSacrificeInput): CovenCultSacrificeResult {
+  const hpPow = Math.max(0, Math.round(Number(input.highPriestPow) || 0));
+  const members = Math.max(0, Math.round(Number(input.covenMembers) || 0));
+  const avgContrib = Math.max(0, Math.min(hpPow, Math.round(Number(input.covenAvgMemberPow) || 0)));
+  const extraMembers = Math.max(0, members - 1);
+  // Expansion p. 22: automatic Power Multiple per member beyond the first; each member contributes up to High Priest's POW
+  const covenExtraPowerMultiples = extraMembers;
+  const covenPowerFactor = Math.pow(2, Math.min(20, covenExtraPowerMultiples));
+  const covenExtraPooledPow = extraMembers * avgContrib;
+  const covenTotalPow = hpPow + covenExtraPooledPow;
+
+  // Expansion pp. 22–23: Cult extra POW = floor(sqrt(max(0, believers - unbelievers)))
+  const believers = Math.max(0, Math.round(Number(input.cultBelievers) || 0));
+  const unbelievers = Math.max(0, Math.round(Number(input.cultUnbelievers) || 0));
+  const cultNetBelievers = Math.max(0, believers - unbelievers);
+  const cultExtraPow = Math.floor(Math.sqrt(cultNetBelievers));
+
+  // Expansion p. 24: Sacrifice releases victim's POW × 2 spare energy at point of death
+  const victimPow = Math.max(0, Math.round(Number(input.sacrificeVictimPow) || 0));
+  const sacrificeSpareEnergy = victimPow * 2;
+
+  const combinedTotalPow = covenTotalPow + cultExtraPow + sacrificeSpareEnergy;
+  const parts: string[] = [];
+  if (extraMembers > 0) parts.push(`Coven: +${extraMembers} Power Mult (×${covenPowerFactor.toLocaleString()}) & +${covenExtraPooledPow} POW`);
+  if (cultExtraPow > 0) parts.push(`Cult: +${cultExtraPow} POW (${cultNetBelievers} net believers)`);
+  if (sacrificeSpareEnergy > 0) parts.push(`Sacrifice: +${sacrificeSpareEnergy} spare POW`);
+
+  return {
+    covenExtraPowerMultiples,
+    covenPowerFactor,
+    covenExtraPooledPow,
+    covenTotalPow,
+    cultNetBelievers,
+    cultExtraPow,
+    sacrificeSpareEnergy,
+    combinedTotalPow,
+    summary: parts.length > 0 ? parts.join(' · ') : 'Solo caster (no Coven/Cult/Sacrifice bonus)',
+  };
+}
+

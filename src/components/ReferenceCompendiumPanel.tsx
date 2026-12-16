@@ -6,6 +6,9 @@ import {
   CORPS_BESTIARY,
 } from '../data/corpsBestiary';
 import {
+  APOCALYPSE_RACES_REF,
+  APOCALYPSE_RULES_SUMMARY,
+  APOCALYPSE_WEATHER_AREA,
   BLOWTHROUGH_BLOWOFF_NOTE,
   BLOWTHROUGH_BLOWOFF_RULES,
   CALLED_SHOT_SPECIAL_EFFECTS,
@@ -17,6 +20,10 @@ import {
   COVER_MATERIAL_THICKNESS,
   CREATURE_FEAR_WORLD_MODS,
   CYBERWARE_REF,
+  DREAMTIME_CLAN_RULES,
+  DREAMTIME_HERBS_REF,
+  DREAMTIME_POETIC_DIFF,
+  DREAMTIME_TALISMANS_REF,
   FACING_MODIFIERS,
   FALSE_ID_COSTS,
   FOOT_TURN_MODE,
@@ -28,6 +35,12 @@ import {
   SAMPLE_TASK_DIFFICULTIES,
   SPOTTING_MODIFIERS,
   TASK_DIFFICULTY_CHART,
+  TIMELORDS_BUYING_POWER,
+  TIMELORDS_DIVERGENCE,
+  TIMELORDS_JUMP_STABILITY,
+  TIMELORDS_MATRIX_MODS,
+  TIMELORDS_MATRIX_SCATTER,
+  TIMELORDS_SELF_STR_CALIBRATION,
   TIME_MULTIPLIERS,
   TRAVEL_FARES_REF,
 } from '../data/corpsReference';
@@ -66,8 +79,12 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
 
   // Reference state (session-persisted across tabs until browser tab/app closes)
   const [refSection, setRefSection] = useSessionState<
-    'limits_tasks' | 'combat' | 'conceal_spot' | 'law_travel' | 'powers_cyber'
+    'limits_tasks' | 'combat' | 'conceal_spot' | 'law_travel' | 'powers_cyber' | 'supplements'
   >('corps_ref_section', 'limits_tasks');
+  const [supBookFilter, setSupBookFilter] = useSessionState<'all' | 'timelords' | 'dreamtime' | 'apocalypse'>(
+    'corps_ref_sup_book',
+    'all'
+  );
   const [concealAttireIdx, setConcealAttireIdx] = useSessionState<number>('corps_ref_conceal_attire', 7);
   const [concealItemSize, setConcealItemSize] = useSessionState<number>('corps_ref_conceal_size', 3);
   const [concealRangeM, setConcealRangeM] = useSessionState<number>('corps_ref_conceal_range', 2);
@@ -417,6 +434,7 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
               ['conceal_spot', 'Concealing, Spotting & Weapon Fear'],
               ['law_travel', 'Law, Crime, False ID & Travel Fares'],
               ['powers_cyber', 'Paranormal Powers & Cyberware'],
+              ['supplements', 'Supplements (TL / DT / Apoc)'],
             ] as const
           ).map(([k, lbl]) => (
             <button
@@ -1078,6 +1096,301 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* SECTION F: OFFICIAL BTRC SUPPLEMENTS (TimeLords / Dreamtime / Apocalypse) */}
+      {refSection === 'supplements' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2">
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              Official supplement rules tables from <strong className="text-[var(--ink-main)]">TimeLords</strong> (BTRC #7106),{' '}
+              <strong className="text-[var(--ink-main)]">Dreamtime</strong>, and{' '}
+              <strong className="text-[var(--ink-main)]">Apocalypse</strong> (BTRC #7104).
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['all', 'All Supplements'],
+                  ['timelords', 'TimeLords'],
+                  ['dreamtime', 'Dreamtime'],
+                  ['apocalypse', 'Apocalypse'],
+                ] as const
+              ).map(([bk, lbl]) => (
+                <button
+                  key={bk}
+                  type="button"
+                  onClick={() => setSupBookFilter(bk)}
+                  className={`px-2 py-1 text-[11px] border cursor-pointer ${
+                    supBookFilter === bk
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-semibold'
+                      : 'bg-[var(--bg-well)] text-[var(--ink-main)] border-[var(--border-line)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* TIMELORDS */}
+          {(supBookFilter === 'all' || supBookFilter === 'timelords') && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  TimeLords — Jump Stability &amp; Matrix Modifiers (pp. 38, 130)
+                </h3>
+                <div className="space-y-1">
+                  {TIMELORDS_JUMP_STABILITY.map((row) => (
+                    <div key={row.rating} className="p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px]">
+                      <span className="font-mono-num font-bold text-[var(--accent)]">{row.rating}</span>{' '}
+                      <span className="font-semibold text-[var(--ink-main)]">({row.status}):</span>{' '}
+                      <span className="text-[var(--ink-muted)]">{row.effect}</span>
+                    </div>
+                  ))}
+                </div>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Matrix Jump Modifier</th>
+                      <th className="p-1">Diff</th>
+                      <th className="p-1">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {TIMELORDS_MATRIX_MODS.map((m) => (
+                      <tr key={m.mod} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-semibold">{m.mod}</td>
+                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{m.value}</td>
+                        <td className="p-1 text-[var(--ink-muted)]">{m.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  TimeLords — Matrix Jump Miss / Scatter Table (p. 38)
+                </h3>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Miss</th>
+                      <th className="p-1">Time Error</th>
+                      <th className="p-1">Space Error</th>
+                      <th className="p-1">Timelines</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {TIMELORDS_MATRIX_SCATTER.map((s) => (
+                      <tr key={s.miss} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-mono-num font-bold text-[var(--accent)]">{s.miss}</td>
+                        <td className="p-1 font-mono-num">{s.time}</td>
+                        <td className="p-1 font-mono-num">{s.space}</td>
+                        <td className="p-1 font-mono-num">{s.timeline}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  TimeLords — Temporal Divergence (p. 41) &amp; Self-STR Calibration (p. 15)
+                </h3>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Effect</th>
+                      <th className="p-1">Div. Pts</th>
+                      <th className="p-1">Window</th>
+                      <th className="p-1">Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {TIMELORDS_DIVERGENCE.map((d) => (
+                      <tr key={d.effect} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-mono-num font-bold">{d.effect}</td>
+                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{d.points}</td>
+                        <td className="p-1 font-mono-num">{d.timeframe}</td>
+                        <td className="p-1 text-[var(--ink-muted)]">{d.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="pt-1 border-t border-[var(--border-line)]">
+                  <div className="text-[11px] font-semibold text-[var(--ink-main)] mb-1">
+                    Optional “Playing Yourself” STR Calibration (p. 15 — Core STR remains canonical)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                    {TIMELORDS_SELF_STR_CALIBRATION.map((c) => (
+                      <div key={c.test} className="p-1 bg-[var(--bg-well)] border border-[var(--border-line)]">
+                        <div className="flex justify-between font-semibold">
+                          <span>{c.test}</span>
+                          <span className="font-mono-num text-[var(--accent)]">{c.formula}</span>
+                        </div>
+                        <div className="text-[10.5px] text-[var(--ink-muted)]">{c.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  TimeLords — Historical Buying Power &amp; Haggling (p. 131)
+                </h3>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  Quick Haggling: Roll 1d10 (+1 if stranger, +1 if visibly wealthy); price shifts ±10% per point above/below 5.
+                </p>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Era / Year</th>
+                      <th className="p-1">2000 Cr Buying Power</th>
+                      <th className="p-1">Avg Wage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {TIMELORDS_BUYING_POWER.map((b) => (
+                      <tr key={b.year} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-semibold">{b.year}</td>
+                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{b.mult}</td>
+                        <td className="p-1 font-mono-num">{b.wage}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* DREAMTIME */}
+          {(supBookFilter === 'all' || supBookFilter === 'dreamtime') && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  Dreamtime — Poetic Magic, Aspecting &amp; Clan Rules (pp. 20–25, 35–36)
+                </h3>
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {DREAMTIME_POETIC_DIFF.map((p) => (
+                    <div
+                      key={p.duration}
+                      className="px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num"
+                    >
+                      <span className="text-[var(--ink-muted)]">{p.duration}:</span>{' '}
+                      <strong className="text-[var(--accent)]">Diff {p.diff}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  {DREAMTIME_CLAN_RULES.map((r) => (
+                    <div key={r.title} className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px]">
+                      <div className="font-semibold text-[var(--ink-main)]">{r.title}</div>
+                      <div className="text-[var(--ink-muted)]">{r.note}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  Dreamtime — Herbalism (pp. 11–12) &amp; Talismans (p. 22)
+                </h3>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Herb</th>
+                      <th className="p-1">Find / Time</th>
+                      <th className="p-1">Effect</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {DREAMTIME_HERBS_REF.map((h) => (
+                      <tr key={h.name} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-semibold whitespace-nowrap">{h.name}</td>
+                        <td className="p-1 font-mono-num text-[var(--accent)] whitespace-nowrap">
+                          {h.diff} · {h.time}
+                        </td>
+                        <td className="p-1 text-[var(--ink-muted)]">{h.effect}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="pt-1 border-t border-[var(--border-line)] space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--ink-main)]">Sacred Talismans (p. 22)</div>
+                  {DREAMTIME_TALISMANS_REF.map((t) => (
+                    <div key={t.name} className="p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px]">
+                      <strong className="text-[var(--accent)]">{t.name}:</strong>{' '}
+                      <span className="text-[var(--ink-muted)]">{t.effect}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* APOCALYPSE */}
+          {(supBookFilter === 'all' || supBookFilter === 'apocalypse') && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  Apocalypse — Playable Races &amp; Point Budgets (pp. 8–14)
+                </h3>
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                      <th className="p-1">Race / Origin</th>
+                      <th className="p-1">Budget</th>
+                      <th className="p-1">Framework / Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {APOCALYPSE_RACES_REF.map((r) => (
+                      <tr key={r.race} className="border-b border-[var(--border-line)]">
+                        <td className="p-1 font-semibold">
+                          <div>{r.race}</div>
+                          <div className="text-[10px] text-[var(--ink-muted)]">{r.lifespan}</div>
+                        </td>
+                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{r.budget}</td>
+                        <td className="p-1 text-[var(--ink-muted)]">
+                          <span className="font-semibold text-[var(--ink-main)]">{r.magic}.</span> {r.notes}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
+                  Apocalypse — Frameworks, Undead, Necrology &amp; Weather Area (pp. 15–46)
+                </h3>
+                <div className="space-y-1.5">
+                  {APOCALYPSE_RULES_SUMMARY.map((item) => (
+                    <div key={item.title} className="p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] text-[11px]">
+                      <div className="font-semibold text-[var(--ink-main)]">{item.title}</div>
+                      <div className="text-[var(--ink-muted)]">{item.note}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-1 border-t border-[var(--border-line)]">
+                  <div className="text-[11px] font-semibold text-[var(--ink-main)] mb-1">
+                    Weather Control Area Multiples (Apocalypse p. 41)
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-5 gap-1 text-[10.5px] font-mono-num">
+                    {APOCALYPSE_WEATHER_AREA.map((w) => (
+                      <div key={w.mult} className="px-1.5 py-0.5 bg-[var(--bg-well)] border border-[var(--border-line)] flex justify-between">
+                        <span className="text-[var(--ink-muted)]">×{w.mult}</span>
+                        <strong className="text-[var(--accent)]">{w.radius}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

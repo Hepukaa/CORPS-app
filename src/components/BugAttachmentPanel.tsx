@@ -116,7 +116,7 @@ export const BugAttachmentPanel: React.FC<Props> = ({
         <span className="flex items-center gap-2 text-xs font-bold text-[var(--ink-main)]">
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />}
           <Bug className="w-3.5 h-3.5 text-[var(--warn)]" />
-          Design Bugs &amp; Flaws (VDS pp. 109–111)
+          Design Bugs &amp; Flaws (VDS pp. 109–114)
         </span>
         <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
           {bugs.length === 0

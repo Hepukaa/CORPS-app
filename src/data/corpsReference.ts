@@ -515,3 +515,158 @@ export const CYBERWARE_REF = [
     effect: 'Gases or Self-Contained Breathing: 9 AP / 18 SP (18K/18K). Vacuum or Radiation sealing: 16 AP / 15 SP (32K/15K).',
   },
 ];
+
+// ═════════════════════════════════════════════════════════════════════════════
+// OFFICIAL BTRC SUPPLEMENTS REFERENCE (TimeLords / Dreamtime / Apocalypse)
+// ═════════════════════════════════════════════════════════════════════════════
+
+export const TIMELORDS_JUMP_STABILITY = [
+  { rating: 'JS 1', status: 'Destroyed / Ignites', effect: 'Destroyed on Jump; volatile fuels, explosives, and batteries ignite or rupture.' },
+  { rating: 'JS 2', status: 'Minor Mech Damage', effect: 'Minor spring/mechanical/electronic damage + volatiles ignite (repairable).' },
+  { rating: 'JS 3', status: 'Safe if Unloaded', effect: 'Survives Jump intact if unloaded and energy/power cells are removed.' },
+  { rating: 'JS 4', status: 'Unaffected', effect: 'Completely unaffected by Jump stress (minor cosmetic surface pitting at worst).' },
+];
+
+export const TIMELORDS_MATRIX_MODS = [
+  { mod: 'Base Jump Difficulty', value: 'Diff 12', note: '10 sec activation, WIL Matrix skill (TimeLords p.38).' },
+  { mod: 'Extra Passenger', value: '+1 Diff each', note: 'Per additional person carried in the Jump field.' },
+  { mod: 'Skilled Helper', value: '−2 Diff each', note: 'Helper with ≥ half operator’s Matrix skill (max −6 total).' },
+  { mod: 'Poor Destination Description', value: '+3 Diff', note: 'Incomplete, secondhand, or vague coordinates/era.' },
+  { mod: 'AWR Impairment', value: '+1 Diff / pt', note: 'Any AWR impairment or sensory interference adds directly.' },
+  { mod: 'Phantom Timeline', value: '+3 Diff', note: 'Jumping to or from an unstable/phantom timeline branch.' },
+  { mod: 'Space-Only Jump (same time)', value: '−3 Diff', note: 'Spatial relocation within the same instant/timeline.' },
+  { mod: 'Extra Leg / Multi-Hop', value: '+1 Diff / leg', note: 'Chained waypoints or relay hops.' },
+  { mod: 'Combat / Distractions', value: '+3 to +6 Diff', note: 'Under fire, turbulence, or extreme mental stress.' },
+];
+
+export const TIMELORDS_MATRIX_SCATTER = [
+  { miss: 0, time: 'On target', space: 'On target', timeline: '0 TL' },
+  { miss: 1, time: '1 week', space: '10 km', timeline: '0 TL' },
+  { miss: 2, time: '2 weeks', space: '20 km', timeline: '0 TL' },
+  { miss: 3, time: '1 month', space: '40 km', timeline: '0 TL' },
+  { miss: 4, time: '2 months', space: '80 km', timeline: '1 TL' },
+  { miss: 5, time: '4 months', space: '160 km', timeline: '1 TL' },
+  { miss: 6, time: '8 months', space: '320 km', timeline: '1 TL' },
+  { miss: 7, time: '15 months', space: '640 km', timeline: '2 TL' },
+  { miss: 8, time: '2.5 years', space: '1,250 km', timeline: '2 TL' },
+  { miss: 9, time: '5 years', space: '2,500 km', timeline: '2 TL' },
+  { miss: 10, time: '10 years', space: '5,000 km', timeline: '3 TL' },
+  { miss: 11, time: '20 years', space: '10,000 km', timeline: '3 TL' },
+  { miss: 12, time: '40 years', space: 'Wrong planet', timeline: '4 TL' },
+  { miss: 13, time: '80 years', space: 'Wrong planet', timeline: '4 TL' },
+];
+
+export const TIMELORDS_DIVERGENCE = [
+  { effect: '0', points: '1 pt', timeframe: '1,000 yr', note: 'Negligible ripple absorbed by history.' },
+  { effect: '2', points: '4 pts', timeframe: '250 yr', note: 'Minor personal/local alteration.' },
+  { effect: '4', points: '16 pts', timeframe: '60 yr', note: 'Noticeable local historical change.' },
+  { effect: '6', points: '64 pts', timeframe: '15 yr', note: 'Regional divergence pressure.' },
+  { effect: '8', points: '250 pts', timeframe: '4 yr', note: 'Major historical pivot approaching split.' },
+  { effect: '10', points: '1,000 pts', timeframe: '1 yr', note: 'Threshold: spawns a new parallel timeline branch.' },
+  { effect: '14', points: '16,000 pts', timeframe: '2 weeks', note: 'Rapid geopolitical / technological split.' },
+  { effect: '18', points: '250,000 pts', timeframe: '1 day', note: 'Catastrophic divergence wave.' },
+  { effect: '20', points: '1,000,000 pts', timeframe: '6 hours', note: 'Instantaneous macro-historical rupture.' },
+];
+
+export const TIMELORDS_BUYING_POWER = [
+  { year: '2000 CE', mult: '1.0 Cr', wage: '5.00 Cr/hr' },
+  { year: '1990 CE', mult: '1.6 Cr', wage: '3.13 Cr/hr' },
+  { year: '1980 CE', mult: '2.5 Cr', wage: '2.00 Cr/hr' },
+  { year: '1970 CE', mult: '3.3 Cr', wage: '1.52 Cr/hr' },
+  { year: '1950 CE', mult: '5.0 Cr', wage: '1.00 Cr/hr' },
+  { year: '1925 CE', mult: '10 Cr', wage: '0.50 Cr/hr' },
+  { year: '1900 CE', mult: '12 Cr', wage: '0.42 Cr/hr' },
+  { year: '1850 CE', mult: '14 Cr', wage: '0.36 Cr/hr' },
+  { year: '1800 CE', mult: '17 Cr', wage: '0.29 Cr/hr' },
+  { year: '1600 CE', mult: '20 Cr', wage: '0.25 Cr/hr' },
+  { year: '1300 CE', mult: '25 Cr', wage: '0.20 Cr/hr' },
+  { year: '1000 CE', mult: '35 Cr', wage: '0.14 Cr/hr' },
+  { year: '0 CE', mult: '50 Cr', wage: '0.10 Cr/hr' },
+];
+
+export const TIMELORDS_SELF_STR_CALIBRATION = [
+  { test: 'Carry (full load)', formula: '(STR + 0)² kg', note: 'Standard CORPS lift baseline.' },
+  { test: 'Push (1-arm)', formula: '(STR + 1)² kg', note: 'Single-arm press / shove calibration.' },
+  { test: 'Push (2-arm)', formula: '(STR + 2)² kg', note: 'Bench press / pushup (~70% bodyweight).' },
+  { test: 'Pull (1-arm)', formula: '(STR + 2)² kg', note: 'Single-arm dead-pull / row.' },
+  { test: 'Push (1-leg)', formula: '(STR + 3)² kg', note: 'Single-leg press.' },
+  { test: 'Pull (2-arm)', formula: '(STR + 4)² kg', note: 'Two-hand deadlift / heavy haul.' },
+  { test: 'Push (2-leg)', formula: '(STR + 5)² kg', note: 'Two-leg squat / leg press.' },
+];
+
+export const DREAMTIME_POETIC_DIFF = [
+  { duration: '1 sec', diff: 1 },
+  { duration: '2–4 sec', diff: 2 },
+  { duration: '5–9 sec', diff: 3 },
+  { duration: '10–16 sec', diff: 4 },
+  { duration: '1 min', diff: 7 },
+  { duration: '10 min', diff: 11 },
+  { duration: '1 hour', diff: 14 },
+];
+
+export const DREAMTIME_HERBS_REF = [
+  { name: 'Stip grass', diff: 'Diff 4', time: '1 hr', effect: 'Crushed stems slow bleeding; −1 Diff to First Aid.' },
+  { name: 'Bac grass', diff: 'Diff 5', time: '1 hr', effect: 'Bound on wound adds +1 HLT for natural healing (reapply daily).' },
+  { name: 'Marion berries', diff: 'Diff 7', time: '4 hr', effect: 'Fresh: +1 AGL briefly; dried tea: awake all night. Crash: −1 AWR until next sunrise/sunset.' },
+  { name: 'Shaktbane', diff: 'Diff 9', time: '4 hr', effect: 'Fresh fern: +2 Diff to all magic by/against carrier; −2 Diff coercing unwholesome shakt.' },
+  { name: 'Fire eyes', diff: 'Diff 9', time: '4 hr', effect: 'Tossed in fire: reveals events within sight of any fire <1 day’s walk away, OR ignites 1 touched object before sunset.' },
+  { name: 'Gonzoroot', diff: 'Diff 8', time: '4 hr', effect: 'Grants Pain Tolerance (or upgrades vs lethal), +2 Initiative (+1 action/turn), all skills +2 Diff, spirit visions; overuse risks permanent possession.' },
+  { name: 'Visionroot', diff: 'Diff 8', time: '4 hr', effect: 'Astral spirit walk; AWR task (Diff 10+) for vision info, then Diff 8 HLT task or +1 lethal impairment per pt failed.' },
+];
+
+export const DREAMTIME_TALISMANS_REF = [
+  { name: 'Sunstone', effect: 'Radiates solar warmth/light and bolsters fire & daytime shakt rituals; wards cold/darkness.' },
+  { name: 'Black Tear', effect: 'Dark volcanic charm aiding stealth, spirit wards, and resistance against hostile shakt.' },
+  { name: 'Pointed Rock', effect: 'Carved hunter’s talisman focusing strikes, tracking, and wind/stone gifts.' },
+  { name: 'Motherstone', effect: 'Sacred Earth Mother focus blessing healing, fertility, hearth protection, and Shamanic rituals.' },
+];
+
+export const DREAMTIME_CLAN_RULES = [
+  { title: 'Poetic Magic & Aspecting (pp.20–21)', note: '10 SP base framework; every non-Afflicted PC receives 10 free SP. Repeating the same effect permanently subtracts −1 SP outside positively aspected sites (±1 to ±5 SP); max duration 1 week.' },
+  { title: 'Clan Far Traveller (p.35)', note: 'Female PCs take −10 AP/SP Physical Lim: +10 Diff to call female-aspected or animal shakt (except Clan shakt, Earth Mother, Moon shakt).' },
+  { title: 'Clan Ugrik (p.35)', note: '0-pt Limitation: may never have a great Destiny and cannot start with any Attribute or Skill higher than another Clan’s best PC.' },
+  { title: 'Clan Sem (p.36)', note: 'Mandatory Level 2 Psych Lim (−4 AP/SP): deep distrust of outsiders.' },
+  { title: 'Taboo Backlash (p.25)', note: 'Breaking spiritual taboos incurs a −1 permanent attribute curse until lifted by Banishing the Unwholesome. Afflicted (POW 1) are immune to spiritual taboo backlashes.' },
+];
+
+export const APOCALYPSE_RACES_REF = [
+  { race: 'Human', budget: '120 AP / 80 SP', lifespan: 'Normal', magic: 'Any framework (with background)', notes: 'Over age 50 gains Natural Debility in POW.' },
+  { race: 'Solarri (Gold Alferi)', budget: '150 AP / 150 SP', lifespan: '~1,200 yr', magic: 'Ritual magic only', notes: 'Sun-aligned high Alferi aristocracy.' },
+  { race: 'Lunarri (Silver Alferi)', budget: '150 AP / 150 SP', lifespan: '~1,200 yr', magic: 'Psionics only', notes: 'Lunarri Syndrome: mental block caps tech at late TL9 (25%+ researcher insanity).' },
+  { race: 'Obscurarri (Dark Alferi)', budget: '150 AP / 150 SP', lifespan: '~1,200 yr', magic: 'Necromancy only', notes: 'Symbiotic pact with the Living Dead.' },
+  { race: 'Indomitarri (Wild Alferi)', budget: '180 AP / 120 SP', lifespan: '~1,200 yr', magic: 'Totemic / Elemental only', notes: 'Annual Dance of the Dead (Diff 15 AGL+HLT) unlocks up to 10 SP totemic power +1 Fame.' },
+  { race: 'Half-Alferi', budget: '135 AP / 115 SP', lifespan: '~300 yr', magic: 'Parent-dependent', notes: 'Average of Human + Alferi parent budgets; susceptible to The Rot.' },
+  { race: 'Rotted One (Affliction)', budget: '−5 Fame', lifespan: 'Wasting', magic: 'As base race', notes: 'Humans/half-Alferi only. Every 1d10×1d10 days −1 AP (random STR/AGL/HLT); no AP training; undead ignore; turns Zombie on organ failure.' },
+];
+
+export const APOCALYPSE_WEATHER_AREA = [
+  { mult: 1, radius: '1 m' },
+  { mult: 2, radius: '2 m' },
+  { mult: 3, radius: '4 m' },
+  { mult: 4, radius: '8 m' },
+  { mult: 5, radius: '12 m' },
+  { mult: 6, radius: '18 m' },
+  { mult: 7, radius: '25 m' },
+  { mult: 8, radius: '35 m' },
+  { mult: 9, radius: '50 m' },
+  { mult: 10, radius: '70 m' },
+  { mult: 11, radius: '100 m' },
+  { mult: 12, radius: '140 m' },
+  { mult: 13, radius: '200 m' },
+  { mult: 14, radius: '280 m' },
+  { mult: 15, radius: '400 m' },
+  { mult: 16, radius: '500 m' },
+  { mult: 17, radius: '650 m' },
+  { mult: 18, radius: '800 m' },
+  { mult: 19, radius: '950 m' },
+  { mult: 20, radius: '1,100 m' },
+];
+
+export const APOCALYPSE_RULES_SUMMARY = [
+  { title: 'Power Frameworks (p.32)', note: 'Psionics: max 1 Multiple, headache side effect. Sorcery: prepable combat/utility spells. Ritual: 10m+ casting, >1 Multiple allowed. Devotional: requires Eternal Psych Lim.' },
+  { title: 'Aspecting Zones (p.44)', note: 'Damping zones penalize POW/casting; Enhancing zones boost POW or waive limits; Flux zones distort/randomize outcomes and imprint storm-grown Mana roots.' },
+  { title: 'Necrology Called Shots (p.30)', note: 'Succeeding on a Necrology check at the called-shot Difficulty adds +1 DV against Living Dead.' },
+  { title: 'Dead PC → Ghul Conversion (p.16)', note: 'Fallen PC rising as a Ghul: −1 STR, −1 AGL, AWR = ceil(AWR/2), WIL = ceil(WIL/2), HLT = 0 (—), POW = ceil(WIL/2); retains partial memory and officer authority.' },
+  { title: 'Foci & Boosters (pp.45–46)', note: 'Runestones store/focus spells; Mana root grants +5 POW for 1 hr (−1 POW cap crash ~1 day); Alfar Psi-Booster Cyberware augments psionic output; Cacao beans act as addictive power stimulants.' },
+];
+

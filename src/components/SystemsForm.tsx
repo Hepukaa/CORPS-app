@@ -15,6 +15,8 @@ import {
   CraftPrecisionKey,
   CraftingInput,
   ExplosionInput,
+  HOLE_FLOW_RATES,
+  HoleSizeKey,
   PRECISION_OPTS,
   PowerPlantInput,
   QA_OPTS,
@@ -29,6 +31,9 @@ import {
   TimeModKey,
   ToolsQualityKey,
   TrainInput,
+  VehFacingKey,
+  VehMediumKey,
+  VehicleCombatInput,
   VehicleWeaponInput,
   WORK_ENV_OPTS,
   WorkEnvKey,
@@ -53,6 +58,7 @@ export const SYSTEM_SUB_TABS: { key: SystemSubTab; label: string }[] = [
   { key: 'armor', label: 'Armor & Personal' },
   { key: 'explosion', label: 'Explosions' },
   { key: 'veh_weapon', label: 'Veh. Weapons' },
+  { key: 'veh_combat', label: 'Veh. Combat' },
   { key: 'crafting', label: 'Crafting & Bugs' },
   { key: 'power_plant', label: 'Power Plant' },
   { key: 'train', label: 'Trains & Rail' },
@@ -212,6 +218,15 @@ export const VehicleWeaponForm: React.FC<{
         step={10}
         min={0}
       />
+      {(v.mountType === 'turret') && (
+        <NumField
+          label="Turret traverse speed doublings (0–4, VDS p. 52)"
+          value={v.turretSpeedDoublings || 0}
+          onChange={(x) => upd('turretSpeedDoublings', Math.max(0, Math.min(4, Math.round(x))))}
+          min={0}
+          max={4}
+        />
+      )}
       <CheckField label="Gyro-stabilized mount (+15% mass, fires on the move)" checked={Boolean(v.stabilized)} onChange={(x) => upd('stabilized', x)} />
       {!isEnergy && (
         <CheckField label="Autoloader / mechanical feed (+20% mass, ½ reload)" checked={Boolean(v.autoloader)} onChange={(x) => upd('autoloader', x)} />
@@ -219,6 +234,7 @@ export const VehicleWeaponForm: React.FC<{
       {isRocket && (
         <CheckField label="Guided / seeker missile (×3 ammo Cr, +25% RM)" checked={Boolean(v.guidedMissile)} onChange={(x) => upd('guidedMissile', x)} />
       )}
+      <CheckField label="Indirect fire / artillery dispersion table (VDS p. 93)" checked={Boolean(v.indirectFire)} onChange={(x) => upd('indirectFire', x)} />
       {isEnergy && (
         <CheckField
           label="High-density storage bank (TL13+)"
@@ -433,21 +449,26 @@ export const PowerPlantForm: React.FC<{
       <NumField label="Output power per unit (kW)" value={v.outputKw} onChange={(x) => upd('outputKw', x)} step={50} min={0.1} />
       <NumField label="Parallel / redundant units (1–12)" value={v.plantCount || 1} onChange={(x) => upd('plantCount', x)} min={1} max={12} />
       <SelField
-        label="Throttle operating regime (p. 25)"
+        label="Throttle operating regime (VDS p. 14)"
         value={v.throttle || 'full'}
         options={[
           ['full', 'Full Power (100% kW / 100% fuel)'],
-          ['cruise', 'Cruise (50% kW / 40% fuel / ×2 maint)'],
-          ['trolling', 'Trolling (10% kW / 10% fuel / ×4 maint)'],
-          ['maint', 'Standby / Maintenance (0% output)'],
+          ['cruise', 'Cruise (80% kW / 70% fuel / ×2 maint)'],
+          ['trolling', 'Trolling (40% kW / 30% fuel / ×4 maint)'],
+          ['maint', 'Maintenance / Idle (10% kW / 5% fuel)'],
         ]}
         onChange={(x) => upd('throttle', x as PowerPlantInput['throttle'])}
       />
+      {v.specialPlant === 'magic' && (
+        <NumField label="Magic core POW (output = POW² kW, VDS p. 22)" value={v.magicPow ?? 10} onChange={(x) => upd('magicPow', x)} min={1} max={100} />
+      )}
       <NumField label="Fuel endurance (hours)" value={v.enduranceH} onChange={(x) => upd('enduranceH', x)} step={1} min={0} />
       <NumField label="Durability steps (−3 to +3)" value={v.durabilityShift} onChange={(x) => upd('durabilityShift', x)} min={-3} max={3} />
       <CheckField label="Boost (+1 tier output, ×1.5 Cr)" checked={v.boost} onChange={(x) => upd('boost', x)} />
       <CheckField label="Tweak (+1 TL output, ×1.5 Cr)" checked={v.tweak} onChange={(x) => upd('tweak', x)} />
       <CheckField label="Cramped plant (2000 kg/m³)" checked={v.cramped} onChange={(x) => upd('cramped', x)} />
+      <CheckField label="Stored Oxygen / LOX (×2 fuel mass for space/sub, p. 15)" checked={Boolean(v.storedOxygen)} onChange={(x) => upd('storedOxygen', x)} />
+      <CheckField label="Multi-fuel burn (25% lower grade / 75% selected, p. 15)" checked={Boolean(v.multiFuel)} onChange={(x) => upd('multiFuel', x)} />
       <CheckField label="Radiation / biological shielding (+20% mass, +25% Cr)" checked={Boolean(v.radShielded)} onChange={(x) => upd('radShielded', x)} />
 
       <GroupHeader title="Generator, Cooling & Energy Storage (pp. 16, 23–28)" />
@@ -1126,15 +1147,19 @@ export const ArmorForm: React.FC<{
           onChange={(x) => upd('hardened', +x)}
         />
         <SelField
-          label="Special-purpose / ablative coating"
+          label="Special-purpose / ablative coating (VDS pp. 52–53 & Errata)"
           value={v.specialArmor || 'none'}
           options={[
             ['none', 'None (standard universal)'],
-            ['sp', 'Special-Purpose (×3 AV vs 1 threat, ×2 Cr)'],
-            ['ablative', 'Ablative Anti-Laser (×3 AV vs laser/heat, ×2 Cr)'],
+            ['sp', 'Special-Purpose Reusable (×3 AV vs 1 threat, ×3 Cr)'],
+            ['ablative', 'Ablative Anti-Laser (×3 AV vs laser/heat, ×1 Cr)'],
           ]}
           onChange={(x) => upd('specialArmor', x as ArmorInput['specialArmor'])}
         />
+        <CheckField label="Radiation abatement armor (blocks 2×AV rads/hr, ×2 Cr, p. 51)" checked={Boolean(v.radAbatement)} onChange={(x) => upd('radAbatement', x)} />
+        {v.mode === 'personal' && (
+          <CheckField label="VDS Articulated Body Armor Standard (2.0 m² articulated zones, p. 50)" checked={Boolean(v.vdsBodyArmorStd)} onChange={(x) => upd('vdsBodyArmorStd', x)} />
+        )}
         <CheckField label="Super-plastic / anti-spall layering (×3 Cr)" checked={v.superPlastic} onChange={(x) => upd('superPlastic', x)} />
         <CheckField label={v.mode !== 'personal' ? 'Transparent armored glass / viewport (×2 mass/Cr)' : 'Transparent armored helmet visor (×2 faceplate mass/Cr)'} checked={Boolean(v.transparentVisor)} onChange={(x) => upd('transparentVisor', x)} />
         <SelField
@@ -1194,3 +1219,122 @@ export const ArmorForm: React.FC<{
     </div>
   );
 };
+
+export const VehicleCombatForm: React.FC<{
+  v: VehicleCombatInput;
+  setV: React.Dispatch<React.SetStateAction<VehicleCombatInput>>;
+}> = ({ v, setV }) => {
+  const upd = <K extends keyof VehicleCombatInput>(k: K, val: VehicleCombatInput[K]) =>
+    setV((prev) => ({ ...prev, [k]: val }));
+
+  const sizeOpts: [number, string][] = [
+    [-1, 'Size −1 · Motorcycle (×1.00 Toughness)'],
+    [-2, 'Size −2 · Automobile (×0.50 Toughness)'],
+    [-3, 'Size −3 · Truck / Fighter / Tank (×0.25)'],
+    [-4, 'Size −4 · Patrol Boat (×0.13)'],
+    [-5, 'Size −5 · Airliner / Frigate (×0.06)'],
+    [-6, 'Size −6 · Destroyer (×0.03)'],
+    [-7, 'Size −7 · Cruiser (×0.02)'],
+    [-8, 'Size −8 · Battleship / Capital (×0.01)'],
+  ];
+
+  return (
+    <div>
+      <GroupHeader title="1. Hit Location & Toughness (VDS pp. 95–96)" />
+      <SelField
+        label="Vehicle medium"
+        value={v.medium}
+        options={[
+          ['land', 'Land Vehicle'],
+          ['water', 'Water Vessel / Sub'],
+          ['air', 'Air / Space Vehicle'],
+        ]}
+        onChange={(x) => upd('medium', x as VehMediumKey)}
+      />
+      <SelField
+        label="Hit facing"
+        value={v.facing}
+        options={[
+          ['front', 'Front'],
+          ['rear', 'Rear'],
+          ['side', 'Side'],
+          ['top', 'Top'],
+        ]}
+        onChange={(x) => upd('facing', x as VehFacingKey)}
+      />
+      <div className="grid grid-cols-2 gap-2 py-1">
+        <MiniNumField label="Hit Location Roll (1–10)" value={v.hitRoll} onChange={(x) => upd('hitRoll', Math.max(1, Math.min(10, Math.round(x))))} />
+        <MiniNumField label="Sub-Location Roll (1–10)" value={v.subRoll} onChange={(x) => upd('subRoll', Math.max(1, Math.min(10, Math.round(x))))} />
+      </div>
+      <NumField label="Incoming Attack DV" value={v.incomingDv} onChange={(x) => upd('incomingDv', x)} min={0} />
+      <SelField label="Target vehicle size & Toughness" value={v.targetSizeMod} options={sizeOpts} onChange={(x) => upd('targetSizeMod', +x)} />
+      <div className="grid grid-cols-2 gap-2 py-1">
+        <MiniNumField label="Target Armor AV" value={v.targetArmorAv} onChange={(x) => upd('targetArmorAv', x)} />
+        <MiniNumField label="Target Struct AV" value={v.targetStructAv} onChange={(x) => upd('targetStructAv', x)} />
+      </div>
+      <NumField label="Bulkheads (0–10, caps max imp = 10/N)" value={v.bulkheads} onChange={(x) => upd('bulkheads', Math.max(0, Math.min(10, Math.round(x))))} min={0} max={10} />
+      <CheckField label="LTA Balloon / Blimp (rolls 2–10 hit gas bag)" checked={v.isLta} onChange={(x) => upd('isLta', x)} />
+
+      <CollapsibleGroup title="2. Hull Breach, Flooding & Decompression (VDS p. 97)" defaultOpen={true}>
+        <SelField
+          label="Breach hole diameter"
+          value={v.holeSize}
+          options={Object.entries(HOLE_FLOW_RATES).map(([k, val]) => [k, val.label])}
+          onChange={(x) => upd('holeSize', x as HoleSizeKey)}
+        />
+        <NumField label="Pressure differential (atm; 10m water ≈ 1 atm)" value={v.pressureDiffAtm} onChange={(x) => upd('pressureDiffAtm', x)} step={0.5} min={0.1} />
+        <NumField label="Compartment / hull volume (m³)" value={v.hullVolumeM3} onChange={(x) => upd('hullVolumeM3', x)} step={10} min={0.1} />
+        <CheckField label="Near waterline hit (×0.1 flooding rate)" checked={v.nearWaterline} onChange={(x) => upd('nearWaterline', x)} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="3. Ramming Resolver (VDS p. 99)" defaultOpen={false}>
+        <NumField label="Impact / ramming speed (m/s)" value={v.ramSpeedMs} onChange={(x) => upd('ramSpeedMs', x)} step={2} min={0} />
+        <SelField label="Ramming vehicle size" value={v.rammerSizeMod} options={sizeOpts} onChange={(x) => upd('rammerSizeMod', +x)} />
+        <div className="grid grid-cols-2 gap-2 py-1">
+          <MiniNumField label="Rammer Struct AV" value={v.rammerStructAv} onChange={(x) => upd('rammerStructAv', x)} />
+          <MiniNumField label="Rammer Front AV" value={v.rammerFrontAv} onChange={(x) => upd('rammerFrontAv', x)} />
+        </div>
+        <CheckField label="Built-in Ram (uses Front Armor AV vs recoil)" checked={v.hasBuiltInRam} onChange={(x) => upd('hasBuiltInRam', x)} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="4. Vehicle Stability & Targeting (VDS pp. 100–101)" defaultOpen={false}>
+        <SelField
+          label="Terrain / sea / air conditions"
+          value={v.terrainDiff}
+          options={[
+            [0, '+0 Perfect (paved road, still sea, calm air)'],
+            [2, '+2 Near-perfect (good road, light sea, avg air)'],
+            [4, '+4 Passable (poor road, mod sea, light turb)'],
+            [6, '+6 Poor (off-road, storm, mod turbulence)'],
+            [8, '+8 Very poor (rough off-road, hurricane)'],
+            [10, '+10 Ext. poor (barely passable, severe storm)'],
+          ]}
+          onChange={(x) => upd('terrainDiff', +x)}
+        />
+        <SelField label="Firing vehicle size (reduces terrain Diff)" value={v.firerSizeMod} options={sizeOpts} onChange={(x) => upd('firerSizeMod', +x)} />
+        {v.medium === 'water' && (
+          <NumField label="Water hull Length:Width ratio (adds ½ L:W)" value={v.waterLwRatio} onChange={(x) => upd('waterLwRatio', x)} min={1} max={30} />
+        )}
+        <NumField label="Engagement range (m)" value={v.rangeM} onChange={(x) => upd('rangeM', x)} step={100} min={1} />
+        <NumField label="Weapon CORPS Range Mod (RM)" value={v.weaponRm} onChange={(x) => upd('weaponRm', x)} min={0} />
+        <NumField label="Target speed (m/s)" value={v.targetSpeedMs} onChange={(x) => upd('targetSpeedMs', x)} min={0} />
+        <NumField label="Starship Accel m/s² (0 = normal; >0 uses Acc/10)" value={v.starshipAccelMs2} onChange={(x) => upd('starshipAccelMs2', x)} min={0} />
+        <NumField label="Targeting Sensor Rating (bonus)" value={v.sensorRating} onChange={(x) => upd('sensorRating', x)} min={0} max={10} />
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="5. Space Transit, Costs & Breakdowns (pp. 104–106, 113)" defaultOpen={false}>
+        <NumField label="Space distance (km, Moon ≈ 384,400)" value={v.spaceDistKm} onChange={(x) => upd('spaceDistKm', x)} step={10000} min={0} />
+        <NumField label="Continuous flip-and-burn Accel (m/s²)" value={v.spaceAccelMs2} onChange={(x) => upd('spaceAccelMs2', x)} step={1} min={0.01} />
+        <NumField label="Vehicle purchase cost (Cr)" value={v.vehicleCostCr} onChange={(x) => upd('vehicleCostCr', x)} step={5000} min={0} />
+        <NumField label="Vehicle age (years, ×0.8/yr depreciation)" value={v.vehicleAgeYr} onChange={(x) => upd('vehicleAgeYr', x)} min={0} max={50} />
+        <NumField label="Breakdown 1d10 roll (1–10)" value={v.breakdownRoll} onChange={(x) => upd('breakdownRoll', Math.max(1, Math.min(10, Math.round(x))))} min={1} max={10} />
+        <SelField label="Breakdown Plant Tier" value={v.breakdownPlantTier} options={PLANT_TIERS.map((p) => [p.id, p.label])} onChange={(x) => upd('breakdownPlantTier', x as PlantTierKey)} />
+        <SelField label="Breakdown Fuel Grade" value={v.breakdownFuelType} options={FUEL_TYPES.map((f) => [f.id, f.label])} onChange={(x) => upd('breakdownFuelType', x as FuelTypeKey)} />
+        <NumField label="Plant output (kW, for 10+ explosion DV)" value={v.breakdownPlantKw} onChange={(x) => upd('breakdownPlantKw', x)} step={50} min={1} />
+        <NumField label="Plant TL (safety = −floor(TL/2))" value={v.breakdownTl} onChange={(x) => upd('breakdownTl', x)} min={1} max={19} />
+        <CheckField label="Safety containment features (−floor(TL/2) to roll)" checked={v.breakdownSafety} onChange={(x) => upd('breakdownSafety', x)} />
+      </CollapsibleGroup>
+    </div>
+  );
+};
+

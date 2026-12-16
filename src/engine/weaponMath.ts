@@ -127,6 +127,7 @@ export const MNT: [number, string][] = [
   [1.2, 'Hand-held ×1.2'],
   [1.1, 'Fixed ×1.1'],
   [1.3, 'Semi-fixed / Tripod ×1.3'],
+  [1.0, 'Turret / Towed ×1.0'],
 ];
 
 export const SZ_OPTS: [number, string][] = [
@@ -183,7 +184,23 @@ export const SPEC: Record<
   frang: [0.5, 2.2, 2.5, 'Frangible / Safety (TL10+)', 'Target AV ×2, +2 imp., zero overpenetration'],
   rubber: [0.25, 0.5, 1.5, 'Rubber / Gel Baton (Non-Lethal)', 'Non-lethal blunt/stun damage; Target AV ×2'],
   duplex: [0.85, 1.5, 2, 'Duplex / Multi-Ball (TL10+)', '2 stacked projectiles per shot (−1 Aim RC, up to 2 hits)'],
+  ratshot: [0.15, 0.5, 1.5, 'Pistol Shot / Ratshot (More Guns! p. 11)', 'Min lethal DV vs large targets; close-range spread hit bonus vs vermin (Target AV ×2)'],
 };
+
+/** Official More Guns! p. 10–11 Future Goodies & Extended Magazines */
+export const FUTURE_GOODIE_OPTS: [string, string, number, number, number][] = [
+  ['none', 'None', 0, 0, 1],
+  ['cyberscan', 'Cyberscan Sensor (TL13+, +6 vs servos/PA, 700g, 450 Cr)', 700, 450, 13],
+  ['edge_scanner', 'Edge Scanner Lidar (TL14+, +8 anti-camo, 1kg, 1k Cr)', 1000, 1000, 14],
+  ['hunter_killer', 'Hunter-Killer Fire Control (TL15+, +8 auto-hold, 500g, 650 Cr)', 500, 650, 15],
+];
+
+export const EXT_CLIP_OPTS: [string, string][] = [
+  ['none', 'Standard Magazine'],
+  ['plus10', 'Extended +10% Factory Mag (+10% rds, round up)'],
+  ['custom_plus10', 'Custom +10% Extended Mag (+10% rds, ×4 clip cost)'],
+  ['oversized', 'Oversized >20cm Mag (+10% rds, +1 CORPS Size)'],
+];
 
 export const UNDERBARREL_OPTS: [string, string, number, number][] = [
   ['none', 'None', 0, 0],
@@ -307,7 +324,7 @@ function tneDmg(dv: number): string {
 }
 
 function convSummary(dv: number): string {
-  return `TimeLords ${r(dv, 0)} · CORPS ${Math.round(dv / 3)} · GURPS avg ${r(0.26 * Math.pow(dv, 1.12), 1)} · Hero avg ${r(8.37 * log10(Math.max(1, dv)) - 6.5, 1)} · MasterBook ${r(8.3 * Math.pow(dv, 0.25), 0)} · Trav. pen ${Math.max(0, Math.floor(Math.pow(dv, 0.43) - 1))} · TNE ${tneDmg(dv)}`;
+  return `TimeLords ${r(dv, 0)} · CORPS ${Math.floor(dv / 3)} · GURPS avg ${r(0.26 * Math.pow(dv, 1.12), 1)} · Hero avg ${r(8.37 * log10(Math.max(1, dv)) - 6.5, 1)} · MasterBook ${r(8.3 * Math.pow(dv, 0.25), 0)} · Trav. pen ${Math.max(0, Math.floor(Math.pow(dv, 0.43) - 1))} · TNE ${tneDmg(dv)}`;
 }
 
 function convRows(dv: number): OutputRow[] {
@@ -318,7 +335,7 @@ function convRows(dv: number): OutputRow[] {
   const fuz = safeDv <= 80 ? Math.round(safeDv / 8) : Math.round(log10(safeDv) * 5.25);
   return [
     { type: 'data', label: 'TimeLords DV', value: `${r(dv, 0)}` },
-    { type: 'data', label: 'CORPS DV (rounded)', value: `${Math.round(dv / 3)}`, accent: true },
+    { type: 'data', label: 'CORPS DV (÷3, down)', value: `${Math.floor(dv / 3)}`, accent: true },
     { type: 'data', label: 'GURPS avg dmg', value: `${r(gurps, 1)} (~${Math.max(1, Math.round(gurps / 3.5))}d6)` },
     { type: 'data', label: 'Hero System avg dmg', value: `${r(hero, 1)} (pts ~${Math.max(1, Math.round(hero * 4.3))})` },
     { type: 'data', label: 'Cyberpunk 2020 avg dmg', value: `${r(cp, 1)} (~${Math.max(0.5, r(cp / 3.5, 1))}d6)` },
@@ -410,7 +427,7 @@ export const csize = (sz: string, L: number, per: number, ext = 0): number => {
 
 export function corpsRecoil(dv: number, str: number, mt: number, twoH: boolean): number {
   const safeStr = Math.max(1, str);
-  if (mt === 1) return Math.min(1, Math.floor(dv / safeStr));
+  if (mt === 1 || mt === 3) return Math.min(1, Math.floor(dv / safeStr));
   const mult = mt === 2 ? 3 : twoH ? 2 : 1;
   return Math.floor(dv / (safeStr * mult));
 }
@@ -447,28 +464,43 @@ function corpsBlock(c: {
   reloadStr?: string;
 }): { rows: OutputRow[]; rm: number; effR: number; iniC: number; dvC: number; szC: number; avC: number } {
   const szC = Math.max(0, csize(c.size, c.locs, c.un / 1000 / c.locs, c.extSz || 0) + (c.sizeMod || 0));
-  let rm =
-    RMOD[c.aim] +
-    (c.lg && c.aim <= 3 ? 1 : 0) +
-    (c.smgNoStk ? -1 : 0) +
-    (c.en ? 1 : 0) +
-    Math.max(-2, Math.min(2, c.iaD));
-  rm = Math.max(0, Math.floor(rm * (c.mt === 1 ? 2.4 : c.mt === 2 ? 1.2 : 1)) + (c.rmBonus || 0));
-  const dvC = Math.round(c.dv / 3);
+  // 3G3 v1.1 p. 80 & More Guns! p. 96: Multiply Aiming RC by mount table BEFORE CORPS conversion, then apply mods
+  const baseRm =
+    c.mt === 1 ? FIX[c.aim] : c.mt === 2 ? TRI[c.aim] : c.mt === 3 ? TUR[c.aim] : RMOD[c.aim];
+  const rm = Math.max(
+    0,
+    baseRm +
+      (c.lg && c.aim <= 3 ? 1 : 0) +
+      (c.smgNoStk ? -1 : 0) +
+      (c.en ? 1 : 0) +
+      Math.max(-2, Math.min(2, c.iaD)) +
+      (c.rmBonus || 0)
+  );
+  // 3G3 v1.1 p. 80 & More Guns! pp. 6, 97, 99: CORPS DV = 3G3 DV / 3 rounded DOWN
+  const dvC = Math.floor(c.dv / 3);
   const effR = Math.pow(rm + 8, 2);
-  const iniC = c.ini >= 0 ? Math.floor(c.ini / 2) : Math.ceil(c.ini / 2);
+  // 3G3 v1.1 p. 80 & More Guns! pp. 96, 101-102: Halve 3G3 Initiative, rounding towards BETTER (higher) Init
+  const iniC = Math.ceil(c.ini / 2);
   const rawRecC = c.noRec ? 0 : corpsRecoil(dvC, c.str || 4, c.mt || 0, c.lg);
   const recC = c.noRec ? 0 : Math.max(0, rawRecC + (c.recoilMod || 0));
   const recBipod = c.bipod && !c.noRec ? Math.max(0, corpsRecoil(dvC, c.str || 4, 2, true) + (c.recoilMod || 0)) : null;
+  const trackLag =
+    c.mt === 2
+      ? 'Tripod lag +1 (≤RM diff), +2 (≤½RM), +3 (≤¼RM)'
+      : c.mt === 3
+        ? 'Turret lag +2 (≤RM diff), +4 (≤½RM), +6 (≤¼RM)'
+        : c.mt === 1
+          ? 'Fixed lag +3 (≤RM diff), +6 (≤½RM), +9 (≤¼RM)'
+          : `Track ≤${rm} spd diff`;
 
   const rows: OutputRow[] = [
     { type: 'section', label: 'CORPS Conversion (v1.0 & More Guns!)' },
-    { type: 'data', label: 'Damage Value (3G3 DV ÷ 3, nearest)', value: `${dvC}`, accent: true },
-    { type: 'data', label: 'Initiative (halved)', value: signed(iniC), accent: true },
+    { type: 'data', label: 'Damage Value (3G3 DV ÷ 3, down)', value: `${dvC}`, accent: true },
+    { type: 'data', label: 'Initiative (÷2, better)', value: signed(iniC), accent: true },
     {
       type: 'data',
       label: 'Range Mod / Effective Range',
-      value: `${rm} / ${effR} m${c.rmBonus ? ` (manual ${signed(c.rmBonus)})` : ''} (base: tripod ${TRI[c.aim]}, turret ${TUR[c.aim]}, fixed ${FIX[c.aim]})`,
+      value: `${rm} / ${effR} m${c.rmBonus ? ` (adj ${signed(c.rmBonus)})` : ''} (base: hand ${RMOD[c.aim]}, tripod ${TRI[c.aim]}, turret ${TUR[c.aim]}, fixed ${FIX[c.aim]})`,
       accent: true,
     },
     {
@@ -478,8 +510,8 @@ function corpsBlock(c: {
     },
     {
       type: 'data',
-      label: 'Setting, Scope & Called-Shot',
-      value: `Max Set/Scope +${rm} (braced +${rm + 1}) · Called-shot +4 drops −1 per ${rm + 1} range steps · Track ≤${rm} spd diff`,
+      label: 'Setting, Called-Shot & Tracking (3G3 p. 80)',
+      value: `Max Set/Scope +${rm} (braced +${rm + 1}) · Min Called-Shot −4 out to step ${rm + 1} (+1 per ${rm + 1} steps) · ${trackLag}`,
     },
     {
       type: 'data',
@@ -562,6 +594,10 @@ export interface ConventionalInput {
   heavyBbl?: boolean;
   smartgun?: boolean;
   underbarrel?: string; // 'none' | 'bayonet' | 'ub_gl' | 'ub_sg'
+  heatSensor?: boolean; // More Guns! p. 10 (TL11+, +3 smart sensor, 500g, 100 Cr ruggedized)
+  futureGoodie?: 'none' | 'hunter_killer' | 'cyberscan' | 'edge_scanner'; // More Guns! p. 10-11
+  extClip?: 'none' | 'plus10' | 'custom_plus10' | 'oversized'; // More Guns! p. 10
+  tracer?: boolean; // More Guns! p. 11 (TL8+, autofire walk-on bonus)
   rmBonus: number;
   sizeMod: number;
   costMult: number;
@@ -616,6 +652,10 @@ export const DEFAULT_CONV: ConventionalInput = {
   heavyBbl: false,
   smartgun: false,
   underbarrel: 'none',
+  heatSensor: false,
+  futureGoodie: 'none',
+  extClip: 'none',
+  tracer: false,
   rmBonus: 0,
   sizeMod: 0,
   costMult: 1,
@@ -705,7 +745,9 @@ export function calcConventional(v: ConventionalInput): CalcResult {
     feedMult;
   const bar = L * sq(Ebf) * (20 - TL) * 0.1 * (v.rl ? 0.05 : 1) * effNb * (v.heavyBbl ? 1.3 : 1);
 
-  const n = Math.max(0, Math.round(v.rds));
+  const extClipMode = v.extClip || 'none';
+  const baseN = Math.max(0, Math.round(v.rds));
+  const n = extClipMode !== 'none' && baseN > 0 ? Math.ceil(baseN * 1.1) : baseN;
   const mg = v.mag;
   let intM = 0;
   let extM = 0;
@@ -722,7 +764,8 @@ export function calcConventional(v: ConventionalInput): CalcResult {
 
   let un = (rec + bar + intM) * mtM * ml[0] * dispMassMult;
   const gy = v.gyro && TL >= 9 ? Math.max((un * (20 - TL)) / 200, (20 - TL) * 50) : 0;
-  const ls = v.ls && TL >= 11 ? (LSM[TL] || 0) * 1000 : 0;
+  // 3G3 p. 23: Laser sights are available from TL8+ (table LSM covers TL 8..15)
+  const ls = v.ls && TL >= 8 ? (LSM[Math.min(15, TL)] || 0.03) * 1000 : 0;
   const sc = v.sc > 0 ? SCM(TL) * 1000 : 0;
   const visOpt = VISION_OPTS[v.vision] || VISION_OPTS[0];
   const visG = visOpt[2];
@@ -735,10 +778,15 @@ export function calcConventional(v: ConventionalInput): CalcResult {
   const bipodG = v.bipod ? 400 : 0;
   const foldStkG = v.foldStk && v.sz === 0 ? 100 : 0;
   const smartG = v.smartgun && TL >= 11 ? 250 : 0;
+  const heatSensG = v.heatSensor && TL >= 11 ? 500 : 0;
+  const fgOpt = FUTURE_GOODIE_OPTS.find((o) => o[0] === (v.futureGoodie || 'none')) || FUTURE_GOODIE_OPTS[0];
+  const fgActive = fgOpt[0] !== 'none' && TL >= fgOpt[4];
+  const fgG = fgActive ? fgOpt[2] : 0;
+  const fgCost = fgActive ? fgOpt[3] : 0;
   const ubOpt = UNDERBARREL_OPTS.find((o) => o[0] === (v.underbarrel || 'none')) || UNDERBARREL_OPTS[0];
   const ubG = ubOpt[2];
   const ubCost = ubOpt[3];
-  un += gy + ls + sc + visG + aimLightG + suppG + mbrakeG + bipodG + foldStkG + smartG + ubG;
+  un += gy + ls + sc + visG + aimLightG + suppG + mbrakeG + bipodG + foldStkG + smartG + heatSensG + fgG + ubG;
 
   const clipG = mg === 'C' ? extM * ml[0] + rm * n : mg === 'R' ? rm * n : 0;
   const loaded = un + (mg === 'I' ? rm * n : 0) + clipG;
@@ -747,10 +795,10 @@ export function calcConventional(v: ConventionalInput): CalcResult {
   const dRC = rcDam(pmass / (dm * dm));
   const bRC = rcBarrelAdv(L, dc);
   const tlcap = v.smth ? Math.floor(TL / 2) : Math.ceil(TL / 2);
-  const handCap = v.sz === 2 ? 8 : v.sz === 1 ? 3 : v.mt === 2 ? 5 : 4;
+  const handCap = v.sz === 2 || v.mt === 1 || v.mt === 3 ? 8 : v.sz === 1 ? 3 : v.mt === 2 ? 5 : 4;
   const aimRaw = Math.min(vRC, bRC);
   const ammoRcPen = v.sp === 'sub' || v.sp === 'duplex' ? -1 : 0;
-  const aim = Math.max(1, Math.min(aimRaw, v.sz === 2 ? 8 : tlcap, handCap) + ammoRcPen);
+  const aim = Math.max(1, Math.min(aimRaw, v.sz === 2 || v.mt === 1 || v.mt === 3 ? 8 : tlcap, handCap) + ammoRcPen);
   const dam = dRC;
   const [ib, iaRaw] = iaCalc(aim, v.il);
   // More Guns! p. 2 Errata: multi-barrel weapons suffer -1 IA
@@ -820,22 +868,29 @@ export function calcConventional(v: ConventionalInput): CalcResult {
     (v.bipod ? 100 : 0) +
     (foldStkG > 0 ? 100 : 0) +
     (smartG > 0 ? 1500 : 0) +
+    (heatSensG > 0 ? 100 : 0) +
+    fgCost +
     ubCost;
 
   const overpAmmoMult = v.overp === 2 ? 1.5 : v.overp === 1 ? 1.25 : 1.0;
+  const tracerMult = v.tracer && TL >= 8 ? 1.15 : 1.0;
   const acost =
     ((DV * DV) / 10000 + 0.1) *
     sp[2] *
     overpAmmoMult *
+    tracerMult *
     (ty === 'caseless' ? 2 : ty === 'air' ? 0.2 : ty === 'disp' || ty === 'loose' || ty === 'binary' ? 0.5 : 1);
+  const extClipCostMult = extClipMode === 'custom_plus10' ? 4 : 1;
   const clipHwCost =
-    mg === 'none' || mg === 'I' ? 0 : (Math.pow(n, 0.5) * cost) / 100 * (mg === 'E' ? 0.5 : mg === 'R' ? 10 : 1);
+    mg === 'none' || mg === 'I'
+      ? 0
+      : ((Math.pow(n, 0.5) * cost) / 100) * (mg === 'E' ? 0.5 : mg === 'R' ? 10 : 1) * extClipCostMult;
   const clipFullCost = clipHwCost + n * acost;
 
   const recFactor = (v.mbrake ? 0.85 : 1) * (smartG > 0 ? 0.9 : 1);
   const rec1 = 5 * Math.round((DV * recFactor) / Math.max(1, v.str || 10));
   const two = 5 * Math.round((DV * recFactor) / Math.max(1, (v.str || 10) * 1.5));
-  const extSz = mg === 'E' ? 2 : mg === 'C' && n >= 30 ? 1 : 0;
+  const extSz = (mg === 'E' ? 2 : mg === 'C' && n >= 30 ? 1 : 0) + (extClipMode === 'oversized' ? 1 : 0);
   const clipCode = `${mg === 'none' ? 0 : n}${{ I: 'i', C: 'c', E: 'e', R: 'i' }[mg] || ''}`;
 
   // Official 3G3 / CORPS Reload Time Estimate (turns/sec)
@@ -979,7 +1034,20 @@ export function calcConventional(v: ConventionalInput): CalcResult {
   if (visG > 0) {
     rows.push({ type: 'data', label: 'Vision enhancement sight', value: `${visOpt[1]}` });
   }
-  if (v.nightSights || v.aimLight || v.gunsmith || v.afterBullpup || foldStkG > 0 || v.heavyBbl || smartG > 0 || ubG > 0) {
+  if (
+    v.nightSights ||
+    v.aimLight ||
+    v.gunsmith ||
+    v.afterBullpup ||
+    foldStkG > 0 ||
+    v.heavyBbl ||
+    smartG > 0 ||
+    heatSensG > 0 ||
+    fgActive ||
+    extClipMode !== 'none' ||
+    (v.tracer && TL >= 8) ||
+    ubG > 0
+  ) {
     const parts: string[] = [];
     if (v.nightSights) parts.push('Tritium Night Sights (+75 Cr)');
     if (v.aimLight) parts.push('Aiming Light (200g, +100 Cr)');
@@ -988,6 +1056,10 @@ export function calcConventional(v: ConventionalInput): CalcResult {
     if (foldStkG > 0) parts.push(`Folding/Collapsible Stock (+100g, +100 Cr; folded ${r(Math.max(10, len - 30), 0)} cm)`);
     if (v.heavyBbl) parts.push('Heavy / Quick-Change Barrel (+30% bbl mass, +15% Cr, −1 sustained ROF rel)');
     if (smartG > 0) parts.push('Smartgun / HUD Link (+250g, +1,500 Cr, +1 CORPS RM, −1 recoil)');
+    if (heatSensG > 0) parts.push('Heat Sensor (TL11+, +3 smart sensor, 15° arc, 500g, 100 Cr rugged / 50 Cr basic)');
+    if (fgActive) parts.push(`${fgOpt[1]}`);
+    if (extClipMode !== 'none') parts.push(`${EXT_CLIP_OPTS.find(([k]) => k === extClipMode)?.[1] || extClipMode} (${baseN}→${n} rds)`);
+    if (v.tracer && TL >= 8) parts.push('Tracer Mix (TL8+, autofire walk-on bonus, slight barrel wear)');
     if (ubG > 0) parts.push(`${ubOpt[1]}`);
     rows.push({ type: 'data', label: 'More Guns! enhancements', value: parts.join(' · ') });
   }
@@ -1176,6 +1248,13 @@ export interface EnergyInput {
   foldStk?: boolean;
   gunsmith?: boolean;
   smartgun?: boolean;
+  heatSensor?: boolean;
+  futureGoodie?: 'none' | 'hunter_killer' | 'cyberscan' | 'edge_scanner';
+  focusing?: boolean; // 3G3 p. 42 Laser Focusing Tech (halves eff beam diam min 5mm, adj ×1.1 + smart sensor)
+  semicond?: boolean; // 3G3 p. 43 Semiconductor Laser Array (TL11+, inherently adj ×1.1 cost)
+  rechgBat?: boolean; // 3G3 p. 41 Rechargeable battery (1/4 cap = ×4 mass, ×2 bat cost)
+  largeBore?: boolean; // 3G3 p. 64 Optional Large-Bore Railgun mass formula
+  coilgun?: boolean; // 3G3 p. 64 Coilgun (×4 ammo cost, silent, no rail wear)
   rmBonus: number;
   sizeMod: number;
   costMult: number;
@@ -1221,6 +1300,13 @@ export const DEFAULT_ENERGY: EnergyInput = {
   foldStk: false,
   gunsmith: false,
   smartgun: false,
+  heatSensor: false,
+  futureGoodie: 'none',
+  focusing: false,
+  semicond: false,
+  rechgBat: false,
+  largeBore: false,
+  coilgun: false,
   rmBonus: 0,
   sizeMod: 0,
   costMult: 1,
@@ -1263,14 +1349,19 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   }
 
   const d = Math.max(dmin, v.bd);
-  const DV = sq((E * 0.735) / (d / 10));
+  // 3G3 p. 42: Laser Focusing Technology halves effective beam diameter (min 5mm) for DV (+41% DV for >21.3 kJ beams)
+  const focusActive = k === 'laser' && Boolean(v.focusing);
+  const dEff = focusActive ? Math.max(5, d / 2) : d;
+  const DV = sq((E * 0.735) / (dEff / 10));
+  const railExp = k === 'rail' && v.largeBore ? Math.max(0.5, Math.pow(d / 10, 0.1) / 2) : 0.5;
   let tm =
     k === 'laser'
       ? (sq(Ed) * 200) / (TL - 7)
       : k === 'rail'
-        ? (sq(E) * 300) / (TL - 7)
+        ? (Math.pow(E, railExp) * 300) / (TL - 7)
         : (400 / (TL - 7)) * sq(Ed);
   if ((k === 'laser' || k === 'pb') && v.stun) tm *= 1.1;
+  if (focusActive) tm *= 1.1;
   const vf = k === 'laser' && TL >= 12 ? v.vfreq : 0;
   if (vf === 1) tm *= 1.5;
   if (vf === 2) tm *= 2;
@@ -1285,7 +1376,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   const bd = ((TL - 7) / 2) * (TL - 8) * 100 + 100;
   const stor = E / ef;
   const sm = stor / sd;
-  const bat = E / ef / ef / bd;
+  const batSingle = E / ef / ef / bd;
+  const bat = v.rechgBat ? batSingle * 4 : batSingle;
   const n = Math.max(1, Math.round(v.shots));
   const chemG = k === 'laser' && v.chem ? Ed / ef / ef / (TL * 135) : 0;
 
@@ -1313,7 +1405,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   const intP = v.mag === 0 ? pw : 0;
   const un0 = (base + intP) * mtM * ml[0] * dispMassMult;
   const gy = v.gyro && TL >= 9 ? Math.max((un0 * (20 - TL)) / 200, (20 - TL) * 50) : 0;
-  const lsG = v.ls && TL >= 11 ? (LSM[TL] || 0) * 1000 : 0;
+  // 3G3 p. 23: Laser sights are available from TL8+
+  const lsG = v.ls && TL >= 8 ? (LSM[Math.min(15, TL)] || 0.03) * 1000 : 0;
   const scG = (v.sc || 0) > 0 ? SCM(TL) * 1000 : 0;
   const visOpt = VISION_OPTS[v.vision || 0] || VISION_OPTS[0];
   const visG = visOpt[2];
@@ -1322,8 +1415,11 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   const bipodG = v.bipod ? 400 : 0;
   const foldStkG = v.foldStk && v.sz === 0 ? 100 : 0;
   const smartG = v.smartgun && TL >= 11 ? 250 : 0;
-  const un = un0 + gy + lsG + scG + visG + aimLightG + bipodG + foldStkG + smartG;
-  const loaded = un + (v.mag === 0 ? projT : 0) + (v.mag === 1 ? pw * ml[0] + projT : 0);
+  const heatSensG = v.heatSensor && TL >= 11 ? 500 : 0;
+  const fgOpt = FUTURE_GOODIE_OPTS.find((o) => o[0] === (v.futureGoodie || 'none')) || FUTURE_GOODIE_OPTS[0];
+  const fgActive = fgOpt[0] !== 'none' && TL >= fgOpt[4];
+  const fgG = fgActive ? fgOpt[2] : 0;
+  const fgCost = fgActive ? fgOpt[3] : 0;
 
   const recL = k === 'rail' ? 2 * v.lw * (d / 10) : 0;
   const shoulderFired = v.sz === 0 && !v.noStk;
@@ -1331,8 +1427,14 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   const wl = len + recL + stockAdd;
 
   const aimRaw = k === 'rail' ? Math.min(rcBarrelAdv(len, d / 10), rcVel(vel, v.lw)) : rcLen(len);
-  const handCap = v.sz === 2 ? 8 : v.sz === 1 ? 3 : v.mt === 2 ? 5 : 4;
-  const aim = k === 'rail' ? Math.min(aimRaw, Math.ceil(TL / 2), handCap) : Math.min(aimRaw, handCap);
+  const handCap = v.sz === 2 || v.mt === 1 || v.mt === 3 ? 8 : v.sz === 1 ? 3 : v.mt === 2 ? 5 : 4;
+  const aim = k === 'rail' ? Math.min(aimRaw, v.sz === 2 || v.mt === 1 || v.mt === 3 ? 8 : Math.ceil(TL / 2), handCap) : Math.min(aimRaw, handCap);
+  // Focusing tech smart sensor mass (3G3 p. 42: smart sensor of 2 × Aiming RC)
+  const focusSensorG = focusActive ? (10000 / Math.pow(Math.max(1, TL - 8), 3)) * Math.pow(4, (2 * aim - 2) / 2) * 0.25 : 0;
+  const focusSensorCost = focusActive ? 2 * Math.pow(3, aim) * 4 : 0;
+  const un = un0 + gy + lsG + scG + visG + aimLightG + bipodG + foldStkG + smartG + heatSensG + fgG + focusSensorG;
+  const loaded = un + (v.mag === 0 ? projT : 0) + (v.mag === 1 ? pw * ml[0] + projT : 0);
+
   const dam = k === 'rail' ? rcDam(pm / (d * d)) : k === 'maser' ? 1 : k === 'plasma' ? Math.min(2, rcLen(len0)) : rcLen(len0);
   const [ib, iaRaw] = iaCalc(aim, v.il);
   const iaV = nb > 1 ? iaRaw - 1 : iaRaw;
@@ -1343,6 +1445,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   const am = AC[v.act] || 1;
   const cMult = v.costMult > 0 ? v.costMult : 1;
   const dispCostMult = Math.pow(2, dispLvl);
+  const semiActive = k === 'laser' && Boolean(v.semicond) && TL >= 11;
+  const adjActive = Boolean(v.adj) || focusActive || semiActive;
   const cost =
     ((DV * DV) / C.cd + C.ca) *
       am *
@@ -1350,7 +1454,7 @@ export function calcEnergy(v: EnergyInput): CalcResult {
       (1 + 0.1 * f) *
       (1 + 0.8 * (nb - 1)) *
       ((k === 'laser' || k === 'pb') && v.stun ? 1.1 : 1) *
-      (v.adj ? 1.1 : 1) *
+      (adjActive ? 1.1 : 1) *
       (v.cont && k !== 'rail' ? 1.1 : 1) *
       (vf === 1 ? 1.5 : vf === 2 ? 2 : 1) *
       ml[1] *
@@ -1366,7 +1470,10 @@ export function calcEnergy(v: EnergyInput): CalcResult {
     (v.aimLight ? 100 : 0) +
     (v.bipod ? 100 : 0) +
     (foldStkG > 0 ? 100 : 0) +
-    (smartG > 0 ? 1500 : 0);
+    (smartG > 0 ? 1500 : 0) +
+    (heatSensG > 0 ? 100 : 0) +
+    fgCost +
+    focusSensorCost;
 
   const rofCap =
     v.cont && k !== 'rail'
@@ -1391,7 +1498,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
     Math.min(5, 1 + (il[0] < 0 ? Math.max(0, ib - iaRaw) : 0) + (v.rs || 0) + dispLvl + (v.gunsmith ? -1 : 0))
   );
   const rSp = [1, 2, 3, 4][v.rsp] || 1;
-  const rAmmoCost = k === 'rail' ? (Math.pow(pm, 0.5) / 20 + 0.1) * rSp : 0;
+  const coilMult = k === 'rail' && v.coilgun ? 4 : 1;
+  const rAmmoCost = k === 'rail' ? (Math.pow(pm, 0.5) / 20 + 0.1) * rSp * coilMult : 0;
 
   const hasRecoil = k === 'rail' || k === 'plasma';
   const energyNote =
@@ -1444,7 +1552,11 @@ export function calcEnergy(v: EnergyInput): CalcResult {
 
   rows.push(
     { type: 'section', label: 'Power & Output' },
-    { type: 'data', label: 'Beam / bore diameter', value: `${r(d, 1)} mm (min ${r(dmin, 1)})` },
+    {
+      type: 'data',
+      label: 'Beam / bore diameter',
+      value: `${r(d, 1)} mm (min ${r(dmin, 1)})${focusActive ? ` → focused ${r(dEff, 1)} mm` : ''}`,
+    },
     { type: 'data', label: '3G3 Damage Value', value: `${r(DV, 1)}` },
     { type: 'data', label: 'RPG conversions', value: convSummary(DV) },
     { type: 'data', label: 'Efficiency / storage per shot', value: `${r(ef * 100, 0)}% / ${r(stor, 0)} J` },
@@ -1456,21 +1568,41 @@ export function calcEnergy(v: EnergyInput): CalcResult {
           ? `${r(chemG, 2)} g`
           : `${r(sm, 2)} g (${TL >= 13 ? 'superconductor' : 'capacitor'})`,
     },
-    { type: 'data', label: 'Battery to refill 1 shot', value: `${r(bat, 2)} g (×4 if rechargeable)` },
+    {
+      type: 'data',
+      label: v.rechgBat ? 'Rechargeable battery / shot (3G3 p. 41)' : 'Disposable battery / shot',
+      value: v.rechgBat
+        ? `${r(bat, 2)} g (¼ cap = ×4 mass, ×2 bat cost; recharges in ${r(100 / Math.max(1, n), 1)} s/shot)`
+        : `${r(bat, 2)} g (×4 mass & ×2 cost if rechargeable)`,
+    },
     { type: 'data', label: 'Magazine power mass', value: `${massFmt(pw)} for ${n} shots` }
   );
   if (k === 'rail') {
+    const coolantG = Math.max(1, tm * 0.2);
+    const wasteHeatJ = Math.max(0, stor - E);
+    const tempRiseC = wasteHeatJ / (coolantG * 4.2);
+    const shotsToBoil = tempRiseC > 0 ? Math.max(1, Math.floor(80 / tempRiseC)) : 999;
+    const exactRec = sq(E * 0.735) / Math.max(1, v.str || 4);
     rows.push(
       {
         type: 'data',
         label: 'Projectile',
-        value: `mass ${r(pm, 2)} g, ${r(vel, 0)} m/s, ${vel > 4500 && v.env === 0 ? 'melts in air' : 'ok'}`,
+        value: `mass ${r(pm, 2)} g, ${r(vel, 0)} m/s, ${vel > 4500 && v.env === 0 ? 'melts in air' : 'ok'}${v.largeBore ? ' (large-bore exp)' : ''}`,
       },
-      { type: 'data', label: 'Railgun ammo cost', value: `${r(rAmmoCost, 2)} Cr/rd` },
       {
         type: 'data',
-        label: `3G3 Recoil (STR ${v.str})`,
-        value: `−${5 * Math.round(sq(E * 0.735) / Math.max(1, v.str))}%`,
+        label: 'Railgun ammo cost',
+        value: `${r(rAmmoCost, 2)} Cr/rd${v.coilgun ? ' (Coilgun ×4, silent / zero rail erosion)' : ''}`,
+      },
+      {
+        type: 'data',
+        label: `3G3 Exact Recoil (STR ${v.str})`,
+        value: `−${5 * Math.round(exactRec)}% (exact √(0.735E)/STR = ${r(exactRec, 2)}; DV/STR = ${r(DV / Math.max(1, v.str || 4), 2)})`,
+      },
+      {
+        type: 'data',
+        label: 'Accelerator Cooling (3G3 p. 65)',
+        value: `${massFmt(coolantG)} water coolant (20% accel) · +${r(tempRiseC, 2)}°C/shot (~${shotsToBoil >= 999 ? '∞' : shotsToBoil} shots to boil from 20°C)`,
       }
     );
   }
@@ -1546,7 +1678,22 @@ export function calcEnergy(v: EnergyInput): CalcResult {
       value: `${massFmt(gy)}, ≥${r(gy / 100, 1)} J/s, warm-up ${r(sq(gy), 0)} s, Init −1`,
     });
   }
-  if (lsG > 0 || scG > 0 || visG > 0 || v.nightSights || v.aimLight || v.bipod || foldStkG > 0 || v.gunsmith || smartG > 0 || dispLvl > 0) {
+  if (
+    lsG > 0 ||
+    scG > 0 ||
+    visG > 0 ||
+    v.nightSights ||
+    v.aimLight ||
+    v.bipod ||
+    foldStkG > 0 ||
+    v.gunsmith ||
+    smartG > 0 ||
+    heatSensG > 0 ||
+    fgActive ||
+    focusActive ||
+    semiActive ||
+    dispLvl > 0
+  ) {
     const accParts: string[] = [];
     if (scG > 0) accParts.push(`Scope (${massFmt(scG)}, ${v.sc} Cr)`);
     if (visG > 0) accParts.push(visOpt[1]);
@@ -1557,6 +1704,10 @@ export function calcEnergy(v: EnergyInput): CalcResult {
     if (foldStkG > 0) accParts.push(`Folding Stock (folded ${r(Math.max(10, wl - 30), 0)} cm)`);
     if (v.gunsmith) accParts.push('Custom Tuning (+20% Cr, −1 rel)');
     if (smartG > 0) accParts.push('Smartgun HUD (+250g, +1 RM, −1 rec)');
+    if (heatSensG > 0) accParts.push('Heat Sensor (+3 smart sensor, 500g, 100 Cr)');
+    if (fgActive) accParts.push(`${fgOpt[1]}`);
+    if (focusActive) accParts.push(`Focusing Optics (sensor ${massFmt(focusSensorG)}, +${r(focusSensorCost, 0)} Cr)`);
+    if (semiActive) accParts.push('Semiconductor Array (TL11+, inherent adj output ×1.1)');
     if (dispLvl > 0) accParts.push(`Disposable Lv${dispLvl} (~${[0, 50, 12, 3][dispLvl]} safe shots)`);
     rows.push({ type: 'data', label: 'Sights & Enhancements', value: accParts.join(' · ') });
   }
@@ -1667,6 +1818,7 @@ export interface MeleeInput {
   parry?: boolean; // Optional custom / Defensive Guard (+1 Parry)
   useTwoHanded?: boolean; // Apply 3G3 p. 67 ×1.5 DV & +1 3G3 Init when using a 1H-capable weapon 2H
   allHaftAv?: boolean; // 3G3 pp. 67, 79, 82: All-haft / improvised ×0.25 AV (defaults on for K=5)
+  avBpTrade?: number; // 3G3 p. 67: Trade AV ↔ BP 1-for-1 (positive = +AV / -BP, negative = -AV / +BP)
 }
 
 export const DEFAULT_MELEE: MeleeInput = {
@@ -1685,6 +1837,7 @@ export const DEFAULT_MELEE: MeleeInput = {
   parry: false,
   useTwoHanded: false,
   allHaftAv: false,
+  avBpTrade: 0,
 };
 
 function meleeConvSummary(dv: number): string {
@@ -1708,14 +1861,24 @@ export function calcMelee(v: MeleeInput): CalcResult {
   const d2 = v.k2 >= 0 ? dvCalc(K[v.k2]) + monoBonus : null;
 
   // 3G3 pp. 67, 79, 82: Full AV vs All-haft / Improvised (×0.25, min 2 in 3G3; ceil(base_cAv * 0.25) in CORPS)
+  // Plus 3G3 p. 67 1-for-1 AV ↔ BP trade (min AV 2, min BP 1)
   const isAllHaftAv = v.allHaftAv !== undefined ? Boolean(v.allHaftAv) : v.k1 === 1;
-  const baseAv = Math.max(2, Math.ceil((v.m / Math.max(0.3, v.len / 100)) * 3 * sq(v.tl)));
+  const rawBaseAv = Math.max(2, Math.ceil((v.m / Math.max(0.3, v.len / 100)) * 3 * sq(v.tl)));
+  const rawBp = v.m * 5;
+  const requestedTrade = Math.round(v.avBpTrade || 0);
+  const maxPosTrade = Math.max(0, Math.floor(rawBp - 1));
+  const maxNegTrade = -Math.max(0, rawBaseAv - 2);
+  const trade = Math.max(maxNegTrade, Math.min(maxPosTrade, requestedTrade));
+  const baseAv = Math.max(2, rawBaseAv + trade);
   const av = isAllHaftAv ? Math.max(2, Math.ceil(baseAv * 0.25)) : baseAv;
-  const bp = v.m * 5;
+  const bp = Math.max(1, rawBp - trade);
   const im = [20, 20, 10, 20, 20][v.k1] || 20;
   const I = v.m * loc * im;
   const ib = initOf(I);
   const ini = ib - v.conc;
+  // 3G3 p. 68: Thrown Initiative uses multiplier ×5
+  const thrownIni3 = initOf(v.m * loc * 5) - v.conc;
+  const thrownIniC = Math.ceil(thrownIni3 / 2);
 
   // 3G3 p. 67 1H thresholds: <8 unbalanced (K9) / lash (K3), <10 balanced (K8) / improvised (K5), <12 thrusting (K7)
   const lim = [8, 10, 12, 10, 8][v.k1] || 8;
@@ -1748,15 +1911,16 @@ export function calcMelee(v: MeleeInput): CalcResult {
   const cAv = isAllHaftAv ? Math.max(1, Math.ceil(baseCAv * 0.25)) : baseCAv;
   const cLen = v.len <= 15 ? 1 : v.len <= 25 ? 2 : v.len <= 50 ? 3 : v.len <= 100 ? 4 : v.len <= 200 ? 5 : 6;
   const effIni = using2HBonus ? ini + 1 : ini;
-  const cIni = effIni >= 0 ? Math.floor(effIni / 2) : Math.ceil(effIni / 2);
+  // 3G3 v1.1 p. 80: Halve Initiative rounding towards better (higher)
+  const cIni = Math.ceil(effIni / 2);
 
   const av3g3Str = isAllHaftAv
-    ? `${av} (all-haft / improvised ×0.25 of ${baseAv}, min 2)`
+    ? `${av} (all-haft / improvised ×0.25 of ${baseAv}, min 2${trade !== 0 ? `, AV↔BP ${signed(trade)}` : ''})`
     : v.k1 === 4
-      ? `${av} (head ×1.5 / haft ×0.5)`
+      ? `${av} (head ×1.5 / haft ×0.5${trade !== 0 ? `, AV↔BP ${signed(trade)}` : ''})`
       : v.qual === 0
-        ? `${av} (tool: head ×1.5 / haft ×0.25)`
-        : `${av} (full reinforced blade/body)`;
+        ? `${av} (tool: head ×1.5 / haft ×0.25${trade !== 0 ? `, AV↔BP ${signed(trade)}` : ''})`
+        : `${av} (full reinforced blade/body${trade !== 0 ? `, AV↔BP ${signed(trade)}` : ''})`;
 
   const avStr = isAllHaftAv
     ? `${cAv} (all-haft / improvised ×0.25 of ${baseCAv})`
@@ -1849,10 +2013,15 @@ export function calcMelee(v: MeleeInput): CalcResult {
   if (v.thrown) {
     rows.push({
       type: 'data',
-      label: `Thrown Profile (STR ${userStr})`,
-      value: `Balanced throw · CORPS RM ${throwRm} · Max Throw ~${throwMaxM} m (3G3 Throw RC 1)`,
+      label: `Thrown Profile (STR ${userStr}, 3G3 p. 68)`,
+      value: `Balanced throw · Thrown Init ${signed(thrownIni3)} (CORPS ${signed(thrownIniC)}, ×5 mass factor) · CORPS RM ${throwRm} · Max Throw ~${throwMaxM} m`,
     });
   }
+  rows.push({
+    type: 'data',
+    label: '3G3 STR Scaling (p. 68)',
+    value: `3G3 melee DV scales by √(user lift / avg lift) for non-human or superhuman STR`,
+  });
   rows.push(
     { type: 'section', label: 'CORPS Conversion' },
     {
@@ -1877,8 +2046,8 @@ export function calcMelee(v: MeleeInput): CalcResult {
     },
     {
       type: 'data',
-      label: 'Skill Modifier (IA − 1)',
-      value: `${signed(iaM - 1)}${v.parry ? ' (+1 optional Defensive Guard bonus; std CORPS Parry = Skill − |Init|, min −1)' : ''}`,
+      label: 'CORPS Melee Skill Mod (3G3 p. 82)',
+      value: `${signed(iaM - 1)} (3G3 IA +${iaM}, +1 per 2 IA = ${signed(Math.floor(iaM / 2))})${v.parry ? ' · +1 optional Defensive Guard' : ''}`,
       accent: true,
     },
     {
@@ -2010,6 +2179,9 @@ export interface SpecialInput {
   arDrawKg: number;
   arAct: string;
   arHead?: number; // 0=Standard, 1=Bodkin AP, 2=Broadhead, 3=Blunt
+  arMount?: 'none' | 'fixed' | 'moveable' | 'wheeled'; // 3G3 p. 37 accessory mount factor
+  arCrew?: number; // 3G3 p. 37 crew count for reload time E / (crew * 150)
+  gFuze?: 'contact' | 'proximity' | 'time'; // 3G3 p. 34 guided fuzes
 }
 
 export const DEFAULT_SPECIAL: SpecialInput = {
@@ -2044,6 +2216,9 @@ export const DEFAULT_SPECIAL: SpecialInput = {
   arDrawKg: 35,
   arAct: 'SS',
   arHead: 0,
+  arMount: 'none',
+  arCrew: 1,
+  gFuze: 'contact',
 };
 
 const FR: [number, number][] = [
@@ -2099,7 +2274,7 @@ export function calcSpecial(v: SpecialInput): CalcResult {
         { type: 'data', label: 'Inside 4 m', value: 'Slug DV × 4/range (max slug DV)' },
         { type: 'data', label: 'Hits in 80 cm circle', value: rngStr },
         { type: 'section', label: 'CORPS Conversion' },
-        { type: 'data', label: 'CORPS per-pellet DV', value: `${Math.round(dv / 3)} (${signed(cb)} pellet roll bonus, ${cnt} pellets)`, accent: true }
+        { type: 'data', label: 'CORPS per-pellet DV', value: `${Math.floor(dv / 3)} (${signed(cb)} pellet roll bonus, ${cnt} pellets)`, accent: true }
       );
     } else {
       if (pd < bo / 4 || pd >= bo) {
@@ -2119,7 +2294,7 @@ export function calcSpecial(v: SpecialInput): CalcResult {
         { type: 'data', label: 'RC (aim / damage)', value: `${rcVel(vel, 10)}/${rcDam(pen / (pd * pd))}` },
         { type: 'data', label: 'Ammo cost multiple', value: '×3.0' },
         { type: 'section', label: 'CORPS Conversion' },
-        { type: 'data', label: 'CORPS DV', value: `${Math.round(dv / 3)}`, accent: true }
+        { type: 'data', label: 'CORPS DV', value: `${Math.floor(dv / 3)}`, accent: true }
       );
     }
   } else if (m === 'hp') {
@@ -2128,9 +2303,12 @@ export function calcSpecial(v: SpecialInput): CalcResult {
     const E = vol * pe;
     const k = v.pk;
     const dmin = (20 - TL) * (10 / TL) * 2;
-    rows.push({ type: 'section', label: 'Warhead / Payload' }, { type: 'data', label: 'Filler energy', value: `${r(E, 0)} J (sg 1)` });
+    rows.push(
+      { type: 'section', label: 'Warhead / Payload' },
+      { type: 'data', label: 'Filler energy', value: `${r(E, 0)} J (sg 1) · Min reliable fuze diam ${r(dmin, 1)} mm` }
+    );
     if (v.pvd > 0 && v.pvd < dmin) {
-      rows.push({ type: 'data', label: 'Detonation warning', value: `Under ${r(dmin, 1)} mm: 10% failure chance` });
+      rows.push({ type: 'data', label: 'Detonation warning (3G3 p. 23)', value: `Under ${r(dmin, 1)} mm min fuze diameter: 10% dud chance` });
     }
     if (k === 0 || k === 2) {
       const dv = sq(E / 40);
@@ -2147,9 +2325,9 @@ export function calcSpecial(v: SpecialInput): CalcResult {
         {
           type: 'data',
           label: 'Shaped charge DV (AP)',
-          value: `${r(finalDv, 0)}${mx > 0 ? ` (diameter cap ${r(mx, 0)})` : ' (no diameter cap)'}`,
+          value: `${r(finalDv, 0)}${mx > 0 ? ` (capped at TL×mm×(TL−7) = ${r(mx, 0)})` : ' (enter charge diam for cap)'}`,
         },
-        { type: 'data', label: 'CORPS DV', value: `${Math.round(finalDv / 3)}`, accent: true }
+        { type: 'data', label: 'CORPS DV (÷3, down)', value: `${Math.floor(finalDv / 3)}`, accent: true }
       );
     }
     if (k === 2 && v.nf > 0 && v.fd > 0) {
@@ -2160,7 +2338,7 @@ export function calcSpecial(v: SpecialInput): CalcResult {
         {
           type: 'data',
           label: 'CORPS frag DV / skill at 0 m',
-          value: `${Math.floor(Math.round(fdv / 3) / 2)} / ${fskill(v.nf)} (−1 each per range step)`,
+          value: `${Math.floor(Math.floor(fdv / 3) / 2)} / ${fskill(v.nf)} (−1 each per range step)`,
           accent: true,
         }
       );
@@ -2192,6 +2370,21 @@ export function calcSpecial(v: SpecialInput): CalcResult {
         { type: 'data', label: 'CORPS Electronic Disruption', value: `Rating ${empPower} vs Computer/Sensor/Comms (EMP-hardened +4 resistance)`, accent: true }
       );
     }
+    if (k === 6) {
+      // Official 3G3 p. 24 Self-Forging Warhead (EFP)
+      const chargeD = v.pvd > 0 ? v.pvd : Math.max(10, Math.pow(vol, 1 / 3) * 10);
+      const penD = Math.max(2, chargeD * 0.25);
+      const efpE = E * 0.25;
+      const penMass = (pvol(penD, 3) / 1000) * 7;
+      const efpVel = sq(efpE / Math.max(0.1, penMass)) * 44.84;
+      const efpDv = sq((efpE * 0.735) / (penD / 10));
+      const damRc = rcDam(penMass / (penD * penD));
+      rows.push(
+        { type: 'data', label: 'Self-Forging Warhead (EFP, 3G3 p. 24)', value: `25% blast energy (${r(efpE, 0)} J) into ${r(penD, 1)} mm sg7 slug (${r(penMass, 1)} g @ ${r(efpVel, 0)} m/s)` },
+        { type: 'data', label: 'EFP 3G3 DV & Range Class', value: `${r(efpDv, 1)} DV · Aim RC 1 / Damage RC ${damRc} (fires from standoff)` },
+        { type: 'data', label: 'CORPS EFP DV (÷3, down)', value: `${Math.floor(efpDv / 3)} (AP penetrator)`, accent: true }
+      );
+    }
   } else if (m === 'gd') {
     if (TL < 9) return { title: 'Guided', rows: [{ type: 'error', message: 'Guided weapons require TL 9+.' }] };
     const b = v.gb;
@@ -2216,15 +2409,25 @@ export function calcSpecial(v: SpecialInput): CalcResult {
       cost = gc * 4 * (v.gc ? 2 : 1) * (v.gk ? 2 : 1);
       txt = 'on weapon (25% vol, console/tracking doubling)';
     }
+    const fuzeMode = v.gFuze || 'contact';
+    const timeErrSec = Math.max(0, 7 - TL);
+    const fuzeDesc =
+      fuzeMode === 'proximity'
+        ? 'Proximity Fuze (free on guided; +2 smart sensor on unguided; airburst on miss within lethal radius)'
+        : fuzeMode === 'time'
+          ? `Time Fuze (3G3 p. 34: ±${timeErrSec} s precision at TL${TL}; reliable airburst at TL7+)`
+          : 'Contact / Impact Fuze (standard)';
+    const corpsGSkill = Math.floor(b / 4);
     rows.push(
       { type: 'section', label: 'Guidance Package' },
       { type: 'data', label: 'System volume', value: `${r(vol, 0)} cc (${txt})` },
       { type: 'data', label: 'System mass (sg 1)', value: massFmt(vol) },
       { type: 'data', label: 'Max user-guided range', value: `${r(mxR, 0)} m` },
       { type: 'data', label: 'Power draw', value: `${r((Math.pow(20 - TL, 3) * vol) / 100000, 1)} J/s` },
+      { type: 'data', label: 'Warhead Fuze (3G3 p. 34)', value: fuzeDesc },
       { type: 'data', label: 'Cost (system + projectile)', value: `${r(cost, 1)} Cr (base ${unit.toFixed(2)} Cr)` },
       { type: 'data', label: '3G3 Hit bonus', value: `+${b * 5}% (+${b} on d20)` },
-      { type: 'data', label: 'CORPS skill bonus', value: `+${Math.floor(b / 4)}`, accent: true }
+      { type: 'data', label: 'CORPS Guided Skill / Evasion', value: `Skill +${corpsGSkill} · Target Evade Diff ${corpsGSkill + 5} (missile penalty +⌈Turn/10⌉)`, accent: true }
     );
   } else if (m === 'rk') {
     const d = v.rd;
@@ -2265,7 +2468,7 @@ export function calcSpecial(v: SpecialInput): CalcResult {
     }
     rows.push(
       { type: 'section', label: 'CORPS Conversion' },
-      { type: 'data', label: 'CORPS Impact DV', value: `${Math.round(imp / 3)}`, accent: true }
+      { type: 'data', label: 'CORPS Impact DV (÷3, down)', value: `${Math.floor(imp / 3)}`, accent: true }
     );
   } else if (m === 'ar') {
     // Official 3G3 p. 37 Archaic Projectile Weapons (Bow, Crossbow, Torsion, Counterweight, Compound, Sling)
@@ -2277,16 +2480,24 @@ export function calcSpecial(v: SpecialInput): CalcResult {
     const isCompound = v.arType === 4;
     if (isCompound && TL < 10) rows.push({ type: 'error', message: 'Compound pulley bows normally require TL 10+.' });
     const E = Math.pow(drawKg / 3, 2) * 1.36 * (isCompound ? 1.25 : 1.0);
-    const dCm = Math.max(1, sq(E / 5) / 10);
+    // 3G3 p. 37 exact projectile diameter: d(mm) = sqrt(E/5) * (4/TL), min 10mm (1cm)
+    const dCm = Math.max(1, (sq(E / 5) * (4 / TL)) / 10);
     const DV = sq((E * 0.735) / dCm);
-    const recMass = Math.pow(E, 0.63) * (20 - TL) * 5 * Math.max(typeMult, actMult);
+    const mountAdd = v.arMount === 'fixed' ? 0.1 : v.arMount === 'moveable' ? 0.2 : v.arMount === 'wheeled' ? 0.3 : 0;
+    const baseMass = Math.pow(E, 0.63) * (20 - TL) * 5 * Math.max(typeMult, actMult);
+    const recMass = baseMass * (1 + mountAdd);
     const projMassG = Math.max(15, dCm * dCm * 35);
     const vel = sq(E / projMassG) * 44.84;
-    const cost = (DV * DV + 50) * (isCompound ? 2 : 1);
-    const dvC = Math.round(DV / 3);
+    const cost = (DV * DV + 50) * (isCompound ? 2 : 1) * (1 + mountAdd);
+    const dvC = Math.floor(DV / 3);
     const aim = Math.min(3, rcVel(vel, 10));
     const dam = rcDam(projMassG / ((dCm * 10) * (dCm * 10)));
     const reqStr = Math.max(1, Math.ceil(drawKg / 12));
+    const arCrew = Math.max(1, Math.round(v.arCrew || 1));
+    const reloadSec = Math.max(1, E / (arCrew * 150));
+    const estLenCm = Math.max(60, Math.round(Math.pow(recMass / 1000, 0.35) * 100));
+    const arBulk = bulk(recMass, estLenCm, TL, [5, 4, 3, 2]);
+    const arAv = Math.max(2, Math.round((Math.pow(E, 0.15) * (20 - Math.min(15, TL))) / 3));
     const headIdx = Math.max(0, Math.min(3, Math.round(v.arHead || 0)));
     const headNote = [
       'Standard field point (normal AV & flesh)',
@@ -2299,14 +2510,16 @@ export function calcSpecial(v: SpecialInput): CalcResult {
       { type: 'section', label: `Archaic Projectile · ${arOpt[1]} (3G3 p. 37)` },
       { type: 'data', label: 'Draw / Counterweight', value: `${r(drawKg, 1)} kg (est. min CORPS STR ${reqStr}${isCompound ? ', let-off eases hold' : ''})` },
       { type: 'data', label: 'Stored Kinetic Energy', value: `${r(E, 1)} J` },
-      { type: 'data', label: 'Projectile diameter & mass', value: `${r(dCm * 10, 1)} mm (${r(projMassG, 0)} g) @ ${r(vel, 0)} m/s` },
+      { type: 'data', label: 'Projectile diameter & mass', value: `${r(dCm * 10, 1)} mm (×4/TL) · ${r(projMassG, 0)} g @ ${r(vel, 0)} m/s` },
       { type: 'data', label: 'Arrowhead / Point Type', value: headNote },
       { type: 'data', label: '3G3 Damage Value', value: `${r(DV, 1)} → ${convSummary(DV)}` },
-      { type: 'data', label: 'Weapon Mass (3G3)', value: massFmt(recMass) },
+      { type: 'data', label: 'Weapon Mass & Mount', value: `${massFmt(recMass)}${mountAdd > 0 ? ` (includes +${Math.round(mountAdd * 100)}% ${v.arMount} mount)` : ''}` },
+      { type: 'data', label: '3G3 AV / BP / Bulk', value: `AV ${arAv} (CORPS ${Math.ceil((arAv * 2) / 3)}) / ${arBulk.bp} BP / ${arBulk.sz}/${arBulk.L}` },
+      { type: 'data', label: `Reload Time (Crew ${arCrew})`, value: `${r(reloadSec, 1)} s (E ÷ (crew × 150))` },
       { type: 'data', label: 'Range Class (aim / damage)', value: `${aim}/${dam}` },
       { type: 'data', label: 'Base Cost (DV² + 50)', value: `${r(cost, 0)} Cr` },
       { type: 'section', label: 'CORPS Conversion' },
-      { type: 'data', label: 'CORPS DV', value: `${dvC}`, accent: true },
+      { type: 'data', label: 'CORPS DV (÷3, down)', value: `${dvC}`, accent: true },
       { type: 'data', label: 'CORPS Range Mod / Eff. Range', value: `${RMOD[aim]} / ${Math.pow(RMOD[aim] + 8, 2)} m`, accent: true }
     );
     rows.push(
@@ -2406,7 +2619,7 @@ export function calcReverse(v: ReverseInput): CalcResult {
     }
     const vel = v.rvel > 0 ? v.rvel : v.rpm > 0 ? sq(E / v.rpm) * 44.84 : 0;
     const DV = sq((E * 0.735) / dcEff);
-    const dvC = Math.round(DV / 3);
+    const dvC = Math.floor(DV / 3);
     const av = Math.max(3, Math.round((Math.pow(E, 0.15) * (20 - TL)) / 3));
     const L = Math.max(1, Math.ceil(v.rlen / 15));
     const bk = bulk(v.rmass * 1000, v.rlen, TL, [5, 4, 3, 2]);
@@ -2418,7 +2631,7 @@ export function calcReverse(v: ReverseInput): CalcResult {
     const [ib, iaV] = iaCalc(aim, v.ril);
     const iaD = iaV - ib;
     const ini = initOf(v.rmass * L);
-    const iniC = ini >= 0 ? Math.floor(ini / 2) : Math.ceil(ini / 2);
+    const iniC = Math.ceil(ini / 2);
     const rm = Math.max(0, RMOD[aim] + (v.rsz === 0 && aim <= 3 ? 1 : 0) + Math.max(-2, Math.min(2, iaD)));
     const cSz = csize(bk.sz, bk.L, v.rmass / bk.L, 0);
     const effR = Math.pow(rm + 8, 2);
@@ -2589,9 +2802,9 @@ export function calcReverse(v: ReverseInput): CalcResult {
     title: `3G3 DV ${dv} → RPG Conversions`,
     hud: {
       dv3: `${r(dv, 0)}`,
-      dvc: `${Math.round(dv / 3)}`,
+      dvc: `${Math.floor(dv / 3)}`,
       rc: '–',
-      rm: `CORPS DV ${Math.round(dv / 3)}`,
+      rm: `CORPS DV ${Math.floor(dv / 3)}`,
       mass: '–',
       sz: '–',
       ini: '–',
@@ -2599,7 +2812,7 @@ export function calcReverse(v: ReverseInput): CalcResult {
       cost: `${r((dv * dv) / 5 + 100, 0)} Cr`,
     },
     rows,
-    outliers: weaponOutliers({ tl: TL, dvC: Math.round(dv / 3), sz: 2 }),
+    outliers: weaponOutliers({ tl: TL, dvC: Math.floor(dv / 3), sz: 2 }),
     debug: { mode: 'reverse_dv3', input: v, derived: { E: r(E, 1), pm: r(pm, 2), av } },
   };
 }

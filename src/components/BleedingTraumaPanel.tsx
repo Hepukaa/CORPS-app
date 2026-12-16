@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   BleedingWound,
+  CHAR_ATTR_KEYS,
+  CharAttrKey,
   CharDerived,
   CorpsCharacter,
   HIT_LOCATION_META,
   HitLocKey,
+  PermanentInjuryEntry,
   calcIncomingHit,
 } from '../engine/characterMath';
 import { makeSafeId } from '../lib/storage';
@@ -14,6 +17,8 @@ interface BleedingTraumaPanelProps {
   character: CorpsCharacter;
   derived: CharDerived;
   onUpdateBleeders: (next: BleedingWound[]) => void;
+  onUpdatePermanentInjuries?: (next: PermanentInjuryEntry[]) => void;
+  onUpdateCumulativeLethal?: (next: number) => void;
   onApplyHitLocDamage: (
     loc: HitLocKey,
     addNl: number,
@@ -24,34 +29,35 @@ interface BleedingTraumaPanelProps {
   ) => void;
 }
 
+// CORPS Basic p. 47 exact 1d10 Hit Location Table
 const LOC_ROLL_MAP: Record<number, HitLocKey> = {
   1: 'head',
-  2: 'lArm',
+  2: 'rArm',
   3: 'torso',
   4: 'torso',
-  5: 'rArm',
+  5: 'lArm',
   6: 'abdomen',
-  7: 'lLeg',
+  7: 'rLeg',
   8: 'lLeg',
   9: 'rLeg',
-  10: 'rLeg',
+  10: 'lLeg',
 };
 
 const BLEEDER_LOCATION_PRESETS: {
   key: HitLocKey | 'custom';
   label: string;
   defaultDmg: number;
-  efOffset: number; // CORPS p.49: Head +3, Torso/Abdomen +1, Limbs +0
+  efOffset: number; // CORPS Basic pp. 47 & 49: Head +1, Torso/Abdomen/Whole Body 0, Arms/Legs -1
   defaultInterval: number;
 }[] = [
-  { key: 'head', label: 'Head (1)', defaultDmg: 4, efOffset: 3, defaultInterval: 2 },
-  { key: 'torso', label: 'Torso (3-4)', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
-  { key: 'abdomen', label: 'Abdomen (6)', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
-  { key: 'lArm', label: 'Left Arm (2)', defaultDmg: 3, efOffset: 0, defaultInterval: 5 },
-  { key: 'rArm', label: 'Right Arm (5)', defaultDmg: 3, efOffset: 0, defaultInterval: 5 },
-  { key: 'lLeg', label: 'Left Leg (7-8)', defaultDmg: 3, efOffset: 0, defaultInterval: 4 },
-  { key: 'rLeg', label: 'Right Leg (9-10)', defaultDmg: 3, efOffset: 0, defaultInterval: 4 },
-  { key: 'wholeBody', label: 'Whole Body / Systemic', defaultDmg: 4, efOffset: 1, defaultInterval: 3 },
+  { key: 'head', label: 'Head (1)', defaultDmg: 4, efOffset: 1, defaultInterval: 2 },
+  { key: 'torso', label: 'Torso (3-4)', defaultDmg: 4, efOffset: 0, defaultInterval: 3 },
+  { key: 'abdomen', label: 'Abdomen (6)', defaultDmg: 4, efOffset: 0, defaultInterval: 3 },
+  { key: 'rArm', label: 'Right Arm (2)', defaultDmg: 3, efOffset: -1, defaultInterval: 5 },
+  { key: 'lArm', label: 'Left Arm (5)', defaultDmg: 3, efOffset: -1, defaultInterval: 5 },
+  { key: 'rLeg', label: 'Right Leg (7, 9)', defaultDmg: 3, efOffset: -1, defaultInterval: 4 },
+  { key: 'lLeg', label: 'Left Leg (8, 10)', defaultDmg: 3, efOffset: -1, defaultInterval: 4 },
+  { key: 'wholeBody', label: 'Whole Body / Systemic', defaultDmg: 4, efOffset: 0, defaultInterval: 3 },
   { key: 'custom', label: 'Custom Location...', defaultDmg: 4, efOffset: 0, defaultInterval: 3 },
 ];
 
@@ -59,11 +65,19 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
   character,
   derived,
   onUpdateBleeders,
+  onUpdatePermanentInjuries,
+  onUpdateCumulativeLethal,
   onApplyHitLocDamage,
 }) => {
   const bleeders = Array.isArray(character.bleedingWounds) ? character.bleedingWounds : [];
+  const permanentInjuries = Array.isArray(character.permanentInjuries) ? character.permanentInjuries : [];
+  const cumulativeLt = Math.max(0, Math.round(Number(character.cumulativeLethalTaken) || 0));
   const [hitCalcOpen, setHitCalcOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
+  const [newPermDesc, setNewPermDesc] = useState('');
+  const [newPermAttr, setNewPermAttr] = useState<CharAttrKey | ''>('AGL');
+  const [newPermApLost, setNewPermApLost] = useState(1);
   const [liveStatus, setLiveStatus] = useState('');
 
   // Incoming Hit Calculator state
@@ -122,15 +136,27 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         calledShot,
         soak: locRow?.soak ?? 0,
         bt: locRow?.bt ?? 0,
-        hlt: character.attrs.HLT,
-        wil: character.attrs.WIL,
+        hlt: derived.effectiveAttrs.HLT,
+        wil: derived.effectiveAttrs.WIL,
         wilApt: derived.attrApt.WIL,
-        str: character.attrs.STR,
+        str: derived.effectiveAttrs.STR,
         fabricArmor,
         toughnessMult: traitCombatMods.toughnessMult,
         hasPainTolerance: traitCombatMods.hasPainTol,
       }),
-    [incomingDv, attackType, locKey, calledShot, locRow, derived.attrApt.WIL, character.attrs.HLT, character.attrs.WIL, character.attrs.STR, fabricArmor, traitCombatMods]
+    [
+      incomingDv,
+      attackType,
+      locKey,
+      calledShot,
+      locRow,
+      derived.attrApt.WIL,
+      derived.effectiveAttrs.HLT,
+      derived.effectiveAttrs.WIL,
+      derived.effectiveAttrs.STR,
+      fabricArmor,
+      traitCombatMods,
+    ]
   );
 
   const baseHltCap = Math.max(1, derived.effectiveAttrs.HLT);
@@ -397,6 +423,18 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
           >
             + Bleeder
           </button>
+          <button
+            type="button"
+            onClick={() => setPermOpen((o) => !o)}
+            title="Track cumulative lethal damage & permanent injuries (CORPS Basic p. 52)"
+            className={`px-2 py-0.5 min-h-[28px] text-[11px] font-semibold border cursor-pointer ${
+              permOpen || permanentInjuries.length > 0 || cumulativeLt >= 10
+                ? 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+            }`}
+          >
+            Perm. Injuries ({permanentInjuries.length}{cumulativeLt >= 10 ? ` · ${cumulativeLt} LT` : ''})
+          </button>
         </div>
       </div>
 
@@ -515,6 +553,9 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                   <span className={hitRes.lethal > 0 ? 'text-[var(--danger)]' : ''}>{hitRes.lethal} LT</span>
                   {' / '}
                   <span className={hitRes.nonLethal > 0 ? 'text-[var(--warn)]' : ''}>{hitRes.nonLethal} NL</span>
+                  {hitRes.rawNonLethal > hitRes.nonLethal && (
+                    <span className="text-[10px] text-[var(--ok)] ml-1">(raw {hitRes.rawNonLethal}, −PT)</span>
+                  )}
                 </div>
               </div>
               <div>
@@ -541,17 +582,54 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
             {hitRes.koRoll && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-line)] text-[11px] font-mono-num">
                 <span>
-                  KO / Stun: WIL {character.attrs.WIL} vs Diff {hitRes.koDiff} → <strong>{hitRes.koRoll.label}</strong>
+                  KO / Stun: WIL {derived.effectiveAttrs.WIL} vs Diff {hitRes.koDiff} → <strong>{hitRes.koRoll.label}</strong>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      const r10 = Math.floor(Math.random() * 10) + 1;
-                      const ok =
-                        (hitRes.koRoll?.oddsPct ?? 0) >= 100 ||
-                        ((hitRes.koRoll?.target ?? 0) > 0 && r10 <= (hitRes.koRoll?.target ?? 0));
-                      setKoRollResult(`1d10=${r10} → ${ok ? 'CONSCIOUS' : 'KO / STUNNED!'}`);
+                      const effWil = Math.max(1, derived.effectiveAttrs.WIL);
+                      const kr = hitRes.koRoll!;
+                      const r1 = Math.floor(Math.random() * 10) + 1;
+                      if (kr.oddsPct >= 100) {
+                        setKoRollResult(`Auto Success (1d10=${r1}) → CONSCIOUS`);
+                        return;
+                      }
+                      let failBy = 0;
+                      let rollText = `1d10=${r1}`;
+                      if (kr.target && kr.target > 0 && kr.diffDelta <= 5) {
+                        failBy = r1 - kr.target;
+                      } else if (kr.target === 1 && kr.diffDelta >= 6 && kr.diffDelta <= 10) {
+                        const t2 = 11 - 2 * (kr.diffDelta - 5);
+                        if (r1 === 1) {
+                          const r2 = Math.floor(Math.random() * 10) + 1;
+                          rollText = `1d10=[1, ${r2}]`;
+                          failBy = r2 - t2;
+                        } else {
+                          failBy = r1 - 1 + (kr.diffDelta - 5);
+                        }
+                      } else {
+                        failBy = Math.max(effWil + 1, (hitRes.koDiff - effWil) + r1 - 1);
+                      }
+                      if (failBy <= 0) {
+                        setKoRollResult(`${rollText} → CONSCIOUS`);
+                      } else if (failBy <= effWil) {
+                        setKoRollResult(
+                          `${rollText} (fail ${failBy} ≤ WIL ${effWil}) → STUNNED (+${failBy} pen until end of next sec)`
+                        );
+                      } else {
+                        const overWil = failBy - effWil;
+                        const koSec = 10 * Math.pow(2, Math.min(16, overWil - 1));
+                        const durLabel =
+                          koSec >= 3600
+                            ? `${(koSec / 3600).toFixed(1)} hr`
+                            : koSec >= 60
+                              ? `${(koSec / 60).toFixed(1)} min`
+                              : `${koSec} sec`;
+                        setKoRollResult(
+                          `${rollText} (fail ${failBy} > WIL ${effWil}) → KNOCKED OUT for ${durLabel}!`
+                        );
+                      }
                     }}
                     className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] font-semibold cursor-pointer"
                   >
@@ -562,15 +640,30 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
               </div>
             )}
 
-            {(hitRes.blowthrough || hitRes.blowoff || hitRes.brokenBone || hitRes.spineParalysisCheck) && (
+            {(hitRes.blowthrough ||
+              hitRes.blowoff ||
+              hitRes.brokenBone ||
+              hitRes.spineParalysisCheck ||
+              hitRes.autoEfFromBlowthrough ||
+              hitRes.autoKillFromBlowthrough) && (
               <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono-num font-bold text-[var(--danger)]">
-                {hitRes.brokenBone && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">BROKEN BONE</span>}
+                {hitRes.brokenBone && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">BROKEN BONE (4× heal / 4 HLT per LT)</span>}
                 {hitRes.blowthrough && (
                   <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">
                     BLOWTHROUGH (≥DV {hitRes.blowthroughThreshold})
                   </span>
                 )}
                 {hitRes.blowoff && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">LIMB BLOWOFF (&gt;10×STR)</span>}
+                {hitRes.autoEfFromBlowthrough && (
+                  <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">
+                    AUTO EV. FATAL (Exp p.9)
+                  </span>
+                )}
+                {hitRes.autoKillFromBlowthrough && (
+                  <span className="px-1.5 py-0.5 bg-[var(--danger)] text-white border border-[var(--danger)]">
+                    INSTANT AUTOKILL — HEAD/TORSO BLOWTHROUGH (Exp p.9)
+                  </span>
+                )}
                 {hitRes.spineParalysisCheck && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">SPINE PARALYSIS CHECK</span>}
               </div>
             )}
@@ -632,7 +725,9 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                 {BLEEDER_LOCATION_PRESETS.map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.label}
-                    {p.key !== 'custom' ? ` (LT ${p.defaultDmg}, EF +${p.efOffset})` : ''}
+                    {p.key !== 'custom'
+                      ? ` (LT ${p.defaultDmg}, EF ${p.efOffset >= 0 ? `+${p.efOffset}` : p.efOffset})`
+                      : ''}
                   </option>
                 ))}
               </select>
@@ -895,6 +990,139 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Permanent Injuries & Cumulative Lethal Trauma Tracker (CORPS Basic p. 52) */}
+      {permOpen && (
+        <div className="p-2.5 bg-[var(--bg-canvas)] border-t border-[var(--border-strong)] space-y-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong className="text-[var(--ink-main)]">Permanent Injuries &amp; Cumulative Trauma (Basic p. 52)</strong>
+              <div className="text-[10px] text-[var(--ink-muted)]">
+                Every 10 cumulative Lethal impairment points taken causes −1 AP from STR/AGL/AWR/HLT (or equivalent Physical Lim).
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 font-mono-num">
+              <span className="text-[var(--ink-muted)]">Cumul. LT:</span>
+              <CompactNumInput
+                value={cumulativeLt}
+                min={0}
+                fallback={0}
+                onChange={(v) => onUpdateCumulativeLethal?.(Math.max(0, v))}
+                className="w-14 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-right"
+              />
+              <span className="px-1.5 py-0.5 border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] font-bold">
+                Threshold: −{Math.floor(cumulativeLt / 10)} AP
+              </span>
+            </div>
+          </div>
+
+          {permanentInjuries.length > 0 && (
+            <div className="space-y-1">
+              {permanentInjuries.map((pi) => (
+                <div
+                  key={pi.id}
+                  className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className={`font-semibold ${pi.surgeryRecovered ? 'line-through text-[var(--ink-muted)]' : 'text-[var(--ink-main)]'}`}>
+                      {pi.description}
+                    </span>
+                    <span className="font-mono-num text-[10px] px-1 border border-[var(--danger)] text-[var(--danger)]">
+                      −{pi.apLost} AP{pi.targetAttr ? ` (${pi.targetAttr})` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label className="flex items-center gap-1 text-[10px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pi.surgeryRecovered)}
+                        onChange={(e) =>
+                          onUpdatePermanentInjuries?.(
+                            permanentInjuries.map((x) =>
+                              x.id === pi.id ? { ...x, surgeryRecovered: e.target.checked } : x
+                            )
+                          )
+                        }
+                        className="accent-[var(--ok)]"
+                      />
+                      <span>Surgery Fixed</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePermanentInjuries?.(permanentInjuries.filter((x) => x.id !== pi.id))
+                      }
+                      className="text-[var(--danger)] hover:underline cursor-pointer text-[10px]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {onUpdatePermanentInjuries && (
+            <div className="grid grid-cols-12 gap-1.5 items-end pt-1 border-t border-[var(--border-line)]">
+              <label className="col-span-6">
+                <span className="text-[10px] text-[var(--ink-muted)] block">Injury / Scarring / Physical Lim</span>
+                <input
+                  type="text"
+                  value={newPermDesc}
+                  onChange={(e) => setNewPermDesc(e.target.value)}
+                  placeholder="e.g. Shattered knee (Lame), Lost eye…"
+                  className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                />
+              </label>
+              <label className="col-span-2">
+                <span className="text-[10px] text-[var(--ink-muted)] block">Attr</span>
+                <select
+                  value={newPermAttr}
+                  onChange={(e) => setNewPermAttr(e.target.value as CharAttrKey | '')}
+                  className="w-full px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                >
+                  <option value="">Phys Lim</option>
+                  {CHAR_ATTR_KEYS.map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="col-span-2">
+                <span className="text-[10px] text-[var(--ink-muted)] block">AP Lost</span>
+                <CompactNumInput
+                  value={newPermApLost}
+                  min={1}
+                  fallback={1}
+                  onChange={setNewPermApLost}
+                  className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const desc = newPermDesc.trim();
+                  if (!desc) return;
+                  const entry: PermanentInjuryEntry = {
+                    id: makeSafeId('pinj'),
+                    description: desc,
+                    apLost: Math.max(1, Math.round(newPermApLost) || 1),
+                    targetAttr: newPermAttr || undefined,
+                    surgeryRecovered: false,
+                  };
+                  onUpdatePermanentInjuries([...permanentInjuries, entry]);
+                  setNewPermDesc('');
+                  setLiveStatus(`Logged permanent injury: ${desc} (−${entry.apLost} AP).`);
+                }}
+                className="col-span-2 px-2 py-1 min-h-[28px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+              >
+                + Log
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

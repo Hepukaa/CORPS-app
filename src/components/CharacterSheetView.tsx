@@ -4,11 +4,14 @@ import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   Backpack,
   Calculator,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Copy,
   Dices,
+  Download,
   Film,
   FolderPlus,
   GripVertical,
@@ -17,6 +20,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  Share2,
   Sliders,
   Sparkles,
   Trash2,
@@ -56,6 +60,7 @@ import {
   HIT_LOCATION_META,
   HitLocKey,
   PresencePrivacy,
+  SurvivalTrackerState,
   TRAIT_MOD_TARGET_META,
   TraitCostMod,
   TraitModTarget,
@@ -66,6 +71,7 @@ import {
   calcItemAmmoMassKg,
   calcItemTotalMassKg,
   calcPhysicalLimits,
+  calcSurvivalDeprivation,
   computeItemTotalDv,
   evalAttackFormula,
   formatLimbCoverageLabel,
@@ -579,6 +585,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [quickHitLethal, setQuickHitLethal] = useState(true);
   const [quickHitAmmo, setQuickHitAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
   const [healRestOpen, setHealRestOpen] = useState(false);
+  const [survivalOpen, setSurvivalOpen] = useState(false);
 
   const libraryPowerBuilds = useMemo(
     () => allBuilds.filter((b) => b.category === 'power'),
@@ -882,13 +889,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [photoError, setPhotoError] = useState('');
   const [photoUploadProgress, setPhotoUploadProgress] = useState('');
   const [photoDragOver, setPhotoDragOver] = useState(false);
+  const [confirmDeletePhotoIdx, setConfirmDeletePhotoIdx] = useState<number | null>(null);
+  const [photoActionDone, setPhotoActionDone] = useState<string | null>(null);
   const photoFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (confirmDeletePhotoIdx === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDeletePhotoIdx(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmDeletePhotoIdx]);
 
   // Traits catalog state, notes toggle & drag
   const [traitCatalogOpen, setTraitCatalogOpen] = useState(false);
   const [traitSearch, setTraitSearch] = useState('');
   const [traitKindFilter, setTraitKindFilter] = useState<'all' | 'advantage' | 'disadvantage'>('all');
-  const [traitCatFilter, setTraitCatFilter] = useState<'all' | 'core' | 'expansion'>('all');
+  const [traitCatFilter, setTraitCatFilter] = useState<'all' | 'core' | 'expansion' | 'supplement'>('all');
   const [expandedTraitNotes, setExpandedTraitNotes] = useState<Record<string, boolean>>({});
   const [dragTrait, setDragTrait] = useState<CorpsTraitPreset | null>(null);
   const [traitDropOver, setTraitDropOver] = useState(false);
@@ -1488,12 +1506,32 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const soak = locRow?.soak ?? 0;
     const bt = locRow?.bt ?? 0;
     const curLoc = character.hitLocs[locKey] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+
+    // Detect Toughness / Frailness multiplier & Pain Tolerance NL ignore (Basic pp. 24-26, 48; Exp p. 3)
+    let toughMult = 1;
+    let painIgnore = 0;
+    for (const ad of character.advDisads || []) {
+      const nm = (ad.name || '').trim().toLowerCase();
+      if (nm.includes('toughness') && (ad.ap || 0) > 0) {
+        const lvls = Math.max(1, Math.round(ad.ap / 10));
+        toughMult = Math.max(0.5, toughMult - lvls * 0.1);
+      } else if (nm.includes('frailness') && (ad.ap || 0) < 0) {
+        const lvls = Math.max(1, Math.round(Math.abs(ad.ap) / 5));
+        toughMult = Math.min(1.3, toughMult + lvls * 0.1);
+      } else if (nm.includes('pain tolerance')) {
+        const lvls = Math.max(1, Math.round(Math.abs(ad.ap || 5) / 5));
+        painIgnore += Math.max(1, derived.attrApt.WIL) * lvls;
+      }
+    }
+
     const res = applyCorpsHitToLocation(curLoc, locKey, {
       rawDv: quickHitDv,
       isLethal: quickHitLethal,
       ammoMode: quickHitAmmo,
       soak,
       bt,
+      toughnessMult: toughMult,
+      painToleranceIgnore: painIgnore,
     });
     setCharacter((prev) => {
       const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey).toLowerCase();
@@ -1517,6 +1555,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           [locKey]: res.next,
         },
         bleedingWounds: updatedBleeders,
+        cumulativeLethalTaken:
+          res.addedLt > 0
+            ? Math.max(0, (prev.cumulativeLethalTaken || 0) + res.addedLt)
+            : prev.cumulativeLethalTaken,
       };
     });
     const lbl = HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey;
@@ -1539,8 +1581,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   };
 
   const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
-    const curHlt = Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT);
-    const baseHlt = Math.max(1, derived.effectiveAttrs.HLT);
+    const rawCurHlt = Math.round(derived.currentHlt);
+    const curHlt = Math.max(1, rawCurHlt || derived.effectiveAttrs.HLT);
+    // CORPS Basic p. 51: 30-day lethal healing uses Current Effective HLT (if <= 0, wounds worsen instead of healing)
+    if (mode === '30days' && rawCurHlt <= 0) {
+      announce(
+        'Current Effective HLT is 0 or less — per CORPS p. 51, wounds cannot heal naturally and are worsening until bleeding/exertion are treated.'
+      );
+      setHealRestOpen(false);
+      return;
+    }
     let healedLtPts = 0;
     let bankedBrokenHlt = 0;
     setCharacter((prev) => {
@@ -1581,8 +1631,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         }
         return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
       }
-      // 30 days: clears exertion & NL, heals baseHlt pts of Lethal across injured locations.
-      // Broken bones require 4 HLT per 1 point of lethal impairment healed (partial HLT banked in ltHealProgress).
+      // 30 days (CORPS Basic p. 51): clears exertion & NL, heals Current Effective HLT pts of Lethal across injured locations.
+      // Broken bones require 4 HLT per 1 point of lethal impairment healed (4× healing time shorthand; partial HLT banked in ltHealProgress).
       const bleedBrokenLocs = (prev.bleedingWounds || [])
         .filter((w) => w.brokenBone)
         .map((w) => w.location.toLowerCase());
@@ -1596,7 +1646,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         if (!cur) continue;
         nextLocs[k] = { ...cur, nl: 0, imp: Math.min(10, cur.lt || 0) };
       }
-      let ltBudget = baseHlt;
+      let ltBudget = curHlt;
       while (ltBudget > 0) {
         let bestKey: HitLocKey | null = null;
         let bestLt = 0;
@@ -1648,17 +1698,58 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         bankedBrokenHlt += ltBudget;
         ltBudget = 0;
       }
-      return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
+      const nextWholeLt = Math.max(0, nextLocs.wholeBody?.lt || 0);
+      const nextSurvival = prev.survivalState
+        ? { ...prev.survivalState, secondWindActive: nextWholeLt > 0 ? prev.survivalState.secondWindActive : false }
+        : prev.survivalState;
+      return { ...prev, exertionUsed: 0, hitLocs: nextLocs, survivalState: nextSurvival };
     });
     announce(
       mode === '1hr'
         ? `Rested 1 hour: recovered up to ${curHlt} Exertion.`
         : mode === '1day'
           ? `Rested 1 day: cleared Exertion & healed up to ${curHlt} NL damage.`
-          : `Rested 30 days (${baseHlt} HLT budget, Broken Bones = 4 HLT/pt): healed ${healedLtPts} LT${
+          : `Rested 30 days (${curHlt} current HLT budget, Broken Bones = 4 HLT/pt): healed ${healedLtPts} LT${
               bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT banked on broken bone)` : ''
             }.`
     );
+    setHealRestOpen(false);
+  };
+
+  // CORPS Basic p. 84: Second Wind — resets Exertion to 0 at the cost of +1 Lethal & +1 Impairment (Whole Body); cannot repeat until healed
+  const handleSecondWind = () => {
+    setCharacter((prev) => {
+      const curWb = prev.hitLocs.wholeBody || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      const nextLt = Math.min(10, Math.max(0, Math.round(curWb.lt || 0)) + 1);
+      const nextNl = Math.min(Math.max(0, Math.round(curWb.nl || 0)), 10 - nextLt);
+      const nextSurv: SurvivalTrackerState = {
+        daysNoFood: prev.survivalState?.daysNoFood ?? 0,
+        halfRations: prev.survivalState?.halfRations ?? false,
+        restingFood: prev.survivalState?.restingFood ?? false,
+        hoursNoWater: prev.survivalState?.hoursNoWater ?? 0,
+        hotHumidWater: prev.survivalState?.hotHumidWater ?? false,
+        hoursSleepMissed: prev.survivalState?.hoursSleepMissed ?? 0,
+        poorSleepConditions: prev.survivalState?.poorSleepConditions ?? false,
+        secondWindActive: true,
+      };
+      return {
+        ...prev,
+        exertionUsed: 0,
+        hitLocs: {
+          ...prev.hitLocs,
+          wholeBody: {
+            ...curWb,
+            lt: nextLt,
+            nl: nextNl,
+            imp: Math.min(10, nextLt + nextNl),
+            maxLt: Math.max(curWb.maxLt || 0, 1),
+          },
+        },
+        cumulativeLethalTaken: Math.max(0, (prev.cumulativeLethalTaken || 0) + 1),
+        survivalState: nextSurv,
+      };
+    });
+    announce('Second Wind (p. 84): Exertion reset to 0! Applied +1 Lethal / +1 Imp to Entire Body (cannot repeat until healed).');
     setHealRestOpen(false);
   };
 
@@ -1820,10 +1911,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }));
   };
 
-  // Official CORPS Free Skills (p. 12): Native Language @ AWR & Native Culture @ ceil(AWR/2)
+  // Official CORPS Free Skills (p. 12): Native Language @ AWR, Native Culture @ ceil(AWR/2), & Bilingual 2nd Language @ AWR Apt+1
   const addFreeSkills = () => {
-    const awr = Math.max(1, Math.round(Number(character.attrs.AWR) || 4));
+    const awr = Math.max(1, Math.round(Number(derived.effectiveAttrs.AWR) || Number(character.attrs.AWR) || 4));
     const cultureLvl = Math.ceil(awr / 2);
+    const secondLangLvl = Math.max(2, (derived.attrApt.AWR || Math.ceil(awr / 2)) + 1);
+    const hasBilingualTrait = (character.advDisads || []).some((ad) =>
+      (ad.name || '').toLowerCase().includes('bilingual')
+    );
+    let addedNames: string[] = [];
     setCharacter((prev) => {
       const existing = new Set(prev.skills.map((s) => s.name.trim().toLowerCase()));
       const additions: CharSkill[] = [];
@@ -1839,6 +1935,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           isFree: true,
           secondary: [],
         });
+        addedNames.push(`Native Language (${awr})`);
       }
       if (!existing.has('native culture')) {
         additions.push({
@@ -1852,11 +1949,33 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           isFree: true,
           secondary: [],
         });
+        addedNames.push(`Native Culture (${cultureLvl})`);
+      }
+      if (
+        (hasBilingualTrait || (existing.has('native language') && existing.has('native culture'))) &&
+        !existing.has('second language (bilingual)')
+      ) {
+        additions.push({
+          id: makeSafeId('sk'),
+          name: 'Second Language (Bilingual)',
+          attr: 'AWR',
+          level: secondLangLvl,
+          costShift: 0,
+          misc: 0,
+          exp: 0,
+          isFree: true,
+          secondary: [],
+        });
+        addedNames.push(`Second Language (${secondLangLvl})`);
       }
       if (additions.length === 0) return prev;
       return { ...prev, skills: [...prev.skills, ...additions] };
     });
-    announce(`Added CORPS Free Skills: Native Language (${awr}) & Native Culture (${cultureLvl}) at 0 SP.`);
+    if (addedNames.length > 0) {
+      announce(`Added CORPS Free Skills at 0 SP: ${addedNames.join(', ')}.`);
+    } else {
+      announce('Native Language, Native Culture & Bilingual 2nd Language are already on the sheet.');
+    }
   };
 
   const addCatalogPrimary = (entry: FusedSkillCatalogEntry) => {
@@ -2130,6 +2249,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         },
         bleedingWounds: newBleeder ? [...updatedBleeders, newBleeder] : updatedBleeders,
         injuries: brokenNote ? [...prev.injuries, brokenNote] : prev.injuries,
+        cumulativeLethalTaken:
+          addLt > 0
+            ? Math.max(0, (prev.cumulativeLethalTaken || 0) + Math.max(0, nextLt - curLt))
+            : prev.cumulativeLethalTaken,
       };
     });
   };
@@ -2295,6 +2418,206 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         activePhotoIdx: Math.max(0, Math.min(prev.activePhotoIdx, next.length - 1)),
       };
     });
+  };
+
+  const flashPhotoAction = (key: string) => {
+    setPhotoActionDone(key);
+    window.setTimeout(() => {
+      setPhotoActionDone((cur) => (cur === key ? null : cur));
+    }, 1800);
+  };
+
+  const buildPhotoFilename = (
+    ph: { caption?: string; imageData?: string; mediaType?: 'image' | 'video' },
+    idx: number,
+    mime?: string
+  ): string => {
+    const clean = (s: string) =>
+      s
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40);
+    const charPart = clean(character.name || 'character') || 'character';
+    const capPart = clean(ph.caption || `media_${idx + 1}`) || `media_${idx + 1}`;
+    let ext = isVideoMediaItem(ph) ? 'mp4' : 'png';
+    const m = (mime || '').toLowerCase();
+    if (m.includes('gif')) ext = 'gif';
+    else if (m.includes('jpeg') || m.includes('jpg')) ext = 'jpg';
+    else if (m.includes('webp')) ext = 'webp';
+    else if (m.includes('png')) ext = 'png';
+    else if (m.includes('webm')) ext = 'webm';
+    else if (m.includes('quicktime') || m.includes('mov')) ext = 'mov';
+    else if (m.includes('mp4')) ext = 'mp4';
+    else if (ph.imageData) {
+      const dataMatch = /^data:(?:image|video)\/([a-z0-9+.-]+);/i.exec(ph.imageData);
+      if (dataMatch) {
+        const sub = dataMatch[1].toLowerCase();
+        ext = sub === 'jpeg' ? 'jpg' : sub === 'quicktime' ? 'mov' : sub.split('+')[0];
+      } else {
+        const urlMatch = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(ph.imageData);
+        if (urlMatch) ext = urlMatch[1].toLowerCase();
+      }
+    }
+    return `${charPart}_${capPart}.${ext}`;
+  };
+
+  const fetchPhotoBlob = async (src: string): Promise<Blob | null> => {
+    try {
+      const resp = await fetch(src, { mode: src.startsWith('http') ? 'cors' : undefined });
+      if (!resp.ok) return null;
+      return await resp.blob();
+    } catch {
+      return null;
+    }
+  };
+
+  const imageBlobToPng = async (blob: Blob): Promise<Blob | null> => {
+    if (blob.type === 'image/png') return blob;
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width;
+          canvas.height = img.naturalHeight || img.height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(url);
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          canvas.toBlob((png) => {
+            URL.revokeObjectURL(url);
+            resolve(png);
+          }, 'image/png');
+        } catch {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    });
+  };
+
+  const handleDownloadPhoto = async (
+    ph: { id: string; imageData: string; caption?: string; mediaType?: 'image' | 'video' },
+    idx: number
+  ) => {
+    if (!isRenderableMediaUrl(ph.imageData)) return;
+    const blob = await fetchPhotoBlob(ph.imageData);
+    const filename = buildPhotoFilename(ph, idx, blob?.type);
+    const a = document.createElement('a');
+    if (blob) {
+      const objUrl = URL.createObjectURL(blob);
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } else {
+      a.href = ph.imageData;
+      a.download = filename;
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+    flashPhotoAction(`dl:${ph.id}`);
+    announce(`Downloading ${filename}…`);
+  };
+
+  const handleCopyPhoto = async (
+    ph: { id: string; imageData: string; caption?: string; mediaType?: 'image' | 'video' },
+    idx: number
+  ) => {
+    if (!isRenderableMediaUrl(ph.imageData)) return;
+    const isVid = isVideoMediaItem(ph);
+    const isHttp = /^https?:\/\//i.test(ph.imageData);
+
+    // Try native image clipboard copy for non-video images (converting to PNG for max browser compatibility)
+    if (!isVid && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      const blob = await fetchPhotoBlob(ph.imageData);
+      if (blob && blob.type.startsWith('image/')) {
+        const pngBlob = await imageBlobToPng(blob);
+        if (pngBlob) {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+            flashPhotoAction(`cp:${ph.id}`);
+            announce(
+              blob.type === 'image/gif'
+                ? 'Copied image frame to clipboard (use Download for animated GIF).'
+                : `Copied "${ph.caption || `Media ${idx + 1}`}" image to clipboard.`
+            );
+            return;
+          } catch {
+            // Fall through to text/URL copy below
+          }
+        }
+      }
+    }
+
+    // Fallback: copy external URL (or data URL if local)
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(ph.imageData);
+        flashPhotoAction(`cp:${ph.id}`);
+        announce(
+          isHttp
+            ? `Copied media link for "${ph.caption || `Media ${idx + 1}`}" to clipboard.`
+            : `Copied media data for "${ph.caption || `Media ${idx + 1}`}" to clipboard.`
+        );
+        return;
+      } catch {
+        // ignore
+      }
+    }
+    announce('Clipboard unavailable here — use Download instead.');
+  };
+
+  const handleSharePhoto = async (
+    ph: { id: string; imageData: string; caption?: string; mediaType?: 'image' | 'video' },
+    idx: number
+  ) => {
+    if (!isRenderableMediaUrl(ph.imageData)) return;
+    const title = `${character.name || 'Character'} — ${ph.caption || `Media ${idx + 1}`}`;
+    const isHttp = /^https?:\/\//i.test(ph.imageData);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        const blob = await fetchPhotoBlob(ph.imageData);
+        if (blob) {
+          const filename = buildPhotoFilename(ph, idx, blob.type);
+          const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+          if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title, text: ph.caption || character.name || 'Character Media', files: [file] });
+            flashPhotoAction(`sh:${ph.id}`);
+            announce(`Shared "${ph.caption || `Media ${idx + 1}`}".`);
+            return;
+          }
+        }
+        if (isHttp) {
+          await navigator.share({ title, text: ph.caption || character.name || 'Character Media', url: ph.imageData });
+          flashPhotoAction(`sh:${ph.id}`);
+          announce(`Shared "${ph.caption || `Media ${idx + 1}`}".`);
+          return;
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        // Fall back to clipboard copy if share sheet is blocked or unsupported
+      }
+    }
+
+    await handleCopyPhoto(ph, idx);
+    flashPhotoAction(`sh:${ph.id}`);
   };
 
   const movePhoto = (idx: number, delta: -1 | 1) => {
@@ -2861,6 +3184,97 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         />
       )}
 
+      {/* ── DELETE PHOTO CONFIRMATION MODAL ── */}
+      {confirmDeletePhotoIdx !== null && character.photos[confirmDeletePhotoIdx] && (() => {
+        const targetIdx = confirmDeletePhotoIdx;
+        const targetPhoto = character.photos[targetIdx];
+        const targetIsVideo = isVideoMediaItem(targetPhoto);
+        const targetReady = isRenderableMediaUrl(targetPhoto.imageData);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm Delete Character Media"
+            {...backdropDismissProps(() => setConfirmDeletePhotoIdx(null))}
+          >
+            <div
+              className="w-full max-w-sm border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-3.5 py-2.5 bg-[var(--bg-well)] border-b border-[var(--border-strong)] flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-[var(--danger)] flex items-center gap-1.5">
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Delete Character Picture?</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeletePhotoIdx(null)}
+                  aria-label="Cancel delete picture"
+                  className="px-2 py-0.5 text-xs font-bold border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)]"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="p-3.5 space-y-3">
+                <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-center overflow-hidden max-h-48">
+                  {!targetReady ? (
+                    <div className="h-28 w-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
+                      Media preview unavailable
+                    </div>
+                  ) : targetIsVideo ? (
+                    <video
+                      src={targetPhoto.imageData}
+                      muted
+                      playsInline
+                      className="max-h-48 w-full object-contain bg-black"
+                    />
+                  ) : (
+                    <img
+                      src={targetPhoto.imageData}
+                      alt={targetPhoto.caption || `Media ${targetIdx + 1}`}
+                      className="max-h-48 w-full object-contain"
+                    />
+                  )}
+                </div>
+                <p className="text-xs text-[var(--ink-main)]">
+                  Are you sure you want to permanently remove{' '}
+                  <strong className="font-semibold">
+                    {targetPhoto.caption || `Media ${targetIdx + 1}`}
+                  </strong>{' '}
+                  <span className="text-[var(--ink-muted)]">
+                    (#{targetIdx + 1} of {character.photos.length})
+                  </span>{' '}
+                  from {character.name || 'this character'}?
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeletePhotoIdx(null)}
+                    className="px-3 py-1.5 text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const label = targetPhoto.caption || `Media ${targetIdx + 1}`;
+                      removePhoto(targetIdx);
+                      setConfirmDeletePhotoIdx(null);
+                      announce(`Removed "${label}".`);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold border border-[var(--danger)] bg-[var(--danger)] text-white hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Picture</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ── DISCORD EXPORT MODAL ── */}
       {discordOpen && (
         <div
@@ -3061,16 +3475,31 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] truncate">
                     Age (Mech · {signed(derived.ageBonusAp)}/{signed(derived.ageBonusSp)})
                   </span>
-                  <AgingRulesPopover
-                    actualAge={character.age}
-                    mechanicalAge={derived.mechanicalAge}
-                    apparentAge={derived.apparentAge}
-                    ageBonusAp={derived.ageBonusAp}
-                    ageBonusSp={derived.ageBonusSp}
-                    config={derived.resolvedAgingConfig}
-                    onChange={(nextCfg) => upd('agingConfig', nextCfg)}
-                    locked={isLocked}
-                  />
+                  {(() => {
+                    const ads = character.advDisads || [];
+                    const hasLongevity = ads.some((a) => (a.name || '').toLowerCase().includes('longevity'));
+                    const isImmortal = ads.some((a) => (a.name || '').toLowerCase().includes('immortality'));
+                    const shortEntry = ads.find((a) => (a.name || '').toLowerCase().includes('short lifespan'));
+                    const shortLvls = shortEntry ? Math.max(1, Math.round(Math.abs(shortEntry.ap || 5) / 5)) : 0;
+                    return (
+                      <AgingRulesPopover
+                        actualAge={character.age}
+                        mechanicalAge={derived.mechanicalAge}
+                        apparentAge={derived.apparentAge}
+                        ageBonusAp={derived.ageBonusAp}
+                        ageBonusSp={derived.ageBonusSp}
+                        config={derived.resolvedAgingConfig}
+                        onChange={(nextCfg) => upd('agingConfig', nextCfg)}
+                        locked={isLocked}
+                        hlt={derived.effectiveAttrs.HLT}
+                        hasLongevity={hasLongevity}
+                        shortLifespanLvls={shortLvls}
+                        isImmortal={isImmortal}
+                        agingRolls={character.agingRolls || []}
+                        onUpdateAgingRolls={(nextRolls) => upd('agingRolls', nextRolls)}
+                      />
+                    );
+                  })()}
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
                   <BufferedNumInput
@@ -3662,6 +4091,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {derived.carriedMassKg} kg
                   </span>
                 </div>
+                {(derived.overweightEncumbranceKg > 0 || character.ignoreOverweightEncumbrance) && (
+                  <div className="px-2 py-1 bg-[var(--warn-soft)]/50 border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                    <span
+                      className="text-[var(--ink-main)] font-mono-num"
+                      title="CORPS p. 15: Weight > 20% above normal body mass counts as permanent encumbrance unless ignored."
+                    >
+                      Overweight Enc: <strong>+{derived.overweightEncumbranceKg} kg</strong>
+                    </span>
+                    {!isLocked && (
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-main)]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(character.ignoreOverweightEncumbrance)}
+                          onChange={(e) => upd('ignoreOverweightEncumbrance', e.target.checked)}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Ignore</span>
+                      </label>
+                    )}
+                  </div>
+                )}
                 <div className="divide-y divide-[var(--border-line)] text-[11.5px]">
                   {derived.carryRows.map((row) => (
                     <div
@@ -3808,7 +4258,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="flex gap-1 text-[11px]">
                       <input
                         type="text"
-                        placeholder="Search Core + Expansion traits..."
+                        placeholder="Search Core, Expansion & Supplement traits..."
                         value={traitSearch}
                         onChange={(e) => setTraitSearch(e.target.value)}
                         className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
@@ -3817,12 +4267,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <div className="grid grid-cols-2 gap-1 text-[11px]">
                       <select
                         value={traitCatFilter}
-                        onChange={(e) => setTraitCatFilter(e.target.value as 'all' | 'core' | 'expansion')}
+                        onChange={(e) =>
+                          setTraitCatFilter(e.target.value as 'all' | 'core' | 'expansion' | 'supplement')
+                        }
                         className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
                       >
-                        <option value="all">Core + Expansion ({CORPS_TRAITS_CATALOG.length})</option>
+                        <option value="all">All Books ({CORPS_TRAITS_CATALOG.length})</option>
                         <option value="core">CORPS Core Book</option>
                         <option value="expansion">CORPS Rules Expansion</option>
+                        <option value="supplement">Supplements (TL / DT / Apoc)</option>
                       </select>
                       <select
                         value={traitKindFilter}
@@ -3850,6 +4303,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               {tr.category === 'expansion' && (
                                 <span className="text-[11px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--accent-sec)] shrink-0">
                                   EXP
+                                </span>
+                              )}
+                              {tr.category === 'supplement' && (
+                                <span className="text-[11px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--accent)] shrink-0">
+                                  SUP
                                 </span>
                               )}
                             </div>
@@ -4453,6 +4911,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       />
                     </label>
                   </div>
+                  <div className="pt-1 border-t border-[var(--border-line)] flex items-center justify-between gap-1 text-[10px]">
+                    <label
+                      className={`inline-flex items-center gap-1.5 ${isLocked ? '' : 'cursor-pointer'} text-[var(--ink-muted)]`}
+                      title="CORPS Basic p. 28 optional rule: +5 Cr/mo per year over 20 (capped at +50 Cr/mo). Off by default per strict Basic formula."
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={isLocked}
+                        checked={Boolean(character.useWealthSeniority)}
+                        onChange={(e) => upd('useWealthSeniority', e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Optional Seniority (+5 Cr/yr, max +50)</span>
+                    </label>
+                  </div>
                   {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0 || derived.totalMonthlyUpkeepCr > 0) && (
                     <div className="border-t border-[var(--border-line)] pt-1 text-[11px] font-mono-num text-[var(--ink-muted)] space-y-0.5">
                       {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0) && (
@@ -4618,7 +5091,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </button>
                             </>
                           )}
-                          <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2 text-[11px]">
+                          <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                             <span className="truncate font-medium inline-flex items-center gap-1 min-w-0">
                               {activeIsVideo && <Film className="w-3 h-3 text-[var(--accent)] shrink-0" />}
                               <span className="truncate">{active.caption || `Media ${idx + 1}`}</span>
@@ -4626,39 +5099,88 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 ({idx + 1}/{character.photos.length})
                               </span>
                             </span>
-                            {!isLocked && (
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {character.photos.length > 1 && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => movePhoto(idx, -1)}
-                                      disabled={idx === 0}
-                                      title="Move earlier in gallery"
-                                      className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
-                                    >
-                                      ←
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => movePhoto(idx, 1)}
-                                      disabled={idx === character.photos.length - 1}
-                                      title="Move later in gallery"
-                                      className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
-                                    >
-                                      →
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => removePhoto(idx)}
-                                  className="text-[var(--danger)] font-semibold cursor-pointer"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {canRender && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyPhoto(active, idx)}
+                                    title="Copy picture to clipboard"
+                                    aria-label="Copy picture to clipboard"
+                                    className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                                  >
+                                    {photoActionDone === `cp:${active.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    <span className="hidden sm:inline text-[10px]">Copy</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadPhoto(active, idx)}
+                                    title="Download picture"
+                                    aria-label="Download picture"
+                                    className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                                  >
+                                    {photoActionDone === `dl:${active.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span className="hidden sm:inline text-[10px]">Save</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSharePhoto(active, idx)}
+                                    title="Share picture"
+                                    aria-label="Share picture"
+                                    className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                                  >
+                                    {photoActionDone === `sh:${active.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Share2 className="w-3 h-3" />
+                                    )}
+                                    <span className="hidden sm:inline text-[10px]">Share</span>
+                                  </button>
+                                </>
+                              )}
+                              {!isLocked && (
+                                <>
+                                  {character.photos.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => movePhoto(idx, -1)}
+                                        disabled={idx === 0}
+                                        title="Move earlier in gallery"
+                                        className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
+                                      >
+                                        ←
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => movePhoto(idx, 1)}
+                                        disabled={idx === character.photos.length - 1}
+                                        title="Move later in gallery"
+                                        className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
+                                      >
+                                        →
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePhotoIdx(idx)}
+                                    title="Delete picture"
+                                    className="px-1.5 py-0.5 text-[var(--danger)] font-semibold cursor-pointer hover:underline"
+                                  >
+                                    Remove
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -4755,19 +5277,72 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  removePhoto(i);
+                                  setConfirmDeletePhotoIdx(i);
                                 }}
-                                title="Remove media"
-                                className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                                title="Delete picture"
+                                aria-label={`Delete ${ph.caption || `Media ${i + 1}`}`}
+                                className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer hover:border-[var(--danger)]"
                               >
                                 ×
                               </button>
                             )}
-                            {ph.caption && (
-                              <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
-                                {ph.caption}
-                              </div>
-                            )}
+                            <div className="px-1 py-0.5 bg-[var(--bg-well)] border-t border-[var(--border-line)] flex items-center justify-between gap-1 text-[10.5px]">
+                              <span className="truncate text-[var(--ink-main)] min-w-0">
+                                {ph.caption || `Media ${i + 1}`}
+                              </span>
+                              {ready && (
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleCopyPhoto(ph, i);
+                                    }}
+                                    title="Copy picture"
+                                    aria-label={`Copy ${ph.caption || `Media ${i + 1}`}`}
+                                    className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    {photoActionDone === `cp:${ph.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDownloadPhoto(ph, i);
+                                    }}
+                                    title="Download picture"
+                                    aria-label={`Download ${ph.caption || `Media ${i + 1}`}`}
+                                    className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    {photoActionDone === `dl:${ph.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSharePhoto(ph, i);
+                                    }}
+                                    title="Share picture"
+                                    aria-label={`Share ${ph.caption || `Media ${i + 1}`}`}
+                                    className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    {photoActionDone === `sh:${ph.id}` ? (
+                                      <Check className="w-3 h-3 text-[var(--ok)]" />
+                                    ) : (
+                                      <Share2 className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -5497,6 +6072,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </div>
                             )}
                           </div>
+                          {/* Own Fear Rating (Expansion p. 12) */}
+                          <div
+                            className="px-2 py-0.5 flex items-center justify-between gap-1 text-[11px]"
+                            title="CORPS Expansion p. 12: Character's own Fear Rating = Appearance (−1 per 2 pts) + Size + Combat/Reputation + Supernatural traits. Use Field Calc → Fear Checks to roll vs targets."
+                          >
+                            <span className="text-[var(--ink-muted)]">Fear Rating</span>
+                            <span className="font-mono-num font-bold text-[var(--ink-main)]">
+                              FR {signed(derived.ownFearRating)}
+                            </span>
+                          </div>
                         </>
                       );
                     })()}
@@ -5764,9 +6349,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleHealRest('30days')}
+                          title="CORPS p. 51: Heals Current Effective HLT pts of Lethal per 30 days (Broken Bones = 4 HLT/pt). If Current HLT ≤ 0, wounds worsen."
                           className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
                         >
-                          30 Days ({Math.max(1, derived.effectiveAttrs.HLT)} HLT → LT)
+                          30 Days ({Math.max(0, Math.round(derived.currentHlt))} cur HLT → LT)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSecondWind}
+                          disabled={Boolean(character.survivalState?.secondWindActive)}
+                          title={
+                            character.survivalState?.secondWindActive
+                              ? 'Second Wind already active — must heal Entire Body LT before using again (CORPS p. 84).'
+                              : 'CORPS p. 84 Second Wind: Resets Exertion to 0 at the cost of +1 Lethal / +1 Imp to Entire Body.'
+                          }
+                          className={`px-1.5 py-0.5 border font-mono-num ${
+                            character.survivalState?.secondWindActive
+                              ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
+                              : 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 font-semibold cursor-pointer'
+                          }`}
+                        >
+                          {character.survivalState?.secondWindActive ? '2nd Wind Used' : 'Second Wind (+1 LT)'}
                         </button>
                       </div>
                     </div>
@@ -6062,6 +6665,201 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                       );
                     })()}
+                    {/* Survival Deprivation Tracker (CORPS Basic pp. 93-94: Hunger, Thirst & Sleep) */}
+                    {(() => {
+                      const sState: SurvivalTrackerState = {
+                        daysNoFood: character.survivalState?.daysNoFood ?? 0,
+                        halfRations: character.survivalState?.halfRations ?? false,
+                        restingFood: character.survivalState?.restingFood ?? false,
+                        hoursNoWater: character.survivalState?.hoursNoWater ?? 0,
+                        hotHumidWater: character.survivalState?.hotHumidWater ?? false,
+                        hoursSleepMissed: character.survivalState?.hoursSleepMissed ?? 0,
+                        poorSleepConditions: character.survivalState?.poorSleepConditions ?? false,
+                        secondWindActive: character.survivalState?.secondWindActive ?? false,
+                      };
+                      const surv = calcSurvivalDeprivation({
+                        hlt: derived.effectiveAttrs.HLT,
+                        exertionLostHltToday: derived.exertionPenalty,
+                        daysNoFood: sState.daysNoFood,
+                        halfRations: sState.halfRations,
+                        restingFood: sState.restingFood,
+                        hoursNoWater: sState.hoursNoWater,
+                        hotHumidWater: sState.hotHumidWater,
+                        hoursSleepMissed: sState.hoursSleepMissed,
+                        poorSleepConditions: sState.poorSleepConditions,
+                      });
+                      const patchSurv = (patch: Partial<SurvivalTrackerState>) =>
+                        upd('survivalState', { ...sState, ...patch });
+                      const hasActiveDeprivation =
+                        surv.totalSurvivalExertion > 0 || surv.sleepPenalty > 0 || Boolean(sState.secondWindActive);
+                      return (
+                        <div className="bg-[var(--bg-canvas)]/70">
+                          <button
+                            type="button"
+                            onClick={() => setSurvivalOpen((o) => !o)}
+                            className="w-full px-1.5 py-1 flex items-center justify-between gap-1 text-[10.5px] hover:bg-[var(--bg-well)]/70 cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--ink-muted)]">
+                              {survivalOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                              <span>Survival: Food / Water / Sleep (pp. 93–94)</span>
+                            </span>
+                            <span className="font-mono-num text-[10px]">
+                              {hasActiveDeprivation ? (
+                                <strong className={surv.survivalDeathImminent ? 'text-[var(--danger)]' : 'text-[var(--warn)]'}>
+                                  {surv.totalSurvivalExertion > 0 ? `+${surv.totalSurvivalExertion} Ex` : ''}
+                                  {surv.sleepPenalty > 0 ? ` · +${surv.sleepPenalty} Sleep Diff` : ''}
+                                  {sState.secondWindActive ? ' · 2nd Wind' : ''}
+                                </strong>
+                              ) : (
+                                <span className="text-[var(--ink-muted)]">
+                                  {surv.dailyFoodKg}kg · {surv.dailyWaterL}L · {surv.sleepNeededHrs}h/nt
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                          {survivalOpen && (
+                            <div className="px-2 py-1.5 border-t border-[var(--border-line)] space-y-1.5 text-[10.5px]">
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1 space-y-1">
+                                  <div className="flex justify-between font-semibold">
+                                    <span>Food</span>
+                                    <span className="font-mono-num text-[var(--ink-muted)]">{surv.dailyFoodKg}kg/d</span>
+                                  </div>
+                                  <label className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="text-[var(--ink-muted)]">Days w/o</span>
+                                    <BufferedNumInput
+                                      value={sState.daysNoFood}
+                                      min={0}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      onChange={(v) => patchSurv({ daysNoFood: v })}
+                                      className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                                    />
+                                  </label>
+                                  {!isLocked && (
+                                    <div className="flex flex-wrap gap-1.5 text-[9.5px] text-[var(--ink-muted)]">
+                                      <label className="inline-flex items-center gap-0.5 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={sState.halfRations}
+                                          onChange={(e) => patchSurv({ halfRations: e.target.checked })}
+                                          className="accent-[var(--accent)]"
+                                        />
+                                        <span>½ Rations</span>
+                                      </label>
+                                      <label className="inline-flex items-center gap-0.5 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={sState.restingFood}
+                                          onChange={(e) => patchSurv({ restingFood: e.target.checked })}
+                                          className="accent-[var(--accent)]"
+                                        />
+                                        <span>Resting</span>
+                                      </label>
+                                    </div>
+                                  )}
+                                  <div className="font-mono-num text-[9.5px] text-[var(--ink-muted)]">
+                                    Ex: <strong className={surv.hungerExertion > 0 ? 'text-[var(--danger)]' : ''}>+{surv.hungerExertion}</strong> · Starve: {surv.daysUntilStarvation}d
+                                  </div>
+                                </div>
+
+                                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1 space-y-1">
+                                  <div className="flex justify-between font-semibold">
+                                    <span>Water</span>
+                                    <span className="font-mono-num text-[var(--ink-muted)]">{surv.dailyWaterL}L/d</span>
+                                  </div>
+                                  <label className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="text-[var(--ink-muted)]">Hrs w/o</span>
+                                    <BufferedNumInput
+                                      value={sState.hoursNoWater}
+                                      min={0}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      onChange={(v) => patchSurv({ hoursNoWater: v })}
+                                      className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                                    />
+                                  </label>
+                                  {!isLocked && (
+                                    <label className="inline-flex items-center gap-0.5 text-[9.5px] text-[var(--ink-muted)] cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={sState.hotHumidWater}
+                                        onChange={(e) => patchSurv({ hotHumidWater: e.target.checked })}
+                                        className="accent-[var(--accent)]"
+                                      />
+                                      <span>Hot/Humid (3h grace)</span>
+                                    </label>
+                                  )}
+                                  <div className="font-mono-num text-[9.5px] text-[var(--ink-muted)]">
+                                    Ex: <strong className={surv.thirstExertion > 0 ? 'text-[var(--danger)]' : ''}>+{surv.thirstExertion}</strong> · Fatal: {surv.hoursUntilDehydrationDeath}h
+                                  </div>
+                                </div>
+
+                                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1 space-y-1">
+                                  <div className="flex justify-between font-semibold">
+                                    <span>Sleep</span>
+                                    <span className="font-mono-num text-[var(--ink-muted)]">{surv.sleepNeededHrs}h/nt</span>
+                                  </div>
+                                  <label className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="text-[var(--ink-muted)]">Hrs Miss</span>
+                                    <BufferedNumInput
+                                      value={sState.hoursSleepMissed}
+                                      min={0}
+                                      fallback={0}
+                                      locked={isLocked}
+                                      onChange={(v) => patchSurv({ hoursSleepMissed: v })}
+                                      className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                                    />
+                                  </label>
+                                  {!isLocked && (
+                                    <label className="inline-flex items-center gap-0.5 text-[9.5px] text-[var(--ink-muted)] cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={sState.poorSleepConditions}
+                                        onChange={(e) => patchSurv({ poorSleepConditions: e.target.checked })}
+                                        className="accent-[var(--accent)]"
+                                      />
+                                      <span>Poor Cond.</span>
+                                    </label>
+                                  )}
+                                  <div className="font-mono-num text-[9.5px] text-[var(--ink-muted)]">
+                                    Pen: <strong className={surv.sleepPenalty > 0 ? 'text-[var(--danger)]' : ''}>+{surv.sleepPenalty} Diff</strong>
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-[var(--ink-muted)]">
+                                <span>{surv.sleepRecoveryNote}</span>
+                                {surv.survivalDeathImminent && (
+                                  <span className="font-bold text-[var(--danger)]">
+                                    CRITICAL: Survival Exertion ({surv.totalSurvivalExertion}) ≥ Max Ex ({surv.maxEx}) — Fatal!
+                                  </span>
+                                )}
+                                {!isLocked && hasActiveDeprivation && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      upd('survivalState', {
+                                        daysNoFood: 0,
+                                        halfRations: false,
+                                        restingFood: false,
+                                        hoursNoWater: 0,
+                                        hotHumidWater: false,
+                                        hoursSleepMissed: 0,
+                                        poorSleepConditions: false,
+                                        secondWindActive: false,
+                                      })
+                                    }
+                                    className="text-[var(--accent)] hover:underline cursor-pointer font-semibold"
+                                  >
+                                    Reset Survival
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -6096,6 +6894,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   derived={derived}
                   onUpdateBleeders={(next) => upd('bleedingWounds', next)}
                   onApplyHitLocDamage={applyHitLocDamage}
+                  onUpdatePermanentInjuries={(next) => upd('permanentInjuries', next)}
+                  onUpdateCumulativeLethal={(next) => upd('cumulativeLethalTaken', next)}
                 />
               )}
 

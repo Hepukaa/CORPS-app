@@ -1,6 +1,13 @@
 import type { CharAttrKey } from '../engine/characterMath';
 
-export type SkillTreeGenre = 'modern_2001' | 'space_opera' | 'high_fantasy' | 'expansion';
+export type SkillTreeGenre =
+  | 'modern_2001'
+  | 'space_opera'
+  | 'high_fantasy'
+  | 'expansion'
+  | 'timelords'
+  | 'dreamtime'
+  | 'apocalypse';
 
 export const SKILL_TREE_GENRE_LABELS: Record<SkillTreeGenre | 'all', string> = {
   all: 'All Trees',
@@ -8,6 +15,9 @@ export const SKILL_TREE_GENRE_LABELS: Record<SkillTreeGenre | 'all', string> = {
   space_opera: 'Space Opera (p.9)',
   high_fantasy: 'High Fantasy (p.11)',
   expansion: 'Rules Expansion (pp.19, 23)',
+  timelords: 'TimeLords (pp.21–22)',
+  dreamtime: 'Dreamtime (pp.9–12)',
+  apocalypse: 'Apocalypse (pp.28–31)',
 };
 
 export interface SkillSubCatalogEntry {
@@ -1198,7 +1208,8 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     name: 'Zero Gravity Movement',
     attr: 'AGL',
     costShift: 0,
-    notes: 'Exp p. 19: Reduces Zero/Low-G action penalties point-for-point.',
+    averaging: true,
+    notes: 'Exp p. 19 (Averaging): Average with active movement/physical skill (round down) in 0G/Low-G, or offset Zero-G penalty point-for-point.',
     secondary: [{ name: 'Delicate' }, { name: 'Fast' }],
   },
   {
@@ -1208,7 +1219,8 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     name: 'High Gravity Movement',
     attr: 'AGL',
     costShift: 0,
-    notes: 'Exp p. 20: Reduces High-G encumbrance penalties point-for-point.',
+    averaging: true,
+    notes: 'Exp p. 20 (Averaging): Average with active movement/physical skill (round down) in High-G, or offset High-G encumbrance penalty point-for-point.',
     secondary: [{ name: 'Delicate' }, { name: 'Fast' }],
   },
   {
@@ -1218,7 +1230,8 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     name: 'Zero Gravity Combat',
     attr: 'AGL',
     costShift: 1,
-    notes: 'Exp p. 19: +1 Difficulty; stabilizes recoil & melee in 0G.',
+    averaging: true,
+    notes: 'Exp p. 19 (Averaging, +1 Diff): Average with weapon/combat skill (round down) in 0G; stabilizes recoil & melee.',
     secondary: [{ name: 'Projectile Weapon Use' }, { name: 'Melee' }, { name: 'Hand to hand' }],
   },
   {
@@ -1228,7 +1241,8 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     name: 'High Gravity Combat',
     attr: 'AGL',
     costShift: 1,
-    notes: 'Exp p. 20: +1 Difficulty; compensates weapon weight/arc in >1G.',
+    averaging: true,
+    notes: 'Exp p. 20 (Averaging, +1 Diff): Average with weapon/combat skill (round down) in >1G; compensates weapon weight & arc.',
     secondary: [{ name: 'Projectile Weapon Use' }, { name: 'Melee' }, { name: 'Hand to hand' }],
   },
   {
@@ -1238,12 +1252,244 @@ export const CORPS_SKILL_CATALOG: SkillCatalogEntry[] = [
     name: 'Religion (specify)',
     attr: 'WIL',
     costShift: 0,
-    notes: 'Exp p. 23: Faith-based divine magic & miracles.',
+    notes: 'Exp p. 23: Faith-based divine magic & miracles. Roll vs Diff = ceil(sqrt(ceil((AP + SP) / 2))); requires Belief Psych Lim ≥ ceil(max POW / 2), 10s prayer, Holy Symbol.',
     secondary: [
       {
         name: 'Miracles',
-        tertiary: [{ name: 'Blast' }, { name: 'Teleport' }, { name: 'Healing' }, { name: 'Ward' }],
+        tertiary: [
+          { name: 'Blast' },
+          { name: 'Teleport' },
+          { name: 'Protect / Heal' },
+          { name: 'Detect' },
+          { name: 'Subtract' },
+          { name: 'Add' },
+          { name: 'Ward' },
+        ],
       },
+    ],
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 5. TIMELORDS SKILLS (BTRC #7106, pp. 21–22)
+  // ═══════════════════════════════════════════════════════════════════════════
+  {
+    id: 'tl_knowing',
+    genre: 'timelords',
+    group: 'Temporal / Designer',
+    name: 'Knowing',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'TimeLords p.21: Sense nearby time/dimension travel distortions. Ranged combat Diff substituting km for m; 1 attempt per event.',
+  },
+  {
+    id: 'tl_feeling',
+    genre: 'timelords',
+    group: 'Temporal / Designer',
+    name: 'Feeling',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'TimeLords p.21: Sense nearby Designer technology (Matrices/devices). Ranged Diff km-for-m, 10s base; +2 Diff senses adjacent timelines.',
+  },
+  {
+    id: 'tl_matrix',
+    genre: 'timelords',
+    group: 'Temporal / Designer',
+    name: 'Matrix',
+    attr: 'WIL',
+    costShift: 0,
+    notes: 'TimeLords p.22: Operate a Matrix or Designer tech. No out-of-combat bonus until Familiarity is gained.',
+    secondary: [
+      {
+        name: 'Particular Matrix',
+        tertiary: [{ name: 'Particular destination' }],
+      },
+      { name: 'Particular Matrix trick' },
+      {
+        name: 'Particular timeline',
+        tertiary: [{ name: 'Particular destination' }],
+      },
+    ],
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 6. DREAMTIME SKILLS (pp. 9–12)
+  // ═══════════════════════════════════════════════════════════════════════════
+  {
+    id: 'dt_armorer',
+    genre: 'dreamtime',
+    group: 'Trades (AWR)',
+    name: 'Armorer',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.9: Craft TL1 stone, wood, bone, and sinew weapons.',
+    secondary: [{ name: 'Knives' }, { name: 'Bows' }, { name: 'Spears' }],
+  },
+  {
+    id: 'dt_leather',
+    genre: 'dreamtime',
+    group: 'Trades (AWR)',
+    name: 'Leatherworking',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.9: Cure & work hides into armor/gear (1 hit location = 5 hr, Diff 2).',
+  },
+  {
+    id: 'dt_animal',
+    genre: 'dreamtime',
+    group: 'Trades (AWR)',
+    name: 'Animal handling',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.9: Care for Pohnee (Diff 3) or train Dog to attack on command (Diff 3).',
+  },
+  {
+    id: 'dt_basket',
+    genre: 'dreamtime',
+    group: 'Trades (AWR)',
+    name: 'Basketweaving',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.9: Craft wicker/grass baskets and Pohnee saddle-baskets.',
+  },
+  {
+    id: 'dt_pottery',
+    genre: 'dreamtime',
+    group: 'Trades (AWR)',
+    name: 'Pottery',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.9: Shape stone pots (Diff 2), clay urns (Diff 3), and fired beads (Diff 2).',
+  },
+  {
+    id: 'dt_dance',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Dance',
+    attr: 'AGL',
+    costShift: 0,
+    notes: 'Dreamtime p.10: Ritual and ceremonial movement; complementary bonus to magic or seduction.',
+  },
+  {
+    id: 'dt_ceremony',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Ceremony',
+    attr: 'AGL',
+    costShift: 0,
+    notes: 'Dreamtime p.10: Non-magical tribal rites, bloodletting, coal-walking, and coming-of-age ceremonies.',
+  },
+  {
+    id: 'dt_legends',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Legends',
+    attr: 'AWR',
+    costShift: -1,
+    notes: 'Dreamtime p.10: Oral Clan history, myth, and practical ancestral wisdom (Diff -1).',
+    secondary: [{ name: 'Own Clan' }, { name: 'Other Clan' }],
+  },
+  {
+    id: 'dt_singing',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Singing',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.10: Melodious voice and rhythm for rituals and charming lesser shakt.',
+  },
+  {
+    id: 'dt_poetry',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Poetry',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime pp.10, 20: Compose & recite verse to work Poetic Magic (1s=Diff 1, 2–4s=2, 5–9s=3, 10–16s=4, 1m=7, 10m=11, 1h=14).',
+  },
+  {
+    id: 'dt_spirit',
+    genre: 'dreamtime',
+    group: 'Ritual & Lore',
+    name: 'Spirit knowledge',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime p.10: Names, homes, taboos, and coaxing of shakt; base skill for all Shamanic rituals.',
+  },
+  {
+    id: 'dt_herbalism',
+    genre: 'dreamtime',
+    group: 'Environment (AWR)',
+    name: 'Biology',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Dreamtime pp.11–12: Includes Herbalism (Stip grass, Bac grass, Marion berries, Shaktbane, Fire eyes, Gonzoroot, Visionroot).',
+    secondary: [{ name: 'Herbalism', standaloneAllowed: true }],
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 7. APOCALYPSE SKILLS (BTRC #7104, pp. 28–31)
+  // ═══════════════════════════════════════════════════════════════════════════
+  {
+    id: 'ap_aero',
+    genre: 'apocalypse',
+    group: 'Vehicle Operation',
+    name: 'Aeronautics',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Apocalypse p.28: Dirigibles, biplanes, storm-sky piloting, and airship design/maintenance.',
+  },
+  {
+    id: 'ap_popctrl',
+    genre: 'apocalypse',
+    group: 'Academics',
+    name: 'Population control',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Apocalypse p.29: P.I.T. mandatory birth-petition bureaucracy, bribery, and evasion.',
+  },
+  {
+    id: 'ap_necro',
+    genre: 'apocalypse',
+    group: 'Academics',
+    name: 'Necrology',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Apocalypse p.30: Study of the Living Dead; making a Necrology check at the called-shot Diff adds +1 DV vs undead.',
+  },
+  {
+    id: 'ap_arcanerel',
+    genre: 'apocalypse',
+    group: 'Academics',
+    name: 'Arcane religions',
+    attr: 'AWR',
+    costShift: 0,
+    notes: 'Apocalypse p.30: Knowledge and hierarchy of Eternal, Fallen, and Diaboli cults and churches.',
+  },
+  {
+    id: 'ap_psionics',
+    genre: 'apocalypse',
+    group: 'Paranormal',
+    name: 'Psionics',
+    attr: 'POW',
+    costShift: 1,
+    notes: 'Apocalypse p.31: Theoretical & practical psionics (Diff +1). Uses higher of Psionics skill or AWR for Initiative vs non-psionics.',
+    secondary: [{ name: 'Psionic type' }],
+  },
+  {
+    id: 'ap_sorcery',
+    genre: 'apocalypse',
+    group: 'Paranormal',
+    name: 'Sorcery',
+    attr: 'POW',
+    costShift: 1,
+    notes: 'Apocalypse p.31: Magical theory & ritual casting (Diff +1). Uses higher of Sorcery skill or AWR for Initiative vs non-paranormals.',
+    secondary: [
+      { name: 'Evocation' },
+      { name: 'Conjuration' },
+      { name: 'Elemental' },
+      { name: 'Spirit' },
+      { name: 'Devotional' },
+      { name: 'Necromancy' },
     ],
   },
 ];
@@ -1303,6 +1549,9 @@ export function getTreeShortLabel(treeId: string, customTrees: CustomSkillTree[]
   if (treeId === 'space_opera') return 'Space';
   if (treeId === 'high_fantasy') return 'Fantasy';
   if (treeId === 'expansion') return 'Exp';
+  if (treeId === 'timelords') return 'TimeLords';
+  if (treeId === 'dreamtime') return 'Dreamtime';
+  if (treeId === 'apocalypse') return 'Apocalypse';
   if (treeId.startsWith('custom:')) {
     const rawId = treeId.slice('custom:'.length);
     const found = customTrees.find((t) => t.id === rawId);
