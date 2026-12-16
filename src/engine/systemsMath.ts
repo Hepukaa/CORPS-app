@@ -1,4 +1,5 @@
 import { CalcResult, OutputRow, r, signed, massFmt } from './weaponMath';
+import { calcArmorClothingSize, calcShieldDualSize } from './itemSizeMath';
 import {
   PLANT_TIERS,
   FUEL_TYPES,
@@ -2074,17 +2075,20 @@ export interface ShieldTypeDef {
   defaultAv: number;
   blockBonus: number;
   sizeMod: number;
+  defaultLengthCm: number;
+  defaultWidthCm: number;
+  defaultDepthCm: number;
   aglPenalty: number;
   coverageNote: string;
 }
 
 export const SHIELD_TYPES: ShieldTypeDef[] = [
-  { id: 'buckler', label: 'Buckler (Small Fist Shield · +1 Block/Parry)', defaultAreaM2: 0.12, defaultAv: 4, blockBonus: 1, sizeMod: 3, aglPenalty: 0, coverageNote: 'Weapon hand & forearm parrying' },
-  { id: 'targe_round', label: 'Round Shield / Targe (Medium · +2 Block/Parry)', defaultAreaM2: 0.38, defaultAv: 5, blockBonus: 2, sizeMod: 6, aglPenalty: 0, coverageNote: 'Torso & off-hand arm' },
-  { id: 'heater', label: 'Medieval Heater Shield (Knightly · +2 Block/Parry)', defaultAreaM2: 0.46, defaultAv: 6, blockBonus: 2, sizeMod: 7, aglPenalty: 0, coverageNote: 'Torso, abdomen & upper arm' },
-  { id: 'kite', label: 'Norman Kite / Viking Shield (Large · +3 Block/Parry)', defaultAreaM2: 0.68, defaultAv: 6, blockBonus: 3, sizeMod: 9, aglPenalty: 0, coverageNote: 'Torso, abdomen & upper legs' },
-  { id: 'tower_pavise', label: 'Tower / Pavise Shield (Full Cover · +4 Block/Parry)', defaultAreaM2: 1.05, defaultAv: 8, blockBonus: 4, sizeMod: 12, aglPenalty: -1, coverageNote: 'Full body front arc cover (can prop as mobile wall)' },
-  { id: 'riot_ballistic', label: 'Riot / Ballistic Shield (Modern · +3 Block/Parry)', defaultAreaM2: 0.65, defaultAv: 14, blockBonus: 3, sizeMod: 9, aglPenalty: 0, coverageNote: 'Head (viewport), torso & upper legs' },
+  { id: 'buckler', label: 'Buckler (Small Fist Shield · +1 Block/Parry, CORPS p. 62)', defaultAreaM2: 0.12, defaultAv: 3, blockBonus: 1, sizeMod: 3, defaultLengthCm: 39, defaultWidthCm: 39, defaultDepthCm: 7, aglPenalty: 0, coverageNote: 'Weapon hand & forearm parrying' },
+  { id: 'targe_round', label: 'Round / Viking Shield (Medium · +2 Block/Parry, CORPS p. 62)', defaultAreaM2: 0.50, defaultAv: 4, blockBonus: 2, sizeMod: 7, defaultLengthCm: 80, defaultWidthCm: 80, defaultDepthCm: 8, aglPenalty: 0, coverageNote: 'Torso, off-hand arm & upper thighs' },
+  { id: 'heater', label: 'Medieval Heater Shield (Medium · +2 Block/Parry, CORPS p. 62)', defaultAreaM2: 0.46, defaultAv: 4, blockBonus: 2, sizeMod: 7, defaultLengthCm: 78, defaultWidthCm: 62, defaultDepthCm: 8, aglPenalty: 0, coverageNote: 'Torso, abdomen & upper arm' },
+  { id: 'kite', label: 'Norman Kite Shield (Medium-Large · +2 Block/Parry, CORPS p. 62)', defaultAreaM2: 0.68, defaultAv: 4, blockBonus: 2, sizeMod: 9, defaultLengthCm: 120, defaultWidthCm: 62, defaultDepthCm: 9, aglPenalty: 0, coverageNote: 'Torso, abdomen & upper legs' },
+  { id: 'tower_pavise', label: 'Tower / Pavise Shield (Large · +3 Block/Parry, CORPS p. 62)', defaultAreaM2: 1.05, defaultAv: 5, blockBonus: 3, sizeMod: 12, defaultLengthCm: 130, defaultWidthCm: 82, defaultDepthCm: 12, aglPenalty: -1, coverageNote: 'Full body front arc cover (can prop as mobile wall)' },
+  { id: 'riot_ballistic', label: 'Riot / Ballistic Shield (Modern · +3 Block/Parry)', defaultAreaM2: 0.65, defaultAv: 14, blockBonus: 3, sizeMod: 9, defaultLengthCm: 95, defaultWidthCm: 68, defaultDepthCm: 8, aglPenalty: 0, coverageNote: 'Head (viewport), torso & upper legs' },
 ];
 
 export const ARMOR_LIMB_META: {
@@ -2141,6 +2145,8 @@ export interface ArmorInput {
   construction: ArmorConstruction;
   // Protection input mode: unified AV (standard) or independent Soak & Blunt Trauma (B.T.)
   protectionMode?: 'av' | 'split';
+  // Ballistic vs Archaic/Non-Ballistic rating (CORPS p. 46 & p. 130: organic/pre-firearm armors & riot shields are ½ AV vs bullets)
+  ballisticRating?: 'auto' | 'archaic' | 'ballistic';
   // Common / Winter insulated clothing properties (CORPS p. 83)
   winterClothing?: boolean;
   thermalBonusC?: number; // optional manual thermal shift override (°C), 0 = auto from winterClothing/TL
@@ -2148,7 +2154,7 @@ export interface ArmorInput {
   coveredLimbs?: Partial<Record<ArmorLimbKey, boolean>>;
   // Shield-specific fields (when mode === 'shield')
   shieldType?: ShieldTypeKey;
-  shieldBlockBonus?: number; // 1..4 CORPS Block/Parry bonus (0/undefined = auto from shieldType)
+  shieldBlockBonus?: number; // CORPS Modified Defense bonus (0/undefined = auto from shieldType; Core p. 62: +1/+2/+3)
   shieldRimReinforced?: boolean; // Iron/steel boss & rim (+1 AV, +15% mass, +20% cost)
   shieldStrapMode?: 'center_grip' | 'strapped' | 'pavise_prop';
   // Personal body armor coverage (AV per hit location; 0 = uncovered)
@@ -2206,6 +2212,7 @@ export const DEFAULT_ARMOR: ArmorInput = {
   tlOffset: 0,
   construction: 'soft',
   protectionMode: 'av',
+  ballisticRating: 'auto',
   winterClothing: false,
   thermalBonusC: 0,
   shieldType: 'heater',
@@ -2401,12 +2408,14 @@ export const ARMOR_PRESETS: { name: string; input: ArmorInput }[] = [
       material: 'iron',
       construction: 'rigid',
       panelAreaM2: 0.12,
-      panelAv: 4,
+      panelAv: 2,
+      panelSoak: 2,
+      panelBt: 0,
       slopeDeg: 10,
     },
   },
   {
-    name: 'Oak Round Shield (TL4, +2 Block)',
+    name: 'Viking Round Shield (TL4, +2 Block)',
     input: {
       ...DEFAULT_ARMOR,
       tl: 4,
@@ -2415,10 +2424,12 @@ export const ARMOR_PRESETS: { name: string; input: ArmorInput }[] = [
       shieldBlockBonus: 2,
       shieldRimReinforced: true,
       shieldStrapMode: 'center_grip',
-      material: 'hardwood',
+      material: 'plywood',
       construction: 'rigid',
-      panelAreaM2: 0.38,
-      panelAv: 4,
+      panelAreaM2: 0.50,
+      panelAv: 3,
+      panelSoak: 3,
+      panelBt: 0,
       slopeDeg: 0,
     },
   },
@@ -2435,41 +2446,47 @@ export const ARMOR_PRESETS: { name: string; input: ArmorInput }[] = [
       material: 'plywood',
       construction: 'rigid',
       panelAreaM2: 0.46,
-      panelAv: 5,
+      panelAv: 3,
+      panelSoak: 3,
+      panelBt: 0,
       slopeDeg: 10,
     },
   },
   {
-    name: 'Norman Kite Shield (TL5, +3 Block)',
+    name: 'Norman Kite Shield (TL5, +2 Block)',
     input: {
       ...DEFAULT_ARMOR,
       tl: 5,
       mode: 'shield',
       shieldType: 'kite',
-      shieldBlockBonus: 3,
+      shieldBlockBonus: 2,
       shieldRimReinforced: true,
       shieldStrapMode: 'strapped',
       material: 'hardwood',
       construction: 'rigid',
       panelAreaM2: 0.68,
-      panelAv: 5,
+      panelAv: 3,
+      panelSoak: 3,
+      panelBt: 0,
       slopeDeg: 10,
     },
   },
   {
-    name: 'Tower / Pavise Shield (TL5, +4 Block)',
+    name: 'Tower / Pavise Shield (TL5, +3 Block)',
     input: {
       ...DEFAULT_ARMOR,
       tl: 5,
       mode: 'shield',
       shieldType: 'tower_pavise',
-      shieldBlockBonus: 4,
+      shieldBlockBonus: 3,
       shieldRimReinforced: true,
       shieldStrapMode: 'pavise_prop',
       material: 'hardwood',
       construction: 'rigid',
       panelAreaM2: 1.05,
-      panelAv: 6,
+      panelAv: 4,
+      panelSoak: 4,
+      panelBt: 0,
       slopeDeg: 15,
     },
   },
@@ -2617,6 +2634,19 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   const energyAvMult = v.hardened === 2 ? 2.0 : v.hardened === 1 ? 1.5 : 1.0;
 
+  // CORPS Core p. 46 & p. 130: organic materials (wood/leather/cloth), archaic constructions, and pre-firearm TL <= 5
+  // armors/shields treat gunfire as Armor-Piercing (½ AV vs bullets), so their bullet-rated VDS equivalent AV is halved.
+  const resolveArchaicNonBallistic = (refBaseAv?: number): boolean => {
+    if (v.ballisticRating === 'archaic') return true;
+    if (v.ballisticRating === 'ballistic') return false;
+    if (v.mode === 'panel') return false;
+    if (mat.category === 'textile' || mat.category === 'wood') return true;
+    if (v.construction === 'common_clothing' || v.construction === 'archaic_soft' || v.construction === 'chain' || v.construction === 'scale_lamellar') return true;
+    if (effTl <= 5) return true;
+    if (v.mode === 'shield' && mat.id === 'transparent_poly' && (refBaseAv ?? 4) <= 6) return true;
+    return false;
+  };
+
   // ── PANEL / MEDIEVAL & BALLISTIC SHIELD MODE ───────────────────────────────
   if (v.mode === 'panel' || v.mode === 'shield') {
     const isShield = v.mode === 'shield';
@@ -2629,18 +2659,27 @@ export function calcArmor(v: ArmorInput): CalcResult {
       (isSplitMode
         ? Math.max(0, panelSoakRaw + panelBtRaw)
         : Math.max(1, v.panelAv || (isShield ? shieldDef.defaultAv : 1))) + rimBonusAv;
+    const isArchaicNonBallistic = resolveArchaicNonBallistic(baseAv);
     const slope = Math.max(0, Math.min(80, v.slopeDeg || 0));
     const slopeMult = 1 / Math.cos((slope * Math.PI) / 180);
     const effAv = Math.round(baseAv * slopeMult);
+    // Per CORPS Core p. 62 (Buckler 3/0, Kite 4/0, Tower 5/0), rigid handheld shields provide pure Soak/0 by default.
     const splitVals = isSplitMode
       ? { soak: Math.round((panelSoakRaw + rimBonusAv) * slopeMult), bt: Math.round(panelBtRaw * slopeMult) }
-      : defaultSoakBtForAv(effAv, v.construction);
+      : isShield && v.construction === 'rigid'
+        ? { soak: effAv, bt: 0 }
+        : defaultSoakBtForAv(effAv, v.construction);
     const effEnergyAv = Math.round(effAv * energyAvMult);
     const specialAv = specialType !== 'none' ? effAv * 3 : 0;
 
-    // Weight B.T.-only padding lighter than full ballistic soak plates
-    const structuralAv = isSplitMode ? panelSoakRaw + panelBtRaw * 0.55 : Math.max(1, baseAv - rimBonusAv);
-    const units10mm = Math.max(0.05, structuralAv / Math.max(1, av10mm));
+    // Official VDS p. 51 conversion: Personal CORPS armor (Soak + B.T.) = 2 × VDS vehicle AV,
+    // so converting personal shield AV back to VDS thickness/mass uses ×0.5 (vehicle panels stay ×1.0).
+    // CORPS Core p. 46 / p. 130: Archaic / non-ballistic armors & shields are halved vs firearms (×0.5 VDS equivalent).
+    const structuralAv = isSplitMode ? panelSoakRaw + panelBtRaw * 0.75 : Math.max(1, baseAv - rimBonusAv);
+    const personalVdsFactor = isShield ? 0.5 : 1.0;
+    const archaicVdsFactor = isArchaicNonBallistic ? 0.5 : 1.0;
+    const vdsEqAv = structuralAv * personalVdsFactor * archaicVdsFactor;
+    const units10mm = Math.max(0.02, vdsEqAv / Math.max(1, av10mm));
     const thickMm = units10mm * 10 * mat.thickMult;
     const losThickMm = thickMm * slopeMult;
     const rimMassMult = isShield && v.shieldRimReinforced ? 1.15 : 1.0;
@@ -2652,13 +2691,13 @@ export function calcArmor(v: ArmorInput): CalcResult {
           ? 0.35
           : 0.2
       : 0;
-    // Scale medieval wood/steel shield mass realistically with area & TL
     const massKg =
       units10mm * 50 * mat.massMult * consMassMult * areaM2 * sealMassMult * rimMassMult * (v.transparentVisor ? 2 : 1) +
       strapMassKg;
     const arealKgM2 = massKg / areaM2;
+    const costUnits = isShield ? Math.max(0.25, units10mm) : Math.max(0.5, units10mm);
     const costCr =
-      Math.max(0.5, units10mm) *
+      costUnits *
         500 *
         mat.costMult *
         consCostMult *
@@ -2676,13 +2715,40 @@ export function calcArmor(v: ArmorInput): CalcResult {
     const radRadsHr = v.radAbatement ? effAv * 2 : Math.floor(effAv / 2);
 
     const shieldBlockBonus = isShield
-      ? Math.max(1, Math.min(4, Math.round(Number(v.shieldBlockBonus) || shieldDef.blockBonus)))
+      ? Math.max(1, Math.round(Number(v.shieldBlockBonus) || shieldDef.blockBonus))
       : 0;
-    const corpsSize = isShield
-      ? Math.max(2, Math.round(shieldDef.sizeMod * Math.sqrt(areaM2 / Math.max(0.05, shieldDef.defaultAreaM2))))
-      : Math.max(1, Math.round(Math.sqrt(Math.max(0.25, massKg)) * 3));
+    // Exact CORPS Item Size via itemSizeMath.ts (1 Size = 1 L):
+    // Shields use Dual Size (Packing/Cargo bounding box vs Material/Breaking Things volume = areaM2 × thickMm).
+    // Flat panels use area × thicknessMm.
+    const areaScale = Math.sqrt(areaM2 / Math.max(0.05, shieldDef.defaultAreaM2));
+    const boundLengthCm = Math.max(5, Math.round(shieldDef.defaultLengthCm * areaScale));
+    const boundWidthCm = Math.max(5, Math.round(shieldDef.defaultWidthCm * areaScale));
+    const curveExtraCm = (v.shieldStrapMode === 'pavise_prop' ? 2 : 0) + (slope >= 20 ? 2 : 0);
+    const boundDepthCm = Math.max(shieldDef.defaultDepthCm + curveExtraCm, Math.ceil(thickMm / 10 + 5));
+    const shieldDualSize = isShield
+      ? calcShieldDualSize({
+          areaM2,
+          thicknessMm: thickMm,
+          lengthCm: boundLengthCm,
+          widthCm: boundWidthCm,
+          depthCm: boundDepthCm,
+        })
+      : null;
+    const panelSizeRes = !isShield
+      ? calcArmorClothingSize({
+          mode: 'area_thickness',
+          areaM2,
+          thicknessMm: thickMm,
+          massKg,
+          packingDensityKgPerL: 0.175,
+        })
+      : null;
+    const corpsSize = isShield ? shieldDualSize!.packingSize : panelSizeRes!.size;
+    const materialSize = isShield ? shieldDualSize!.materialSize : panelSizeRes!.size;
     const shieldBashDv = isShield ? Math.max(1, Math.round(Math.sqrt(Math.max(0.5, massKg)) * 1.4)) : 0;
-    const shieldInitMod = isShield ? (corpsSize >= 10 ? -2 : corpsSize >= 7 ? -1 : 0) : 0;
+    const shieldInitMod = isShield ? (areaM2 >= 0.85 ? -2 : areaM2 >= 0.55 ? -1 : 0) : 0;
+    const vsBulletsSoak = isArchaicNonBallistic ? Math.floor(splitVals.soak / 2) : splitVals.soak;
+    const vsBulletsBt = isArchaicNonBallistic ? Math.floor(splitVals.bt / 2) : splitVals.bt;
 
     for (const w of warnings) rows.push({ type: 'error', message: w });
 
@@ -2694,9 +2760,11 @@ export function calcArmor(v: ArmorInput): CalcResult {
             ? 'Forearm Enarmes & Guige Sling (secure, frees hand slightly)'
             : 'Center Boss Grip (fast active parry/block)';
       rows.push(
-        { type: 'section', label: `Shield Combat Profile · ${shieldDef.label.split(' (')[0]} (CORPS)` },
-        { type: 'data', label: 'Block / Parry Skill Bonus', value: `+${shieldBlockBonus} to Block / Parry skill (CORPS Size ${corpsSize}${shieldInitMod ? `, Init ${shieldInitMod}` : ''})`, accent: true },
-        { type: 'data', label: 'Shield Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${v.shieldRimReinforced ? ' · Steel Boss/Rim (+1 AV)' : ''}${slope > 0 ? ` @ ${slope}°` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}`, accent: true },
+        { type: 'section', label: `Shield Combat Profile · ${shieldDef.label.split(' (')[0]} (CORPS p. 62)` },
+        { type: 'data', label: 'Block / Parry Skill Bonus', value: `+${shieldBlockBonus} to Modified Defense / Block${shieldInitMod ? ` (Init ${shieldInitMod})` : ''}`, accent: true },
+        { type: 'data', label: 'CORPS Dual Size (Packing / Breaking)', value: `Packing Size ${corpsSize} (${boundLengthCm}×${boundWidthCm}×${boundDepthCm} cm, ${r(shieldDualSize!.packingLiters, 1)} L) · Material Size ${materialSize} (${r(shieldDualSize!.materialLiters, 1)} L, Breaking Things)`, accent: true },
+        { type: 'data', label: 'Shield Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${v.shieldRimReinforced ? ' · Iron/Steel Boss & Rim (+1 AV)' : ''}${slope > 0 ? ` @ ${slope}°` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}`, accent: true },
+        { type: 'data', label: 'Ballistic / Firearm Rating', value: isArchaicNonBallistic ? `Archaic / Non-Ballistic — bullets count as AP (${vsBulletsSoak}/${vsBulletsBt} vs gunfire · CORPS p. 46)` : `Full Ballistic / Firearm-Rated (${splitVals.soak}/${splitVals.bt} vs normal gunfire)` },
         { type: 'data', label: 'Shield Bash & Coverage', value: `Bash ${shieldBashDv}DV (Blunt, Len 1) · Covers: ${shieldDef.coverageNote}${shieldDef.aglPenalty ? ` · ${shieldDef.aglPenalty} AGL/Move` : ''}` },
         { type: 'data', label: 'Grip / Carry Mounting', value: strapLabel },
         { type: 'section', label: 'Physical Construction & Cost (VDS pp. 48–54)' },
@@ -2716,7 +2784,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
         { type: 'section', label: 'Armor Plate / Panel Profile (VDS pp. 48–54)' },
         { type: 'data', label: 'Effective Protection (AV · Soak / B.T.)', value: `AV ${effAv} (${splitVals.soak} Soak / ${splitVals.bt} B.T.)${slope > 0 ? ` @ ${slope}° slope (×${r(slopeMult, 2)})` : ''}${v.hardened > 0 ? ` · vs Energy: AV ${effEnergyAv}` : ''}${specialAv > 0 ? ` · ${specialType === 'ablative' ? 'Ablative vs Laser (×1 Cr)' : 'Special-Purpose (×3 Cr)'}: AV ${specialAv}` : ''}`, accent: true },
         { type: 'data', label: 'Plate Thickness & Radiation Shielding', value: `${r(thickMm, 2)} mm (${r(losThickMm, 2)} mm LOS) · ${mat.label} (TL ${effTl}) · Blocks ${radRadsHr} rads/hr${v.radAbatement ? ' (Rad-Abatement ×2 Cr)' : ''}${v.transparentVisor ? ' · Transparent (×2 mass/Cr)' : ''}`, accent: true },
-        { type: 'data', label: 'Surface Area & Mass', value: `${r(areaM2, 2)} m² · ${r(massKg, 2)} kg (${r(massKg * 2.20462, 1)} lb) · ${r(arealKgM2, 1)} kg/m²`, accent: true },
+        { type: 'data', label: 'Surface Area, Mass & CORPS Size', value: `${r(areaM2, 2)} m² · ${r(massKg, 2)} kg (${r(massKg * 2.20462, 1)} lb) · ${r(arealKgM2, 1)} kg/m² · CORPS Size ${corpsSize} (${r(panelSizeRes!.rawLiters, 1)} L)`, accent: true },
         { type: 'data', label: 'Estimated Cost', value: `${Math.round(costCr).toLocaleString()} Cr` },
         ...buildCraftingBugRows({
           massKg,
@@ -2746,6 +2814,12 @@ export function calcArmor(v: ArmorInput): CalcResult {
           shieldBashDv,
           shieldInitMod,
           corpsSize,
+          materialSize,
+          packingLiters: isShield ? shieldDualSize!.packingLiters : panelSizeRes!.rawLiters,
+          materialLiters: isShield ? shieldDualSize!.materialLiters : panelSizeRes!.rawLiters,
+          boundDimsCm: isShield ? `${boundLengthCm}×${boundWidthCm}×${boundDepthCm}` : undefined,
+          isArchaicNonBallistic,
+          vdsEqAv: r(vdsEqAv, 2),
           areaM2: r(areaM2, 3),
           baseAv,
           effAv,
@@ -2774,6 +2848,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
   let enabledLimbFrac = 0;
   let armorMassKg = 0;
   let armorCostCr = 0;
+  let armorMaterialLiters = 0;
   let maxThickMm = 0;
   let maxLimbThickMm = 0;
   let maxTorsoThickMm = 0;
@@ -2792,6 +2867,9 @@ export function calcArmor(v: ArmorInput): CalcResult {
     if (limb === 'lArm' || limb === 'rArm' || limb === 'lHand' || limb === 'rHand') return 1.8;
     return 1.4; // legs/feet
   };
+
+  const isPersonalArchaic = resolveArchaicNonBallistic();
+  const personalArchaicFactor = isPersonalArchaic ? 0.5 : 1.0;
 
   for (const lm of ARMOR_LIMB_META) {
     const enabled = isArmorLimbEnabled(v, lm.key);
@@ -2815,8 +2893,11 @@ export function calcArmor(v: ArmorInput): CalcResult {
     if (!enabled || av <= 0) continue;
 
     const area = bodyAreaM2 * lm.frac * vdsZoneArticMult(lm.key);
-    const structuralAv = isSplitMode ? soak + bt * 0.55 : av;
-    const units10mm = structuralAv / Math.max(1, av10mm);
+    // VDS p. 51: Personal Soak + B.T. = 2 × VDS vehicle AV -> VDS_AV = (Soak + BT) × 0.5
+    // CORPS Core p. 46 / p. 130: Archaic / organic / pre-firearm armors are halved vs firearms (×0.5 VDS equivalent)
+    const structuralAv = isSplitMode ? soak + bt * 0.75 : av;
+    const vdsEqAv = structuralAv * 0.5 * personalArchaicFactor;
+    const units10mm = vdsEqAv / Math.max(1, av10mm);
     const thickMm = units10mm * 10 * mat.thickMult;
     const visorMult = lm.key === 'head' && v.transparentVisor ? 1.25 : 1.0;
     const mass = units10mm * 50 * mat.massMult * consMassMult * area * visorMult;
@@ -2827,6 +2908,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
     coveredFrac += lm.frac;
     armorMassKg += mass;
     armorCostCr += cost;
+    armorMaterialLiters += area * thickMm;
     if (thickMm > maxThickMm) maxThickMm = thickMm;
     if (lm.key === 'torso' || lm.key === 'abdomen') {
       if (thickMm > maxTorsoThickMm) maxTorsoThickMm = thickMm;
@@ -2961,11 +3043,12 @@ export function calcArmor(v: ArmorInput): CalcResult {
 
   const weaknessNote =
     v.construction === 'common_clothing' ? 'Common/Winter Clothing: Comfort & thermal insulation; ½ AV vs piercing/gunfire' :
-    v.construction === 'soft' ? 'Soft weave: ½ AV vs blunt impact & stabbing/puncture (CORPS p. 65)' :
-    v.construction === 'archaic_soft' ? 'Padded/Leather: ½ AV vs piercing & gunfire' :
-    v.construction === 'scale_lamellar' ? 'Scale / Lamellar / Brigandine: Full AV vs slash/blunt; −1 AV vs narrow thrust' :
-    v.construction === 'chain' ? 'Chainmail: ½ AV vs blunt & gunfire' :
-    'Rigid plate: Full AV vs ballistic, cutting, piercing & blunt';
+    v.construction === 'soft' ? 'Soft weave: ½ AV vs blunt impact & stabbing/puncture (CORPS p. 46, 65)' :
+    v.construction === 'archaic_soft' ? 'Padded/Leather: ½ AV vs piercing & gunfire (CORPS p. 46, 130)' :
+    v.construction === 'scale_lamellar' ? 'Scale / Lamellar / Brigandine: Full AV vs slash/blunt; ½ AV vs gunfire, −1 AV vs narrow thrust' :
+    v.construction === 'chain' ? 'Chainmail: ½ AV vs thrust/puncture & gunfire (CORPS p. 130)' :
+    isPersonalArchaic ? 'Archaic Rigid Plate: Full AV vs melee/arrows; bullets count as AP (½ AV vs gunfire · CORPS p. 46, 130)' :
+    'Ballistic Rigid Plate: Full AV vs gunfire, cutting, piercing & blunt';
 
   const concealLabel =
     v.powered || v.sealed || (coveredFrac > 0.65 && maxThickMm > 8) || maxThickMm > 12 ? 'Not concealable (obvious armor / suit)' :
@@ -3002,8 +3085,12 @@ export function calcArmor(v: ArmorInput): CalcResult {
   });
   const locStr = coveredLimbNames.length > 0 ? coveredLimbNames.join(' · ') : 'None';
 
-  const vdsRigidSoak = Math.round(torsoZone.av * 1.6);
-  const vdsRigidBt = Math.max(0, Math.round(torsoZone.av * 0.4));
+  // VDS p. 51: Personal total AV = 2 × VDS vehicle AV -> Rigid Padded 1.6×V / 0.4×V, Flex V / V
+  const vdsTorsoV = torsoZone.av * 0.5;
+  const vdsRigidSoak = Math.round(vdsTorsoV * 1.6);
+  const vdsRigidBt = Math.max(0, torsoZone.av - vdsRigidSoak);
+  const vdsFlexSoak = Math.floor(vdsTorsoV);
+  const vdsFlexBt = Math.max(0, torsoZone.av - vdsFlexSoak);
   const vdsConcealOk = v.construction === 'soft' && maxTorsoThickMm <= 5 && maxLimbThickMm <= 2 && !v.powered && !v.sealed;
   const radRadsHr = v.radAbatement ? maxAv * 2 : Math.floor(maxAv / 2);
 
@@ -3016,12 +3103,33 @@ export function calcArmor(v: ArmorInput): CalcResult {
           ? `Custom Thermal Shift (${thermalShiftC > 0 ? '+' : ''}${thermalShiftC}°C)`
           : `Standard armor heat retention (${Math.round(effectiveCoverageFrac * 100)}% body coverage)`;
 
+  const personalSizeRes =
+    isClothing || armorMaterialLiters <= 0
+      ? calcArmorClothingSize({
+          mode: 'folded_density',
+          areaM2: effCoveredArea,
+          thicknessMm: 0,
+          massKg: sealedArmorMassKg,
+          packingDensityKgPerL: 0.175,
+        })
+      : calcArmorClothingSize({
+          mode: 'area_thickness',
+          areaM2: effCoveredArea,
+          thicknessMm: (armorMaterialLiters + (baseClothingMassKg + winterExtraMassKg) / 0.175) / Math.max(0.01, effCoveredArea),
+          massKg: sealedArmorMassKg,
+          packingDensityKgPerL: 0.175,
+        });
+  const personalCorpsSize = Math.max(
+    personalSizeRes.size,
+    v.powered ? Math.round(personalSizeRes.size + (exoMassKg + powerPackMassKg) * 0.6) : personalSizeRes.size
+  );
+
   rows.push(
     { type: 'section', label: 'Personal Armor & Clothing Combat Profile (CORPS pp. 64–66, 70, 83)' },
     { type: 'data', label: isSplitMode ? 'Covered Limbs (Soak/B.T.)' : 'Covered Limbs (AV)', value: `${locStr}${v.hardened > 0 ? ` (×${energyAvMult} vs energy)` : ''}${specialType !== 'none' ? ` · ${specialType === 'ablative' ? 'Ablative ×3 vs laser (×1 Cr)' : 'Special-Purpose ×3 (×3 Cr)'}` : ''}`, accent: true },
-    { type: 'data', label: 'Peak Torso / Max Protection', value: `Torso ${torsoZone.soak} Soak / ${torsoZone.bt} B.T. (AV ${torsoZone.av}) · Peak ${maxSoak}S / ${maxBt}BT${torsoZone.av > 0 ? ` · VDS ${v.construction === 'rigid' ? `Rigid Padded ${vdsRigidSoak}/${vdsRigidBt}` : `Flex ${torsoZone.av}/${torsoZone.av}`}` : ''}`, accent: true },
+    { type: 'data', label: 'Peak Torso / Max Protection', value: `Torso ${torsoZone.soak} Soak / ${torsoZone.bt} B.T. (AV ${torsoZone.av}) · Peak ${maxSoak}S / ${maxBt}BT${torsoZone.av > 0 ? ` · VDS ${v.construction === 'rigid' ? `Rigid Padded ${vdsRigidSoak}/${vdsRigidBt}` : `Flex ${vdsFlexSoak}/${vdsFlexBt}`}` : ''}`, accent: true },
     { type: 'data', label: 'Thermal Insulation & Climate', value: `${thermalNote}${climLvl > 0 ? ` · Active Climate ±${climLvl * 20}°C` : ''}`, accent: isWinter || climLvl > 0 },
-    { type: 'data', label: 'Worn Mass & Coverage', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(effectiveCoverageFrac * 100)}% body (${r(effCoveredArea, 2)} m²${v.vdsBodyArmorStd ? ', VDS 2.0m² articulated' : ''})`, accent: true },
+    { type: 'data', label: 'Worn Mass, Coverage & CORPS Size', value: `${r(totalMassKg, 2)} kg (${r(totalMassKg * 2.20462, 1)} lb) · ${Math.round(effectiveCoverageFrac * 100)}% body (${r(effCoveredArea, 2)} m²${v.vdsBodyArmorStd ? ', VDS 2.0m² articulated' : ''}) · Packed Size ${personalCorpsSize}`, accent: true },
     { type: 'data', label: 'Encumbrance & Mobility', value: v.powered ? `Powered (+${strBonus} STR → Eff. STR ${str + strBonus}, 0 encumbrance penalty)` : `${aglPenalty === 0 ? 'Unencumbered (0 penalty)' : `${aglPenalty} AGL/Movement penalty`} (STR ${str} wearer)`, accent: true },
     { type: 'data', label: 'Damage Type Interaction', value: weaknessNote },
     { type: 'data', label: 'Explosion Blast Soak & Donning Time', value: `${blastSoak} · Don/Doff ~${donLabel}` },
@@ -3094,6 +3202,7 @@ export function calcArmor(v: ArmorInput): CalcResult {
       input: v,
       derived: {
         mode: 'personal',
+        corpsSize: personalCorpsSize,
         bodyAreaM2: r(bodyAreaM2, 2),
         coveredAreaM2: r(effCoveredArea, 2),
         coveredPct: Math.round(effectiveCoverageFrac * 100),

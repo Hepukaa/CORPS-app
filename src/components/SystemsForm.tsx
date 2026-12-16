@@ -898,6 +898,16 @@ export const ArmorForm: React.FC<{
         ]}
         onChange={(x) => upd('protectionMode', x as 'av' | 'split')}
       />
+      <SelField
+        label="Ballistic / firearm rating (CORPS p. 46)"
+        value={v.ballisticRating || 'auto'}
+        options={[
+          ['auto', 'Auto (Organic & TL ≤ 5 halved vs gunfire; modern ballistic full AV)'],
+          ['archaic', 'Archaic / Non-Ballistic (½ AV vs firearms · melee/arrow/riot weight)'],
+          ['ballistic', 'Full Ballistic / Firearm-Rated (Full AV vs gunfire · heavier plate)'],
+        ]}
+        onChange={(x) => upd('ballisticRating', x as ArmorInput['ballisticRating'])}
+      />
       {v.mode === 'personal' && (
         <>
           <CheckField
@@ -1090,15 +1100,16 @@ export const ArmorForm: React.FC<{
                     shieldBlockBonus: def.blockBonus,
                     panelAreaM2: def.defaultAreaM2,
                     panelAv: def.defaultAv,
+                    panelSoak: def.defaultAv,
+                    panelBt: 0,
                   }));
                 }}
               />
               <NumField
-                label="Block / Parry skill bonus (+1 to +4)"
+                label="Block / Parry Modified Defense bonus (CORPS p. 62: +1/+2/+3)"
                 value={v.shieldBlockBonus ?? 2}
-                onChange={(x) => upd('shieldBlockBonus', Math.max(1, Math.min(4, Math.round(x))))}
+                onChange={(x) => upd('shieldBlockBonus', Math.max(1, Math.round(x)))}
                 min={1}
-                max={4}
               />
               <SelField
                 label="Grip & carry straps"
