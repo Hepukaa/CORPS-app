@@ -89,6 +89,7 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
   const [includeEncumbrance, setIncludeEncumbrance] = useState<boolean>(false);
   const [includeWholeImp, setIncludeWholeImp] = useState<boolean>(false);
   const [includeExertionPen, setIncludeExertionPen] = useState<boolean>(false);
+  const [includeSleepPen, setIncludeSleepPen] = useState<boolean>(false);
   const [damagedLocKey, setDamagedLocKey] = useState<'' | HitLocKey>('');
   const [useAttrAptitude, setUseAttrAptitude] = useState<boolean>(false);
 
@@ -263,8 +264,9 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
       ? Math.max(0, Number(character.hitLocs?.[damagedLocKey]?.imp) || 0)
       : 0;
   const exertPen = includeExertionPen ? Math.max(0, derived.exertionPenalty) : 0;
+  const sleepPen = includeSleepPen ? Math.max(0, derived.sleepPenalty) : 0;
   const encPen = includeEncumbrance ? Math.abs(derived.encumbrancePenalty) : 0;
-  const totalMod = situationalMod - wholeImpPen - locImpPen - encPen - exertPen;
+  const totalMod = situationalMod - wholeImpPen - locImpPen - encPen - exertPen - sleepPen;
   const effectiveLevel = baseLevel + totalMod;
   const skillDebilityDiffPen = customCorpsLevel === null && activeSkillOpt?.checkDiffPenalty ? 4 : 0;
   const effectiveDifficulty = difficulty + skillDebilityDiffPen;
@@ -557,6 +559,19 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                   />
                   <span>Apply Lost HLT Penalty (−{derived.exertionPenalty})</span>
                 </label>
+                {derived.sleepPenalty > 0 && (
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeSleepPen}
+                      onChange={(e) => setIncludeSleepPen(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span className="text-[var(--warn)] font-semibold">
+                      Apply Sleep Penalty (−{derived.sleepPenalty})
+                    </span>
+                  </label>
+                )}
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"

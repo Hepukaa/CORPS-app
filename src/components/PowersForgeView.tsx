@@ -34,6 +34,8 @@ interface PowersForgeViewProps {
   activeCharacterPow?: number;
   activeCharacterAttrs?: Record<CharAttrKey, number>;
   canAddToActiveCharacter: boolean;
+  activeCharacterLocked?: boolean;
+  activeCharacterShared?: boolean;
   onSavePowerBuild: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   onDeletePowerBuild: (build: SavedBuild) => Promise<void>;
   onAddPowerToActiveCharacter: (entry: CharPowerEntry) => void;
@@ -49,6 +51,8 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   activeCharacterPow,
   activeCharacterAttrs,
   canAddToActiveCharacter,
+  activeCharacterLocked = false,
+  activeCharacterShared = false,
   onSavePowerBuild,
   onDeletePowerBuild,
   onAddPowerToActiveCharacter,
@@ -260,6 +264,16 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
           </button>
         </div>
       </div>
+
+      {!canAddToActiveCharacter && (activeCharacterLocked || activeCharacterShared) && (
+        <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-3 py-2 text-xs text-[var(--ink-muted)] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {activeCharacterShared
+              ? `Active sheet "${activeCharacterName || 'Shared Character'}" is read-only — save a personal copy to add powers to it.`
+              : `Active sheet "${activeCharacterName || 'Character'}" is locked — unlock it on the Character Sheet tab to add powers directly.`}
+          </span>
+        </div>
+      )}
 
       {/* Main Power Builder */}
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5">

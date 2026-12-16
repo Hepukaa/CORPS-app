@@ -576,8 +576,22 @@ function WorkbenchApp() {
   const activeCharStorage = activeCharTab.kind === 'own' ? activeCharTab.storage : null;
   const isActiveSharedTab = activeCharTab.kind === 'shared';
 
+  const lastLockWarnRef = useRef<number>(0);
+  const warnSheetLocked = (isShared: boolean, charName?: string) => {
+    const now = Date.now();
+    if (now - lastLockWarnRef.current < 1500) return;
+    lastLockWarnRef.current = now;
+    const label = charName?.trim() ? `"${charName.trim()}"` : 'This character sheet';
+    showToast(
+      isShared
+        ? `${label} is a shared read-only sheet — save a personal copy to make changes.`
+        : `${label} is locked — click Unlock on the character sheet to make changes.`
+    );
+  };
+
   const setCharacter: React.Dispatch<React.SetStateAction<CorpsCharacter>> = (updater) => {
     const targetTabId = activeCharTab.tabId;
+    let blockedInfo: { isShared: boolean; name: string } | null = null;
     setCharTabs((prevTabs) =>
       prevTabs.map((t) => {
         if (t.tabId !== targetTabId) return t;
@@ -633,6 +647,7 @@ function WorkbenchApp() {
               dirty: true,
             };
           }
+          blockedInfo = { isShared: t.kind === 'shared', name: t.character.name };
           return t;
         }
         return {
@@ -642,6 +657,9 @@ function WorkbenchApp() {
         };
       })
     );
+    queueMicrotask(() => {
+      if (blockedInfo) warnSheetLocked(blockedInfo.isShared, blockedInfo.name);
+    });
   };
 
   const [localChars, setLocalChars] = useState<SavedCharacterRecord[]>(() => loadLocalCharacters());
@@ -4098,9 +4116,15 @@ function WorkbenchApp() {
             activeCharacterPow={character.attrs.POW}
             activeCharacterAttrs={calcCharacter(character).effectiveAttrs}
             canAddToActiveCharacter={activeCharTab.kind === 'own' && !activeCharTab.locked}
+            activeCharacterLocked={activeCharTab.kind === 'own' && activeCharTab.locked}
+            activeCharacterShared={activeCharTab.kind === 'shared'}
             onSavePowerBuild={handleSaveBuild}
             onDeletePowerBuild={handleDeleteBuild}
             onAddPowerToActiveCharacter={(entry) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
               setCharacter((prev) => ({
                 ...prev,
                 powers: [...(prev.powers || []), entry],
@@ -4149,6 +4173,10 @@ function WorkbenchApp() {
             }}
             onToggleCampaignActive={handleToggleCampaignActive}
             onClaimItemToActiveCharacter={(item) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
               setCharacter((prev) => ({
                 ...prev,
                 equipment: [item, ...prev.equipment],
@@ -4156,12 +4184,20 @@ function WorkbenchApp() {
               showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
             }}
             onDepositItemFromActiveCharacter={(equipId) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
               setCharacter((prev) => ({
                 ...prev,
                 equipment: prev.equipment.filter((it) => it.id !== equipId),
               }));
             }}
             onApplyJournalEntry={(entry) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
               setCharacter((prev) => ({
                 ...prev,
                 journal: [entry, ...(prev.journal || [])],
@@ -4936,6 +4972,10 @@ function WorkbenchApp() {
               }}
               onToggleCampaignActive={handleToggleCampaignActive}
               onClaimItemToActiveCharacter={(item) => {
+                if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                  warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                  return;
+                }
                 setCharacter((prev) => ({
                   ...prev,
                   equipment: [item, ...prev.equipment],
@@ -4943,12 +4983,20 @@ function WorkbenchApp() {
                 showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
               }}
               onDepositItemFromActiveCharacter={(equipId) => {
+                if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                  warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                  return;
+                }
                 setCharacter((prev) => ({
                   ...prev,
                   equipment: prev.equipment.filter((it) => it.id !== equipId),
                 }));
               }}
               onApplyJournalEntry={(entry) => {
+                if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                  warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                  return;
+                }
                 setCharacter((prev) => ({
                   ...prev,
                   journal: [entry, ...(prev.journal || [])],

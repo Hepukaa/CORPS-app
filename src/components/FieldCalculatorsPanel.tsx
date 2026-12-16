@@ -366,7 +366,7 @@ export function computeAllFieldCalcs(
 
   const exertionResult = calcExertionTime({
     baseHlt: derived.exertionBaseHlt,
-    exertionUsed: character.exertionUsed,
+    exertionUsed: derived.totalExertionUsed,
     activityLevel: inp.exActivityLevel,
     encumbranceLevels: encLevels,
     pressure: inp.exPressure,
@@ -385,7 +385,7 @@ export function computeAllFieldCalcs(
   const recoveryResult = calcCombatRecovery({
     hlt: derived.effectiveAttrs.HLT,
     currentHlt: derived.currentHlt,
-    exertionUsed: character.exertionUsed,
+    exertionUsed: derived.totalExertionUsed,
     nlDamage: totalNl,
     ltDamage: totalLt,
     largestSingleLtImp,

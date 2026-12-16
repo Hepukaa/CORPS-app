@@ -297,7 +297,7 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                 <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">
                   <div className="text-[10px] text-[var(--ink-muted)]">Exertion Used</div>
                   <div className="text-sm font-bold">
-                    {ch.exertionUsed} ({derived.exertionPenalty > 0 ? `-${derived.exertionPenalty} Pen` : '0 Pen'})
+                    {derived.totalExertionUsed} ({derived.exertionPenalty > 0 ? `-${derived.exertionPenalty} Pen` : '0 Pen'})
                   </div>
                 </div>
                 <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2">

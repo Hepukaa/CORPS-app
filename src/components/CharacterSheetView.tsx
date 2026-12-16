@@ -1718,6 +1718,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         restingFood: prev.survivalState?.restingFood ?? false,
         hoursNoWater: prev.survivalState?.hoursNoWater ?? 0,
         hotHumidWater: prev.survivalState?.hotHumidWater ?? false,
+        daysSleepMissed: prev.survivalState?.daysSleepMissed,
         hoursSleepMissed: prev.survivalState?.hoursSleepMissed ?? 0,
         poorSleepConditions: prev.survivalState?.poorSleepConditions ?? false,
         secondWindActive: true,
@@ -6614,6 +6615,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         getTraitModHighlight('HLT_exertion')?.title,
                         getTraitModHighlight('exertionMax')?.title,
                         `Exertion Pool = Σ(1..${derived.exertionBaseHlt}) = ${derived.exertionMax}`,
+                        derived.survivalExertion > 0
+                          ? `Manual ${character.exertionUsed} + Survival (Food/Water) ${derived.survivalExertion} = ${derived.totalExertionUsed} used`
+                          : null,
                       ]
                         .filter(Boolean)
                         .join(' · ');
@@ -6622,14 +6626,28 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold"
                           title={exTitle}
                         >
-                          <span className="col-span-3">Exertion</span>
+                          <span className="col-span-3">
+                            Exertion
+                            {derived.survivalExertion > 0 && (
+                              <span
+                                className="ml-1 text-[9.5px] font-mono-num text-[var(--danger)]"
+                                title="Unrecoverable Exertion from Food & Water deprivation (CORPS pp. 93–94)"
+                              >
+                                +{derived.survivalExertion}
+                              </span>
+                            )}
+                          </span>
                           <BufferedNumInput
                             value={character.exertionUsed}
                             min={0}
                             fallback={0}
                             locked={isLocked}
                             lockedClassName="col-span-2 text-center font-mono-num"
-                            title="Exertion Points Spent"
+                            title={
+                              derived.survivalExertion > 0
+                                ? `Manual Exertion Spent (+${derived.survivalExertion} unrecoverable from Food/Water = ${derived.totalExertionUsed} total)`
+                                : 'Exertion Points Spent'
+                            }
                             onChange={(v) => upd('exertionUsed', v)}
                             className="col-span-2 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
                           />
@@ -6657,27 +6675,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     })()}
                     {/* Survival Deprivation Tracker (CORPS Basic pp. 93-94: Hunger, Thirst & Sleep) */}
                     {(() => {
+                      const surv = derived.survivalSummary;
                       const sState: SurvivalTrackerState = {
                         daysNoFood: character.survivalState?.daysNoFood ?? 0,
                         halfRations: character.survivalState?.halfRations ?? false,
                         restingFood: character.survivalState?.restingFood ?? false,
                         hoursNoWater: character.survivalState?.hoursNoWater ?? 0,
                         hotHumidWater: character.survivalState?.hotHumidWater ?? false,
+                        daysSleepMissed: surv.daysSleepMissed,
                         hoursSleepMissed: character.survivalState?.hoursSleepMissed ?? 0,
                         poorSleepConditions: character.survivalState?.poorSleepConditions ?? false,
                         secondWindActive: character.survivalState?.secondWindActive ?? false,
                       };
-                      const surv = calcSurvivalDeprivation({
-                        hlt: derived.effectiveAttrs.HLT,
-                        exertionLostHltToday: derived.exertionPenalty,
-                        daysNoFood: sState.daysNoFood,
-                        halfRations: sState.halfRations,
-                        restingFood: sState.restingFood,
-                        hoursNoWater: sState.hoursNoWater,
-                        hotHumidWater: sState.hotHumidWater,
-                        hoursSleepMissed: sState.hoursSleepMissed,
-                        poorSleepConditions: sState.poorSleepConditions,
-                      });
                       const patchSurv = (patch: Partial<SurvivalTrackerState>) =>
                         upd('survivalState', { ...sState, ...patch });
                       const hasActiveDeprivation =
@@ -6785,19 +6794,22 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1 space-y-1">
+                                <div
+                                  className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1 space-y-1"
+                                  title={`CORPS p. 94: Requires (12 − HLT) = ${surv.sleepNeededHrs}h sleep/night. Each day/night without full sleep adds cumulative +1 Diff to skills / −1 to attributes, starting ${derived.effectiveAttrs.HLT}h after bedtime.`}
+                                >
                                   <div className="flex justify-between font-semibold">
                                     <span>Sleep</span>
                                     <span className="font-mono-num text-[var(--ink-muted)]">{surv.sleepNeededHrs}h/nt</span>
                                   </div>
                                   <label className="flex items-center justify-between gap-1 text-[10px]">
-                                    <span className="text-[var(--ink-muted)]">Hrs Miss</span>
+                                    <span className="text-[var(--ink-muted)]">Days Miss</span>
                                     <BufferedNumInput
-                                      value={sState.hoursSleepMissed}
+                                      value={surv.daysSleepMissed}
                                       min={0}
                                       fallback={0}
                                       locked={isLocked}
-                                      onChange={(v) => patchSurv({ hoursSleepMissed: v })}
+                                      onChange={(v) => patchSurv({ daysSleepMissed: v, hoursSleepMissed: 0 })}
                                       className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
                                     />
                                   </label>
@@ -6834,6 +6846,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         restingFood: false,
                                         hoursNoWater: 0,
                                         hotHumidWater: false,
+                                        daysSleepMissed: 0,
                                         hoursSleepMissed: 0,
                                         poorSleepConditions: false,
                                         secondWindActive: false,
@@ -8385,7 +8398,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left Column: 3-Mode Source Dock (Forge Builds | Core Book Items | Custom Item) */}
+            {/* Left Column: 3-Mode Source Dock (Forge Builds | Core Book Items | Custom Item) — hidden when locked */}
+            {!isLocked && (
             <div className="lg:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
                 <div className="flex border border-[var(--border-line)] text-xs">
@@ -8690,12 +8704,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* Right Column: Two Dropzones — Equipped Loadout & Owned Locker */}
-            <div className="lg:col-span-7 space-y-4">
+            <div className={`${isLocked ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-4`}>
               <div
-                onDragOver={(e) => e.preventDefault()}
+                onDragOver={(e) => {
+                  if (!isLocked) e.preventDefault();
+                }}
                 onDrop={(e) => {
+                  if (isLocked) return;
                   e.preventDefault();
                   handleDropOnZone(true);
                 }}
@@ -8717,7 +8735,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
                 {equippedList.length === 0 ? (
                   <div className="h-24 border border-dashed border-[var(--accent)] bg-[var(--accent-soft)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
-                    Drop saved weapons, armor, or owned items here to equip
+                    {isLocked
+                      ? 'No equipped items. Unlock the sheet to add or equip gear.'
+                      : 'Drop saved weapons, armor, or owned items here to equip'}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -8727,6 +8747,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         item={it}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
+                        locked={isLocked}
+                        readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
                         onDragEnd={() => setDragEquipId(null)}
                         onSetReadiness={(r) => setItemReadiness(it, r)}
@@ -8751,8 +8773,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
 
               <div
-                onDragOver={(e) => e.preventDefault()}
+                onDragOver={(e) => {
+                  if (!isLocked) e.preventDefault();
+                }}
                 onDrop={(e) => {
+                  if (isLocked) return;
                   e.preventDefault();
                   handleDropOnZone(false);
                 }}
@@ -8774,7 +8799,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
                 {ownedLockerList.length === 0 ? (
                   <div className="h-20 border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
-                    Drop items, vehicles, or housing here to store in Owned Locker
+                    {isLocked
+                      ? 'No stowed items in locker.'
+                      : 'Drop items, vehicles, or housing here to store in Owned Locker'}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -8784,6 +8811,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         item={it}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
+                        locked={isLocked}
+                        readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
                         onDragEnd={() => setDragEquipId(null)}
                         onSetReadiness={(r) => setItemReadiness(it, r)}
@@ -9055,6 +9084,32 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       {/* ── SUB-TAB: CHARACTER POWERS, LIBRARY PICKER & LOCAL VARIANT EDITOR ── */}
       {subTab === 'powers' && (
         <div className="space-y-4">
+          {isLocked && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--ink-muted)]">
+                {isSharedTab
+                  ? 'Viewing a live shared character (read-only). Save a personal copy to add or edit powers.'
+                  : 'Sheet is currently locked. Unlock to add, edit, or remove powers.'}
+              </span>
+              {isSharedTab ? (
+                <button
+                  type="button"
+                  onClick={() => onSavePersonalCopyFromTab(activeTab.tabId)}
+                  className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                >
+                  Save Personal Copy
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onToggleTabLock(activeTab.tabId)}
+                  className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                >
+                  Unlock to Edit
+                </button>
+              )}
+            </div>
+          )}
           {/* Active Character Powers */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
@@ -10030,12 +10085,25 @@ const EquipmentItemCard: React.FC<{
   item: CharEquipmentItem;
   allItems: CharEquipmentItem[];
   allBuilds: SavedBuild[];
+  locked?: boolean;
+  readOnly?: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
   onSetReadiness: (next: EquipReadiness) => void;
   onUpdate: (patch: Partial<CharEquipmentItem>) => void;
   onRemove: () => void;
-}> = ({ item, allItems, allBuilds, onDragStart, onDragEnd, onSetReadiness, onUpdate, onRemove }) => {
+}> = ({
+  item,
+  allItems,
+  allBuilds,
+  locked = false,
+  readOnly = false,
+  onDragStart,
+  onDragEnd,
+  onSetReadiness,
+  onUpdate,
+  onRemove,
+}) => {
   const [editingStats, setEditingStats] = useState(false);
   const [sizeCalcOpen, setSizeCalcOpen] = useState(false);
   const soakVal = item.soak !== undefined ? item.soak : item.av;
@@ -10139,10 +10207,12 @@ const EquipmentItemCard: React.FC<{
 
   return (
     <div
-      draggable
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 cursor-grab active:cursor-grabbing"
+      draggable={!locked}
+      onDragStart={locked ? undefined : onDragStart}
+      onDragEnd={locked ? undefined : onDragEnd}
+      className={`border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 ${
+        locked ? '' : 'cursor-grab active:cursor-grabbing'
+      }`}
     >
       <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
         {resolvedImage ? (
@@ -10235,7 +10305,7 @@ const EquipmentItemCard: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {/* 3-State Readiness Control: Drawn / Carried / Stowed */}
+          {/* 3-State Readiness Control: Drawn / Carried / Stowed (owners may still toggle while sheet is locked) */}
           <div className="inline-flex border border-[var(--border-line)] text-[10.5px]">
             {(
               [
@@ -10247,12 +10317,15 @@ const EquipmentItemCard: React.FC<{
               <button
                 key={mode}
                 type="button"
+                disabled={readOnly}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSetReadiness(mode);
+                  if (!readOnly) onSetReadiness(mode);
                 }}
-                className={`inline-flex items-center gap-0.5 px-1.5 py-1 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer font-semibold ${
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 border-r last:border-r-0 border-[var(--border-line)] font-semibold ${
+                  readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'
+                } ${
                   readiness === mode
                     ? mode === 'drawn'
                       ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -10267,60 +10340,64 @@ const EquipmentItemCard: React.FC<{
               </button>
             ))}
           </div>
-          <select
-            value={item.slot}
-            onChange={(e) => {
-              const slot = e.target.value as EquipSlot;
-              onUpdate({
-                slot,
-                equipped: slot !== 'stowed',
-                readiness:
-                  slot === 'stowed'
-                    ? 'stowed'
-                    : slot === 'weapon_hand'
-                      ? 'drawn'
-                      : 'carried',
-              });
-            }}
-            className="px-1.5 py-1 text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-line)]"
-          >
-            {Object.entries(EQUIP_SLOT_LABELS).map(([k, lbl]) => (
-              <option key={k} value={k}>
-                {lbl}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setEditingStats((v) => !v);
-            }}
-            title="Edit this character's item Size & statistics (does not modify Forge or pre-made items)"
-            className={`inline-flex items-center gap-1 px-2 py-1 min-h-[30px] text-[10.5px] font-semibold border cursor-pointer ${
-              editingStats
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
-            }`}
-          >
-            <Pencil className="w-3 h-3" />
-            <span>Stats</span>
-          </button>
-          <button
-            type="button"
-            onClick={onRemove}
-            aria-label={`Remove ${item.name}`}
-            title="Remove item"
-            className="px-2 py-1 min-h-[30px] text-[11px] border border-[var(--border-line)] text-[var(--danger)] cursor-pointer hover:border-[var(--danger)]"
-          >
-            ×
-          </button>
+          {!locked && (
+            <>
+              <select
+                value={item.slot}
+                onChange={(e) => {
+                  const slot = e.target.value as EquipSlot;
+                  onUpdate({
+                    slot,
+                    equipped: slot !== 'stowed',
+                    readiness:
+                      slot === 'stowed'
+                        ? 'stowed'
+                        : slot === 'weapon_hand'
+                          ? 'drawn'
+                          : 'carried',
+                  });
+                }}
+                className="px-1.5 py-1 text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-line)]"
+              >
+                {Object.entries(EQUIP_SLOT_LABELS).map(([k, lbl]) => (
+                  <option key={k} value={k}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingStats((v) => !v);
+                }}
+                title="Edit this character's item Size & statistics (does not modify Forge or pre-made items)"
+                className={`inline-flex items-center gap-1 px-2 py-1 min-h-[30px] text-[10.5px] font-semibold border cursor-pointer ${
+                  editingStats
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Stats</span>
+              </button>
+              <button
+                type="button"
+                onClick={onRemove}
+                aria-label={`Remove ${item.name}`}
+                title="Remove item"
+                className="px-2 py-1 min-h-[30px] text-[11px] border border-[var(--border-line)] text-[var(--danger)] cursor-pointer hover:border-[var(--danger)]"
+              >
+                ×
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* Per-Character Isolated Item Stats & Size Editor */}
-      {editingStats && (
+      {!locked && editingStats && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -10560,6 +10637,7 @@ const EquipmentItemCard: React.FC<{
       />
 
       {/* Container / Backpack & Placement Row */}
+      {!locked && (
       <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2.5 text-[11px]">
         <label className="inline-flex items-center gap-1 cursor-pointer">
           <input
@@ -10623,6 +10701,7 @@ const EquipmentItemCard: React.FC<{
           </label>
         )}
       </div>
+      )}
 
       {item.isContainer && (containedItems.length > 0 || Boolean(item.containerCapacitySize)) && (
         <div
@@ -10670,7 +10749,7 @@ const EquipmentItemCard: React.FC<{
       )}
 
       {/* Granular Per-Limb Armor / Clothing Coverage Toggles (feeds Hit Locations & Felt Temperature) */}
-      {isWearableArmorOrClothing && (
+      {!locked && isWearableArmorOrClothing && (
         <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-1 text-[10.5px]">
           <span className="text-[var(--ink-muted)] font-semibold mr-0.5" title="Select exact limbs covered by this armor/clothing (factors into Hit Locations and Felt Temperature)">
             Limbs:
@@ -10748,6 +10827,7 @@ const EquipmentItemCard: React.FC<{
       )}
 
       {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. / Weapon DV / Shield Block row */}
+      {!locked && (
       <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2 text-[11px]">
         <label className="flex items-center gap-1">
           <span className="text-[var(--ink-muted)]">Upfront:</span>
@@ -10872,24 +10952,33 @@ const EquipmentItemCard: React.FC<{
           </>
         )}
       </div>
+      )}
 
       {/* Editable Individual Item Notes */}
-      <div className="pt-1 border-t border-[var(--border-line)] flex items-center gap-1.5 text-[11px]">
-        <span className="text-[var(--ink-muted)] font-medium shrink-0">Notes:</span>
-        <input
-          type="text"
-          value={item.notes || ''}
-          placeholder="Add or edit notes for this item..."
-          onChange={(e) => onUpdate({ notes: e.target.value })}
-          className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
-        />
-      </div>
+      {(!locked || Boolean(item.notes?.trim())) && (
+        <div className="pt-1 border-t border-[var(--border-line)] flex items-center gap-1.5 text-[11px]">
+          <span className="text-[var(--ink-muted)] font-medium shrink-0">Notes:</span>
+          {locked ? (
+            <span className="text-[11px] text-[var(--ink-main)]">{item.notes}</span>
+          ) : (
+            <input
+              type="text"
+              value={item.notes || ''}
+              placeholder="Add or edit notes for this item..."
+              onChange={(e) => onUpdate({ notes: e.target.value })}
+              className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
+            />
+          )}
+        </div>
+      )}
 
       {/* Individual Bullet, Magazine & Spare Mag Tracker */}
-      <AmmoTrackerBar
-        item={item}
-        onUpdateAmmo={(ammo) => onUpdate({ ammo })}
-      />
+      {!readOnly && (
+        <AmmoTrackerBar
+          item={item}
+          onUpdateAmmo={(ammo) => onUpdate({ ammo })}
+        />
+      )}
     </div>
   );
 };

@@ -1418,6 +1418,9 @@ export interface SurvivalTrackerState {
   restingFood: boolean;
   hoursNoWater: number;
   hotHumidWater: boolean;
+  /** CORPS Core p. 94: cumulative nights/days short of (12 - HLT) hrs sleep (+1 Diff / -1 Attr each). */
+  daysSleepMissed?: number;
+  /** @deprecated legacy field kept for backward compatibility; converted to days if daysSleepMissed is unset */
   hoursSleepMissed: number;
   poorSleepConditions: boolean;
   secondWindActive?: boolean;
@@ -2098,9 +2101,13 @@ export interface CharDerived {
   kickFormulaText: string;
   exertionBaseHlt: number;
   exertionMax: number;
+  survivalExertion: number;
+  totalExertionUsed: number;
   exertionRemaining: number;
   currentHlt: number;
   exertionPenalty: number;
+  sleepPenalty: number;
+  survivalSummary: ReturnType<typeof calcSurvivalDeprivation>;
   bleedHltLost: number;
   activeBleedersCount: number;
   bleedKoHltBudget: number;
@@ -2663,16 +2670,36 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   // Exertion Max = sum(1..exertionBaseHlt) + flat Exertion Pool mod (CORPS p. 82)
   // HLT_exertion aspect adds directly to HLT for the Exertion pool calculation.
+  // CORPS Core pp. 93-94: Unrecoverable exertion from Hunger & Thirst is cumulative with manual exertion
+  // and directly reduces Exertion Remaining & Current HLT.
   const hltExertionDelta = Math.round(getMod('HLT_exertion'));
   const exertionBaseHlt = Math.max(1, hlt + hltExertionDelta);
   const exertionMax = Math.max(
     1,
     Math.round((exertionBaseHlt * (exertionBaseHlt + 1)) / 2) + Math.round(getMod('exertionMax'))
   );
-  const exertionUsed = Math.max(0, Math.round(Number(ch.exertionUsed) || 0));
-  const exertionRemaining = Math.max(0, exertionMax - exertionUsed);
+  const rawSurvState = ch.survivalState;
+  const survivalInitial = calcSurvivalDeprivation({
+    hlt,
+    exertionMax,
+    exertionLostHltToday: 0,
+    daysNoFood: rawSurvState?.daysNoFood ?? 0,
+    halfRations: rawSurvState?.halfRations ?? false,
+    restingFood: rawSurvState?.restingFood ?? false,
+    hoursNoWater: rawSurvState?.hoursNoWater ?? 0,
+    hotHumidWater: rawSurvState?.hotHumidWater ?? false,
+    daysSleepMissed: rawSurvState?.daysSleepMissed,
+    hoursSleepMissed: rawSurvState?.hoursSleepMissed ?? 0,
+    poorSleepConditions: rawSurvState?.poorSleepConditions ?? false,
+  });
+  const survivalExertion = survivalInitial.totalSurvivalExertion;
+  const manualExertionUsed = Math.max(0, Math.round(Number(ch.exertionUsed) || 0));
+  const totalExertionUsed = manualExertionUsed + survivalExertion;
+  const exertionRemaining = Math.max(0, exertionMax - totalExertionUsed);
   const exertionCurrentHlt =
-    exertionRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2);
+    exertionRemaining <= 0
+      ? 0
+      : Math.min(exertionBaseHlt, Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2));
   const exertionHltLost = Math.max(0, exertionBaseHlt - exertionCurrentHlt);
 
   const autoDamageDisabled = Boolean(ch.disableAutoDamageEffects);
@@ -2684,6 +2711,20 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const activeBleedersCount = activeBleeders.length;
   const currentHlt = Math.max(0, hlt - exertionHltLost - bleedHltLost);
   const exertionPenalty = Math.max(0, hlt - currentHlt);
+  const survivalSummary = calcSurvivalDeprivation({
+    hlt,
+    exertionMax,
+    exertionLostHltToday: exertionPenalty,
+    daysNoFood: rawSurvState?.daysNoFood ?? 0,
+    halfRations: rawSurvState?.halfRations ?? false,
+    restingFood: rawSurvState?.restingFood ?? false,
+    hoursNoWater: rawSurvState?.hoursNoWater ?? 0,
+    hotHumidWater: rawSurvState?.hotHumidWater ?? false,
+    daysSleepMissed: rawSurvState?.daysSleepMissed,
+    hoursSleepMissed: rawSurvState?.hoursSleepMissed ?? 0,
+    poorSleepConditions: rawSurvState?.poorSleepConditions ?? false,
+  });
+  const sleepPenalty = survivalSummary.sleepPenalty;
   const exertionBt = currentHlt;
   const btBase = currentHlt;
 
@@ -2994,9 +3035,13 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     kickFormulaText,
     exertionBaseHlt,
     exertionMax,
+    survivalExertion,
+    totalExertionUsed,
     exertionRemaining,
     currentHlt,
     exertionPenalty,
+    sleepPenalty,
+    survivalSummary,
     bleedHltLost,
     activeBleedersCount,
     bleedKoHltBudget,
@@ -4657,11 +4702,12 @@ export function calcHungerThirstSleep(inp: {
   const thirstDeathHours = thirstGraceH + exMax;
   const thirstComaHours = thirstDeathHours;
 
-  // Sleep: needs 12 - HLT hours/night; cumulative +1 penalty to all actions starting HLT hours past normal sleep
+  // Sleep (CORPS Core p. 94): needs (12 - HLT) hours/night; cumulative +1 penalty per missed night/day,
+  // starting HLT hours after the normal sleep period begins (+1 at normalAwakeHours + HLT, then +1 per 24h day).
   const sleepNeededHours = Math.max(1, 12 - hlt);
   const normalAwakeHours = 24 - sleepNeededHours;
   const hoursPastDue = Math.max(0, (Number(inp.hoursAwake) || 0) - normalAwakeHours);
-  const sleepPenalty = hoursPastDue < hlt ? 0 : Math.floor(hoursPastDue / hlt);
+  const sleepPenalty = hoursPastDue < hlt ? 0 : 1 + Math.floor((hoursPastDue - hlt) / 24);
 
   return {
     hungerPtsPerDay,
@@ -6081,37 +6127,51 @@ export function calcCyberwareSurgery(inp: {
 
 export function calcSurvivalDeprivation(inp: {
   hlt: number;
+  exertionMax?: number;
   exertionLostHltToday: number;
   daysNoFood: number;
   halfRations: boolean;
   restingFood: boolean;
   hoursNoWater: number;
   hotHumidWater: boolean;
-  hoursSleepMissed: number;
+  daysSleepMissed?: number;
+  hoursSleepMissed?: number;
   poorSleepConditions: boolean;
 }) {
   const hlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
-  const maxEx = (hlt * (hlt + 1)) / 2;
+  const maxEx =
+    inp.exertionMax !== undefined && Number.isFinite(Number(inp.exertionMax))
+      ? Math.max(1, Math.round(Number(inp.exertionMax)))
+      : (hlt * (hlt + 1)) / 2;
   const hltLostToday = Math.max(0, Math.round(Number(inp.exertionLostHltToday) || 0));
 
   // Food (Basic p. 93): 1 kg + 0.5 kg per 4 HLT lost; 1 unrecoverable Exertion/day (halved if half-rations or resting)
   const dailyFoodKg = r(1 + Math.floor(hltLostToday / 4) * 0.5, 2);
   const foodRateMult = (inp.halfRations ? 0.5 : 1) * (inp.restingFood ? 0.5 : 1);
   const hungerExertion = Math.floor(Math.max(0, Number(inp.daysNoFood) || 0) * foodRateMult);
-  const daysUntilStarvation = Math.max(0, Math.ceil((maxEx - hungerExertion) / Math.max(0.25, foodRateMult)));
 
   // Water (Basic p. 94): 2 L + 1 L per 2 HLT lost; +1 Exertion/hr after 6 hrs (3 hrs in hot/humid)
   const dailyWaterL = r(2 + Math.floor(hltLostToday / 2), 1);
   const waterGraceHrs = inp.hotHumidWater ? 3 : 6;
   const thirstExertion = Math.max(0, Math.floor(Math.max(0, Number(inp.hoursNoWater) || 0) - waterGraceHrs));
-  const hoursUntilDehydrationDeath = Math.max(0, maxEx - thirstExertion);
-
-  // Sleep (Basic p. 94): Needs (12 - HLT) hrs/night; cumulative +1 Diff / -1 Attr penalty per missed night/block
-  const sleepNeededHrs = Math.max(1, 12 - hlt);
-  const missedHrs = Math.max(0, Number(inp.hoursSleepMissed) || 0);
-  const sleepPenalty = missedHrs <= 0 ? 0 : Math.ceil(missedHrs / Math.max(2, Math.floor(sleepNeededHrs / 2)));
 
   const totalSurvivalExertion = hungerExertion + thirstExertion;
+  const remainingSurvivalEx = Math.max(0, maxEx - totalSurvivalExertion);
+  const daysUntilStarvation = Math.max(0, Math.ceil(remainingSurvivalEx / Math.max(0.25, foodRateMult)));
+  const hoursUntilDehydrationDeath = remainingSurvivalEx;
+
+  // Sleep (Basic p. 94): Requires (12 - HLT) hrs/night. Each night/day short of required sleep
+  // applies a cumulative 1-point penalty (+1 Diff on skills, -1 on attributes), starting HLT hrs after bedtime.
+  const sleepNeededHrs = Math.max(1, 12 - hlt);
+  const legacyMissedHrs = Math.max(0, Number(inp.hoursSleepMissed) || 0);
+  const daysSleepMissed =
+    inp.daysSleepMissed !== undefined
+      ? Math.max(0, Math.floor(Number(inp.daysSleepMissed) || 0))
+      : legacyMissedHrs <= 0
+        ? 0
+        : Math.ceil(legacyMissedHrs / sleepNeededHrs);
+  const sleepPenalty = daysSleepMissed;
+
   const survivalDeathImminent = totalSurvivalExertion >= maxEx;
 
   return {
@@ -6124,6 +6184,7 @@ export function calcSurvivalDeprivation(inp: {
     thirstExertion,
     hoursUntilDehydrationDeath,
     sleepNeededHrs,
+    daysSleepMissed,
     sleepPenalty,
     sleepRecoveryNote: inp.poorSleepConditions
       ? 'Requires 2 full nights in poor conditions to clear sleep penalty.'

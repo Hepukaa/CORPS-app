@@ -1908,7 +1908,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                     Imp {dmg.wholeImp > 0 ? `Body -${dmg.wholeImp}` : dmg.maxImp > 0 ? `Max -${dmg.maxImp}` : '0'}
                                   </span>
                                   <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-                                    Exert {ch.exertionUsed}
+                                    Exert {d.totalExertionUsed}
                                     {d.exertionPenalty > 0 ? ` (-${d.exertionPenalty})` : ''}
                                   </span>
                                   <span className="whitespace-nowrap px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
