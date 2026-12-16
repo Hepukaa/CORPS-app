@@ -9,6 +9,7 @@ import {
   HitLocKey,
   PermanentInjuryEntry,
   calcIncomingHit,
+  parseToughnessAndPainTraits,
 } from '../engine/characterMath';
 import { makeSafeId } from '../lib/storage';
 import { CompactNumInput } from './FormFields';
@@ -111,20 +112,9 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
 
   // Detect Toughness / Frailness & Pain Tolerance from character traits
   const traitCombatMods = useMemo(() => {
-    let mult = 1.0;
-    let hasPainTol = false;
-    for (const ad of character.advDisads || []) {
-      const n = (ad.name || '').toLowerCase();
-      if (n.includes('pain tolerance')) hasPainTol = true;
-      const toughMatch = n.match(/toughness[-\s]*(\d+)/i);
-      if (toughMatch) mult -= Number(toughMatch[1]) * 0.1;
-      else if (n.includes('toughness')) mult -= 0.1;
-      const frailMatch = n.match(/frailness[-\s]*(\d+)/i);
-      if (frailMatch) mult += Number(frailMatch[1]) * 0.1;
-      else if (n.includes('frailness')) mult += 0.1;
-    }
-    return { toughnessMult: Math.max(0.2, Math.round(mult * 10) / 10), hasPainTol };
-  }, [character.advDisads]);
+    const parsed = parseToughnessAndPainTraits(character.advDisads, derived.attrApt.WIL);
+    return { toughnessMult: parsed.toughnessMult, hasPainTol: parsed.hasPainTolerance };
+  }, [character.advDisads, derived.attrApt.WIL]);
 
   const locRow = derived.hitLocRows.find((r) => r.key === locKey) || derived.hitLocRows[1];
   const hitRes = useMemo(

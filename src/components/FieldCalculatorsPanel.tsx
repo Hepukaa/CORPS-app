@@ -131,7 +131,7 @@ export function makeDefaultFieldCalcInputs(): FieldCalcInputs {
     shotUnderwater: false,
     shotOutOfCombat: false,
     shotTargetDodgeAglApt: 0,
-    shotScopePower: 1,
+    shotScopePower: 0,
     shotLaserSight: false,
     shotOffHand: false,
     shotOneHandedLongarm: false,
@@ -252,7 +252,7 @@ export function computeAllFieldCalcs(
     underwater: Boolean(inp.shotUnderwater),
     outOfCombat: Boolean(inp.shotOutOfCombat),
     targetDodgeAglApt: inp.shotTargetDodgeAglApt || 0,
-    scopePower: inp.shotScopePower || 1,
+    scopePower: inp.shotScopePower || 0,
     laserSight: Boolean(inp.shotLaserSight),
     offHand: Boolean(inp.shotOffHand),
     oneHandedLongarm: Boolean(inp.shotOneHandedLongarm),
@@ -355,9 +355,13 @@ export function computeAllFieldCalcs(
     hoursAwake: inp.htsHoursAwake,
   });
 
-  const strSq = Math.max(1, derived.effectiveAttrs.STR * derived.effectiveAttrs.STR);
+  const fullEncRow = derived.carryRows.find((r) => /full encumbered/i.test(r.label));
+  const fullEncMaxKg = Math.max(
+    1,
+    fullEncRow?.maxKg || derived.effectiveAttrs.STR * derived.effectiveAttrs.STR
+  );
   const encLevels =
-    derived.carriedMassKg <= strSq ? 0 : Math.floor(derived.carriedMassKg / strSq);
+    derived.carriedMassKg <= fullEncMaxKg ? 0 : Math.floor(derived.carriedMassKg / fullEncMaxKg);
   const activeTempMod = inp.exUseTempMod ? tempResult.tempExertionMod : inp.exManualTempMod;
 
   const exertionResult = calcExertionTime({
@@ -1083,11 +1087,11 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
           <label>
             <span className="text-[10.5px] text-[var(--ink-muted)]">Scope Power (×)</span>
             <select
-              value={inputs.shotScopePower || 1}
+              value={(inputs.shotScopePower || 0) >= 2 ? inputs.shotScopePower : 0}
               onChange={(e) => set('shotScopePower', Number(e.target.value))}
               className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs"
             >
-              <option value={1}>None (1×)</option>
+              <option value={0}>None (1×)</option>
               <option value={2}>2× Scope</option>
               <option value={3}>3× Scope</option>
               <option value={4}>4× Scope</option>

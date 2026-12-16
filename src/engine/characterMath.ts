@@ -2868,11 +2868,40 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   const wornCoverage = calcWornCoverageSummary(equip, excludedSet);
 
-  // Own Fear Rating (Expansion pp. 28–29): based on Size Level & highest ready weapon DV
-  const highestWeaponDv = equip
-    .filter((it) => it.equipped && it.slot === 'weapon_hand')
-    .reduce((mx, it) => Math.max(mx, parseBaseDvFromSummary(it.dvSummary)), 0);
-  const ownFearRating = calcCharacterOwnFearRating(sizeLevel, Math.max(highestWeaponDv, punchDamage, kickDamage));
+  // Own Fear Rating (Expansion pp. 28–29): Size Mod base (7 − sizeToHitMod) vs unarmed DV,
+  // plus Expansion p. 29 Weapon Fear Rating Modifier for drawn weapons (melee +DV adds STR).
+  const campTl = Number.isFinite(Number(ch.campaignTl)) ? Number(ch.campaignTl) : 11;
+  let bestWeaponFearMod = 0;
+  for (const it of equip) {
+    if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId || it.isShield) continue;
+    if (resolveItemReadiness(it) !== 'drawn') continue;
+    const rawDvStr = (it.dvSummary || '').trim();
+    if (!rawDvStr) continue;
+    const isRelativeMelee =
+      /(?:^|\bDV\s*[:=]?\s*)\+\s*\d/i.test(rawDvStr) ||
+      (it.sourceCategory === 'core:melee' && !/\d+\s*E\b/i.test(rawDvStr));
+    const parsedDv = parseBaseDvFromSummary(rawDvStr);
+    if (parsedDv <= 0 && !isRelativeMelee) continue;
+    const totalWpnDv = isRelativeMelee ? effectiveAttrs.STR + parsedDv : parsedDv;
+    const isExplosive = /\d+\s*E\b/i.test(rawDvStr) || /grenade|bomb|dynamite|c-?4|mine|rocket|missile|explosive/i.test(it.name || '');
+    const isMelee = isRelativeMelee || it.meleeLength !== undefined || it.sourceCategory === 'core:melee';
+    const sensitivity: WeaponFearSensitivity = isExplosive
+      ? 'sensitive'
+      : isMelee
+        ? campTl <= 6
+          ? 'desensitized'
+          : 'normal'
+        : campTl <= 6
+          ? 'sensitive'
+          : 'desensitized';
+    bestWeaponFearMod = Math.max(bestWeaponFearMod, calcWeaponFearMod(totalWpnDv, sensitivity));
+  }
+  const ownFearRating = calcCharacterOwnFearRating(
+    sizeLevel,
+    Math.max(punchDamage, kickDamage),
+    sizeToHitMod,
+    bestWeaponFearMod
+  );
 
   // Wealth (CORPS p. 28: base 50 Cr × skill²; optional Seniority adds +5 Cr/yr up to 10 yrs)
   const wLvl = Math.max(0, Number(ch.skillLevelWealth) || 0);
@@ -3193,8 +3222,8 @@ export function savedBuildToEquipment(
         shieldBlockBonus = Math.max(0, Math.round(Number(der.shieldBlockBonus ?? armorInput.shieldBlockBonus ?? 0)));
         slot = defaultEquipped ? 'weapon_hand' : 'stowed';
         weaponAv = av;
-        soak = 0;
-        bt = 0;
+        soak = Math.max(0, Math.round(Number(der.soak ?? av)));
+        bt = Math.max(0, Math.round(Number(der.bt ?? 0)));
         initMod = Number.isFinite(Number(der.shieldInitMod)) ? Number(der.shieldInitMod) : 0;
         const bashDv = Math.max(0, Math.round(Number(der.shieldBashDv || 0)));
         dvSummary = bashDv > 0 ? `${bashDv}DV (Bash)` : '';
@@ -4250,10 +4279,12 @@ export function calcRangedShot(inp: {
   const baseBracedRm = rm + (inp.braced ? 1 : 0);
   const aimSecBase = Math.max(0, Number(inp.aimSec) || 0);
   const effectiveAimSec = aimSecBase + (inp.laserSight ? 1 : 0);
-  // CORPS Basic p. 65: Telescopic sight adds +min(scopePower, baseBracedRm) to RM on set/braced shots (requires firearms task Diff = scopePower)
-  const scopePower = Math.max(0, Math.round(Number(inp.scopePower) || 0));
+  // CORPS Basic p. 65: Telescopic sight (2× or higher) adds +min(scopePower, baseBracedRm) to RM on set/braced shots (requires firearms task Diff = scopePower).
+  // 0 or 1 means no telescopic magnification (1× naked eye / iron sights).
+  const rawScopePower = Math.max(0, Math.round(Number(inp.scopePower) || 0));
+  const scopePower = rawScopePower >= 2 ? rawScopePower : 0;
   const scopeRmBonus =
-    scopePower > 0 && (effectiveAimSec >= 1 || inp.braced)
+    scopePower >= 2 && (effectiveAimSec >= 1 || inp.braced)
       ? Math.min(scopePower, Math.max(0, baseBracedRm))
       : 0;
   const effectiveRm = baseBracedRm + scopeRmBonus;
@@ -5646,29 +5677,152 @@ export function calcExplosionHazard(inp: {
 
 // ── 10. FEAR RATINGS & FEAR CHECKS (BASIC p. 114; EXPANSION pp. 28–29) ───────
 
-export function calcCharacterOwnFearRating(sizeLevel: number, highestDv: number): number {
-  // Expansion p. 28 table: Size +0 / DV 3 = FR 7; larger/more deadly raises FR up to 13+
-  // Size mapping: Size 0 -> 7, Size +1 (larger is negative in Expansion creature table: -1 = 8, -2 = 9... wait: in character sheet positive Size +1 = larger!)
+export type WeaponFearSensitivity = 'desensitized' | 'normal' | 'sensitive';
+
+/**
+ * CORPS Rules Expansion p. 29 — Weapons and Fear Rating Modifier Table.
+ * Adds to the wielder's base Fear Rating (and to WIL for intimidation/coercion).
+ */
+export function calcWeaponFearMod(dv: number, sensitivity: WeaponFearSensitivity = 'normal'): number {
+  const d = Math.max(0, Math.round(Number(dv) || 0));
+  if (d <= 0) return 0;
+  let base: number; // 'normal' column
+  if (d <= 1) base = -1;
+  else if (d <= 4) base = 0;
+  else if (d <= 9) base = 1;
+  else if (d <= 16) base = 2;
+  else if (d <= 25) base = 3;
+  else if (d <= 36) base = 4;
+  else if (d <= 49) base = 5;
+  else if (d <= 64) base = 6;
+  else base = 7;
+  if (sensitivity === 'desensitized') return base - 1;
+  if (sensitivity === 'sensitive') return base + 1;
+  return base;
+}
+
+/**
+ * Parse Toughness, Frailness, and Pain Tolerance from a character's Adv/Disads list.
+ * Supports explicit multipliers ("Toughness (×0.7)"), level suffixes ("Toughness-3"),
+ * and both AP-paid and SP-paid entries.
+ */
+export function parseToughnessAndPainTraits(
+  advDisads: { name?: string; ap?: number; sp?: number }[] | undefined,
+  wilApt: number
+): {
+  toughnessMult: number;
+  toughnessLvls: number;
+  frailnessLvls: number;
+  hasPainTolerance: boolean;
+  painToleranceIgnore: number;
+} {
+  let mult = 1.0;
+  let toughnessLvls = 0;
+  let frailnessLvls = 0;
+  let hasPainTolerance = false;
+  let painToleranceIgnore = 0;
+
+  for (const ad of advDisads || []) {
+    const nm = (ad.name || '').trim().toLowerCase();
+    if (!nm) continue;
+    const totalPts = Math.abs(Number(ad.ap) || 0) + Math.abs(Number(ad.sp) || 0);
+
+    if (nm.includes('toughness')) {
+      const multMatch = nm.match(/[×x]\s*(0?\.\d+)/i);
+      const lvlMatch = nm.match(/toughness[-\s]*(\d+)/i);
+      if (multMatch) {
+        const parsedMult = Number(multMatch[1]);
+        if (parsedMult > 0 && parsedMult < 1) {
+          const lvls = Math.max(1, Math.round((1 - parsedMult) / 0.1));
+          toughnessLvls += lvls;
+          mult -= lvls * 0.1;
+          continue;
+        }
+      }
+      if (lvlMatch) {
+        const lvls = Math.max(1, Number(lvlMatch[1]));
+        toughnessLvls += lvls;
+        mult -= lvls * 0.1;
+      } else {
+        // Core p. 25 / Exp p. 3: Toughness costs 5 (lvl 1), 15 (lvl 2), 35 (lvl 3) or ~5-10 per lvl
+        const lvls = totalPts >= 35 ? 3 : totalPts >= 15 ? 2 : 1;
+        toughnessLvls += lvls;
+        mult -= lvls * 0.1;
+      }
+    } else if (nm.includes('frailness')) {
+      const multMatch = nm.match(/[×x]\s*(1\.\d+)/i);
+      const lvlMatch = nm.match(/frailness[-\s]*(\d+)/i);
+      if (multMatch) {
+        const parsedMult = Number(multMatch[1]);
+        if (parsedMult > 1) {
+          const lvls = Math.max(1, Math.round((parsedMult - 1) / 0.1));
+          frailnessLvls += lvls;
+          mult += lvls * 0.1;
+          continue;
+        }
+      }
+      if (lvlMatch) {
+        const lvls = Math.max(1, Number(lvlMatch[1]));
+        frailnessLvls += lvls;
+        mult += lvls * 0.1;
+      } else {
+        const lvls = totalPts >= 15 ? 3 : totalPts >= 10 ? 2 : 1;
+        frailnessLvls += lvls;
+        mult += lvls * 0.1;
+      }
+    } else if (nm.includes('pain tolerance')) {
+      hasPainTolerance = true;
+      const lvlMatch = nm.match(/pain\s*tolerance[-\s]*(\d+)/i);
+      const lvls = lvlMatch ? Math.max(1, Number(lvlMatch[1])) : Math.max(1, Math.round((totalPts || 5) / 5));
+      painToleranceIgnore += Math.max(1, Math.round(wilApt || 1)) * lvls;
+    }
+  }
+
+  return {
+    toughnessMult: Math.max(0.2, Math.round(mult * 10) / 10),
+    toughnessLvls,
+    frailnessLvls,
+    hasPainTolerance,
+    painToleranceIgnore,
+  };
+}
+
+export function calcCharacterOwnFearRating(
+  sizeLevel: number,
+  naturalDv: number,
+  sizeToHitMod?: number,
+  drawnWeaponFearMod = 0
+): number {
+  // CORPS Rules Expansion pp. 28–29:
+  // Base Size FR uses Creature Size Modifier to hit: 0 -> 7, -1 -> 8, -2 -> 9, ..., +1 -> 6, ..., +6 -> 1.
   const s = Math.round(Number(sizeLevel) || 0);
-  const sizeFr = Math.max(1, 7 + Math.round(s / 2));
+  const resolvedHitMod =
+    typeof sizeToHitMod === 'number' && Number.isFinite(sizeToHitMod)
+      ? sizeToHitMod
+      : s > 0
+        ? -Math.floor(s / 2)
+        : Math.abs(s);
+  const sizeFr = Math.max(1, 7 - resolvedHitMod);
   let dvFr = 4;
-  if (highestDv >= 19) dvFr = 13;
-  else if (highestDv >= 16) dvFr = 12;
-  else if (highestDv >= 13) dvFr = 11;
-  else if (highestDv >= 10) dvFr = 10;
-  else if (highestDv >= 7) dvFr = 9;
-  else if (highestDv >= 4) dvFr = 8;
-  else if (highestDv >= 3) dvFr = 7;
-  else if (highestDv >= 2) dvFr = 6;
-  else if (highestDv >= 1) dvFr = 5;
-  return Math.max(sizeFr, dvFr);
+  if (naturalDv >= 19) dvFr = 13;
+  else if (naturalDv >= 16) dvFr = 12;
+  else if (naturalDv >= 13) dvFr = 11;
+  else if (naturalDv >= 10) dvFr = 10;
+  else if (naturalDv >= 7) dvFr = 9;
+  else if (naturalDv >= 4) dvFr = 8;
+  else if (naturalDv >= 3) dvFr = 7;
+  else if (naturalDv >= 2) dvFr = 6;
+  else if (naturalDv >= 1) dvFr = 5;
+  const baseFr = Math.max(sizeFr, dvFr);
+  return Math.max(1, baseFr + Math.max(0, Math.round(Number(drawnWeaponFearMod) || 0)));
 }
 
 export function calcFearCheck(inp: {
   baseFearRating: number;
   sizeDoublings: number; // +1 per 2× human size (up to +5)
   quantityCount: number; // +1 per 2× quantity (up to +5)
-  weaponDv?: number;     // Expansion p. 29: Weapon Fear Rating = floor(DV/2) if menacing
+  weaponDv?: number;     // Expansion p. 29: Weapons and Fear modifier by DV & sensitivity
+  weaponSensitivity?: WeaponFearSensitivity;
   phobiaBonus?: number;  // Expansion p. 6: Phobia Psych Lim adds +1 Fear Rating
   emotionalSupport: boolean; // -1 if nearby emotional support
   mentalStrengthBonus: number; // Basic p. 114: Mental Strength Physical Ad adds to WIL
@@ -5680,9 +5834,11 @@ export function calcFearCheck(inp: {
   const qtyMod = Math.min(5, Math.floor(Math.log2(qty)));
   const supportMod = inp.emotionalSupport ? -1 : 0;
   const phobiaMod = Math.max(0, Math.round(Number(inp.phobiaBonus) || 0));
-  const weaponFr = inp.weaponDv && inp.weaponDv > 0 ? Math.floor(inp.weaponDv / 2) : 0;
-  const effectiveBase = Math.max(base, weaponFr);
-  const totalFearRating = Math.max(1, effectiveBase + sizeMod + qtyMod + phobiaMod + supportMod);
+  const weaponMod =
+    inp.weaponDv && inp.weaponDv > 0
+      ? calcWeaponFearMod(inp.weaponDv, inp.weaponSensitivity || 'normal')
+      : 0;
+  const totalFearRating = Math.max(1, base + weaponMod + sizeMod + qtyMod + phobiaMod + supportMod);
   const effWil = Math.max(1, Math.round(Number(inp.wil) || 4) + Math.max(0, Math.round(Number(inp.mentalStrengthBonus) || 0)));
   const roll = corpsRollTarget(effWil, totalFearRating);
 
@@ -5691,7 +5847,7 @@ export function calcFearCheck(inp: {
     effWil,
     sizeMod,
     qtyMod,
-    weaponFr,
+    weaponFr: weaponMod,
     supportMod,
     phobiaMod,
     roll,

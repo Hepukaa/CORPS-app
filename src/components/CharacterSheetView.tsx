@@ -82,6 +82,7 @@ import {
   makeDefaultCharacter,
   normalizeManualHitLocEdit,
   parseClipToAmmoState,
+  parseToughnessAndPainTraits,
   resolveItemReadiness,
   savedBuildToEquipment,
   scaleBodyForSizeChange,
@@ -1508,21 +1509,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const curLoc = character.hitLocs[locKey] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
 
     // Detect Toughness / Frailness multiplier & Pain Tolerance NL ignore (Basic pp. 24-26, 48; Exp p. 3)
-    let toughMult = 1;
-    let painIgnore = 0;
-    for (const ad of character.advDisads || []) {
-      const nm = (ad.name || '').trim().toLowerCase();
-      if (nm.includes('toughness') && (ad.ap || 0) > 0) {
-        const lvls = Math.max(1, Math.round(ad.ap / 10));
-        toughMult = Math.max(0.5, toughMult - lvls * 0.1);
-      } else if (nm.includes('frailness') && (ad.ap || 0) < 0) {
-        const lvls = Math.max(1, Math.round(Math.abs(ad.ap) / 5));
-        toughMult = Math.min(1.3, toughMult + lvls * 0.1);
-      } else if (nm.includes('pain tolerance')) {
-        const lvls = Math.max(1, Math.round(Math.abs(ad.ap || 5) / 5));
-        painIgnore += Math.max(1, derived.attrApt.WIL) * lvls;
-      }
-    }
+    const { toughnessMult: toughMult, painToleranceIgnore: painIgnore } = parseToughnessAndPainTraits(
+      character.advDisads,
+      derived.attrApt.WIL
+    );
 
     const res = applyCorpsHitToLocation(curLoc, locKey, {
       rawDv: quickHitDv,
@@ -6072,14 +6062,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </div>
                             )}
                           </div>
-                          {/* Own Fear Rating (Expansion p. 12) */}
+                          {/* Own Fear Rating (Expansion pp. 28–29) */}
                           <div
                             className="px-2 py-0.5 flex items-center justify-between gap-1 text-[11px]"
-                            title="CORPS Expansion p. 12: Character's own Fear Rating = Appearance (−1 per 2 pts) + Size + Combat/Reputation + Supernatural traits. Use Field Calc → Fear Checks to roll vs targets."
+                            title="CORPS Rules Expansion pp. 28–29: Size 0 human base Fear Rating is 7 (7 − Size Hit Mod), raised by drawn weapon DV & setting sensitivity (Desensitized/Normal/Sensitive). Applies when acting aggressively or intimidating."
                           >
                             <span className="text-[var(--ink-muted)]">Fear Rating</span>
                             <span className="font-mono-num font-bold text-[var(--ink-main)]">
-                              FR {signed(derived.ownFearRating)}
+                              FR {derived.ownFearRating}
                             </span>
                           </div>
                         </>
