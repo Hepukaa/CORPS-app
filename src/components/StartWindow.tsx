@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { RefreshCw, Settings2, Check, ExternalLink } from 'lucide-react';
 import { CharPhoto, CorpsCharacter } from '../engine/characterMath';
 import { SavedBuild, SavedCharacterRecord } from '../lib/storage';
+import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import { useAppUpdater } from '../hooks/useAppUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -22,15 +23,15 @@ function pickSelectedPhoto(photos: unknown, activePhotoIdx: unknown): string | n
   const list = photos as Partial<CharPhoto>[];
   if (list.length === 1) {
     const src = typeof list[0]?.imageData === 'string' ? list[0].imageData.trim() : '';
-    return src || null;
+    return isRenderableMediaUrl(src) ? src : null;
   }
   const rawIdx = Number(activePhotoIdx);
   const clampedIdx = Number.isFinite(rawIdx)
     ? Math.max(0, Math.min(Math.round(rawIdx), list.length - 1))
     : 0;
   const selected = typeof list[clampedIdx]?.imageData === 'string' ? list[clampedIdx].imageData.trim() : '';
-  if (selected) return selected;
-  const fallback = list.find((p) => typeof p?.imageData === 'string' && p.imageData.trim());
+  if (isRenderableMediaUrl(selected)) return selected;
+  const fallback = list.find((p) => isRenderableMediaUrl(p?.imageData));
   return fallback?.imageData?.trim() || null;
 }
 

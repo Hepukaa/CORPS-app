@@ -1687,6 +1687,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "partyId", "uid", "displayName", "avatarData", "role", "joinedAt", "updatedAt"]
+    },
+    "CharacterMedia": {
+      "title": "CharacterMedia",
+      "description": "An offloaded media blob (image, animated GIF, or short video) belonging to a user's saved CORPS character dossier, enabling unlimited media beyond the 1 MiB parent document limit.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "charId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "imageData": { "type": "string", "minLength": 1, "maxLength": 780000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "charId", "imageData", "mediaType", "createdAt", "updatedAt"]
+    },
+    "CharShareMedia": {
+      "title": "CharShareMedia",
+      "description": "An offloaded media blob mirrored into a live character share item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "charId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "imageData": { "type": "string", "minLength": 1, "maxLength": 780000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "shareId", "ownerId", "charId", "imageData", "mediaType", "createdAt", "updatedAt"]
+    },
+    "PartyMemberMedia": {
+      "title": "PartyMemberMedia",
+      "description": "An offloaded media blob mirrored into a live Party member character sheet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "charId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "imageData": { "type": "string", "minLength": 1, "maxLength": 780000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "ownerId", "charId", "imageData", "mediaType", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1697,6 +1744,10 @@
     "/users/{userId}/characters/{charId}": {
       "schema": { "$ref": "#/entities/SavedCharacter" },
       "description": "Private user roster of saved CORPS characters, folders, privacy settings, photos, and equipped gear."
+    },
+    "/users/{userId}/characters/{charId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/CharacterMedia" },
+      "description": "Offloaded character media blobs for characters with many photos, GIFs, or clips."
     },
     "/users/{userId}/maps/{mapId}": {
       "schema": { "$ref": "#/entities/SavedHexMap" },
@@ -1730,6 +1781,10 @@
       "schema": { "$ref": "#/entities/CharShareItem" },
       "description": "Live-synced read-only character dossiers inside a CharShare, gated by parent active flag."
     },
+    "/char_shares/{shareCode}/items/{charId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/CharShareMedia" },
+      "description": "Offloaded character media blobs mirrored inside a live CharShare item."
+    },
     "/char_shares/{shareCode}/presence/{viewerKey}": {
       "schema": { "$ref": "#/entities/CharSharePresence" },
       "description": "Live presence heartbeats for viewers and editors on a CharShare."
@@ -1741,6 +1796,10 @@
     "/parties/{partyCode}/members/{charId}": {
       "schema": { "$ref": "#/entities/PartyMember" },
       "description": "Live-synced character dossiers linked to a Party."
+    },
+    "/parties/{partyCode}/members/{charId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PartyMemberMedia" },
+      "description": "Offloaded character media blobs mirrored inside a live Party member sheet."
     },
     "/parties/{partyCode}/participants/{uid}": {
       "schema": { "$ref": "#/entities/PartyParticipant" },

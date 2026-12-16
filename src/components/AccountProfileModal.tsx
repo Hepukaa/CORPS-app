@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
+import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   Ban,
   Bot,
@@ -91,14 +92,21 @@ function getCharFirstImage(ch: CorpsCharacter): string {
   if (!photos.length) return '';
   const idx = Math.max(0, Math.min(ch.activePhotoIdx || 0, photos.length - 1));
   const pick = photos[idx] || photos[0];
-  if (!pick?.imageData) return '';
-  if (pick.mediaType === 'video' || pick.imageData.startsWith('data:video/')) {
-    const imgFallback = photos.find(
-      (p) => p.imageData && p.mediaType !== 'video' && !p.imageData.startsWith('data:video/')
-    );
-    return imgFallback?.imageData || '';
+  if (
+    pick &&
+    isRenderableMediaUrl(pick.imageData) &&
+    pick.mediaType !== 'video' &&
+    !pick.imageData.startsWith('data:video/')
+  ) {
+    return pick.imageData;
   }
-  return pick.imageData;
+  const imgFallback = photos.find(
+    (p) =>
+      isRenderableMediaUrl(p.imageData) &&
+      p.mediaType !== 'video' &&
+      !p.imageData.startsWith('data:video/')
+  );
+  return imgFallback?.imageData || '';
 }
 
 export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({

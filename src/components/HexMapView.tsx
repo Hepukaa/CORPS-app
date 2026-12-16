@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   Box,
   ChevronDown,
@@ -418,8 +419,8 @@ function pickCharPhoto(ch?: Partial<CorpsCharacter> | null): string | undefined 
   if (!ch || !Array.isArray(ch.photos) || ch.photos.length === 0) return undefined;
   const idx = Math.max(0, Math.min(ch.photos.length - 1, Math.round(Number(ch.activePhotoIdx) || 0)));
   const sel = ch.photos[idx]?.imageData;
-  if (typeof sel === 'string' && sel.trim()) return sel;
-  const fallback = ch.photos.find((p) => typeof p?.imageData === 'string' && p.imageData.trim());
+  if (isRenderableMediaUrl(sel)) return sel;
+  const fallback = ch.photos.find((p) => isRenderableMediaUrl(p?.imageData));
   return fallback?.imageData;
 }
 

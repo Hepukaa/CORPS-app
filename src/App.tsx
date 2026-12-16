@@ -293,9 +293,10 @@ import {
   updateCharShare,
   updatePartyActionRequest,
   updateSharedCollection,
+  hydrateCharacterPayloadMedia,
   upsertCharSharePresence,
   upsertLocalBuild,
-  upsertLocalCharacter,
+  upsertLocalCharacterAsync,
   upsertLocalMap,
   upsertLocalNpcEncounter,
   upsertLocalSkillTree,
@@ -304,6 +305,12 @@ import {
   upsertPartyPresence,
   upsertPartySkillTree,
 } from './lib/storage';
+import {
+  CLOUD_MEDIA_PREFIX,
+  IDB_MEDIA_PREFIX,
+  isMediaPointer,
+  isRenderableMediaUrl,
+} from './lib/localMediaStore';
 import { CustomSkillTree } from './data/corpsSkills';
 import { playNotificationPing } from './lib/audioNotify';
 import { getOrCreateLocalIdentity, isWebCryptoAvailable } from './lib/e2eCrypto';
@@ -1086,8 +1093,13 @@ function WorkbenchApp() {
           }
           const res = calcCharacter(ch);
           const photo =
-            ch.photos?.find((p) => p.mediaType !== 'video' && p.imageData?.startsWith('data:image/')) ||
-            ch.photos?.[0];
+            ch.photos?.find(
+              (p) =>
+                p.mediaType !== 'video' &&
+                isRenderableMediaUrl(p.imageData) &&
+                p.imageData.startsWith('data:image/')
+            ) ||
+            ch.photos?.find((p) => isRenderableMediaUrl(p.imageData));
           return {
             id: rec.id,
             name: ch.name || rec.name || 'Unnamed Operative',
@@ -1128,6 +1140,7 @@ function WorkbenchApp() {
 
   useEffect(() => {
     if (!openSharedTabsKey) return;
+    let cancelled = false;
     const entries = openSharedTabsKey.split(';;').filter(Boolean);
     const unsubs: (() => void)[] = [];
 
@@ -1152,14 +1165,25 @@ function WorkbenchApp() {
                 };
               }
               const parsed = parseSharedCharacterPayload(snap);
+              const prevResolvedById = new Map(
+                t.character.photos
+                  .filter((p) => p.id && isRenderableMediaUrl(p.imageData))
+                  .map((p) => [p.id, p.imageData])
+              );
+              const mergedPhotos = parsed.photos.map((p) =>
+                isMediaPointer(p.imageData) && prevResolvedById.has(p.id)
+                  ? { ...p, imageData: prevResolvedById.get(p.id)! }
+                  : p
+              );
               const nextIdx =
-                parsed.photos.length > 0
-                  ? Math.min(t.character.activePhotoIdx, parsed.photos.length - 1)
+                mergedPhotos.length > 0
+                  ? Math.min(t.character.activePhotoIdx, mergedPhotos.length - 1)
                   : 0;
               return {
                 ...t,
                 character: {
                   ...parsed,
+                  photos: mergedPhotos,
                   photoViewMode: t.character.photoViewMode,
                   activePhotoIdx: nextIdx,
                 },
@@ -1173,6 +1197,40 @@ function WorkbenchApp() {
               };
             })
           );
+          if (snap && snap.payloadJson.includes(CLOUD_MEDIA_PREFIX)) {
+            const mediaScope =
+              sourceType === 'party'
+                ? ({ kind: 'party_member', partyCode: code, uid: snap.ownerId, charId: snap.id } as const)
+                : ({ kind: 'char_share', shareCode: code, uid: snap.ownerId, charId: snap.id } as const);
+            void hydrateCharacterPayloadMedia(snap.payloadJson, mediaScope)
+              .then((hydratedJson) => {
+                if (cancelled) return;
+                const hydratedChar = JSON.parse(hydratedJson) as Partial<CorpsCharacter>;
+                if (!Array.isArray(hydratedChar.photos)) return;
+                const resolvedMap = new Map(
+                  hydratedChar.photos
+                    .filter((p) => p && typeof p.id === 'string' && isRenderableMediaUrl(p.imageData))
+                    .map((p) => [p.id, p.imageData])
+                );
+                if (resolvedMap.size === 0) return;
+                setCharTabs((prev) =>
+                  prev.map((t) => {
+                    if (t.tabId !== tabId || t.kind !== 'shared') return t;
+                    let changed = false;
+                    const nextPhotos = t.character.photos.map((p) => {
+                      const nextData = resolvedMap.get(p.id);
+                      if (nextData && nextData !== p.imageData) {
+                        changed = true;
+                        return { ...p, imageData: nextData };
+                      }
+                      return p;
+                    });
+                    return changed ? { ...t, character: { ...t.character, photos: nextPhotos } } : t;
+                  })
+                );
+              })
+              .catch(() => {});
+          }
         },
         (presenceList) => {
           setCharTabs((prev) =>
@@ -1207,6 +1265,7 @@ function WorkbenchApp() {
     }
 
     return () => {
+      cancelled = true;
       for (const u of unsubs) u();
     };
   }, [openSharedTabsKey]);
@@ -2767,7 +2826,7 @@ function WorkbenchApp() {
         ownerId: mode === 'cloud' && user ? user.uid : 'local',
         name: charPayload.name.trim() || 'Unnamed Operative',
         occupation: charPayload.occupation.trim(),
-        age: Math.max(0, Math.min(10000, Math.round(Number(charPayload.age) || 20))),
+        age: Math.max(0, Math.min(1000000000, Math.round(Number(charPayload.age) || 20))),
         folder: cleanFolder,
         presencePrivacy: cleanPrivacy,
         payloadJson: JSON.stringify(charPayload),
@@ -2811,7 +2870,7 @@ function WorkbenchApp() {
         setCharSaveStatus(msg);
         showToast(msg);
       } else {
-        const next = upsertLocalCharacter(rec);
+        const next = await upsertLocalCharacterAsync(rec);
         setLocalChars(next);
         suppressEditMarkRef.current = true;
         setCharTabs((prev) =>
@@ -2974,11 +3033,12 @@ function WorkbenchApp() {
         !charTabs[0].recordId &&
         !charTabs[0].character.name.trim();
 
+      let openedTabId: string;
       if (isSinglePristineBlank) {
-        const reuseId = charTabs[0].tabId;
+        openedTabId = charTabs[0].tabId;
         setCharTabs([
           {
-            tabId: reuseId,
+            tabId: openedTabId,
             kind: 'own',
             character: loaded,
             recordId: rec.id,
@@ -2987,13 +3047,13 @@ function WorkbenchApp() {
             locked: Boolean(loaded.locked),
           },
         ]);
-        setActiveCharTabId(reuseId);
+        setActiveCharTabId(openedTabId);
       } else {
-        const newTabId = makeSafeId('tab');
+        openedTabId = makeSafeId('tab');
         setCharTabs((prev) => [
           ...prev,
           {
-            tabId: newTabId,
+            tabId: openedTabId,
             kind: 'own',
             character: loaded,
             recordId: rec.id,
@@ -3002,11 +3062,44 @@ function WorkbenchApp() {
             locked: Boolean(loaded.locked),
           },
         ]);
-        setActiveCharTabId(newTabId);
+        setActiveCharTabId(openedTabId);
       }
       setWorkspaceMode('character');
       setCharSaveStatus(`Loaded "${rec.name}" (${rec.storage === 'cloud' ? 'Cloud' : 'Local'}).`);
       showToast(`Loaded operative "${rec.name}".`);
+
+      // Asynchronously hydrate any offloaded local IndexedDB or Cloud media blobs
+      if (rec.payloadJson.includes(IDB_MEDIA_PREFIX) || rec.payloadJson.includes(CLOUD_MEDIA_PREFIX)) {
+        const cloudScope =
+          rec.storage === 'cloud' && user ? ({ kind: 'user', uid: user.uid, charId: rec.id } as const) : undefined;
+        void hydrateCharacterPayloadMedia(rec.payloadJson, cloudScope)
+          .then((hydratedJson) => {
+            const hydratedParsed = JSON.parse(hydratedJson) as Partial<CorpsCharacter>;
+            if (!Array.isArray(hydratedParsed.photos)) return;
+            const resolvedById = new Map(
+              hydratedParsed.photos
+                .filter((p) => p && typeof p.id === 'string' && isRenderableMediaUrl(p.imageData))
+                .map((p) => [p.id, p.imageData])
+            );
+            if (resolvedById.size === 0) return;
+            suppressEditMarkRef.current = true;
+            setCharTabs((prev) =>
+              prev.map((t) => {
+                if (t.tabId !== openedTabId || t.kind !== 'own') return t;
+                let changed = false;
+                const nextPhotos = t.character.photos.map((p) => {
+                  if (isMediaPointer(p.imageData) && resolvedById.has(p.id)) {
+                    changed = true;
+                    return { ...p, imageData: resolvedById.get(p.id)! };
+                  }
+                  return p;
+                });
+                return changed ? { ...t, character: { ...t.character, photos: nextPhotos } } : t;
+              })
+            );
+          })
+          .catch((err) => console.error('Failed hydrating character media:', err));
+      }
     } catch {
       showToast('Could not parse saved character data.');
     }
@@ -3067,7 +3160,7 @@ function WorkbenchApp() {
           console.error('Failed to update cloud character folder:', err);
         }
       } else if (rec.storage === 'local') {
-        const nextLocal = upsertLocalCharacter(updatedRec);
+        const nextLocal = await upsertLocalCharacterAsync(updatedRec);
         setLocalChars(nextLocal);
         movedCount += 1;
       }

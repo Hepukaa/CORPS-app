@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
+import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   Backpack,
   Calculator,
@@ -879,6 +880,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [photoUrlInput, setPhotoUrlInput] = useState('');
   const [photoCaptionInput, setPhotoCaptionInput] = useState('');
   const [photoError, setPhotoError] = useState('');
+  const [photoUploadProgress, setPhotoUploadProgress] = useState('');
   const [photoDragOver, setPhotoDragOver] = useState(false);
   const photoFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -2153,7 +2155,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       companions: (prev.companions || []).filter((c) => c.id !== id),
     }));
 
-  // Photo / GIF / Video gallery handlers (supports FileList from picker OR drag-and-drop)
+  // Photo / GIF / Video gallery handlers (supports FileList from picker OR drag-and-drop; unlimited count)
   const processPhotoFiles = async (files: File[]) => {
     setPhotoError('');
     const mediaFiles = files.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'));
@@ -2161,43 +2163,50 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       setPhotoError('Please choose image, GIF, or video files (PNG, JPG, WebP, GIF, MP4, WebM).');
       return;
     }
-    if (character.photos.length >= 6) {
-      setPhotoError('Maximum 6 media items per character sheet.');
-      return;
-    }
+    const added: { id: string; imageData: string; caption: string; mediaType?: 'image' | 'video' }[] = [];
+    const errors: string[] = [];
     try {
-      const added: { id: string; imageData: string; caption: string; mediaType?: 'image' | 'video' }[] = [];
-      for (const f of mediaFiles.slice(0, 6 - character.photos.length)) {
-        if (f.type.startsWith('video/')) {
-          if (f.size > 560_000) {
-            setPhotoError(
-              `"${f.name}" is over 550 KB. For larger videos, paste a direct https:// .mp4 or .webm URL instead.`
-            );
-            continue;
-          }
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-            reader.onerror = () => reject(new Error('Could not read video file.'));
-            reader.readAsDataURL(f);
-          });
-          if (dataUrl) {
+      for (let i = 0; i < mediaFiles.length; i++) {
+        const f = mediaFiles[i];
+        if (mediaFiles.length > 1) {
+          setPhotoUploadProgress(`Processing ${i + 1} / ${mediaFiles.length}…`);
+        } else {
+          setPhotoUploadProgress('Processing media…');
+        }
+        try {
+          if (f.type.startsWith('video/')) {
+            if (f.size > 560_000) {
+              errors.push(
+                `"${f.name}" is over 550 KB (use an https:// .mp4 or .webm URL for larger videos).`
+              );
+              continue;
+            }
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+              reader.onerror = () => reject(new Error(`Could not read "${f.name}".`));
+              reader.readAsDataURL(f);
+            });
+            if (dataUrl) {
+              added.push({
+                id: makeSafeId('ph'),
+                imageData: dataUrl,
+                caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+                mediaType: 'video',
+              });
+            }
+          } else {
+            // Preserve animated GIFs directly (up to 220KB), compress static photos cleanly
+            const mediaData = await readImagePreservingGif(f, 220_000, 560);
             added.push({
               id: makeSafeId('ph'),
-              imageData: dataUrl,
+              imageData: mediaData,
               caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
-              mediaType: 'video',
+              mediaType: 'image',
             });
           }
-        } else {
-          // Preserve animated GIFs directly (up to 220KB), compress static photos cleanly
-          const mediaData = await readImagePreservingGif(f, 220_000, 560);
-          added.push({
-            id: makeSafeId('ph'),
-            imageData: mediaData,
-            caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
-            mediaType: 'image',
-          });
+        } catch (fileErr) {
+          errors.push(fileErr instanceof Error ? fileErr.message : `Failed to process "${f.name}".`);
         }
       }
       if (added.length > 0) {
@@ -2209,8 +2218,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         setPhotoCaptionInput('');
         setShowMediaUploader(false);
       }
-    } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : 'Failed to process media.');
+      if (errors.length > 0) {
+        setPhotoError(errors.length === 1 ? errors[0] : `${errors[0]} (+${errors.length - 1} more skipped)`);
+      }
+    } finally {
+      setPhotoUploadProgress('');
     }
   };
 
@@ -2230,23 +2242,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }
     const droppedUrl = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
     if (droppedUrl && (droppedUrl.startsWith('https://') || droppedUrl.startsWith('http://'))) {
-      if (character.photos.length < 6) {
-        const trimmed = droppedUrl.trim();
-        const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(trimmed);
-        setCharacter((prev) => ({
-          ...prev,
-          photos: [
-            ...prev.photos,
-            {
-              id: makeSafeId('ph'),
-              imageData: trimmed,
-              caption: isVid ? 'Dropped Video' : 'Dropped Image',
-              mediaType: isVid ? 'video' : 'image',
-            },
-          ],
-          activePhotoIdx: prev.photos.length,
-        }));
-      }
+      const trimmed = droppedUrl.trim();
+      const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(trimmed);
+      setCharacter((prev) => ({
+        ...prev,
+        photos: [
+          ...prev.photos,
+          {
+            id: makeSafeId('ph'),
+            imageData: trimmed,
+            caption: isVid ? 'Dropped Video' : 'Dropped Image',
+            mediaType: isVid ? 'video' : 'image',
+          },
+        ],
+        activePhotoIdx: prev.photos.length,
+      }));
     }
   };
 
@@ -2255,10 +2265,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const u = photoUrlInput.trim();
     if (!u.startsWith('https://') && !u.startsWith('http://')) {
       setPhotoError('Please enter a valid http:// or https:// image, GIF, or video URL.');
-      return;
-    }
-    if (character.photos.length >= 6) {
-      setPhotoError('Maximum 6 media items per character sheet.');
       return;
     }
     const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(u);
@@ -2287,6 +2293,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         ...prev,
         photos: next,
         activePhotoIdx: Math.max(0, Math.min(prev.activePhotoIdx, next.length - 1)),
+      };
+    });
+  };
+
+  const movePhoto = (idx: number, delta: -1 | 1) => {
+    setCharacter((prev) => {
+      const target = idx + delta;
+      if (idx < 0 || idx >= prev.photos.length || target < 0 || target >= prev.photos.length) {
+        return prev;
+      }
+      const next = [...prev.photos];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return {
+        ...prev,
+        photos: next,
+        activePhotoIdx: target,
       };
     });
   };
@@ -4467,7 +4490,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-1 pb-1.5 mb-2 border-b border-[var(--border-line)]">
                   <span className="text-xs font-bold italic text-[var(--ink-main)]">
-                    Appearance ({character.photos.length}/6)
+                    Appearance ({character.photos.length})
                   </span>
                   <div className="flex items-center gap-1">
                     {!isLocked && (
@@ -4522,7 +4545,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {!isLocked && (
                       <>
                         <p className="text-[11px] text-[var(--ink-muted)] mt-1">
-                          Drag &amp; drop images, animated GIFs, or short videos (MP4/WebM), or click below to upload up to 6 items.
+                          Drag &amp; drop images, animated GIFs, or short videos (MP4/WebM), or click below to upload.
                         </p>
                         <button
                           type="button"
@@ -4540,9 +4563,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       const idx = Math.max(0, Math.min(character.activePhotoIdx, character.photos.length - 1));
                       const active = character.photos[idx];
                       const activeIsVideo = isVideoMediaItem(active);
+                      const canRender = isRenderableMediaUrl(active.imageData);
                       return (
                         <div className="relative border border-[var(--border-line)] bg-[var(--bg-canvas)]">
-                          {activeIsVideo ? (
+                          {!canRender ? (
+                            <div className="w-full h-80 sm:h-96 flex items-center justify-center text-xs text-[var(--ink-muted)] bg-[var(--bg-well)] animate-pulse">
+                              Loading media…
+                            </div>
+                          ) : activeIsVideo ? (
                             <div className="relative bg-black">
                               <video
                                 key={active.id}
@@ -4590,19 +4618,46 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </button>
                             </>
                           )}
-                          <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between text-[11px]">
-                            <span className="truncate font-medium inline-flex items-center gap-1">
+                          <div className="px-2 py-1 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate font-medium inline-flex items-center gap-1 min-w-0">
                               {activeIsVideo && <Film className="w-3 h-3 text-[var(--accent)] shrink-0" />}
-                              {active.caption || `Media ${idx + 1}`} ({idx + 1}/{character.photos.length})
+                              <span className="truncate">{active.caption || `Media ${idx + 1}`}</span>
+                              <span className="shrink-0 text-[var(--ink-muted)]">
+                                ({idx + 1}/{character.photos.length})
+                              </span>
                             </span>
                             {!isLocked && (
-                              <button
-                                type="button"
-                                onClick={() => removePhoto(idx)}
-                                className="text-[var(--danger)] font-semibold cursor-pointer"
-                              >
-                                Remove
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {character.photos.length > 1 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => movePhoto(idx, -1)}
+                                      disabled={idx === 0}
+                                      title="Move earlier in gallery"
+                                      className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
+                                    >
+                                      ←
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => movePhoto(idx, 1)}
+                                      disabled={idx === character.photos.length - 1}
+                                      title="Move later in gallery"
+                                      className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-bold disabled:opacity-35 cursor-pointer disabled:cursor-default hover:border-[var(--accent)]"
+                                    >
+                                      →
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => removePhoto(idx)}
+                                  className="text-[var(--danger)] font-semibold cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -4612,23 +4667,35 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <div className="mt-1.5 flex gap-1 overflow-x-auto pb-1">
                         {character.photos.map((ph, i) => {
                           const isVid = isVideoMediaItem(ph);
+                          const ready = isRenderableMediaUrl(ph.imageData);
                           return (
                             <button
                               key={ph.id}
                               type="button"
                               onClick={() => upd('activePhotoIdx', i)}
+                              title={ph.caption || `Media ${i + 1}`}
                               className={`w-11 h-11 shrink-0 border cursor-pointer overflow-hidden relative bg-[var(--bg-well)] ${
                                 i === character.activePhotoIdx
                                   ? 'border-2 border-[var(--accent)]'
                                   : 'border-[var(--border-line)] opacity-70 hover:opacity-100'
                               }`}
                             >
-                              {isVid ? (
+                              {!ready ? (
+                                <div className="w-full h-full flex items-center justify-center text-[9px] text-[var(--ink-muted)] animate-pulse">
+                                  …
+                                </div>
+                              ) : isVid ? (
                                 <div className="w-full h-full flex items-center justify-center bg-neutral-900 text-white">
                                   <Film className="w-4 h-4" />
                                 </div>
                               ) : (
-                                <img src={ph.imageData} alt={ph.caption} className="w-full h-full object-contain bg-[var(--bg-well)]" />
+                                <img
+                                  src={ph.imageData}
+                                  alt={ph.caption}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                />
                               )}
                             </button>
                           );
@@ -4637,41 +4704,84 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {character.photos.map((ph, i) => {
-                      const isVid = isVideoMediaItem(ph);
-                      return (
-                        <div key={ph.id} className="relative border border-[var(--border-line)] bg-[var(--bg-well)]">
-                          {isVid ? (
-                            <video
-                              src={ph.imageData}
-                              controls
-                              playsInline
-                              muted={videoMuted}
-                              className="w-full h-40 object-contain bg-black"
-                            />
-                          ) : (
-                            <img src={ph.imageData} alt={ph.caption} className="w-full h-40 object-contain" />
-                          )}
-                          {!isLocked && (
-                            <button
-                              type="button"
-                              onClick={() => removePhoto(i)}
-                              title="Remove media"
-                              className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
-                            >
-                              ×
-                            </button>
-                          )}
-                          {ph.caption && (
-                            <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
-                              {ph.caption}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                  <div className="max-h-[460px] overflow-y-auto pr-1">
+                    <div
+                      className={`grid gap-1.5 ${
+                        character.photos.length > 6 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
+                      }`}
+                    >
+                      {character.photos.map((ph, i) => {
+                        const isVid = isVideoMediaItem(ph);
+                        const ready = isRenderableMediaUrl(ph.imageData);
+                        const isActive = i === character.activePhotoIdx;
+                        return (
+                          <div
+                            key={ph.id}
+                            onClick={() => upd('activePhotoIdx', i)}
+                            title="Click to select as active portrait"
+                            className={`relative bg-[var(--bg-well)] cursor-pointer transition-colors ${
+                              isActive
+                                ? 'border-2 border-[var(--accent)]'
+                                : 'border border-[var(--border-line)] hover:border-[var(--accent)]/60'
+                            }`}
+                          >
+                            {!ready ? (
+                              <div className="w-full h-36 sm:h-40 flex items-center justify-center text-[11px] text-[var(--ink-muted)] animate-pulse">
+                                Loading…
+                              </div>
+                            ) : isVid ? (
+                              <video
+                                src={ph.imageData}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                muted={videoMuted}
+                                className="w-full h-36 sm:h-40 object-contain bg-black"
+                              />
+                            ) : (
+                              <img
+                                src={ph.imageData}
+                                alt={ph.caption}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-36 sm:h-40 object-contain"
+                              />
+                            )}
+                            <span className="absolute top-0.5 left-0.5 px-1 text-[10px] font-mono-num bg-[var(--bg-surface)]/85 border border-[var(--border-line)] text-[var(--ink-muted)]">
+                              {i + 1}
+                            </span>
+                            {!isLocked && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removePhoto(i);
+                                }}
+                                title="Remove media"
+                                className="absolute top-0.5 right-0.5 px-1 text-[11px] font-bold bg-[var(--bg-surface)]/90 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            )}
+                            {ph.caption && (
+                              <div className="px-1 py-0.5 text-[11px] truncate bg-[var(--bg-well)] border-t border-[var(--border-line)]">
+                                {ph.caption}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
+                )}
+
+                {photoUploadProgress && (
+                  <div className="mt-1.5 text-[11px] text-[var(--accent)] font-semibold">
+                    {photoUploadProgress}
+                  </div>
+                )}
+                {photoError && !(showMediaUploader || character.photos.length === 0) && (
+                  <div className="mt-1.5 text-[11px] text-[var(--danger)]">{photoError}</div>
                 )}
 
                 {/* Collapsible Add Photo / GIF / Video Controls */}
@@ -4698,7 +4808,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <button
                             type="button"
                             onClick={() => photoFileRef.current?.click()}
-                            className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--bg-well)] font-semibold cursor-pointer hover:border-[var(--accent)] shrink-0"
+                            disabled={Boolean(photoUploadProgress)}
+                            className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--bg-well)] font-semibold cursor-pointer hover:border-[var(--accent)] shrink-0 disabled:opacity-50"
                           >
                             + Upload
                           </button>

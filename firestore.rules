@@ -140,10 +140,30 @@ service cloud.firestore {
       data.ownerId == request.auth.uid &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
-      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.age is number && data.age >= 0 && data.age <= 1000000000 &&
       (!('folder' in data) || (data.folder is string && data.folder.size() <= 48)) &&
       (!('presencePrivacy' in data) || isValidPresencePrivacy(data.presencePrivacy)) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCharacterMedia(data, userId, charId, mediaId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == mediaId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidDocId(data.charId) &&
+      data.charId == charId &&
+      data.imageData is string && data.imageData.size() >= 1 && data.imageData.size() <= 780000 &&
+      data.mediaType is string && data.mediaType in ['image', 'video'] &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -262,10 +282,31 @@ service cloud.firestore {
       data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
-      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.age is number && data.age >= 0 && data.age <= 1000000000 &&
       data.folder is string && data.folder.size() <= 48 &&
       isValidPresencePrivacy(data.presencePrivacy) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCharShareMedia(data, shareCode, charId, mediaId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'shareId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == mediaId &&
+      isValidShareCode(data.shareId) &&
+      data.shareId == shareCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidDocId(data.charId) &&
+      data.charId == charId &&
+      data.imageData is string && data.imageData.size() >= 1 && data.imageData.size() <= 780000 &&
+      data.mediaType is string && data.mediaType in ['image', 'video'] &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -394,7 +435,7 @@ service cloud.firestore {
       data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
-      data.age is number && data.age >= 0 && data.age <= 10000 &&
+      data.age is number && data.age >= 0 && data.age <= 1000000000 &&
       data.folder is string && data.folder.size() <= 48 &&
       isValidPresencePrivacy(data.presencePrivacy) &&
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 800000 &&
@@ -411,6 +452,27 @@ service cloud.firestore {
         data.blockedActionUids.size() <= 30 &&
         (data.blockedActionUids.size() == 0 || data.blockedActionUids[0] is string)
       )) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMemberMedia(data, partyCode, charId, mediaId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == mediaId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidDocId(data.charId) &&
+      data.charId == charId &&
+      data.imageData is string && data.imageData.size() >= 1 && data.imageData.size() <= 780000 &&
+      data.mediaType is string && data.mediaType in ['image', 'video'] &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -859,12 +921,20 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/shares/$(shareCode));
     }
 
+    function userCharacterExists(userId, charId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/characters/$(charId));
+    }
+
     function getCharShare(shareCode) {
       return get(/databases/$(database)/documents/char_shares/$(shareCode)).data;
     }
 
     function charShareExists(shareCode) {
       return exists(/databases/$(database)/documents/char_shares/$(shareCode));
+    }
+
+    function charShareItemExists(shareCode, charId) {
+      return exists(/databases/$(database)/documents/char_shares/$(shareCode)/items/$(charId));
     }
 
     function getParty(partyCode) {
@@ -1043,6 +1113,49 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidDocId(charId)
         && existing().ownerId == request.auth.uid;
+
+      match /media/{mediaId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDocId(charId)
+          && isValidDocId(mediaId)
+          && (resource == null || (existing().ownerId == request.auth.uid && existing().charId == charId));
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDocId(charId)
+          && resource.data.ownerId == request.auth.uid
+          && resource.data.charId == charId;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDocId(charId)
+          && isValidDocId(mediaId)
+          && isValidCharacterMedia(incoming(), userId, charId, mediaId)
+          && userCharacterExists(userId, charId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDocId(charId)
+          && isValidDocId(mediaId)
+          && existing().ownerId == request.auth.uid
+          && isValidCharacterMedia(incoming(), userId, charId, mediaId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().charId == existing().charId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Replace offloaded character media payload
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'imageData', 'mediaType', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDocId(charId)
+          && isValidDocId(mediaId)
+          && existing().ownerId == request.auth.uid;
+      }
     }
 
     // User-owned account-synced share & party bookmarks
@@ -1282,6 +1395,57 @@ service cloud.firestore {
           && isValidDocId(charId)
           && existing().ownerId == request.auth.uid
           && (!charShareExists(shareCode) || getCharShare(shareCode).ownerId == request.auth.uid);
+
+        match /media/{mediaId} {
+          allow get: if isValidShareCode(shareCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && charShareExists(shareCode)
+            && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId))
+            && (resource == null || (existing().shareId == shareCode && existing().charId == charId));
+          allow list: if isValidShareCode(shareCode)
+            && isValidDocId(charId)
+            && resource.data.shareId == shareCode
+            && resource.data.charId == charId
+            && charShareExists(shareCode)
+            && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId));
+          allow create: if isVerified()
+            && isValidShareCode(shareCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && isValidCharShareMedia(incoming(), shareCode, charId, mediaId)
+            && charShareExists(shareCode)
+            && charShareItemExists(shareCode, charId)
+            && getCharShare(shareCode).ownerId == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isVerified()
+            && isValidShareCode(shareCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && existing().ownerId == request.auth.uid
+            && isValidCharShareMedia(incoming(), shareCode, charId, mediaId)
+            && charShareExists(shareCode)
+            && getCharShare(shareCode).ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().shareId == existing().shareId
+            && incoming().ownerId == existing().ownerId
+            && incoming().charId == existing().charId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              // Action: Update mirrored character share media payload
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'imageData', 'mediaType', 'updatedAt'
+              ])
+            );
+          allow delete: if isVerified()
+            && isValidShareCode(shareCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && existing().ownerId == request.auth.uid
+            && (!charShareExists(shareCode) || getCharShare(shareCode).ownerId == request.auth.uid);
+        }
       }
 
       match /presence/{viewerKey} {
@@ -1404,6 +1568,60 @@ service cloud.firestore {
             existing().ownerId == request.auth.uid ||
             (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
           );
+
+        match /media/{mediaId} {
+          allow get: if isValidShareCode(partyCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+            && (resource == null || (existing().partyId == partyCode && existing().charId == charId));
+          allow list: if isValidShareCode(partyCode)
+            && isValidDocId(charId)
+            && resource.data.partyId == partyCode
+            && resource.data.charId == charId
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          allow create: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && isValidPartyMemberMedia(incoming(), partyCode, charId, mediaId)
+            && partyExists(partyCode)
+            && partyMemberExists(partyCode, charId)
+            && getPartyMember(partyCode, charId).ownerId == request.auth.uid
+            && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && existing().ownerId == request.auth.uid
+            && isValidPartyMemberMedia(incoming(), partyCode, charId, mediaId)
+            && partyExists(partyCode)
+            && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+            && incoming().id == existing().id
+            && incoming().partyId == existing().partyId
+            && incoming().ownerId == existing().ownerId
+            && incoming().charId == existing().charId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              // Action: Update mirrored party member media payload
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'imageData', 'mediaType', 'updatedAt'
+              ])
+            );
+          allow delete: if isVerified()
+            && isValidShareCode(partyCode)
+            && isValidDocId(charId)
+            && isValidDocId(mediaId)
+            && (
+              existing().ownerId == request.auth.uid ||
+              (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            );
+        }
       }
 
       match /stash/{itemId} {

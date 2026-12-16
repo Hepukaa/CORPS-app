@@ -27,6 +27,7 @@ import {
   SharedCharacterSnapshot,
   filterFreshPresence,
 } from '../lib/storage';
+import { isRenderableMediaUrl } from '../lib/localMediaStore';
 
 export function parseSharedCharacterPayload(snap: SharedCharacterSnapshot): CorpsCharacter {
   const base = makeDefaultCharacter();
@@ -85,7 +86,10 @@ export function parseSharedCharacterPayload(snap: SharedCharacterSnapshot): Corp
 export function getCharacterPortraitSrc(ch: CorpsCharacter): string {
   if (!ch.photos || ch.photos.length === 0) return '';
   const idx = Math.max(0, Math.min(ch.activePhotoIdx || 0, ch.photos.length - 1));
-  return ch.photos[idx]?.imageData || ch.photos[0]?.imageData || '';
+  const selected = ch.photos[idx]?.imageData;
+  if (isRenderableMediaUrl(selected)) return selected;
+  const fallback = ch.photos.find((p) => isRenderableMediaUrl(p?.imageData));
+  return fallback?.imageData || '';
 }
 
 export const PresenceStatusBadge: React.FC<{
