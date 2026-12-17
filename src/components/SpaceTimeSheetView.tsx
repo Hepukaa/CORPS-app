@@ -32,6 +32,7 @@ import {
 import {
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
+  ST_DISAD_CATEGORY_INFO,
   ST_IMPAIR_LOCS,
   ST_IMPAIR_STATS,
   ST_ORIGIN_INFO,
@@ -39,11 +40,11 @@ import {
   STArmorItem,
   STArmorLocKey,
   STAttrKey,
-  STDamageClass,
+  STCarryState,
+  STDisadCategory,
   STEnhancementItem,
   STGearItem,
   STHthWeapon,
-  STImpairLocKey,
   STOrigin,
   STPoolType,
   STRangedWeapon,
@@ -60,13 +61,13 @@ import {
   convertSpaceTimeItemToCorps,
   convertSpaceTimeToCorps,
   createBlankSpaceTimeCharacter,
+  createEmptyImpairments,
+  getSTCarryState,
   getSkillGovAttrs,
   makeStId,
   normalizeSpaceTimeCharacter,
   stApplyUmc,
-  stDamageLevel,
   stMeleeWeaponWithStr,
-  stSplitDamage,
 } from '../engine/spacetimeMath';
 import {
   ST_CHARACTER_TEMPLATES,
@@ -95,6 +96,9 @@ import {
 } from '../lib/storage';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import { formatSpaceTimeCharacterExport } from '../utils/formatters';
+import { SpaceTimeDamageRecoveryPanel } from './SpaceTimeDamageRecoveryPanel';
+import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
+import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
 
 interface SpaceTimeSheetViewProps {
   character: SpaceTimeCharacter;
@@ -107,7 +111,7 @@ interface SpaceTimeSheetViewProps {
   onNotify: (msg: string) => void;
 }
 
-type STSubTab = 'sheet' | 'equipment' | 'combat' | 'roster';
+type STSubTab = 'sheet' | 'damage' | 'combat' | 'equipment' | 'cyberspace' | 'roster';
 
 interface RollLogEntry {
   id: string;
@@ -119,8 +123,6 @@ interface RollLogEntry {
   success: boolean;
   detail: string;
 }
-
-const DAMAGE_CLASSES: STDamageClass[] = ['I', 'II', 'III', 'IV', 'V'];
 
 const WALLET_ACCOUNT_LABELS: Record<STWalletAccount, string> = {
   credit_card: 'Credit Card',
@@ -177,17 +179,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [pendingDeleteRecordId, setPendingDeleteRecordId] = useState<string | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string>('');
 
-  // Combat / UMC Roller state
-  const [rollTargetMode, setRollTargetMode] = useState<'skill' | 'attr'>('skill');
-  const [rollSelectedId, setRollSelectedId] = useState<string>('');
-  const [rollSelectedAttr, setRollSelectedAttr] = useState<STAttrKey>('DEX');
-  const [rollUmcMod, setRollUmcMod] = useState<number>(0);
+  // Quick Sheet Roll log state
   const [rollLogs, setRollLogs] = useState<RollLogEntry[]>([]);
-  const [dmgInputDv, setDmgInputDv] = useState<number>(15);
-  const [dmgInputClass, setDmgInputClass] = useState<STDamageClass>('II');
-  const [dmgArmorTotal, setDmgArmorTotal] = useState<number>(10);
-  const [dmgArmorBlunt, setDmgArmorBlunt] = useState<number>(3);
-  const [dmgHitLoc, setDmgHitLoc] = useState<STImpairLocKey>('torso');
 
   // Custom item quick-add state
   const [customKind, setCustomKind] = useState<'ranged' | 'hth' | 'armor' | 'gear' | 'enh'>('gear');
@@ -208,13 +201,6 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
     onChangeCharacter(updater);
   };
-
-  // Keep selected roll skill valid
-  useEffect(() => {
-    if (!rollSelectedId && character.skills.length > 0) {
-      setRollSelectedId(character.skills[0].id);
-    }
-  }, [character.skills, rollSelectedId]);
 
   const showTempCopied = (tag: string, msg: string) => {
     setCopiedBanner(tag);
@@ -721,23 +707,6 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     return out;
   }, [character.skills]);
 
-  // Armor/Damage resolution helper calculation (BP & BR are static UMC thresholds!)
-  const dmgResolution = useMemo(() => {
-    const penDv = Math.max(0, dmgInputDv - dmgArmorTotal);
-    const stoppedByTotal = Math.min(dmgInputDv, dmgArmorTotal);
-    const bluntThrough = Math.max(0, stoppedByTotal - dmgArmorBlunt);
-    const shiftedIdx = Math.min(4, DAMAGE_CLASSES.indexOf(dmgInputClass) + 2);
-    const bluntClass = DAMAGE_CLASSES[shiftedIdx];
-    const penSplit = stSplitDamage(penDv, dmgInputClass);
-    const bluntSplit = stSplitDamage(bluntThrough, bluntClass);
-    const totalBp = penSplit.bp + bluntSplit.bp;
-    const totalBr = penSplit.br + bluntSplit.br;
-    const bpLvl = stDamageLevel(totalBp, derived.bodyPoints);
-    const brLvl = stDamageLevel(totalBr, derived.bruisePoints);
-    const combinedLvl = stDamageLevel(totalBp + Math.floor(totalBr * 0.5), derived.bodyPoints);
-    return { penDv, bluntThrough, bluntClass, totalBp, totalBr, bpLvl, brLvl, combinedLvl };
-  }, [dmgInputDv, dmgInputClass, dmgArmorTotal, dmgArmorBlunt, derived.bodyPoints, derived.bruisePoints]);
-
   // ── ADD FORGE / CATALOG / CORPS / CUSTOM ITEMS (SUPPORTS WALLET BUY!) ─────
 
   const canBuyNow = !locked || buyPaymentMode !== 'creation';
@@ -910,8 +879,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             {(
               [
                 ['sheet', 'Main Sheet'],
+                [
+                  'damage',
+                  `Damage & Healing${
+                    (character.activeConditions?.length || 0) > 0 ||
+                    Object.values(derived.impairmentTotals).some((v) => v < 0)
+                      ? ` (${character.activeConditions?.length || '!'})`
+                      : ''
+                  }`,
+                ],
+                ['combat', 'Combat, Move & XP'],
                 ['equipment', `Equipment & Wallet (${wireframeEquipRows.length})`],
-                ['combat', 'Combat & 1d20 UMC'],
+                [
+                  'cyberspace',
+                  `Cyberspace${character.cyberspace?.jackedIn ? ' (LIVE)' : ''}`,
+                ],
                 ['roster', `Roster & Converter (${savedRecords.length})`],
               ] as const
             ).map(([k, lbl]) => (
@@ -1638,17 +1620,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </div>
             </div>
 
-            {/* Bottom: Traits Table (Name | Value | Type A/S) */}
+            {/* Bottom: Traits & Disadvantages Manager (SpaceTime pp. 22–23, 20 AP/SP cap per category) */}
             <div className="flex-1 flex flex-col">
-              <div className="px-2 py-1 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--ink-main)]">Traits</span>
+              <div className="px-2 py-1 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1">
+                <span className="text-xs font-bold text-[var(--ink-main)]" title="Max 20 AP/SP bonus per disadvantage category (SpaceTime pp. 22–23)">
+                  Traits &amp; Disads <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">(20 cap/type)</span>
+                </span>
                 {!locked && (
                   <button
                     type="button"
                     onClick={() =>
                       updateChar((p) => ({
                         ...p,
-                        traits: [...p.traits, { id: makeStId('tr'), name: '', value: -2, pool: 'A' }],
+                        traits: [
+                          ...p.traits,
+                          { id: makeStId('tr'), name: '', value: -2, pool: 'A', category: 'psych' },
+                        ],
                       }))
                     }
                     className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
@@ -1657,90 +1644,150 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   </button>
                 )}
               </div>
+              {derived.disadCapViolations.length > 0 && (
+                <div className="px-2 py-1 bg-[var(--danger)]/15 border-b border-[var(--danger)]/40 text-[10px] text-[var(--danger)] font-semibold">
+                  {derived.disadCapViolations.map((v) => (
+                    <div key={v}>⚠ {v}</div>
+                  ))}
+                </div>
+              )}
               <table className="w-full border-collapse text-[11px]">
                 <thead>
                   <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10px] text-[var(--ink-muted)]">
                     <th className="text-left px-1.5 py-0.5 font-semibold">Trait / Disadvantage</th>
-                    <th className="text-right px-1 py-0.5 font-semibold w-11">Value</th>
-                    <th className="text-center px-1 py-0.5 font-semibold w-10">Type</th>
+                    <th className="text-center px-1 py-0.5 font-semibold w-16">Cat</th>
+                    <th className="text-right px-1 py-0.5 font-semibold w-10">Val</th>
+                    <th className="text-center px-0.5 py-0.5 font-semibold w-8">Pool</th>
                     {!locked && <th className="w-5" />}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-line)]">
                   {character.traits.length === 0 ? (
                     <tr>
-                      <td colSpan={locked ? 3 : 4} className="px-2 py-2 text-[11px] text-[var(--ink-muted)] italic">
+                      <td colSpan={locked ? 4 : 5} className="px-2 py-2 text-[11px] text-[var(--ink-muted)] italic">
                         No traits or disadvantages yet.
                       </td>
                     </tr>
                   ) : (
-                    character.traits.map((tr) => (
-                      <tr key={tr.id} className="hover:bg-[var(--bg-hover)]">
-                        <td className="p-0">
-                          <input
-                            type="text"
-                            value={tr.name}
-                            readOnly={locked}
-                            placeholder="e.g. Stubborn-3"
-                            onChange={(e) =>
-                              updateChar((p) => ({
-                                ...p,
-                                traits: p.traits.map((x) => (x.id === tr.id ? { ...x, name: e.target.value } : x)),
-                              }))
-                            }
-                            className="w-full px-1.5 py-1 bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
-                          />
-                        </td>
-                        <td className="p-0 border-l border-[var(--border-line)]">
-                          <input
-                            type="number"
-                            value={tr.value}
-                            readOnly={locked}
-                            onChange={(e) =>
-                              updateChar((p) => ({
-                                ...p,
-                                traits: p.traits.map((x) =>
-                                  x.id === tr.id ? { ...x, value: Number(e.target.value) || 0 } : x
-                                ),
-                              }))
-                            }
-                            className="w-full px-1 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
-                          />
-                        </td>
-                        <td className="p-0 border-l border-[var(--border-line)]">
-                          <select
-                            disabled={locked}
-                            value={tr.pool}
-                            onChange={(e) =>
-                              updateChar((p) => ({
-                                ...p,
-                                traits: p.traits.map((x) =>
-                                  x.id === tr.id ? { ...x, pool: e.target.value as STPoolType } : x
-                                ),
-                              }))
-                            }
-                            className="w-full px-1 py-1 text-center font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none cursor-pointer disabled:opacity-75"
-                          >
-                            <option value="A">A</option>
-                            <option value="S">S</option>
-                          </select>
-                        </td>
-                        {!locked && (
-                          <td className="text-center border-l border-[var(--border-line)]">
-                            <button
-                              type="button"
-                              aria-label="Remove trait"
-                              onClick={() =>
-                                updateChar((p) => ({ ...p, traits: p.traits.filter((x) => x.id !== tr.id) }))
+                    character.traits.map((tr) => {
+                      const cat: STDisadCategory = tr.category || (tr.value > 0 ? 'advantage' : 'other');
+                      const isPsych = cat === 'psych' && tr.value < 0;
+                      const wilTarget = Math.max(1, derived.effectiveAttrs.WIL - Math.abs(tr.value));
+                      return (
+                        <tr key={tr.id} className="hover:bg-[var(--bg-hover)]">
+                          <td className="p-0">
+                            <input
+                              type="text"
+                              value={tr.name}
+                              readOnly={locked}
+                              placeholder="e.g. Stubborn-3"
+                              title={
+                                isPsych
+                                  ? `Phobia/Psych Willpower check: Roll ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} WIL − ${Math.abs(tr.value)})`
+                                  : ST_DISAD_CATEGORY_INFO[cat]?.note
                               }
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
+                              onChange={(e) =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  traits: p.traits.map((x) => (x.id === tr.id ? { ...x, name: e.target.value } : x)),
+                                }))
+                              }
+                              className="w-full px-1.5 py-1 bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                            />
+                            {isPsych && (
+                              <div className="px-1.5 pb-0.5 text-[9.5px] text-[var(--warn)] font-mono-num">
+                                WIL roll ≤ {wilTarget} (-{Math.abs(tr.value)})
+                              </div>
+                            )}
                           </td>
-                        )}
-                      </tr>
-                    ))
+                          <td className="p-0 border-l border-[var(--border-line)]">
+                            <select
+                              disabled={locked}
+                              value={cat}
+                              onChange={(e) =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  traits: p.traits.map((x) =>
+                                    x.id === tr.id ? { ...x, category: e.target.value as STDisadCategory } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-0.5 py-1 text-[10px] bg-transparent text-[var(--ink-muted)] focus:outline-none cursor-pointer disabled:opacity-75"
+                            >
+                              <option value="psych">Psych</option>
+                              <option value="attr_max">AttrMax</option>
+                              <option value="handicap">Handicap</option>
+                              <option value="enemy">Enemy</option>
+                              <option value="weight">Weight</option>
+                              <option value="other">Other</option>
+                              <option value="advantage">Adv (+)</option>
+                            </select>
+                          </td>
+                          <td className="p-0 border-l border-[var(--border-line)]">
+                            <input
+                              type="number"
+                              value={tr.value}
+                              readOnly={locked}
+                              onChange={(e) => {
+                                const nextVal = Number(e.target.value) || 0;
+                                updateChar((p) => {
+                                  const nextTraits = p.traits.map((x) =>
+                                    x.id === tr.id ? { ...x, value: nextVal } : x
+                                  );
+                                  if (nextVal < 0 && cat !== 'advantage') {
+                                    const weightBase = cat === 'weight' ? Math.abs(p.weightMod || 0) * 5 : 0;
+                                    const sumCat =
+                                      weightBase +
+                                      nextTraits
+                                        .filter((x) => (x.category || 'other') === cat && x.value < 0)
+                                        .reduce((acc, x) => acc + Math.abs(x.value), 0);
+                                    if (sumCat > 20) {
+                                      onNotify(
+                                        `Warning: ${ST_DISAD_CATEGORY_INFO[cat].label} totals ${sumCat} pts (SpaceTime p. 22–23 cap is 20 AP/SP per type).`
+                                      );
+                                    }
+                                  }
+                                  return { ...p, traits: nextTraits };
+                                });
+                              }}
+                              className="w-full px-1 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                            />
+                          </td>
+                          <td className="p-0 border-l border-[var(--border-line)]">
+                            <select
+                              disabled={locked}
+                              value={tr.pool}
+                              onChange={(e) =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  traits: p.traits.map((x) =>
+                                    x.id === tr.id ? { ...x, pool: e.target.value as STPoolType } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-0.5 py-1 text-center font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none cursor-pointer disabled:opacity-75"
+                            >
+                              <option value="A">A</option>
+                              <option value="S">S</option>
+                            </select>
+                          </td>
+                          {!locked && (
+                            <td className="text-center border-l border-[var(--border-line)]">
+                              <button
+                                type="button"
+                                aria-label="Remove trait"
+                                onClick={() =>
+                                  updateChar((p) => ({ ...p, traits: p.traits.filter((x) => x.id !== tr.id) }))
+                                }
+                                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -2660,19 +2707,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </button>
               {impairmentsOpen && (
                 <div className="overflow-x-auto border-t border-[var(--border-line)]">
-                  <div className="px-2 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
-                    <span>Enter negative wound penalties (always editable in-play)</span>
+                  <div className="px-2 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--ink-muted)]">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('damage')}
+                      className="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
+                    >
+                      Open Hit Calc, Lethal/Bruise &amp; Healing →
+                    </button>
                     {Object.values(derived.impairmentTotals).some((v) => v !== 0) && (
                       <button
                         type="button"
                         onClick={() =>
-                          updateChar((p) => {
-                            const cleared = { ...p.impairments };
-                            for (const loc of ST_IMPAIR_LOCS) {
-                              cleared[loc.key] = { INT: 0, DEX: 0, STR: 0, STA: 0, RUN: 0, SKILL: 0 };
-                            }
-                            return { ...p, impairments: cleared };
-                          }, true)
+                          updateChar(
+                            (p) => ({
+                              ...p,
+                              impairments: createEmptyImpairments(),
+                              lethalImpairments: createEmptyImpairments(),
+                              bruiseImpairments: createEmptyImpairments(),
+                              brokenLocations: { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false },
+                            }),
+                            true
+                          )
                         }
                         className="text-[var(--danger)] font-semibold hover:underline cursor-pointer"
                       >
@@ -2692,33 +2748,57 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-line)]">
-                      {ST_IMPAIR_LOCS.map((loc) => (
-                        <tr key={loc.key}>
-                          <td className="px-1 py-0.5 font-bold text-[var(--ink-muted)]">{loc.label}</td>
-                          {ST_IMPAIR_STATS.map((st) => (
-                            <td key={st} className="p-0 border-l border-[var(--border-line)]">
-                              <input
-                                type="number"
-                                value={character.impairments[loc.key]?.[st] || 0}
-                                onChange={(e) => {
-                                  const val = Number(e.target.value) || 0;
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      impairments: {
-                                        ...p.impairments,
-                                        [loc.key]: { ...p.impairments[loc.key], [st]: val },
-                                      },
-                                    }),
-                                    true
-                                  );
-                                }}
-                                className="w-full px-0.5 py-0.5 text-right bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
-                              />
+                      {ST_IMPAIR_LOCS.map((loc) => {
+                        const isUnusable = derived.unusableLocations[loc.key];
+                        const isBroken = Boolean(character.brokenLocations?.[loc.key]);
+                        return (
+                          <tr key={loc.key} className={isUnusable ? 'bg-[var(--danger)]/10' : ''}>
+                            <td className="px-1 py-0.5 font-bold text-[var(--ink-muted)] whitespace-nowrap">
+                              {loc.label}
+                              {isBroken && <span className="ml-0.5 text-[var(--warn)]" title="Broken Bone (4x first pt heal)">[B]</span>}
+                              {isUnusable && <span className="ml-0.5 text-[var(--danger)]" title="Unusable (-20+)">[X]</span>}
                             </td>
-                          ))}
-                        </tr>
-                      ))}
+                            {ST_IMPAIR_STATS.map((st) => {
+                              const combined = derived.combinedImpairments[loc.key]?.[st] || 0;
+                              const bruise = character.bruiseImpairments?.[loc.key]?.[st] || 0;
+                              return (
+                                <td key={st} className="p-0 border-l border-[var(--border-line)]">
+                                  <input
+                                    type="number"
+                                    value={combined}
+                                    title={`Combined ${combined} (Lethal ${character.lethalImpairments?.[loc.key]?.[st] || 0} / Bruise ${bruise})`}
+                                    onChange={(e) => {
+                                      const nextCombined = Math.min(0, Number(e.target.value) || 0);
+                                      const nextLethalVal = Math.min(0, nextCombined - bruise);
+                                      updateChar(
+                                        (p) => {
+                                          const nextLethal = {
+                                            ...p.lethalImpairments,
+                                            [loc.key]: { ...p.lethalImpairments[loc.key], [st]: nextLethalVal },
+                                          };
+                                          const nextImp = {
+                                            ...p.impairments,
+                                            [loc.key]: { ...p.impairments[loc.key], [st]: nextLethalVal + bruise },
+                                          };
+                                          return { ...p, lethalImpairments: nextLethal, impairments: nextImp };
+                                        },
+                                        true
+                                      );
+                                    }}
+                                    className={`w-full px-0.5 py-0.5 text-right bg-transparent focus:outline-none focus:bg-[var(--bg-well)] ${
+                                      combined <= -20
+                                        ? 'text-[var(--danger)] font-bold'
+                                        : combined < 0
+                                          ? 'text-[var(--warn)]'
+                                          : 'text-[var(--ink-main)]'
+                                    }`}
+                                  />
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
                       <tr className="bg-[var(--bg-well)] font-bold">
                         <td className="px-1 py-0.5 text-[var(--ink-main)]">TOTAL</td>
                         {ST_IMPAIR_STATS.map((st) => (
@@ -3511,24 +3591,29 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     character.rangedWeapons.map((w) => (
                       <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
                         <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={w.equipped}
-                              onChange={(e) =>
+                          <div className="inline-flex items-center gap-1.5">
+                            <select
+                              value={getSTCarryState(w)}
+                              onChange={(e) => {
+                                const cs = e.target.value as STCarryState;
                                 updateChar(
                                   (p) => ({
                                     ...p,
                                     rangedWeapons: p.rangedWeapons.map((x) =>
-                                      x.id === w.id ? { ...x, equipped: e.target.checked } : x
+                                      x.id === w.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
                                     ),
                                   }),
                                   true
-                                )
-                              }
-                            />
+                                );
+                              }}
+                              className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                            >
+                              <option value="equipped">Equipped</option>
+                              <option value="carried">Carried</option>
+                              <option value="stowed">Stowed</option>
+                            </select>
                             <span>{w.name}</span>
-                          </label>
+                          </div>
                         </td>
                         <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{w.caliber}</td>
                         <td className="px-1.5 py-1.5 text-center">{w.aimRc}/{w.dmgRc}</td>
@@ -3700,24 +3785,29 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       return (
                         <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
                           <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={w.equipped}
-                                onChange={(e) =>
+                            <div className="inline-flex items-center gap-1.5">
+                              <select
+                                value={getSTCarryState(w)}
+                                onChange={(e) => {
+                                  const cs = e.target.value as STCarryState;
                                   updateChar(
                                     (p) => ({
                                       ...p,
                                       hthWeapons: p.hthWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, equipped: e.target.checked } : x
+                                        x.id === w.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
                                       ),
                                     }),
                                     true
-                                  )
-                                }
-                              />
+                                  );
+                                }}
+                                className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                              >
+                                <option value="equipped">Equipped</option>
+                                <option value="carried">Carried</option>
+                                <option value="stowed">Stowed</option>
+                              </select>
                               <span>{w.name}</span>
-                            </label>
+                            </div>
                           </td>
                           <td className="px-1.5 py-1.5 text-center">{w.dv}{w.dmgClass}</td>
                           <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
@@ -3789,9 +3879,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Armor Table + Computed Armor by Location Strip */}
             <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center gap-1.5 text-xs font-bold text-[var(--ink-main)]">
-                <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Armor ({character.armors.length})
+              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--ink-main)]">
+                <span className="flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Armor ({character.armors.length})
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] font-normal text-[var(--ink-muted)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(character.armorVsSpeedRule)}
+                    onChange={(e) =>
+                      updateChar((p) => ({ ...p, armorVsSpeedRule: e.target.checked }), true)
+                    }
+                  />
+                  <span>Armor vs Speed (-4/10% p.69)</span>
+                </label>
               </div>
               {/* Computed Armor by Location Summary */}
               <div className="grid grid-cols-6 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-center text-[10px] font-mono-num">
@@ -3823,7 +3925,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
-                    <th className="text-left px-2 py-1">Name (Worn)</th>
+                    <th className="text-left px-2 py-1">Name (State / BC)</th>
                     <th className="text-left px-2 py-1">Locations</th>
                     <th className="text-center px-1.5 py-1">AV (x/y)</th>
                     <th className="text-right px-1.5 py-1">BP</th>
@@ -3842,24 +3944,51 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     character.armors.map((a) => (
                       <tr key={a.id} className="hover:bg-[var(--bg-hover)]">
                         <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={a.equipped}
-                              onChange={(e) =>
+                          <div className="inline-flex flex-wrap items-center gap-1.5">
+                            <select
+                              value={getSTCarryState(a)}
+                              onChange={(e) => {
+                                const cs = e.target.value as STCarryState;
                                 updateChar(
                                   (p) => ({
                                     ...p,
                                     armors: p.armors.map((x) =>
-                                      x.id === a.id ? { ...x, equipped: e.target.checked } : x
+                                      x.id === a.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
+                                    ),
+                                  }),
+                                  true
+                                );
+                              }}
+                              className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                            >
+                              <option value="equipped">Worn</option>
+                              <option value="carried">Carried</option>
+                              <option value="stowed">Stowed</option>
+                            </select>
+                            <span>{a.name}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateChar(
+                                  (p) => ({
+                                    ...p,
+                                    armors: p.armors.map((x) =>
+                                      x.id === a.id ? { ...x, isBallisticCloth: !x.isBallisticCloth } : x
                                     ),
                                   }),
                                   true
                                 )
                               }
-                            />
-                            <span>{a.name}</span>
-                          </label>
+                              title="Toggle Ballistic Cloth flag (1/4(u) AV vs sharp thrust/puncture, p. 68)"
+                              className={`text-[9.5px] px-1 py-0.5 border cursor-pointer ${
+                                a.isBallisticCloth
+                                  ? 'border-[var(--warn)] text-[var(--warn)] font-bold'
+                                  : 'border-[var(--border-line)] text-[var(--ink-muted)] opacity-60 hover:opacity-100'
+                              }`}
+                            >
+                              BC
+                            </button>
+                          </div>
                         </td>
                         <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{a.locations}</td>
                         <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
@@ -3921,24 +4050,29 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       {character.equipment.map((g) => (
                         <tr key={g.id} className="hover:bg-[var(--bg-hover)]">
                           <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={g.equipped}
-                                onChange={(e) =>
+                            <div className="inline-flex items-center gap-1.5">
+                              <select
+                                value={getSTCarryState(g)}
+                                onChange={(e) => {
+                                  const cs = e.target.value as STCarryState;
                                   updateChar(
                                     (p) => ({
                                       ...p,
                                       equipment: p.equipment.map((x) =>
-                                        x.id === g.id ? { ...x, equipped: e.target.checked } : x
+                                        x.id === g.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
                                       ),
                                     }),
                                     true
-                                  )
-                                }
-                              />
+                                  );
+                                }}
+                                className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                              >
+                                <option value="equipped">Equipped</option>
+                                <option value="carried">Carried</option>
+                                <option value="stowed">Stowed</option>
+                              </select>
                               <span>{g.name}</span>
-                            </label>
+                            </div>
                           </td>
                           <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{g.location}</td>
                           <td className="px-1.5 py-1.5 text-right">{g.massKg}kg</td>
@@ -4004,356 +4138,72 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB 3: COMBAT, 1D20 UMC DICE ROLLER & DAMAGE RESOLVER               */}
+      {/* SUB-TAB: DAMAGE, ARMOR, IMPAIRMENTS MATRIX & HEALING (pp. 59–69, 77)   */}
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {subTab === 'damage' && (
+        <SpaceTimeDamageRecoveryPanel
+          character={character}
+          derived={derived}
+          onUpdateInPlay={(updater) => updateChar(updater, true)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {/* SUB-TAB: COMBAT INIT, MOVEMENT/ENV, UMC & SKILL RELATIONS, & XP HELPER */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {subTab === 'combat' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Left: 1d20 Roll-Under + Universal Modifier Chart (p. 31) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 space-y-3">
-            <div className="border-b border-[var(--border-line)] pb-2 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-1.5">
-                <Dices className="w-4 h-4 text-[var(--accent)]" />
-                SpaceTime 1d20 Roll-Under &amp; UMC Calculator
-              </h3>
-              <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">Each ±1 = ±5%</span>
-            </div>
+        <div className="space-y-4">
+          <SpaceTimePlayHelpersPanel
+            character={character}
+            derived={derived}
+            onUpdateInPlay={(updater) => updateChar(updater, true)}
+            onNotify={onNotify}
+          />
 
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setRollTargetMode('skill')}
-                className={`py-1.5 font-semibold border cursor-pointer ${
-                  rollTargetMode === 'skill'
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
-                }`}
-              >
-                Skill Check
-              </button>
-              <button
-                type="button"
-                onClick={() => setRollTargetMode('attr')}
-                className={`py-1.5 font-semibold border cursor-pointer ${
-                  rollTargetMode === 'attr'
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]'
-                }`}
-              >
-                Attribute Check
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-2 text-xs">
-              {rollTargetMode === 'skill' ? (
-                <select
-                  value={rollSelectedId}
-                  onChange={(e) => setRollSelectedId(e.target.value)}
-                  className="px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+          {/* Sheet Quick-Click Roll Log */}
+          {rollLogs.length > 0 && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-1.5">
+              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
+                <span className="text-xs font-bold text-[var(--ink-main)]">Main Sheet Quick-Roll Log</span>
+                <button
+                  type="button"
+                  onClick={() => setRollLogs([])}
+                  className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
                 >
-                  {orderedSkills.map(({ skill: s, parent }) => (
-                    <option key={s.id} value={s.id}>
-                      {s.isSpecific && parent
-                        ? `↳ ${s.name} (Combined ${parent.level + s.level})`
-                        : `${s.name} (Level ${s.level})`}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  value={rollSelectedAttr}
-                  onChange={(e) => setRollSelectedAttr(e.target.value as STAttrKey)}
-                  className="px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                >
-                  {ST_ATTR_KEYS.map((k) => (
-                    <option key={k} value={k}>
-                      {ST_ATTR_LABELS[k]} ({derived.effectiveAttrs[k]})
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <label className="flex items-center justify-between gap-1 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)]">
-                <span className="text-[var(--ink-muted)]">UMC:</span>
-                <input
-                  type="number"
-                  value={rollUmcMod}
-                  onChange={(e) => setRollUmcMod(Number(e.target.value) || 0)}
-                  className="w-12 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none"
-                />
-              </label>
-            </div>
-
-            {(() => {
-              const sk = character.skills.find((s) => s.id === rollSelectedId);
-              const parentSk =
-                sk?.isSpecific && sk.parentSkillId
-                  ? character.skills.find((p) => p.id === sk.parentSkillId)
-                  : null;
-              const baseVal =
-                rollTargetMode === 'skill'
-                  ? (sk ? (parentSk ? parentSk.level + sk.level : sk.level) : 10)
-                  : derived.effectiveAttrs[rollSelectedAttr] ?? 10;
-              const label =
-                rollTargetMode === 'skill'
-                  ? sk?.name || 'Skill'
-                  : ST_ATTR_LABELS[rollSelectedAttr];
-              const totalMod = rollUmcMod + (rollTargetMode === 'skill' ? derived.impairmentTotals.SKILL : 0);
-              const effTarget = Math.max(1, stApplyUmc(baseVal, totalMod));
-              return (
-                <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs space-y-0.5">
-                    <div className="text-[var(--ink-muted)]">
-                      Base <strong className="font-mono-num text-[var(--ink-main)]">{baseVal}</strong> · UMC{' '}
-                      <strong className="font-mono-num text-[var(--ink-main)]">
-                        {totalMod >= 0 ? `+${totalMod}` : totalMod} ({Math.round((1 + totalMod * 0.05) * 100)}%)
-                      </strong>
-                    </div>
-                    <div className="text-sm font-bold text-[var(--accent)] font-mono-num">
-                      Effective Target: ≤ {effTarget} on 1d20
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => executeRoll(label, baseVal, totalMod)}
-                    className="px-4 py-2 text-xs font-bold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Dices className="w-4 h-4" /> Roll 1d20
-                  </button>
-                </div>
-              );
-            })()}
-
-            {/* Quick Initiative Roll */}
-            <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex items-center justify-between gap-2 text-xs">
-              <div>
-                <strong>Initiative Roll (p. 42):</strong>{' '}
-                <span className="font-mono-num">
-                  Base {derived.quickInitValue} ({derived.quickInitLabel}) + 1d6
-                </span>
+                  Clear
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const d6 = Math.floor(Math.random() * 6) + 1;
-                  const total = derived.quickInitValue + d6;
-                  setRollLogs((prev) => [
-                    {
-                      id: makeStId('rl'),
-                      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-                      label: `Initiative (${derived.quickInitLabel})`,
-                      roll: total,
-                      target: derived.quickInitValue,
-                      mod: d6,
-                      success: true,
-                      detail: `Base ${derived.quickInitValue} + 1d6 (${d6}) = ${total}`,
-                    },
-                    ...prev,
-                  ]);
-                  onNotify(`Initiative: ${total} (${derived.quickInitValue} + ${d6})`);
-                }}
-                className="px-3 py-1 font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-              >
-                Roll Init + 1d6
-              </button>
-            </div>
-
-            {/* Roll Log */}
-            <div className="space-y-1 max-h-56 overflow-y-auto">
-              {rollLogs.length === 0 ? (
-                <p className="text-xs text-[var(--ink-muted)] italic">Roll history will appear here.</p>
-              ) : (
-                rollLogs.map((rl) => (
+              <div className="space-y-1 max-h-40 overflow-y-auto">
+                {rollLogs.map((rl) => (
                   <div
                     key={rl.id}
-                    className="px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 text-xs"
+                    className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 text-xs"
                   >
-                    <div className="min-w-0">
-                      <span className="font-semibold text-[var(--ink-main)]">{rl.label}</span>{' '}
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">({rl.time})</span>
-                    </div>
-                    <div
-                      className={`font-mono-num font-semibold shrink-0 ${
-                        rl.success ? 'text-[var(--ok)]' : 'text-[var(--danger)]'
-                      }`}
-                    >
+                    <span className="font-semibold text-[var(--ink-main)]">
+                      {rl.label} <span className="text-[10px] text-[var(--ink-muted)]">({rl.time})</span>
+                    </span>
+                    <span className={`font-mono-num font-semibold ${rl.success ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}>
                       {rl.roll} · {rl.detail}
-                    </div>
+                    </span>
                   </div>
-                ))
-              )}
-            </div>
-          </div>
-
-          {/* Right: Armor Penetration & Static BP/BR UMC Damage Level Resolver (pp. 60, 68) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 space-y-3">
-            <div className="border-b border-[var(--border-line)] pb-2">
-              <h3 className="text-sm font-bold text-[var(--ink-main)]">
-                SpaceTime Armor &amp; Damage Level Resolver (pp. 60, 68)
-              </h3>
-              <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                Class I (100% BP), II (75/25), III (50/50), IV (25/75), V (100% BR). Armor x/y stops y completely and shifts (x − y) by +2 Classes. BP &amp; BR are static UMC thresholds and never decrease on hit.
-              </p>
-            </div>
-
-            {/* Load Equipped Armor by Hit Location */}
-            <div className="space-y-1">
-              <div className="text-[10.5px] font-semibold text-[var(--ink-muted)]">
-                Load Equipped Armor AV by Hit Location:
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 text-[10.5px] font-mono-num">
-                {(
-                  [
-                    ['head', 'head', 'Head'],
-                    ['torso', 'torso', 'Torso'],
-                    ['rArm', 'rArm', 'R.Arm'],
-                    ['lArm', 'lArm', 'L.Arm'],
-                    ['rLeg', 'rLeg', 'R.Leg'],
-                    ['lLeg', 'lLeg', 'L.Leg'],
-                  ] as [STArmorLocKey, STImpairLocKey, string][]
-                ).map(([armKey, impKey, lbl]) => {
-                  const summary = derived.armorByLocation[armKey];
-                  const isActive = dmgHitLoc === impKey;
-                  return (
-                    <button
-                      key={armKey}
-                      type="button"
-                      onClick={() => {
-                        setDmgHitLoc(impKey);
-                        setDmgArmorTotal(summary.avTotal);
-                        setDmgArmorBlunt(summary.avBlunt);
-                      }}
-                      className={`px-1.5 py-1 border text-center cursor-pointer ${
-                        isActive
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
-                          : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                      }`}
-                    >
-                      <div>{lbl}</div>
-                      <div className="text-[10px]">{summary.avTotal}/{summary.avBlunt}</div>
-                    </button>
-                  );
-                })}
+                ))}
               </div>
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10.5px] text-[var(--ink-muted)]">Incoming DV</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={dmgInputDv}
-                  onChange={(e) => setDmgInputDv(Math.max(0, Number(e.target.value) || 0))}
-                  className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10.5px] text-[var(--ink-muted)]">Damage Class</span>
-                <select
-                  value={dmgInputClass}
-                  onChange={(e) => setDmgInputClass(e.target.value as STDamageClass)}
-                  className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                >
-                  {DAMAGE_CLASSES.map((dc) => (
-                    <option key={dc} value={dc}>
-                      Class {dc}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10.5px] text-[var(--ink-muted)]">Armor x (Total)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={dmgArmorTotal}
-                  onChange={(e) => setDmgArmorTotal(Math.max(0, Number(e.target.value) || 0))}
-                  className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10.5px] text-[var(--ink-muted)]">Armor y (Blunt)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={dmgArmorBlunt}
-                  onChange={(e) => setDmgArmorBlunt(Math.max(0, Number(e.target.value) || 0))}
-                  className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                />
-              </label>
-            </div>
-
-            <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-1.5 text-xs font-mono-num">
-              <div className="flex justify-between">
-                <span className="font-sans text-[var(--ink-muted)]">Penetrating DV (Class {dmgInputClass}):</span>
-                <strong>{dmgResolution.penDv}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="font-sans text-[var(--ink-muted)]">Blunt-Through (shifted to Class {dmgResolution.bluntClass}):</span>
-                <strong>{dmgResolution.bluntThrough}</strong>
-              </div>
-              <div className="flex justify-between pt-1 border-t border-[var(--border-line)] text-sm">
-                <span className="font-sans font-bold text-[var(--ink-main)]">Single-Hit Wound Value:</span>
-                <strong className="text-[var(--danger)]">
-                  {dmgResolution.totalBp} BP / {dmgResolution.totalBr} BR
-                </strong>
-              </div>
-              <div className="pt-1 border-t border-[var(--border-line)] space-y-0.5 text-[11px] font-sans">
-                <div className="flex justify-between">
-                  <span className="text-[var(--ink-muted)]">Lethal vs Static BP ({derived.bodyPoints}):</span>
-                  <strong className="text-[var(--danger)]">{dmgResolution.bpLvl.label}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--ink-muted)]">Bruise vs Static BR ({derived.bruisePoints}):</span>
-                  <strong className="text-[var(--warn)]">{dmgResolution.brLvl.label}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--ink-muted)]">Combined Shock Severity:</span>
-                  <strong className="text-[var(--ink-main)]">{dmgResolution.combinedLvl.label}</strong>
-                </div>
-              </div>
-            </div>
-
-            {/* Log Wound to Notes & Jump to Impairments Matrix (Always interactive in-play!) */}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <label className="flex items-center gap-1.5">
-                <span className="text-[11px] text-[var(--ink-muted)]">Hit Loc:</span>
-                <select
-                  value={dmgHitLoc}
-                  onChange={(e) => setDmgHitLoc(e.target.value as STImpairLocKey)}
-                  className="px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                >
-                  {ST_IMPAIR_LOCS.map((loc) => (
-                    <option key={loc.key} value={loc.key}>
-                      {loc.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  const locLabel = ST_IMPAIR_LOCS.find((l) => l.key === dmgHitLoc)?.label || dmgHitLoc.toUpperCase();
-                  const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                  const woundLine = `[${stamp}] Wound (${locLabel}): ${dmgResolution.totalBp} BP (${dmgResolution.bpLvl.label}) / ${dmgResolution.totalBr} BR (${dmgResolution.brLvl.label}) from ${dmgInputDv}${dmgInputClass} vs AV ${dmgArmorTotal}/${dmgArmorBlunt}`;
-                  updateChar(
-                    (p) => ({
-                      ...p,
-                      notes: p.notes.trim() ? `${p.notes.trim()}\n${woundLine}` : woundLine,
-                    }),
-                    true
-                  );
-                  setImpairmentsOpen(true);
-                  setSubTab('sheet');
-                  onNotify(`Logged ${locLabel} wound to Notes & opened Impairments Matrix.`);
-                }}
-                className="flex-1 py-1.5 px-3 text-xs font-bold bg-[var(--danger)] text-white hover:opacity-90 cursor-pointer"
-              >
-                Log Wound to Notes &amp; Open Impairments
-              </button>
-            </div>
-          </div>
+          )}
         </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {/* SUB-TAB: CYBERSPACE (RENEGADE DREAMS pp. 27–43)                         */}
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {subTab === 'cyberspace' && (
+        <SpaceTimeCyberspacePanel
+          character={character}
+          derived={derived}
+          onUpdateInPlay={(updater) => updateChar(updater, true)}
+          onNotify={onNotify}
+        />
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}

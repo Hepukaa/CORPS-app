@@ -122,12 +122,98 @@ export interface STAttrEntry {
   bank: number;
 }
 
+export type STDisadCategory =
+  | 'weight'
+  | 'attr_max'
+  | 'handicap'
+  | 'psych'
+  | 'enemy'
+  | 'advantage'
+  | 'other';
+
+export const ST_DISAD_CATEGORY_INFO: Record<
+  STDisadCategory,
+  { label: string; cap: number | null; note: string }
+> = {
+  weight: { label: 'Weight', cap: 20, note: 'SpaceTime p. 22: Weight shifts (-2..+2 STR col) + weight traits, max 20 AP/SP' },
+  attr_max: { label: 'Attribute Maximums', cap: 20, note: 'SpaceTime p. 22: Cap on an Attribute maximum, max 20 AP/SP total' },
+  handicap: { label: 'Physical Handicap', cap: 20, note: 'SpaceTime p. 22: Missing limb, sensory impairment, etc., max 20 AP/SP' },
+  psych: { label: 'Phobias / Psychological', cap: 20, note: 'SpaceTime p. 23: Requires Willpower roll (WIL - severity) when triggered, max 20 AP/SP' },
+  enemy: { label: 'Enemies / Hunted', cap: 20, note: 'SpaceTime p. 23: Hostile faction/nemesis, max 20 AP/SP' },
+  advantage: { label: 'Advantage (Cost)', cap: null, note: 'Positive AP/SP cost advantages' },
+  other: { label: 'Other Disadvantage', cap: 20, note: 'Miscellaneous disadvantage, max 20 AP/SP' },
+};
+
+export type STCarryState = 'equipped' | 'carried' | 'stowed';
+
+export function getSTCarryState(item: { equipped?: boolean; carryState?: STCarryState }): STCarryState {
+  if (item.carryState === 'equipped' || item.carryState === 'carried' || item.carryState === 'stowed') {
+    return item.carryState;
+  }
+  return item.equipped ? 'equipped' : 'stowed';
+}
+
+export type STImpairmentMatrix = Record<STImpairLocKey, Record<STImpairStatKey, number>>;
+
+export interface STActiveCondition {
+  id: string;
+  kind: 'stun' | 'daze' | 'unconscious' | 'out_of_it' | 'eventually_fatal' | 'fatal' | 'permanent_damage';
+  label: string;
+  location: STImpairLocKey;
+  wilPenalty?: number;
+  durationNote?: string;
+  /** For Eventually Fatal (p. 65) */
+  efCol?: number;
+  efRoll?: number;
+  efCountdown?: string;
+  efShaded?: boolean;
+  efStabilized?: boolean;
+  /** For Permanent Damage check (p. 60) */
+  permRow?: number;
+  createdAt?: string;
+}
+
+export interface STCyberProgram {
+  id: string;
+  name: string;
+  kind: 'skill' | 'program';
+  level: number;
+  active: boolean;
+  /** Cumulative -1d6 degradation penalty from repeat uses */
+  degradation: number;
+  uses: number;
+  notes?: string;
+}
+
+export interface STCyberspaceState {
+  hasBrainImplant: boolean;
+  jackedIn: boolean;
+  deckName: string;
+  deckInt: number;
+  programs: STCyberProgram[];
+}
+
+export function createDefaultCyberspaceState(): STCyberspaceState {
+  return {
+    hasBrainImplant: false,
+    jackedIn: false,
+    deckName: 'Standard Cyberdeck (INT 10)',
+    deckInt: 10,
+    programs: [
+      { id: 'cyb_infil', name: 'Infiltration', kind: 'skill', level: 10, active: false, degradation: 0, uses: 0, notes: 'Bypass ICE & access nodes' },
+      { id: 'cyb_def', name: 'Defense', kind: 'skill', level: 10, active: false, degradation: 0, uses: 0, notes: 'Shield against cyber-attacks' },
+      { id: 'cyb_atk', name: 'Attack', kind: 'skill', level: 8, active: false, degradation: 0, uses: 0, notes: 'Disrupt enemy decks/ICE' },
+    ],
+  };
+}
+
 export interface STTrait {
   id: string;
   name: string;
   /** Negative values grant bonus points (Disadvantages); positive values spend points (Advantages) */
   value: number;
   pool: STPoolType;
+  category?: STDisadCategory;
   note?: string;
 }
 
@@ -197,6 +283,7 @@ export interface STRangedWeapon {
   av: number;
   bp: number;
   equipped: boolean;
+  carryState?: STCarryState;
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -220,6 +307,7 @@ export interface STHthWeapon {
   av: number;
   bp: number;
   equipped: boolean;
+  carryState?: STCarryState;
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -237,6 +325,9 @@ export interface STArmorItem {
   tl: number;
   costCr: number;
   equipped: boolean;
+  carryState?: STCarryState;
+  /** SpaceTime p. 68: Ballistic Cloth provides 1/4(u) AV vs sharp thrust/puncture */
+  isBallisticCloth?: boolean;
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -256,6 +347,7 @@ export interface STGearItem {
   costCr: number;
   location: string;
   equipped: boolean;
+  carryState?: STCarryState;
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -318,12 +410,26 @@ export interface SpaceTimeCharacter {
   initiativeMod: number;
   /** Optional skill ID used for the Combat quick-box "Init" display */
   initSkillId?: string | null;
-  /** In-play Stamina / Exertion loss (interactive even when sheet is locked) */
+  /** In-play Stamina / Exertion loss (-1 to STA, STR, and all Skills per p. 27) */
   staminaLoss: number;
+  /** Drug impairment tracker (recovers at 1/10th max effect per step, p. 67) */
+  drugImpairment: number;
+  /** Optional Armor vs. Speed rule (-4 per 10%(u) of worn armor mass, p. 69) */
+  armorVsSpeedRule: boolean;
   /** Wearing boots/shoes/gauntlets/knucks upgrades unarmed Punch/Kick from Class IV to Class III */
   hthFootwearOrGauntlets: boolean;
-  /** SpaceTime p. 122 7x6 Impairments Matrix */
-  impairments: Record<STImpairLocKey, Record<STImpairStatKey, number>>;
+  /** SpaceTime p. 122 combined 7x6 Impairments Matrix (kept in sync with lethal + bruise) */
+  impairments: STImpairmentMatrix;
+  /** Separate Lethal (BP) Impairments Matrix (heals in days, p. 67) */
+  lethalImpairments: STImpairmentMatrix;
+  /** Separate Bruise (BR) Impairments Matrix (heals in hours, p. 67) */
+  bruiseImpairments: STImpairmentMatrix;
+  /** Broken bone flags per region (first 1 pt of lethal impairment takes 4x time to heal, p. 62) */
+  brokenLocations: Record<STImpairLocKey, boolean>;
+  /** Active combat trauma conditions (Stun, Daze, Unconscious, Out of It, Eventually Fatal, Fatal, Perm Check) */
+  activeConditions: STActiveCondition[];
+  /** Renegade Dreams Cyberspace state (Brain Implant, Cyberdeck, Active Programs/Skills) */
+  cyberspace: STCyberspaceState;
   traits: STTrait[];
   skills: STSkill[];
   rangedWeapons: STRangedWeapon[];
@@ -378,7 +484,13 @@ export interface STCyberspaceLoad {
 export interface STDerived {
   effectiveAttrs: Record<STAttrKey, number>;
   aptitudes: Record<STAttrKey, number>;
+  combinedImpairments: STImpairmentMatrix;
   impairmentTotals: Record<STImpairStatKey, number>;
+  unusableLocations: Record<STImpairLocKey, boolean>;
+  staminaSkillPenalty: number;
+  totalSkillPenalty: number;
+  disadCategoryTotals: Record<STDisadCategory, number>;
+  disadCapViolations: string[];
   sexHeightMod: number;
   originHeightMod: number;
   effectiveHeightRoll: number;
@@ -400,9 +512,11 @@ export interface STDerived {
   offPhaseMod: number;
   maxLiftKg: number;
   freeCarryKg: number;
+  wornArmorMassKg: number;
   gearCarriedMassKg: number;
   carriedMassKg: number;
   encumbranceSteps: number;
+  armorSpeedExtraPenalty: number;
   encumbranceSpeedPenalty: number;
   runningSpeedMs: number;
   martialArtsLevel: number;
@@ -751,8 +865,15 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     initiativeMod: 0,
     initSkillId: null,
     staminaLoss: 0,
+    drugImpairment: 0,
+    armorVsSpeedRule: false,
     hthFootwearOrGauntlets: false,
     impairments: createEmptyImpairments(),
+    lethalImpairments: createEmptyImpairments(),
+    bruiseImpairments: createEmptyImpairments(),
+    brokenLocations: { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false },
+    activeConditions: [],
+    cyberspace: createDefaultCyberspaceState(),
     traits: [],
     skills: [
       {
@@ -805,17 +926,59 @@ export function normalizeSpaceTimeCharacter(
       }
     }
   }
-  const impairments = createEmptyImpairments();
-  if (raw.impairments && typeof raw.impairments === 'object') {
-    for (const loc of ST_IMPAIR_LOCS) {
-      const row = raw.impairments[loc.key];
-      if (row && typeof row === 'object') {
-        for (const stat of ST_IMPAIR_STATS) {
-          impairments[loc.key][stat] = Math.round(Number(row[stat]) || 0);
+  const readMatrix = (src: unknown): STImpairmentMatrix => {
+    const m = createEmptyImpairments();
+    if (src && typeof src === 'object') {
+      const obj = src as Record<string, Record<string, unknown>>;
+      for (const loc of ST_IMPAIR_LOCS) {
+        const row = obj[loc.key];
+        if (row && typeof row === 'object') {
+          for (const stat of ST_IMPAIR_STATS) {
+            m[loc.key][stat] = Math.round(Number(row[stat]) || 0);
+          }
         }
       }
     }
+    return m;
+  };
+  const legacyImpairments = readMatrix(raw.impairments);
+  const hasSeparate =
+    (raw.lethalImpairments && typeof raw.lethalImpairments === 'object') ||
+    (raw.bruiseImpairments && typeof raw.bruiseImpairments === 'object');
+  const lethalImpairments = hasSeparate ? readMatrix(raw.lethalImpairments) : legacyImpairments;
+  const bruiseImpairments = hasSeparate ? readMatrix(raw.bruiseImpairments) : createEmptyImpairments();
+  const impairments = createEmptyImpairments();
+  for (const loc of ST_IMPAIR_LOCS) {
+    for (const stat of ST_IMPAIR_STATS) {
+      impairments[loc.key][stat] = lethalImpairments[loc.key][stat] + bruiseImpairments[loc.key][stat];
+    }
   }
+  const brokenLocations: Record<STImpairLocKey, boolean> = {
+    head: Boolean(raw.brokenLocations?.head),
+    rArm: Boolean(raw.brokenLocations?.rArm),
+    lArm: Boolean(raw.brokenLocations?.lArm),
+    torso: Boolean(raw.brokenLocations?.torso),
+    rLeg: Boolean(raw.brokenLocations?.rLeg),
+    lLeg: Boolean(raw.brokenLocations?.lLeg),
+    all: Boolean(raw.brokenLocations?.all),
+  };
+  const activeConditions: STActiveCondition[] = Array.isArray(raw.activeConditions)
+    ? raw.activeConditions.map((c) => ({
+        ...c,
+        id: typeof c.id === 'string' && c.id ? c.id : makeStId('cond'),
+      }))
+    : [];
+  const defaultCyb = createDefaultCyberspaceState();
+  const rawCyb = raw.cyberspace && typeof raw.cyberspace === 'object' ? raw.cyberspace : null;
+  const cyberspace: STCyberspaceState = rawCyb
+    ? {
+        hasBrainImplant: Boolean(rawCyb.hasBrainImplant),
+        jackedIn: Boolean(rawCyb.jackedIn),
+        deckName: typeof rawCyb.deckName === 'string' ? rawCyb.deckName : defaultCyb.deckName,
+        deckInt: Math.max(0, Math.round(Number(rawCyb.deckInt) || 0)),
+        programs: Array.isArray(rawCyb.programs) ? rawCyb.programs : defaultCyb.programs,
+      }
+    : defaultCyb;
 
   const rawSkills = Array.isArray(raw.skills) ? raw.skills : blank.skills;
   const normalizedSkills: STSkill[] = rawSkills.map((sk) => {
@@ -903,9 +1066,16 @@ export function normalizeSpaceTimeCharacter(
     brMod: Math.round(Number(raw.brMod) || 0),
     initiativeMod: Math.round(Number(raw.initiativeMod) || 0),
     staminaLoss: Math.max(0, Math.round(Number(raw.staminaLoss) || 0)),
+    drugImpairment: Math.max(0, Math.round(Number(raw.drugImpairment) || 0)),
+    armorVsSpeedRule: Boolean(raw.armorVsSpeedRule),
     hthFootwearOrGauntlets: Boolean(raw.hthFootwearOrGauntlets),
     attrs,
     impairments,
+    lethalImpairments,
+    bruiseImpairments,
+    brokenLocations,
+    activeConditions,
+    cyberspace,
     traits: Array.isArray(raw.traits) ? raw.traits : [],
     skills: normalizedSkills,
     rangedWeapons: Array.isArray(raw.rangedWeapons) ? raw.rangedWeapons : [],
@@ -1052,7 +1222,7 @@ export function calcSpaceTimeArmorByLocation(armors: STArmorItem[]): Record<STAr
     lLeg: { avTotal: 0, avBlunt: 0, items: [] },
   };
   for (const a of armors || []) {
-    if (!a.equipped) continue;
+    if (getSTCarryState(a) !== 'equipped') continue;
     const low = (a.locations || '').toLowerCase();
     const targets = new Set<STArmorLocKey>();
     if (low.includes('all') || low.includes('full')) {
@@ -1092,7 +1262,8 @@ export function calcSpaceTimeArmorByLocation(armors: STArmorItem[]): Record<STAr
 
 /** Full SpaceTime / TimeLords Character Derived Calculation Engine */
 export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
-  // 1. Sum impairment columns
+  // 1. Combine Lethal + Bruise Impairment Matrices & flag Unusable regions (<= -20, p. 61)
+  const combinedImpairments = createEmptyImpairments();
   const impairmentTotals: Record<STImpairStatKey, number> = {
     INT: 0,
     DEX: 0,
@@ -1101,20 +1272,38 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     RUN: 0,
     SKILL: 0,
   };
+  const unusableLocations: Record<STImpairLocKey, boolean> = {
+    head: false,
+    rArm: false,
+    lArm: false,
+    torso: false,
+    rLeg: false,
+    lLeg: false,
+    all: false,
+  };
+  const hasSeparateMatrices = Boolean(ch.lethalImpairments || ch.bruiseImpairments);
   for (const loc of ST_IMPAIR_LOCS) {
-    const row = ch.impairments?.[loc.key];
-    if (!row) continue;
+    let worstInRow = 0;
     for (const st of ST_IMPAIR_STATS) {
-      impairmentTotals[st] += Number(row[st]) || 0;
+      const val = hasSeparateMatrices
+        ? (Number(ch.lethalImpairments?.[loc.key]?.[st]) || 0) +
+          (Number(ch.bruiseImpairments?.[loc.key]?.[st]) || 0)
+        : Number(ch.impairments?.[loc.key]?.[st]) || 0;
+      combinedImpairments[loc.key][st] = val;
+      impairmentTotals[st] += val;
+      if (val < worstInRow) worstInRow = val;
     }
+    unusableLocations[loc.key] = worstInRow <= -20;
   }
 
-  // 2. Effective attributes & aptitudes (with Impairments and Stamina/Exertion loss)
+  // 2. Effective attributes & aptitudes (Impairments + Stamina Loss p. 27: -1 to STA, STR, & all Skills)
   const effectiveAttrs = {} as Record<STAttrKey, number>;
   const aptitudes = {} as Record<STAttrKey, number>;
   const basePlusAdjAttrs = {} as Record<STAttrKey, number>;
   let apSpentAttrs = 0;
   const staminaLoss = Math.max(0, Math.round(Number(ch.staminaLoss) || 0));
+  const drugImp = Math.max(0, Math.round(Number(ch.drugImpairment) || 0));
+  const brainImplantBonus = ch.cyberspace?.hasBrainImplant ? 2 : 0;
 
   for (const k of ST_ATTR_KEYS) {
     const entry = ch.attrs[k] || { base: 0, adj: 0, bank: 0 };
@@ -1124,12 +1313,16 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       k === 'INT' || k === 'DEX' || k === 'STR' || k === 'STA'
         ? impairmentTotals[k]
         : 0;
-    const staExert = k === 'STA' ? -staminaLoss : 0;
-    const eff = Math.max(0, Math.round(basePlusAdj + impMod + staExert));
+    // SpaceTime p. 27: Each point of Stamina loss gives -1 to STA, STR, and all Skills
+    const staExert = k === 'STA' || k === 'STR' ? -staminaLoss : 0;
+    const cyberBonus = k === 'INT' ? brainImplantBonus : 0;
+    const eff = Math.max(0, Math.round(basePlusAdj + cyberBonus + impMod + staExert));
     effectiveAttrs[k] = eff;
     aptitudes[k] = stAptitude(eff);
     apSpentAttrs += stAttrCost(entry.base) + Math.max(0, Math.round(entry.bank || 0));
   }
+  const staminaSkillPenalty = -staminaLoss;
+  const totalSkillPenalty = impairmentTotals.SKILL - staminaLoss - drugImp;
 
   // 3. Height & Weight (SpaceTime pp. 20-22 & TimeLords p. 36)
   const tableHw = stHeightWeightFromTable(
@@ -1175,10 +1368,11 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const bodyPoints = Math.max(1, baseBp + Math.round(Number(ch.bpMod) || 0));
   const bruisePoints = Math.max(1, baseBp + Math.round(Number(ch.brMod) || 0));
 
-  // 5. Carried Mass & Encumbrance (SpaceTime pp. 22, 24, 74)
+  // 5. Carried Mass & Encumbrance (SpaceTime pp. 22, 24, 69, 74)
   const maxLiftKg = Math.max(1, effectiveAttrs.STR * effectiveAttrs.STR);
   const freeCarryKg = Math.round(maxLiftKg * 0.1 * 10) / 10;
   let gearCarriedMassKg = 0;
+  let wornArmorMassKg = 0;
   let totalEquipmentCostCr = 0;
   let unloggedEquipmentCostCr = 0;
 
@@ -1186,25 +1380,30 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     const c = Number(w.costCr) || 0;
     totalEquipmentCostCr += c;
     if (!w.paidViaWallet) unloggedEquipmentCostCr += c;
-    if (w.equipped) gearCarriedMassKg += Number(w.massKg) || 0;
+    if (getSTCarryState(w) !== 'stowed') gearCarriedMassKg += Number(w.massKg) || 0;
   }
   for (const w of ch.hthWeapons || []) {
     const c = Number(w.costCr) || 0;
     totalEquipmentCostCr += c;
     if (!w.paidViaWallet) unloggedEquipmentCostCr += c;
-    if (w.equipped) gearCarriedMassKg += Number(w.massKg) || 0;
+    if (getSTCarryState(w) !== 'stowed') gearCarriedMassKg += Number(w.massKg) || 0;
   }
   for (const a of ch.armors || []) {
     const c = Number(a.costCr) || 0;
     totalEquipmentCostCr += c;
     if (!a.paidViaWallet) unloggedEquipmentCostCr += c;
-    if (a.equipped) gearCarriedMassKg += Number(a.massKg) || 0;
+    const st = getSTCarryState(a);
+    if (st !== 'stowed') {
+      const m = Number(a.massKg) || 0;
+      gearCarriedMassKg += m;
+      if (st === 'equipped') wornArmorMassKg += m;
+    }
   }
   for (const g of ch.equipment || []) {
     const c = Number(g.costCr) || 0;
     totalEquipmentCostCr += c;
     if (!g.paidViaWallet) unloggedEquipmentCostCr += c;
-    if (g.equipped) gearCarriedMassKg += Number(g.massKg) || 0;
+    if (getSTCarryState(g) !== 'stowed') gearCarriedMassKg += Number(g.massKg) || 0;
   }
   for (const e of ch.enhancements || []) {
     const c = Number(e.costCr) || 0;
@@ -1212,12 +1411,16 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     if (!e.paidViaWallet) unloggedEquipmentCostCr += c;
   }
   gearCarriedMassKg = Math.round(gearCarriedMassKg * 100) / 100;
+  wornArmorMassKg = Math.round(wornArmorMassKg * 100) / 100;
   const carriedMassKg = Math.round((gearCarriedMassKg + permanentWeightEncumbranceKg) * 100) / 100;
 
   const excessMass = Math.max(0, carriedMassKg - freeCarryKg);
   const stepKg = Math.max(0.1, maxLiftKg * 0.1);
   const encumbranceSteps = excessMass > 0 ? Math.ceil(excessMass / stepKg) : 0;
-  const encumbranceSpeedPenalty = encumbranceSteps * 2;
+  // Optional Armor vs. Speed (p. 69): worn armor mass incurs -4 per 10%(u) instead of -2 (an extra -2 per 10%(u) of worn armor)
+  const armorSteps = ch.armorVsSpeedRule && wornArmorMassKg > 0 ? Math.ceil(wornArmorMassKg / stepKg) : 0;
+  const armorSpeedExtraPenalty = ch.armorVsSpeedRule ? armorSteps * 2 : 0;
+  const encumbranceSpeedPenalty = encumbranceSteps * 2 + armorSpeedExtraPenalty;
 
   // 6. Speed & Actions (SpaceTime pp. 22, 42 — dynamically reflects Impairments, Encumbrance, & Exhaustion)
   const physicalSpeedUnimpaired = Math.max(
@@ -1229,11 +1432,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     Math.floor((effectiveAttrs.STR + effectiveAttrs.DEX) / 2)
   );
   const exhausted = staminaLoss > 0 && effectiveAttrs.STA <= 0;
-  const staminaSpeedPenalty = exhausted
-    ? 4
-    : staminaLoss > 0 && effectiveAttrs.STA < Math.ceil(Math.max(1, basePlusAdjAttrs.STA) / 2)
-      ? 2
-      : 0;
+  // Stamina loss already drops STR by -staminaLoss (affecting physicalSpeedBase); add exhaustion flag penalty only at 0 STA
+  const staminaSpeedPenalty = exhausted ? 2 : 0;
   const physicalSpeedEff = Math.max(
     1,
     physicalSpeedBase - encumbranceSpeedPenalty - staminaSpeedPenalty
@@ -1245,18 +1445,41 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     Math.round(physicalSpeedBase / 2) - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
   );
 
-  // 7. Traits (Value < 0 reduces spent points, Value > 0 spends points)
+  // 7. Traits & Disadvantage 20 AP/SP Category Cap Tracking (SpaceTime pp. 22-23)
   let apSpentTraits = 0;
   let spSpentTraits = 0;
+  const disadCategoryTotals: Record<STDisadCategory, number> = {
+    weight: Math.abs(tableHw.clampedWeightMod) * 5,
+    attr_max: 0,
+    handicap: 0,
+    psych: 0,
+    enemy: 0,
+    advantage: 0,
+    other: 0,
+  };
   for (const tr of ch.traits || []) {
     const v = Math.round(Number(tr.value) || 0);
     if (tr.pool === 'S') spSpentTraits += v;
     else apSpentTraits += v;
+    if (v < 0) {
+      const cat: STDisadCategory = tr.category || 'other';
+      disadCategoryTotals[cat] = (disadCategoryTotals[cat] || 0) + Math.abs(v);
+    } else if (v > 0) {
+      disadCategoryTotals.advantage += v;
+    }
   }
   for (const enh of ch.enhancements || []) {
     apSpentTraits += Math.round(Number(enh.apCost) || 0);
     spSpentTraits += Math.round(Number(enh.spCost) || 0);
   }
+  const disadCapViolations: string[] = [];
+  (['weight', 'attr_max', 'handicap', 'psych', 'enemy', 'other'] as STDisadCategory[]).forEach((cat) => {
+    if (disadCategoryTotals[cat] > 20) {
+      disadCapViolations.push(
+        `${ST_DISAD_CATEGORY_INFO[cat].label}: ${disadCategoryTotals[cat]} pts (exceeds SpaceTime 20 AP/SP cap)`
+      );
+    }
+  });
 
   // 8. Skills, Specific Skills, Illiterate refund, Martial Arts & Quick Init
   const skillById = new Map<string, STSkill>();
@@ -1396,7 +1619,13 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   return {
     effectiveAttrs,
     aptitudes,
+    combinedImpairments,
     impairmentTotals,
+    unusableLocations,
+    staminaSkillPenalty,
+    totalSkillPenalty,
+    disadCategoryTotals,
+    disadCapViolations,
     sexHeightMod: tableHw.sexHeightMod,
     originHeightMod: tableHw.originHeightMod,
     effectiveHeightRoll: tableHw.effectiveHeightRoll,
@@ -1417,9 +1646,11 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     offPhaseMod,
     maxLiftKg,
     freeCarryKg,
+    wornArmorMassKg,
     gearCarriedMassKg,
     carriedMassKg,
     encumbranceSteps,
+    armorSpeedExtraPenalty,
     encumbranceSpeedPenalty,
     runningSpeedMs,
     martialArtsLevel,

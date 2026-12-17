@@ -9,8 +9,21 @@ import {
   createBlankSpaceTimeCharacter,
   makeStId,
 } from '../engine/spacetimeMath';
+import type { STCloseGroup } from '../engine/spacetimeRulesEngine';
 
-// ── SPACETIME (1988) / TIMELORDS SKILL CATALOG (pp. 32–40) ───────────────────
+// ── SPACETIME (1988) / TIMELORDS + RENEGADE DREAMS SKILL CATALOG (pp. 29–40) ──
+
+export type STSkillCategory =
+  | 'Combat'
+  | 'Vehicle'
+  | 'Outdoors & Social'
+  | 'Trades & Repair'
+  | 'Engineering'
+  | 'Arts & Sciences'
+  | 'Languages'
+  | 'Medical'
+  | 'Criminal & Covert'
+  | 'Cyberspace';
 
 export interface STSkillCatalogEntry {
   name: string;
@@ -18,7 +31,9 @@ export interface STSkillCatalogEntry {
   /** Governing attributes (for multi-attribute skills, SpaceTime pp. 21, 30) */
   attrs?: STAttrKey[];
   diff: number;
-  category: 'Combat' | 'Physical' | 'Vehicle' | 'Technical' | 'Knowledge' | 'Social' | 'Survival';
+  category: STSkillCategory;
+  /** SpaceTime p. 32 Skill Relations Closely Related Box */
+  closeGroup: STCloseGroup;
   requiresReading?: boolean;
   note?: string;
 }
@@ -35,93 +50,186 @@ export const ST_NATIVE_LANGUAGES: { name: string; diff: number; note: string }[]
 ];
 
 export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
-  // Combat
-  { name: 'Pistol', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Handguns & revolvers' },
-  { name: 'Rifle', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Rifles, carbines, shotguns' },
-  { name: 'Submachinegun', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Automatic & burst small arms' },
-  { name: 'Heavy Weapons', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', note: 'LMGs, cannons, launchers' },
-  { name: 'Energy Weapons', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Lasers, masers, plasma' },
-  { name: 'Bow', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', note: 'Longbow, recurve, compound' },
-  { name: 'Throwing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Grenades, knives, spears' },
-  { name: 'Martial Arts', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Combat', note: '+2 effective STR/level for unarmed Punch/Kick (p. 33)' },
-  { name: 'Brawling / HTH', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Unarmed punching, grappling' },
-  { name: 'Knife', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Daggers & combat blades' },
-  { name: 'Sword', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', note: 'Blades, sabers, broadswords' },
-  { name: 'Melee Weapon', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Clubs, axes, polearms' },
-  { name: 'Shield', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Active blocking & shield bash' },
-  { name: 'Dodge', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', note: 'Evading ranged & melee attacks' },
-  { name: 'Quick-Draw', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', note: 'Fast draw & initiative edge' },
-  { name: 'Tactics', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Combat', requiresReading: true, note: 'Small-unit & battlefield leadership' },
+  // ── COMBAT (pp. 33-34) ──
+  { name: 'Pistol', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'firearms', note: 'Handguns & revolvers' },
+  { name: 'Rifle', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'firearms', note: 'Rifles, carbines, sporting guns' },
+  { name: 'Shotgun', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'firearms', note: 'Pump, semi-auto & combat shotguns' },
+  { name: 'Submachinegun', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'firearms', note: 'Automatic & burst small arms' },
+  { name: 'Energy Weapons', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'firearms', note: 'Lasers, masers, plasma pistols/rifles' },
+  { name: 'Heavy Weapons', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'heavy_weapons', note: 'LMGs, autocannons, missile launchers' },
+  { name: 'Artillery / Gunnery', attr: 'INT', attrs: ['INT', 'DEX'], diff: 4, category: 'Combat', closeGroup: 'heavy_weapons', requiresReading: true, note: 'Indirect fire, vehicle/ship turrets' },
+  { name: 'Bow', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'archery_thrown', note: 'Longbow, recurve, compound' },
+  { name: 'Crossbow', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'archery_thrown', note: 'Mechanical & repeating crossbows' },
+  { name: 'Throwing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'archery_thrown', note: 'Grenades, knives, spears, shuriken' },
+  { name: 'Martial Arts', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Combat', closeGroup: 'unarmed', note: '+2 effective STR/level for unarmed Punch/Kick (p. 33)' },
+  { name: 'Brawling / HTH', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'unarmed', note: 'Unarmed punching, kicking, dirty fighting' },
+  { name: 'Boxing', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'unarmed', note: 'Focused strikes & footwork' },
+  { name: 'Wrestling / Grappling', attr: 'DEX', attrs: ['DEX', 'STR'], diff: 2, category: 'Combat', closeGroup: 'unarmed', note: 'Holds, pins, throws, takedowns' },
+  { name: 'Knife', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'melee_blades', note: 'Daggers & combat blades' },
+  { name: 'Sword', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'melee_blades', note: 'Blades, sabers, katanas, broadswords' },
+  { name: 'Fencing', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Combat', closeGroup: 'melee_blades', note: 'Rapiers, foils, thrusting duels' },
+  { name: 'Melee Weapon', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'melee_blunt', note: 'Clubs, batons, axes, hammers' },
+  { name: 'Polearm / Staff', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'melee_blunt', note: 'Spears, quarterstaves, halberds' },
+  { name: 'Shield', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'melee_blunt', note: 'Active blocking & shield bash' },
+  { name: 'Dodge', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'athletics', note: 'Evading ranged & melee attacks' },
+  { name: 'Quick-Draw', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'firearms', note: 'Fast draw & initiative edge' },
+  { name: 'Tactics', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Combat', closeGroup: 'social_persuasion', requiresReading: true, note: 'Small-unit & battlefield command' },
 
-  // Physical
-  { name: 'Climbing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Physical' },
-  { name: 'Catfall', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Physical', note: 'Reduces falling damage' },
-  { name: 'Acrobatics', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Physical' },
-  { name: 'Stealth', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Physical', note: 'Silent movement & concealment' },
-  { name: 'Swimming', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Physical' },
-  { name: 'Running', attr: 'STA', attrs: ['STA'], diff: 0, category: 'Physical' },
-  { name: 'Zero-G Maneuver', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Physical', note: 'Microgravity movement & combat' },
-  { name: 'Sleight of Hand', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Physical' },
-  { name: 'Lockpicking', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Physical' },
+  // ── VEHICLE (p. 38) ──
+  { name: 'Auto-Driving', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle', closeGroup: 'ground_vehicles', note: 'Cars, vans, light wheeled vehicles' },
+  { name: 'Motorcycle', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle', closeGroup: 'ground_vehicles', note: 'Two- & three-wheel cycles' },
+  { name: 'Heavy Truck / Wheeled', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Vehicle', closeGroup: 'ground_vehicles', note: 'Rigs, APCs, multi-axle haulers' },
+  { name: 'Tracked Vehicles', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Vehicle', closeGroup: 'ground_vehicles', note: 'Tanks, armored crawlers, tractors' },
+  { name: 'Hovercraft / Grav', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Vehicle', closeGroup: 'ground_vehicles', note: 'Air-cushion & low-alt grav skimmers' },
+  { name: 'Powerboat', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle', closeGroup: 'water_vehicles', note: 'Motorboats, hydrofoils, patrol craft' },
+  { name: 'Motor Yacht', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 2, category: 'Vehicle', closeGroup: 'water_vehicles', note: 'SpaceTime p. 38 (DEX/INT)' },
+  { name: 'Sail Ship', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 8, category: 'Vehicle', closeGroup: 'water_vehicles', note: 'SpaceTime p. 38 (DEX/INT)' },
+  { name: 'Submarine / Submersible', attr: 'INT', attrs: ['INT', 'DEX'], diff: 4, category: 'Vehicle', closeGroup: 'water_vehicles', requiresReading: true, note: 'Deep-sea & military subs' },
+  { name: 'Aircraft Pilot', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Vehicle', closeGroup: 'air_vehicles', requiresReading: true, note: 'Prop & civilian fixed-wing aircraft' },
+  { name: 'Jet / Supersonic Pilot', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Vehicle', closeGroup: 'air_vehicles', requiresReading: true, note: 'High-performance military jets' },
+  { name: 'Helicopter / VTOL', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Vehicle', closeGroup: 'air_vehicles', requiresReading: true, note: 'Rotorcraft & vectored-thrust craft' },
+  { name: 'Spacecraft Pilot', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 6, category: 'Vehicle', closeGroup: 'space_vehicles', requiresReading: true, note: 'Orbital shuttles & interplanetary ships' },
+  { name: 'Zero-G Maneuver', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Vehicle', closeGroup: 'space_vehicles', note: 'Microgravity movement, thrusters & combat' },
+  { name: 'Vacc Suit', attr: 'INT', attrs: ['INT', 'DEX'], diff: 0, category: 'Vehicle', closeGroup: 'space_vehicles', note: 'SpaceTime p. 39 (INT/DEX)' },
+  { name: 'Riding', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle', closeGroup: 'outdoors_survival', note: 'Horses & riding beasts' },
 
-  // Vehicle
-  { name: 'Auto-Driving', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle', note: 'Cars, trucks, wheeled vehicles' },
-  { name: 'Motorcycle', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle' },
-  { name: 'Tracked Vehicles', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Vehicle' },
-  { name: 'Aircraft Pilot', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Vehicle', requiresReading: true },
-  { name: 'Helicopter / VTOL', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Vehicle', requiresReading: true },
-  { name: 'Spacecraft Pilot', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Vehicle', requiresReading: true, note: 'Orbital & interplanetary craft' },
-  { name: 'Motor Yacht', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 2, category: 'Vehicle', note: 'SpaceTime p. 38 (DEX/INT)' },
-  { name: 'Sail Ship', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 8, category: 'Vehicle', note: 'SpaceTime p. 38 (DEX/INT)' },
-  { name: 'Riding', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Vehicle' },
+  // ── OUTDOORS & SOCIAL (pp. 33–39) ──
+  { name: 'Area Knowledge', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'SpaceTime p. 35 — adjust diff by Area/Population table (-4 to +8)' },
+  { name: 'Survival', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'SpaceTime p. 39 (INT/PER)' },
+  { name: 'Tracking', attr: 'PER', attrs: ['PER'], diff: 2, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Following trails & spoor' },
+  { name: 'Navigation', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', requiresReading: true, note: 'Maps, compass, GPS & land/sea reckoning' },
+  { name: 'Camouflage', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Concealing gear, camps & snipers' },
+  { name: 'Animal Handling', attr: 'INT', attrs: ['INT', 'WIL'], diff: 2, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Training & calming beasts' },
+  { name: 'Scrounging', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Locating scarce supplies & parts' },
+  { name: 'Climbing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Rock, urban & rope ascent' },
+  { name: 'Catfall', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Reduces falling damage' },
+  { name: 'Acrobatics', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Tumbling, vaults, balance' },
+  { name: 'Swimming', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Surface & underwater swimming' },
+  { name: 'Running', attr: 'STA', attrs: ['STA'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Sprint & distance endurance' },
+  { name: 'Persuasion', attr: 'APP', attrs: ['APP'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Diplomacy, negotiation & charm' },
+  { name: 'Streetwise', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Underworld contacts & black markets' },
+  { name: 'Bribery', attr: 'INT', attrs: ['INT', 'BRV'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'SpaceTime p. 34 (INT/BRV)' },
+  { name: 'Con Man / Fast Talk', attr: 'INT', attrs: ['INT', 'BRV', 'APP'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'SpaceTime p. 34 (INT/BRV/APP)' },
+  { name: 'Interrogation', attr: 'WIL', attrs: ['WIL'], diff: 2, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Questioning & extracting truth' },
+  { name: 'Intimidation', attr: 'BRV', attrs: ['BRV'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Coercion & threat display' },
+  { name: 'Leadership', attr: 'BRV', attrs: ['BRV'], diff: 2, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Command, morale & squad rally' },
+  { name: 'Etiquette / Protocol', attr: 'INT', attrs: ['INT', 'APP'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Corporate, diplomatic & high-society manners' },
+  { name: 'Trading / Haggling', attr: 'INT', attrs: ['INT', 'APP'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Appraisal & deal-making' },
+  { name: 'Seduction', attr: 'APP', attrs: ['APP'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'Romantic manipulation' },
+  { name: 'Gambling', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Outdoors & Social', closeGroup: 'social_persuasion', note: 'SpaceTime p. 36 (INT/PER)' },
 
-  // Technical
-  { name: 'Electronics', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Technical', requiresReading: true },
-  { name: 'Electrician', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 0, category: 'Technical', requiresReading: true, note: 'SpaceTime p. 35 (DEX/INT)' },
-  { name: 'Machinist', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 0, category: 'Technical', requiresReading: true, note: 'SpaceTime p. 35 (DEX/INT)' },
-  { name: 'Computers', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Technical', requiresReading: true },
-  { name: 'Mechanics', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Technical', requiresReading: true },
-  { name: 'Gunsmithing', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Technical', requiresReading: true },
-  { name: 'Demolitions', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Technical', requiresReading: true },
-  { name: 'Security Systems', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Technical', requiresReading: true },
-  { name: 'Sensors / Comms', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Technical', requiresReading: true },
-  { name: 'Astrogation', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Technical', requiresReading: true },
-  { name: 'Medicine', attr: 'INT', attrs: ['INT'], diff: 8, category: 'Technical', requiresReading: true, note: 'Surgery & trauma treatment' },
-  { name: 'First Aid', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Technical', note: 'Field stabilization & bandaging' },
+  // ── TRADES & REPAIR (pp. 35, 38) ──
+  { name: 'Mechanics / Mech Repair', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Trades & Repair', closeGroup: 'mechanics_repair', requiresReading: true, note: 'General machinery & engine repair' },
+  { name: 'Automotive Repair', attr: 'INT', attrs: ['INT', 'DEX'], diff: 2, category: 'Trades & Repair', closeGroup: 'mechanics_repair', requiresReading: true, note: 'Ground vehicle maintenance' },
+  { name: 'Aircraft / Spacecraft Repair', attr: 'INT', attrs: ['INT', 'DEX'], diff: 4, category: 'Trades & Repair', closeGroup: 'mechanics_repair', requiresReading: true, note: 'Airframe, thruster & hull repair' },
+  { name: 'Gunsmithing / Armorer', attr: 'INT', attrs: ['INT', 'DEX'], diff: 4, category: 'Trades & Repair', closeGroup: 'mechanics_repair', requiresReading: true, note: 'Firearms & armor fabrication/repair' },
+  { name: 'Electronics Repair', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Trades & Repair', closeGroup: 'electronics_comp', requiresReading: true, note: 'Circuitry, comms & hardware servicing' },
+  { name: 'Computer Repair', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Trades & Repair', closeGroup: 'electronics_comp', requiresReading: true, note: 'Cyberdecks, mainframes & peripherals' },
+  { name: 'Electrician', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 0, category: 'Trades & Repair', closeGroup: 'electronics_comp', requiresReading: true, note: 'SpaceTime p. 35 (DEX/INT)' },
+  { name: 'Machinist', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 0, category: 'Trades & Repair', closeGroup: 'mechanics_repair', requiresReading: true, note: 'SpaceTime p. 35 (DEX/INT)' },
+  { name: 'Welding / Metalwork', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Trades & Repair', closeGroup: 'mechanics_repair', note: 'Fabrication, cutting torches & hull patching' },
+  { name: 'Carpentry / Masonry', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 0, category: 'Trades & Repair', closeGroup: 'mechanics_repair', note: 'Construction & woodworking' },
+  { name: 'Locksmithing', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 2, category: 'Trades & Repair', closeGroup: 'mechanics_repair', note: 'Keying & servicing mechanical locks' },
+  { name: 'Cooking / Culinary', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Trades & Repair', closeGroup: 'arts_performance', note: 'Food preparation & field rations' },
+  { name: 'Farming / Hydroponics', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Trades & Repair', closeGroup: 'outdoors_survival', note: 'Agriculture & orbital life-support crops' },
 
-  // Knowledge & Languages (SpaceTime p. 37)
-  { name: 'Anglic', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Knowledge', note: 'Standard language (+0, p. 37)' },
-  { name: 'Uman', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Knowledge', note: 'Uman language (+0, p. 37)' },
-  { name: 'Space', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Knowledge', note: 'Spacer cant/jargon (-5, p. 37)' },
-  { name: 'Street', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Knowledge', note: 'Street slang/jargon (-5, p. 37)' },
-  { name: 'Searching', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Knowledge' },
-  { name: 'Observation', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Knowledge' },
-  { name: 'Physics / Science', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Knowledge', requiresReading: true },
-  { name: 'Biology / Chemistry', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Knowledge', requiresReading: true },
-  { name: 'History', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Knowledge', requiresReading: true },
-  { name: 'Law / Bureaucracy', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Knowledge', requiresReading: true },
-  { name: 'Cryptography', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Knowledge', requiresReading: true },
-  { name: 'Gambling', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Knowledge', note: 'SpaceTime p. 36 (INT/PER)' },
-  { name: 'Music', attr: 'INT', attrs: ['INT', 'PER', 'DEX'], diff: 0, category: 'Knowledge', note: 'SpaceTime p. 37 (INT/PER/DEX)' },
+  // ── ENGINEERING (p. 36) ──
+  { name: 'Mechanical Engineering', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Design of engines, vehicles & structures' },
+  { name: 'Electrical Engineering', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Power grids, microelectronics & sensors' },
+  { name: 'Computer Engineering', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Deck architecture, AI & neural interfaces' },
+  { name: 'Aerospace Engineering', attr: 'INT', attrs: ['INT'], diff: 8, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Spacecraft, orbital habitats & drives' },
+  { name: 'Chemical Engineering', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Fuels, explosives, polymers & synths' },
+  { name: 'Civil / Structural Eng.', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Domes, bridges, fortifications' },
+  { name: 'Robotics / Cybernetics', attr: 'INT', attrs: ['INT'], diff: 8, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Drones, cyberlimbs & neural implants' },
+  { name: 'Nuclear / Fusion Eng.', attr: 'INT', attrs: ['INT'], diff: 8, category: 'Engineering', closeGroup: 'engineering', requiresReading: true, note: 'Reactors, radiation shielding' },
+  { name: 'Sensors / Comms', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Engineering', closeGroup: 'electronics_comp', requiresReading: true, note: 'Radar, lidar, EW & tightbeam comms' },
 
-  // Social
-  { name: 'Persuasion', attr: 'APP', attrs: ['APP'], diff: 0, category: 'Social' },
-  { name: 'Streetwise', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Social' },
-  { name: 'Bribery', attr: 'INT', attrs: ['INT', 'BRV'], diff: 0, category: 'Social', note: 'SpaceTime p. 34 (INT/BRV)' },
-  { name: 'Con Man', attr: 'INT', attrs: ['INT', 'BRV', 'APP'], diff: 0, category: 'Social', note: 'SpaceTime p. 34 (INT/BRV/APP)' },
-  { name: 'Acting', attr: 'INT', attrs: ['INT', 'PER', 'APP'], diff: 0, category: 'Social', note: 'SpaceTime p. 33 (INT/PER/APP)' },
-  { name: 'Interrogation', attr: 'WIL', attrs: ['WIL'], diff: 2, category: 'Social' },
-  { name: 'Intimidation', attr: 'BRV', attrs: ['BRV'], diff: 0, category: 'Social' },
-  { name: 'Leadership', attr: 'BRV', attrs: ['BRV'], diff: 2, category: 'Social' },
-  { name: 'Seduction', attr: 'APP', attrs: ['APP'], diff: 0, category: 'Social' },
+  // ── ARTS & SCIENCES (pp. 33–39) ──
+  { name: 'Mathematics', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Physics', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Chemistry', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Biology', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Astronomy / Astrogation', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true, note: 'Orbital plotting & deep-space jumps' },
+  { name: 'Geology / Planetology', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'History', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Economics / Finance', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true, note: 'Markets, laundering & corporate audits' },
+  { name: 'Law / Bureaucracy', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Psychology', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Arts & Sciences', closeGroup: 'sciences', requiresReading: true },
+  { name: 'Cryptography', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Arts & Sciences', closeGroup: 'electronics_comp', requiresReading: true },
+  { name: 'Acting / Disguise', attr: 'INT', attrs: ['INT', 'PER', 'APP'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', note: 'SpaceTime p. 33 (INT/PER/APP)' },
+  { name: 'Music', attr: 'INT', attrs: ['INT', 'PER', 'DEX'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', note: 'SpaceTime p. 37 (INT/PER/DEX)' },
+  { name: 'Fine Arts / Photography', attr: 'INT', attrs: ['INT', 'DEX'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', note: 'Drawing, holo-capture, sculpting' },
+  { name: 'Writing / Journalism', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', requiresReading: true },
 
-  // Survival
-  { name: 'Survival', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Survival', note: 'SpaceTime p. 39 (INT/PER)' },
-  { name: 'Vacc Suit', attr: 'INT', attrs: ['INT', 'DEX'], diff: 0, category: 'Survival', note: 'SpaceTime p. 39 (INT/DEX)' },
-  { name: 'Tracking', attr: 'PER', attrs: ['PER'], diff: 2, category: 'Survival' },
-  { name: 'Navigation', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Survival', requiresReading: true },
-  { name: 'Scrounging', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Survival' },
+  // ── LANGUAGES (p. 37) ──
+  { name: 'Anglic', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Standard trade language (+0, p. 37)' },
+  { name: 'Uman', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Uman language (+0, p. 37)' },
+  { name: 'Mandarin', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Japanese', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Korean', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Russian', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Spanish', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'French', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'German', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Arabic', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
+  { name: 'Space (Cant)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Spacer cant/jargon (-5, p. 37)' },
+  { name: 'Street (Slang)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Street slang/jargon (-5, p. 37)' },
+  { name: 'Sign Language', attr: 'DEX', attrs: ['DEX', 'INT'], diff: -2, category: 'Languages', closeGroup: 'languages', note: 'Silent hand signals' },
+
+  // ── MEDICAL (p. 37) ──
+  { name: 'First Aid', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Medical', closeGroup: 'medical', note: 'Field stabilization (+2 cols/pt on unshaded EF cells, p. 66)' },
+  { name: 'Medicine', attr: 'INT', attrs: ['INT'], diff: 8, category: 'Medical', closeGroup: 'medical', requiresReading: true, note: 'Surgery & trauma (+4 cols/pt on ANY EF cell, 1/10 min, p. 66)' },
+  { name: 'Pharmacology / Toxicology', attr: 'INT', attrs: ['INT'], diff: 6, category: 'Medical', closeGroup: 'medical', requiresReading: true, note: 'Drugs, antidotes & combat stims' },
+  { name: 'Cyber-Surgery', attr: 'INT', attrs: ['INT', 'DEX'], diff: 8, category: 'Medical', closeGroup: 'medical', requiresReading: true, note: 'Implanting & repairing cyberware' },
+  { name: 'Forensics', attr: 'INT', attrs: ['INT', 'PER'], diff: 4, category: 'Medical', closeGroup: 'medical', requiresReading: true, note: 'Autopsy & crime-scene analysis' },
+
+  // ── CRIMINAL & COVERT (pp. 34–39) ──
+  { name: 'Stealth', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Silent movement & concealment' },
+  { name: 'Searching', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Finding hidden items, traps, clues' },
+  { name: 'Observation', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Spotting ambushes & subtle details' },
+  { name: 'Shadowing / Surveillance', attr: 'PER', attrs: ['PER', 'INT'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Tailing targets undetected' },
+  { name: 'Lockpicking', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Mechanical locks & safes' },
+  { name: 'Security Systems', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', requiresReading: true, note: 'Alarms, cameras, keypads & motion sensors' },
+  { name: 'Sleight of Hand / Pickpocket', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Palming & lifting small objects' },
+  { name: 'Forgery', attr: 'DEX', attrs: ['DEX', 'INT'], diff: 4, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', requiresReading: true, note: 'Fake IDs, credentials & credit chips' },
+  { name: 'Demolitions', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', requiresReading: true, note: 'Placing & defusing explosives' },
+  { name: 'Smuggling', attr: 'INT', attrs: ['INT', 'PER'], diff: 2, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Concealing contraband & dodging customs' },
+  { name: 'Computers', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Criminal & Covert', closeGroup: 'electronics_comp', requiresReading: true, note: 'Operating, programming & slicing systems' },
+  { name: 'Electronics', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Criminal & Covert', closeGroup: 'electronics_comp', requiresReading: true, note: 'Bugs, taps, jammers & hardware hacks' },
+
+  // ── CYBERSPACE — RENEGADE DREAMS (pp. 33–36) ──
+  { name: 'Cyberspace: Infiltration', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 33: Penetrate nodes, bypass access ICE' },
+  { name: 'Cyberspace: Neutralization', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 34: Disable alarms, traps & active ICE' },
+  { name: 'Cyberspace: Confiscation', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 34: Locate, decrypt & extract protected files' },
+  { name: 'Cyberspace: Misdirection', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 35: Mask icon, spoof traces & lay false trails' },
+  { name: 'Cyberspace: Attack', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 35: Cyber-combat strikes vs deckers & ICE' },
+  { name: 'Cyberspace: Defense', attr: 'INT', attrs: ['INT'], diff: 4, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 36: Shields, biofeedback damping & evasion' },
+  { name: 'Cyberspace: Movement', attr: 'INT', attrs: ['INT'], diff: 2, category: 'Cyberspace', closeGroup: 'cyberspace', requiresReading: true, note: 'Renegade Dreams p. 36: High-speed net navigation & jack-out' },
 ];
+
+/** Match any skill name (with or without "(DEX)(+0)" suffixes) to its SpaceTime p. 32 Closely Related Box */
+export function lookupCatalogCloseGroup(skillName: string): STCloseGroup | undefined {
+  const clean = (skillName || '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  if (!clean) return undefined;
+  const exact = ST_SKILL_CATALOG.find((e) => e.name.toLowerCase() === clean);
+  if (exact) return exact.closeGroup;
+  const partial = ST_SKILL_CATALOG.find(
+    (e) => clean.includes(e.name.toLowerCase()) || e.name.toLowerCase().includes(clean)
+  );
+  if (partial) return partial.closeGroup;
+  if (/pistol|rifle|smg|shotgun|gun|firearm|laser/.test(clean)) return 'firearms';
+  if (/knife|sword|blade|dagger|katana|fenc/.test(clean)) return 'melee_blades';
+  if (/martial|brawl|hth|box|wrestl|unarm/.test(clean)) return 'unarmed';
+  if (/cyber|infiltrat|neutraliz|confiscat|misdirect/.test(clean)) return 'cyberspace';
+  if (/english|korean|japanese|russian|french|spanish|mandarin|anglic|uman|lang/.test(clean)) return 'languages';
+  if (/driv|car|auto|truck|moto/.test(clean)) return 'ground_vehicles';
+  if (/pilot|air|heli|jet/.test(clean)) return 'air_vehicles';
+  if (/space|zero-g|vacc/.test(clean)) return 'space_vehicles';
+  if (/comp|electr|hack|prog/.test(clean)) return 'electronics_comp';
+  if (/med|first aid|surg|pharm/.test(clean)) return 'medical';
+  if (/stealth|lock|secur|search|observ|pick/.test(clean)) return 'stealth_criminal';
+  return undefined;
+}
 
 // ── SPACETIME CORE EQUIPMENT CATALOG (pp. 17–18, 118–119) ───────────────────
 
@@ -148,7 +256,8 @@ export const ST_CORE_HTH: Omit<STHthWeapon, 'id' | 'equipped'>[] = [
 
 export const ST_CORE_ARMOR: Omit<STArmorItem, 'id' | 'equipped'>[] = [
   { name: 'Armored Leather Jacket', locations: 'Torso, Arms', avTotal: 4, avBlunt: 1, bpPerLoc: 6, massKg: 2.2, tl: 7, costCr: 200 },
-  { name: 'Concealable Kevlar Vest (TL10)', locations: 'Torso', avTotal: 10, avBlunt: 3, bpPerLoc: 14, massKg: 2.0, tl: 10, costCr: 450 },
+  { name: 'Concealable Kevlar Vest (TL10)', locations: 'Torso', avTotal: 10, avBlunt: 3, bpPerLoc: 14, massKg: 2.0, tl: 10, costCr: 450, isBallisticCloth: true, notes: 'Ballistic Cloth (1/4(u) AV vs sharp thrust/puncture)' },
+  { name: 'Ballistic Cloth Trenchcoat (TL11)', locations: 'Torso, Arms, Legs', avTotal: 8, avBlunt: 2, bpPerLoc: 12, massKg: 3.1, tl: 11, costCr: 750, isBallisticCloth: true, notes: 'Ballistic Cloth (1/4(u) AV vs sharp thrust/puncture)' },
   { name: 'Tactical Ballistic Vest + Plates (TL11)', locations: 'Torso', avTotal: 18, avBlunt: 9, bpPerLoc: 24, massKg: 6.5, tl: 11, costCr: 1100 },
   { name: 'Ballistic Helmet (TL11)', locations: 'Head', avTotal: 14, avBlunt: 7, bpPerLoc: 16, massKg: 1.4, tl: 11, costCr: 320 },
   { name: 'Hostile Environment Vac-Suit (TL13)', locations: 'All', avTotal: 16, avBlunt: 8, bpPerLoc: 22, massKg: 11.0, tl: 13, costCr: 4200 },

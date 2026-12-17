@@ -28,8 +28,10 @@ import {
 import {
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
+  STImpairLocKey,
   SpaceTimeCharacter,
   calcSpaceTimeCharacter,
+  getSTCarryState,
   stMeleeWeaponWithStr,
 } from '../engine/spacetimeMath';
 
@@ -2605,23 +2607,27 @@ export function formatSpaceTimeCharacterExport(
     lines.push('');
     lines.push(isMd ? '### Equipment & Weapons' : 'EQUIPMENT & WEAPONS');
     for (const w of ch.rangedWeapons) {
+      const cs = getSTCarryState(w);
       lines.push(
-        `- [Ranged] ${w.name} (${w.caliber}) — DV ${w.dv}${w.dmgClass}, RC ${w.aimRc}/${w.dmgRc}, IA ${w.ia}, Init ${w.init}, ${w.loaded}/${w.shots} ${w.act}, ${w.massKg}kg, ${w.costCr} Cr`
+        `- [Ranged · ${cs}] ${w.name} (${w.caliber}) — DV ${w.dv}${w.dmgClass}, RC ${w.aimRc}/${w.dmgRc}, IA ${w.ia}, Init ${w.init}, ${w.loaded}/${w.shots} ${w.act}, ${w.massKg}kg, ${w.costCr} Cr`
       );
     }
     for (const w of ch.hthWeapons) {
+      const cs = getSTCarryState(w);
       const withStr = stMeleeWeaponWithStr(w.dv, d.effectiveAttrs.STR, w.hands, w.useTwoHanded);
       lines.push(
-        `- [HTH] ${w.name} — DV ${w.dv}${w.dmgClass} (w/STR ${withStr}${w.dmgClass}), IA ${w.ia}, Init ${w.init}, ${w.hands}, ${w.massKg}kg, ${w.costCr} Cr`
+        `- [HTH · ${cs}] ${w.name} — DV ${w.dv}${w.dmgClass} (w/STR ${withStr}${w.dmgClass}), IA ${w.ia}, Init ${w.init}, ${w.hands}, ${w.massKg}kg, ${w.costCr} Cr`
       );
     }
     for (const a of ch.armors) {
+      const cs = getSTCarryState(a);
       lines.push(
-        `- [Armor] ${a.name} (${a.locations}) — AV ${a.avTotal}/${a.avBlunt}, BP ${a.bpPerLoc}, ${a.massKg}kg, ${a.costCr} Cr`
+        `- [Armor · ${cs}${a.isBallisticCloth ? ' · BC' : ''}] ${a.name} (${a.locations}) — AV ${a.avTotal}/${a.avBlunt}, BP ${a.bpPerLoc}, ${a.massKg}kg, ${a.costCr} Cr`
       );
     }
     for (const g of ch.equipment) {
-      lines.push(`- [Gear] ${g.name} — ${g.massKg}kg, ${g.costCr} Cr${g.notes ? ` (${g.notes})` : ''}`);
+      const cs = getSTCarryState(g);
+      lines.push(`- [Gear · ${cs}] ${g.name} — ${g.massKg}kg, ${g.costCr} Cr${g.notes ? ` (${g.notes})` : ''}`);
     }
   }
 
@@ -2639,6 +2645,19 @@ export function formatSpaceTimeCharacterExport(
     }
   }
 
+  if (ch.cyberspace && (ch.cyberspace.hasBrainImplant || ch.cyberspace.jackedIn || ch.cyberspace.programs.some((p) => p.active))) {
+    lines.push('');
+    lines.push(isMd ? '### Cyberspace Rig' : 'CYBERSPACE RIG');
+    lines.push(
+      `- Implant: ${ch.cyberspace.hasBrainImplant ? 'Yes (+2 INT)' : 'No'} | Cyberdeck: ${ch.cyberspace.deckName || 'Deck'} (INT ${ch.cyberspace.deckInt}, ${ch.cyberspace.jackedIn ? 'JACKED IN' : 'Offline'})`
+    );
+    for (const p of ch.cyberspace.programs) {
+      lines.push(
+        `- [${p.active ? 'ACTIVE' : 'idle'}] ${p.name} (${p.kind}) — Lv ${p.level} (Load ${p.level * p.level})${p.uses ? ` · Uses ${p.uses}` : ''}${p.degradation ? ` · Deg -${p.degradation}` : ''}`
+      );
+    }
+  }
+
   if ((ch.psionics || []).length > 0) {
     lines.push('');
     lines.push(isMd ? '### Psionics' : 'PSIONICS');
@@ -2650,10 +2669,27 @@ export function formatSpaceTimeCharacterExport(
   }
 
   const impairNonZero = Object.entries(d.impairmentTotals).filter(([, v]) => v !== 0);
-  if (impairNonZero.length > 0) {
+  const brokenList = Object.entries(ch.brokenLocations || {}).filter(([, b]) => b).map(([k]) => k);
+  const condList = ch.activeConditions || [];
+  if (impairNonZero.length > 0 || brokenList.length > 0 || condList.length > 0 || (ch.drugImpairment || 0) > 0) {
     lines.push('');
-    lines.push(isMd ? '### Active Impairments' : 'ACTIVE IMPAIRMENTS');
-    lines.push(impairNonZero.map(([k, v]) => `${k}: ${v}`).join(' · '));
+    lines.push(isMd ? '### Active Impairments & Trauma' : 'ACTIVE IMPAIRMENTS & TRAUMA');
+    if (impairNonZero.length > 0) {
+      lines.push(`Impairments: ${impairNonZero.map(([k, v]) => `${k}: ${v}`).join(' · ')}`);
+    }
+    const unusableList = (Object.keys(d.unusableLocations) as STImpairLocKey[]).filter((k) => d.unusableLocations[k]);
+    if (unusableList.length > 0) {
+      lines.push(`Unusable (-20+): ${unusableList.join(', ')}`);
+    }
+    if (brokenList.length > 0) {
+      lines.push(`Broken Bones: ${brokenList.join(', ')}`);
+    }
+    if ((ch.drugImpairment || 0) > 0) {
+      lines.push(`Drug Impairment: -${ch.drugImpairment} (1/10th rule)`);
+    }
+    for (const c of condList) {
+      lines.push(`- ${c.label} (${c.location})${c.durationNote ? ` · ${c.durationNote}` : ''}${c.efCountdown ? ` — ${c.efCountdown}${c.efStabilized ? ' [Stabilized]' : ''}` : ''}`);
+    }
   }
 
   if (ch.notes.trim()) {
