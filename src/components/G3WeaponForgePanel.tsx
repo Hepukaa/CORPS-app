@@ -16,6 +16,7 @@ import {
   G3EnergyInput,
   G3EnergyKind,
   G3FirearmForm,
+  G3MeleeDamageModeType,
   G3MeleeInput,
   G3MeleeKind,
   G3PowerStorage,
@@ -40,6 +41,8 @@ interface G3WeaponForgePanelProps {
   spaceTimeLocked: boolean;
   corpsCharName: string;
   corpsLocked: boolean;
+  corpsStr?: number;
+  spaceTimeStr?: number;
   onAddToSpaceTime: (target: STSheetItemTarget, label: string) => void;
   onAddToCorps: (item: CharEquipmentItem) => void;
   onNotify: (msg: string) => void;
@@ -91,6 +94,15 @@ const DEFAULT_G3_MELEE: G3MeleeInput = {
   dmgClass: 'I',
   hands: '1/2H',
   skill: 'Sword',
+  balance: 1,
+  secondaryEnabled: true,
+  secondaryKind: 'thrust',
+  secondaryDmgClass: 'I',
+  primaryDmgType: 'auto',
+  secondaryDmgType: 'auto',
+  strSystem: 'spacetime',
+  useOneHanded: false,
+  useTwoHandedBonus: false,
 };
 
 const DMG_CLASSES: STDamageClass[] = ['I', 'II', 'III', 'IV', 'V'];
@@ -100,6 +112,8 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
   spaceTimeLocked,
   corpsCharName,
   corpsLocked,
+  corpsStr = 5,
+  spaceTimeStr = 10,
   onAddToSpaceTime,
   onAddToCorps,
   onNotify,
@@ -110,10 +124,20 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
   const [rail, setRail] = useState<G3RailgunInput>(DEFAULT_G3_RAILGUN);
   const [melee, setMelee] = useState<G3MeleeInput>(DEFAULT_G3_MELEE);
 
+  const effectiveMeleeInput = useMemo<G3MeleeInput>(
+    () => ({
+      ...melee,
+      charStr:
+        melee.charStr ??
+        (melee.strSystem === 'corps' ? corpsStr : spaceTimeStr),
+    }),
+    [melee, corpsStr, spaceTimeStr]
+  );
+
   const convRes = useMemo(() => calcG3Conventional(conv), [conv]);
   const energyRes = useMemo(() => calcG3Energy(energy), [energy]);
   const railRes = useMemo(() => calcG3Railgun(rail), [rail]);
-  const meleeRes = useMemo(() => calcG3Melee(melee), [melee]);
+  const meleeRes = useMemo(() => calcG3Melee(effectiveMeleeInput), [effectiveMeleeInput]);
 
   const handleEquipSpaceTime = () => {
     if (builderTab === 'conventional') {
@@ -126,7 +150,7 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
       const item = g3RailgunToSTRanged(rail, railRes);
       onAddToSpaceTime({ kind: 'ranged', item }, item.name);
     } else {
-      const item = g3MeleeToSTHth(melee, meleeRes);
+      const item = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
       onAddToSpaceTime({ kind: 'hth', item }, item.name);
     }
   };
@@ -227,8 +251,16 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
         notes: st.notes || '',
       });
     } else {
-      const st = g3MeleeToSTHth(melee, meleeRes);
-      const corpsDv = Math.max(1, Math.floor(st.dv / 3));
+      const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
+      const signedN = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+      const corpsDvStr =
+        meleeRes.corpsDv2 !== undefined
+          ? `DV ${signedN(meleeRes.corpsDv1)}/${signedN(meleeRes.corpsDv2)}`
+          : `DV ${signedN(meleeRes.corpsDv1)}`;
+      const corpsInitStr =
+        meleeRes.corpsInit2 !== undefined
+          ? `${signedN(meleeRes.corpsInit1)}/${signedN(meleeRes.corpsInit2)}`
+          : undefined;
       onAddToCorps({
         id,
         sourceCategory: 'melee',
@@ -241,19 +273,22 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
         readiness: 'drawn',
         slot: 'weapon_hand',
         av: 0,
-        weaponAv: Math.max(1, Math.floor(st.av / 3)),
+        weaponAv: Math.max(1, Math.ceil((st.av * 2) / 3)),
         avPer10mm: 0,
         avPer1mm: 0,
         armorMm: 0,
         volMult: 1,
-        dvSummary: `DV ${corpsDv} (3G3 ${st.dv}${st.dmgClass})`,
+        dvSummary: corpsDvStr,
         rmM: 0,
         rof: '1',
-        initMod: Math.ceil(st.init / 2),
-        meleeLength: st.lengthM,
+        initMod: meleeRes.corpsInit1,
+        initSummary: corpsInitStr,
+        meleeLength: Math.max(1, Math.min(6, Math.round((st.lengthM || 0.5) / 0.45))),
         meleeHands: st.hands,
+        meleeSkillMod: Math.floor(st.ia / 2),
+        damageType: meleeRes.corpsDmgType,
         size: st.massKg < 1 ? 1 : 2,
-        summaryText: `3G3 Melee→CORPS · TL DV ${st.dv}${st.dmgClass} · AV ${st.av} · BP ${st.bp}`,
+        summaryText: `3G3 Melee→CORPS · ${corpsDvStr} (${meleeRes.combinedDmgType}) · TL DV ${st.dv}${st.dmgClass}${st.dvSecondary !== undefined ? `/${st.dvSecondary}${st.dmgClassSecondary || st.dmgClass}` : ''} · Init ${corpsInitStr || signedN(meleeRes.corpsInit1)}`,
         imageData: '',
         notes: st.notes || '',
       });
@@ -272,8 +307,10 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
       const st = g3RailgunToSTRanged(rail, railRes);
       text = `**${st.name}** (3G3 Railgun · TL${st.tl})\nDV: ${st.dv}I · RC: ${st.aimRc}/${st.dmgRc} · IA: +${st.ia} · Init: ${st.init} · Velocity: ${railRes.velocityMs} m/s\nBore: ${railRes.actualDiamMm} mm (Min ${railRes.minDiamMm} mm) · Eff: ${railRes.efficiencyPct}% · Shots: ${st.shots}\nMass: ${st.massKg} kg (Accel ${railRes.accelMassKg} + Cell ${railRes.powerCellMassKg} + Ammo ${railRes.ammoMassKg}) · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
     } else {
-      const st = g3MeleeToSTHth(melee, meleeRes);
-      text = `**${st.name}** (3G3 Melee · TL${st.tl} · K=${meleeRes.kFactor})\nDV: ${st.dv}${st.dmgClass} · IA: ${st.ia >= 0 ? `+${st.ia}` : st.ia} · Init: ${st.init >= 0 ? `+${st.init}` : st.init} · Skill: ${st.skill} · Hands: ${st.hands}\nLength: ${st.lengthM} m · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
+      const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
+      const dvTxt = st.dvSecondary !== undefined ? `${st.dv}${st.dmgClass} / ${st.dvSecondary}${st.dmgClassSecondary || st.dmgClass}` : `${st.dv}${st.dmgClass}`;
+      const initTxt = st.initSecondary !== undefined ? `${st.init >= 0 ? `+${st.init}` : st.init} / ${st.initSecondary >= 0 ? `+${st.initSecondary}` : st.initSecondary}` : `${st.init >= 0 ? `+${st.init}` : st.init}`;
+      text = `**${st.name}** (3G3 Melee · TL${st.tl} · ${meleeRes.modeLabels})\nDV: ${dvTxt} · IA: ${st.ia >= 0 ? `+${st.ia}` : st.ia} · Init: ${initTxt} · Skill: ${st.skill} · Hands: ${st.hands} (${meleeRes.baseHandedness})\nLength: ${st.lengthM} m · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
     }
     navigator.clipboard?.writeText(text).catch(() => {});
     onNotify('Copied 3G3 custom SpaceTime weapon spec to clipboard.');
@@ -826,7 +863,7 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Weapon Profile (K Factor)</label>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Primary Attack Profile (K Factor)</label>
                   <select
                     value={melee.kind}
                     onChange={(e) => {
@@ -848,6 +885,100 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   </select>
                 </div>
                 <div>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Primary Damage Type</label>
+                  <select
+                    value={melee.primaryDmgType || 'auto'}
+                    onChange={(e) => setMelee({ ...melee, primaryDmgType: e.target.value as G3MeleeDamageModeType })}
+                    className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  >
+                    <option value="auto">Auto ({G3_MELEE_K[melee.kind].defaultDmgType})</option>
+                    <option value="cut">Cut (×20 Init)</option>
+                    <option value="puncture">Puncture / Thrust (×10 Init)</option>
+                    <option value="blunt">Blunt (×20 Init)</option>
+                    <option value="entangle">Entangle (×20 Init)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Primary Class</label>
+                  <select
+                    value={melee.dmgClass}
+                    onChange={(e) => setMelee({ ...melee, dmgClass: e.target.value as STDamageClass })}
+                    className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  >
+                    {DMG_CLASSES.map((c) => (
+                      <option key={c} value={c}>
+                        Type {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Secondary Attack Mode Toggle */}
+                <div className="col-span-2 p-2 border border-[var(--border-line)] bg-[var(--bg-surface)] space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-[var(--ink-main)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(melee.secondaryEnabled)}
+                      onChange={(e) => setMelee({ ...melee, secondaryEnabled: e.target.checked })}
+                    />
+                    <span>Enable Secondary Attack Mode (e.g. Thrust / Puncture)</span>
+                  </label>
+                  {melee.secondaryEnabled && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border-line)]">
+                      <div className="col-span-2">
+                        <label className="block text-[10.5px] text-[var(--ink-muted)] mb-0.5">Secondary Profile (K Factor)</label>
+                        <select
+                          value={melee.secondaryKind || 'thrust'}
+                          onChange={(e) => {
+                            const k = e.target.value as G3MeleeKind;
+                            setMelee({
+                              ...melee,
+                              secondaryKind: k,
+                              secondaryDmgClass: G3_MELEE_K[k].defaultClass,
+                            });
+                          }}
+                          className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                        >
+                          {(Object.keys(G3_MELEE_K) as G3MeleeKind[]).map((k) => (
+                            <option key={k} value={k}>
+                              {G3_MELEE_K[k].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[var(--ink-muted)] mb-0.5">Secondary Damage Type</label>
+                        <select
+                          value={melee.secondaryDmgType || 'auto'}
+                          onChange={(e) => setMelee({ ...melee, secondaryDmgType: e.target.value as G3MeleeDamageModeType })}
+                          className="w-full px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                        >
+                          <option value="auto">Auto ({G3_MELEE_K[melee.secondaryKind || 'thrust'].defaultDmgType})</option>
+                          <option value="cut">Cut (×20 Init)</option>
+                          <option value="puncture">Puncture / Thrust (×10 Init)</option>
+                          <option value="blunt">Blunt (×20 Init)</option>
+                          <option value="entangle">Entangle (×20 Init)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[var(--ink-muted)] mb-0.5">Secondary Class</label>
+                        <select
+                          value={melee.secondaryDmgClass || 'I'}
+                          onChange={(e) => setMelee({ ...melee, secondaryDmgClass: e.target.value as STDamageClass })}
+                          className="w-full px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                        >
+                          {DMG_CLASSES.map((c) => (
+                            <option key={c} value={c}>
+                              Type {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Length (cm)</label>
                   <CompactNumInput
                     min={10}
@@ -868,6 +999,19 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   />
                 </div>
                 <div>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Balance (-Init)</label>
+                  <select
+                    value={melee.balance ?? 1}
+                    onChange={(e) => setMelee({ ...melee, balance: Number(e.target.value) })}
+                    className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  >
+                    <option value={0}>Handle (+0 Init)</option>
+                    <option value={1}>Even (−1 Init)</option>
+                    <option value={2}>Toward End (−2 Init)</option>
+                    <option value={3}>Very End (−3 Init)</option>
+                  </select>
+                </div>
+                <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Tech Level (1–15)</label>
                   <CompactNumInput
                     min={1}
@@ -878,7 +1022,7 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Hands</label>
+                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Default Grip</label>
                   <select
                     value={melee.hands}
                     onChange={(e) => setMelee({ ...melee, hands: e.target.value as '1H' | '1/2H' | '2H' })}
@@ -890,20 +1034,6 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Damage Class</label>
-                  <select
-                    value={melee.dmgClass}
-                    onChange={(e) => setMelee({ ...melee, dmgClass: e.target.value as STDamageClass })}
-                    className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                  >
-                    {DMG_CLASSES.map((c) => (
-                      <option key={c} value={c}>
-                        Type {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Skill</label>
                   <input
                     type="text"
@@ -911,6 +1041,89 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                     onChange={(e) => setMelee({ ...melee, skill: e.target.value })}
                     className="w-full px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
+                </div>
+
+                {/* Character STR Handedness Checker (3G3 p. 67) */}
+                <div className="col-span-2 p-2 border border-[var(--border-line)] bg-[var(--bg-surface)] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[var(--ink-main)]">
+                      Character STR Check ({meleeRes.baseHandedness})
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setMelee({ ...melee, strSystem: 'spacetime', charStr: spaceTimeStr })}
+                        className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                          meleeRes.strSystem === 'spacetime'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        ST ({spaceTimeStr})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMelee({ ...melee, strSystem: 'corps', charStr: corpsStr })}
+                        className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                          meleeRes.strSystem === 'corps'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        CORPS ({corpsStr})
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-[10.5px] text-[var(--ink-muted)] shrink-0">Test STR:</label>
+                    <CompactNumInput
+                      min={1}
+                      value={meleeRes.checkStr}
+                      onChange={(v) => setMelee({ ...melee, charStr: v })}
+                      className="w-16 px-1.5 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                    />
+                    <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                      M×Loc {meleeRes.massXLocs} · STR limit {meleeRes.strLimit} · Req STR {meleeRes.reqStr1H} for 1H
+                    </span>
+                  </div>
+                  {meleeRes.baseHandedness === '2H (Normal)' ? (
+                    meleeRes.oneHUnlocked ? (
+                      <div className="space-y-1">
+                        <div className="text-[10.5px] font-semibold text-[var(--ok)]">
+                          1H Unlocked at STR {meleeRes.checkStr} (limit {meleeRes.strLimit.toFixed(1)})
+                        </div>
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(melee.useOneHanded)}
+                            onChange={(e) => setMelee({ ...melee, useOneHanded: e.target.checked })}
+                          />
+                          <span>Equip 1-Handed (unlocked by character STR)</span>
+                        </label>
+                      </div>
+                    ) : (
+                      <div className="text-[10.5px] text-[var(--ink-muted)]">
+                        <strong>2H Only</strong> — Requires {meleeRes.strSystem === 'spacetime' ? 'SpaceTime' : 'CORPS'} STR {meleeRes.reqStr1H} to wield 1-handed.
+                      </div>
+                    )
+                  ) : (
+                    <div className="space-y-1">
+                      {meleeRes.weakRequires2H ? (
+                        <div className="text-[10.5px] font-semibold text-[var(--danger)]">
+                          Requires 2H for STR {meleeRes.checkStr} (Needs STR {meleeRes.reqStr1H} for 1H)
+                        </div>
+                      ) : (
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(melee.useTwoHandedBonus)}
+                            onChange={(e) => setMelee({ ...melee, useTwoHandedBonus: e.target.checked })}
+                          />
+                          <span>Wield 1H weapon 2-Handed (×1.5 DV &amp; +1 3G3 Init)</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </>
@@ -1089,18 +1302,38 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {[
-                    { k: 'Damage (DV)', v: `${meleeRes.dv}${melee.dmgClass}`, hi: true },
-                    { k: 'K Factor', v: `K = ${meleeRes.kFactor}` },
-                    { k: 'IA / Init', v: `${meleeRes.ia >= 0 ? `+${meleeRes.ia}` : meleeRes.ia} / ${meleeRes.init >= 0 ? `+${meleeRes.init}` : meleeRes.init}` },
-                    { k: 'Cost (DV²)', v: `${meleeRes.costCr.toLocaleString()} Cr`, hi: true },
+                    {
+                      k: `Damage (${meleeRes.combinedDmgType})`,
+                      v:
+                        meleeRes.dvSecondary !== undefined
+                          ? `${meleeRes.dv}${melee.dmgClass} / ${meleeRes.dvSecondary}${melee.secondaryDmgClass || 'I'}`
+                          : `${meleeRes.dv}${melee.dmgClass}`,
+                      hi: true,
+                    },
+                    {
+                      k: 'CORPS DV Bonus',
+                      v:
+                        meleeRes.corpsDv2 !== undefined
+                          ? `${meleeRes.corpsDv1 >= 0 ? `+${meleeRes.corpsDv1}` : meleeRes.corpsDv1} / ${meleeRes.corpsDv2 >= 0 ? `+${meleeRes.corpsDv2}` : meleeRes.corpsDv2}`
+                          : `${meleeRes.corpsDv1 >= 0 ? `+${meleeRes.corpsDv1}` : meleeRes.corpsDv1}`,
+                      hi: true,
+                    },
+                    {
+                      k: 'IA / 3G3 Init',
+                      v: `${meleeRes.ia >= 0 ? `+${meleeRes.ia}` : meleeRes.ia} / ${meleeRes.init >= 0 ? `+${meleeRes.init}` : meleeRes.init}${meleeRes.initSecondary !== undefined ? `/${meleeRes.initSecondary >= 0 ? `+${meleeRes.initSecondary}` : meleeRes.initSecondary}` : ''}`,
+                    },
+                    { k: 'Cost (max DV²)', v: `${meleeRes.costCr.toLocaleString()} Cr`, hi: true },
+                    { k: 'Base / Active Grip', v: `${meleeRes.baseHandedness} → ${meleeRes.effectiveHands}` },
+                    { k: 'K Factor', v: `K=${meleeRes.kFactor}${meleeRes.kFactorSecondary ? ` / ${meleeRes.kFactorSecondary}` : ''}` },
                     { k: 'AV / BP', v: `${meleeRes.av} / ${meleeRes.bp}` },
-                    { k: 'Mass', v: `${melee.massKg} kg` },
-                    { k: 'Length', v: `${meleeRes.lengthM} m (${melee.lenCm} cm)` },
+                    { k: 'Mass / Len', v: `${melee.massKg}kg / ${meleeRes.lengthM}m` },
                     { k: 'Bulk / Size', v: meleeRes.bulkLabel },
                     { k: 'Skill', v: meleeRes.skill },
-                    { k: 'Hands', v: melee.hands },
-                    { k: 'Tech Level', v: `TL${melee.tl}` },
-                    { k: 'Formula', v: '((L/15)×M)^0.25 × K' },
+                    {
+                      k: 'CORPS Init',
+                      v: `${meleeRes.corpsInit1 >= 0 ? `+${meleeRes.corpsInit1}` : meleeRes.corpsInit1}${meleeRes.corpsInit2 !== undefined ? `/${meleeRes.corpsInit2 >= 0 ? `+${meleeRes.corpsInit2}` : meleeRes.corpsInit2}` : ''}`,
+                    },
+                    { k: 'STR Check', v: `STR ${meleeRes.checkStr} (Req ${meleeRes.reqStr1H} for 1H)` },
                   ].map((cell) => (
                     <div key={cell.k} className="p-2 border border-[var(--border-line)] bg-[var(--bg-surface)]">
                       <div className="text-[10px] text-[var(--ink-muted)]">{cell.k}</div>

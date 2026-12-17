@@ -44,12 +44,12 @@ export interface CharPhoto {
 
 export type TraitModTarget =
   | 'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW'
-  | 'STR_lift' | 'STR_lift_arms' | 'STR_lift_legs' | 'STR_damage'
-  | 'AGL_movement' | 'AGL_fine'
-  | 'AWR_cognitive' | 'AWR_senses'
-  | 'WIL_resist'
-  | 'HLT_exertion' | 'HLT_healing' | 'HLT_resist'
-  | 'POW_custom'
+  | 'STR_upper_body' | 'STR_grip' | 'STR_legs' | 'STR_throwing' | 'STR_lift' | 'STR_lift_arms' | 'STR_lift_legs' | 'STR_damage' | 'STR_custom'
+  | 'AGL_fine' | 'AGL_contortion' | 'AGL_balance' | 'AGL_offhand' | 'AGL_reflexes' | 'AGL_movement' | 'AGL_custom'
+  | 'AWR_sight' | 'AWR_hearing' | 'AWR_smell_taste' | 'AWR_memory' | 'AWR_alertness' | 'AWR_cognitive' | 'AWR_senses' | 'AWR_custom'
+  | 'WIL_persuasion' | 'WIL_intimidation' | 'WIL_appearance' | 'WIL_pain' | 'WIL_fear' | 'WIL_resist' | 'WIL_custom'
+  | 'HLT_exertion' | 'HLT_healing' | 'HLT_resist' | 'HLT_temperature' | 'HLT_custom'
+  | 'POW_projection' | 'POW_resist' | 'POW_sensory' | 'POW_custom'
   | 'movement'
   | 'sizeLevel'
   | 'heightCm'
@@ -79,26 +79,67 @@ export const TRAIT_MOD_TARGET_META: {
   group: string;
   unit?: string;
   parentAttr?: CharAttrKey;
+  isCustom?: boolean;
 }[] = [
-  { target: 'STR', label: 'Strength (STR — Full)', group: 'Attributes' },
-  { target: 'AGL', label: 'Agility (AGL — Full)', group: 'Attributes' },
-  { target: 'AWR', label: 'Awareness (AWR — Full)', group: 'Attributes' },
-  { target: 'WIL', label: 'Willpower (WIL — Full)', group: 'Attributes' },
-  { target: 'HLT', label: 'Health (HLT — Full)', group: 'Attributes' },
-  { target: 'POW', label: 'Power (POW — Full)', group: 'Attributes' },
-  { target: 'STR_lift', label: 'STR — Lifting / Carrying', shortLabel: 'Lifting', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
-  { target: 'STR_lift_arms', label: 'STR — Lifting (Arms Only)', shortLabel: 'Arm Lift', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
-  { target: 'STR_lift_legs', label: 'STR — Lifting (Legs Only)', shortLabel: 'Leg Lift', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR', label: 'Strength (STR — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+  { target: 'AGL', label: 'Agility (AGL — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+  { target: 'AWR', label: 'Awareness (AWR — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+  { target: 'WIL', label: 'Willpower (WIL — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+  { target: 'HLT', label: 'Health (HLT — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+  { target: 'POW', label: 'Power (POW — Full)', shortLabel: 'Full Attribute', group: 'Attributes' },
+
+  // STR Aspects
+  { target: 'STR_upper_body', label: 'STR — Upper Body / Punches', shortLabel: 'Upper Body / Punches', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_grip', label: 'STR — Grip / Holding', shortLabel: 'Grip / Holding', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_legs', label: 'STR — Legs / Kicks & Jumping', shortLabel: 'Legs / Kicks & Jumping', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_throwing', label: 'STR — Throwing', shortLabel: 'Throwing', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_lift', label: 'STR — Lifting / Carrying', shortLabel: 'Lifting / Carrying', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_lift_arms', label: 'STR — Lifting (Arms Only)', shortLabel: 'Lifting (Arms Only)', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
+  { target: 'STR_lift_legs', label: 'STR — Lifting (Legs Only)', shortLabel: 'Lifting (Legs Only)', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
   { target: 'STR_damage', label: 'STR — Damage Only (Melee/Unarmed)', shortLabel: 'Damage Only', group: 'Attribute Aspects (Named)', parentAttr: 'STR' },
-  { target: 'AGL_movement', label: 'AGL — Movement / Footwork', shortLabel: 'Movement', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
-  { target: 'AGL_fine', label: 'AGL — Fine Dexterity / Hands', shortLabel: 'Fine Dex', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
-  { target: 'AWR_cognitive', label: 'AWR — Cognitive / Deduction', shortLabel: 'Cognitive', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
-  { target: 'AWR_senses', label: 'AWR — Senses / Perception', shortLabel: 'Senses', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
-  { target: 'WIL_resist', label: 'WIL — Mental Resistance / Focus', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
-  { target: 'HLT_exertion', label: 'HLT — Exertion', shortLabel: 'Exertion', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
-  { target: 'HLT_healing', label: 'HLT — Healing / Recovery', shortLabel: 'Healing', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
-  { target: 'HLT_resist', label: 'HLT — Toxin / Disease Resistance', shortLabel: 'Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
-  { target: 'POW_custom', label: 'POW — Specialized Power Pool', shortLabel: 'Power Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
+  { target: 'STR_custom', label: 'STR — Custom Aspect...', shortLabel: 'Custom STR Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'STR', isCustom: true },
+
+  // AGL Aspects
+  { target: 'AGL_fine', label: 'AGL — Manual Dexterity / Fine Motor', shortLabel: 'Manual Dexterity', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_contortion', label: 'AGL — Contortion / Escape', shortLabel: 'Contortion / Escape', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_balance', label: 'AGL — Balance', shortLabel: 'Balance', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_offhand', label: 'AGL — Off-Hand (Ambidexterity)', shortLabel: 'Off-Hand', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_reflexes', label: 'AGL — Combat Reflexes / Initiative', shortLabel: 'Combat Reflexes', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_movement', label: 'AGL — Movement / Footwork', shortLabel: 'Movement / Footwork', group: 'Attribute Aspects (Named)', parentAttr: 'AGL' },
+  { target: 'AGL_custom', label: 'AGL — Custom Aspect...', shortLabel: 'Custom AGL Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'AGL', isCustom: true },
+
+  // AWR Aspects
+  { target: 'AWR_sight', label: 'AWR — Sight / Keen Eyesight', shortLabel: 'Sight', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_hearing', label: 'AWR — Hearing / Directional Hearing', shortLabel: 'Hearing', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_smell_taste', label: 'AWR — Smell & Taste', shortLabel: 'Smell & Taste', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_memory', label: 'AWR — Memory', shortLabel: 'Memory', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_alertness', label: 'AWR — Light Sleeper / Alertness', shortLabel: 'Alertness', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_cognitive', label: 'AWR — Cognitive / Deduction', shortLabel: 'Cognitive / Deduction', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_senses', label: 'AWR — Senses / General Perception', shortLabel: 'Senses', group: 'Attribute Aspects (Named)', parentAttr: 'AWR' },
+  { target: 'AWR_custom', label: 'AWR — Custom Aspect...', shortLabel: 'Custom AWR Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'AWR', isCustom: true },
+
+  // WIL Aspects
+  { target: 'WIL_persuasion', label: 'WIL — Persuasion / Social', shortLabel: 'Persuasion / Social', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_intimidation', label: 'WIL — Intimidation / Presence', shortLabel: 'Intimidation / Presence', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_appearance', label: 'WIL — Sex Appeal / Looks', shortLabel: 'Sex Appeal / Looks', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_pain', label: 'WIL — Pain Resistance', shortLabel: 'Pain Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_fear', label: 'WIL — Fear / Mental Strength', shortLabel: 'Fear / Mental Strength', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_resist', label: 'WIL — Mental Resistance / Focus', shortLabel: 'Mental Resistance', group: 'Attribute Aspects (Named)', parentAttr: 'WIL' },
+  { target: 'WIL_custom', label: 'WIL — Custom Aspect...', shortLabel: 'Custom WIL Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'WIL', isCustom: true },
+
+  // HLT Aspects
+  { target: 'HLT_exertion', label: 'HLT — Exertion / Stamina', shortLabel: 'Exertion / Stamina', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_healing', label: 'HLT — Healing / Recovery', shortLabel: 'Healing / Recovery', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_resist', label: 'HLT — Disease & Toxin Resistance', shortLabel: 'Disease & Toxin Resist', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_temperature', label: 'HLT — Cold / Heat Tolerance', shortLabel: 'Cold / Heat Tolerance', group: 'Attribute Aspects (Named)', parentAttr: 'HLT' },
+  { target: 'HLT_custom', label: 'HLT — Custom Aspect...', shortLabel: 'Custom HLT Aspect', group: 'Attribute Aspects (Named)', parentAttr: 'HLT', isCustom: true },
+
+  // POW Aspects
+  { target: 'POW_projection', label: 'POW — Psionic / Magic Projection', shortLabel: 'Projection', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
+  { target: 'POW_resist', label: 'POW — Resistance / Defense', shortLabel: 'Resistance / Defense', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
+  { target: 'POW_sensory', label: 'POW — Sensory / Detection', shortLabel: 'Sensory / Detection', group: 'Attribute Aspects (Named)', parentAttr: 'POW' },
+  { target: 'POW_custom', label: 'POW — Specialized Power Pool / Custom...', shortLabel: 'Specialized Power Pool', group: 'Attribute Aspects (Named)', parentAttr: 'POW', isCustom: true },
+
   { target: 'movement', label: 'Movement Speed (m/s)', shortLabel: 'Move Speed', group: 'Body & Mobility', unit: 'm/s' },
   { target: 'sizeLevel', label: 'Size Level', group: 'Body & Mobility' },
   { target: 'heightCm', label: 'Height', group: 'Body & Mobility', unit: 'cm' },
@@ -132,6 +173,101 @@ export const TRAIT_MOD_TARGET_META: {
   { target: 'goodsCr', label: 'Material Goods', group: 'Points & Wealth', unit: 'Cr' },
 ];
 
+export interface CorpsAttrAspectGroup {
+  attr: CharAttrKey;
+  title: string;
+  options: { target: TraitModTarget; label: string; isFull?: boolean; isCustom?: boolean }[];
+}
+
+export const CORPS_ATTR_ASPECT_GROUPS: CorpsAttrAspectGroup[] = [
+  {
+    attr: 'STR',
+    title: 'Strength (STR)',
+    options: [
+      { target: 'STR', label: 'Full Attribute (STR)', isFull: true },
+      { target: 'STR_upper_body', label: 'Upper Body / Punches' },
+      { target: 'STR_grip', label: 'Grip / Holding' },
+      { target: 'STR_legs', label: 'Legs / Kicks & Jumping' },
+      { target: 'STR_throwing', label: 'Throwing' },
+      { target: 'STR_lift', label: 'Lifting / Carrying' },
+      { target: 'STR_lift_arms', label: 'Lifting (Arms Only)' },
+      { target: 'STR_lift_legs', label: 'Lifting (Legs Only)' },
+      { target: 'STR_damage', label: 'Damage Only (Melee/Unarmed)' },
+      { target: 'STR_custom', label: 'Custom Aspect...', isCustom: true },
+    ],
+  },
+  {
+    attr: 'AGL',
+    title: 'Agility (AGL)',
+    options: [
+      { target: 'AGL', label: 'Full Attribute (AGL)', isFull: true },
+      { target: 'AGL_fine', label: 'Manual Dexterity / Fine Motor' },
+      { target: 'AGL_contortion', label: 'Contortion / Escape' },
+      { target: 'AGL_balance', label: 'Balance' },
+      { target: 'AGL_offhand', label: 'Off-Hand (Ambidexterity)' },
+      { target: 'AGL_reflexes', label: 'Combat Reflexes / Initiative' },
+      { target: 'AGL_movement', label: 'Movement / Footwork' },
+      { target: 'AGL_custom', label: 'Custom Aspect...', isCustom: true },
+    ],
+  },
+  {
+    attr: 'AWR',
+    title: 'Awareness (AWR)',
+    options: [
+      { target: 'AWR', label: 'Full Attribute (AWR)', isFull: true },
+      { target: 'AWR_sight', label: 'Sight / Keen Eyesight' },
+      { target: 'AWR_hearing', label: 'Hearing / Directional Hearing' },
+      { target: 'AWR_smell_taste', label: 'Smell & Taste' },
+      { target: 'AWR_memory', label: 'Memory' },
+      { target: 'AWR_alertness', label: 'Light Sleeper / Alertness' },
+      { target: 'AWR_cognitive', label: 'Cognitive / Deduction' },
+      { target: 'AWR_senses', label: 'Senses / General Perception' },
+      { target: 'AWR_custom', label: 'Custom Aspect...', isCustom: true },
+    ],
+  },
+  {
+    attr: 'WIL',
+    title: 'Willpower (WIL)',
+    options: [
+      { target: 'WIL', label: 'Full Attribute (WIL)', isFull: true },
+      { target: 'WIL_persuasion', label: 'Persuasion / Social' },
+      { target: 'WIL_intimidation', label: 'Intimidation / Presence' },
+      { target: 'WIL_appearance', label: 'Sex Appeal / Looks' },
+      { target: 'WIL_pain', label: 'Pain Resistance' },
+      { target: 'WIL_fear', label: 'Fear / Mental Strength' },
+      { target: 'WIL_resist', label: 'Mental Resistance / Focus' },
+      { target: 'WIL_custom', label: 'Custom Aspect...', isCustom: true },
+    ],
+  },
+  {
+    attr: 'HLT',
+    title: 'Health (HLT)',
+    options: [
+      { target: 'HLT', label: 'Full Attribute (HLT)', isFull: true },
+      { target: 'HLT_exertion', label: 'Exertion / Stamina' },
+      { target: 'HLT_healing', label: 'Healing / Recovery' },
+      { target: 'HLT_resist', label: 'Disease & Toxin Resistance' },
+      { target: 'HLT_temperature', label: 'Cold / Heat Tolerance' },
+      { target: 'HLT_custom', label: 'Custom Aspect...', isCustom: true },
+    ],
+  },
+  {
+    attr: 'POW',
+    title: 'Power (POW)',
+    options: [
+      { target: 'POW', label: 'Full Attribute (POW)', isFull: true },
+      { target: 'POW_projection', label: 'Psionic / Magic Projection' },
+      { target: 'POW_resist', label: 'Resistance / Defense' },
+      { target: 'POW_sensory', label: 'Sensory / Detection' },
+      { target: 'POW_custom', label: 'Specialized Power Pool / Custom...', isCustom: true },
+    ],
+  },
+];
+
+export function isCustomCorpsAspectTarget(target: TraitModTarget): boolean {
+  return String(target).endsWith('_custom');
+}
+
 export function getParentAttrForTarget(target: TraitModTarget): CharAttrKey | null {
   const meta = TRAIT_MOD_TARGET_META.find((m) => m.target === target);
   return meta?.parentAttr ?? null;
@@ -145,6 +281,23 @@ export interface TraitStatModifier {
   customLabel?: string;
   /** Allow selecting this specialized attribute attachment for skills (default true for sub-attributes) */
   allowForSkills?: boolean;
+}
+
+export function formatTraitModChip(m: TraitStatModifier): string {
+  const normalizedTarget: TraitModTarget =
+    (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
+  const deltaNum = Number(m.delta) || 0;
+  const signVal = deltaNum > 0 ? `+${deltaNum}` : `${deltaNum}`;
+  const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === normalizedTarget);
+  if (meta?.parentAttr) {
+    const aspectName = m.customLabel?.trim() || meta.shortLabel || meta.label;
+    return `${signVal} ${meta.parentAttr} (${aspectName})`;
+  }
+  if ((normalizedTarget as string) in { STR: 1, AGL: 1, AWR: 1, WIL: 1, HLT: 1, POW: 1 }) {
+    return `${signVal} ${normalizedTarget}${m.customLabel?.trim() ? ` (${m.customLabel.trim()})` : ''}`;
+  }
+  const unit = meta?.unit ? ` ${meta.unit}` : '';
+  return `${signVal}${unit} ${m.customLabel?.trim() || meta?.shortLabel || meta?.label || normalizedTarget}`;
 }
 
 export interface AttrSubAttachment {
@@ -1097,6 +1250,7 @@ export interface CharEquipmentItem {
   rof: string;
   clip?: string;
   initMod: number;
+  initSummary?: string;
   meleeLength?: number;
   meleeHands?: string;
   meleeSkillMod?: number;
@@ -3412,6 +3566,8 @@ export function savedBuildToEquipment(
       ? s.roundMassG
       : undefined;
   let initMod = Number.isFinite(Number(s.initMod)) ? Number(s.initMod) : 0;
+  let initSummary: string | undefined =
+    typeof s.initSummary === 'string' && s.initSummary.trim() ? s.initSummary.trim() : undefined;
   let meleeLength = Number.isFinite(Number(s.meleeLength)) ? Number(s.meleeLength) : undefined;
   let meleeHands = s.meleeHands;
   let meleeSkillMod = Number.isFinite(Number(s.meleeSkillMod)) ? Number(s.meleeSkillMod) : undefined;
@@ -3627,7 +3783,10 @@ export function savedBuildToEquipment(
         const d = ((res.debug as Record<string, unknown> | undefined)?.derived as Record<string, unknown> | undefined) || {};
         // Always enforce CORPS stats (never 3G3 Initiative/Size/AV)
         if (Number.isFinite(Number(d.cSize))) size = Number(d.cSize);
-        if (Number.isFinite(Number(d.cIni))) initMod = Number(d.cIni);
+        if (Number.isFinite(Number(d.cIni1 ?? d.cIni))) initMod = Number(d.cIni1 ?? d.cIni);
+        if (typeof d.cIniSummary === 'string' && String(d.cIniSummary).includes('/')) {
+          initSummary = String(d.cIniSummary);
+        }
         if (Number.isFinite(Number(d.cAv))) weaponAv = Number(d.cAv);
         if (Number.isFinite(Number(d.cLen))) meleeLength = Number(d.cLen);
         if (d.meleeHands) meleeHands = String(d.meleeHands);
@@ -3636,9 +3795,11 @@ export function savedBuildToEquipment(
         if (Number.isFinite(Number(d.throwRm))) rm = Number(d.throwRm);
         else rm = undefined;
         if (Number.isFinite(Number(d.throwMaxM))) rmM = Number(d.throwMaxM);
-        if (Number.isFinite(Number(d.sb))) {
+        if (Boolean(d.hasSecondary) && typeof d.dualSbStr === 'string' && String(d.dualSbStr).includes('/')) {
+          dvSummary = `DV ${d.dualSbStr}`;
+        } else if (Number.isFinite(Number(d.activeSb1 ?? d.sb))) {
           const fmtSigned = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
-          const sb1 = Math.round(Number(d.sb));
+          const sb1 = Math.round(Number(d.sb1 ?? d.sb));
           const sb2 = Number.isFinite(Number(d.sb2H)) ? Math.round(Number(d.sb2H)) : sb1;
           const isOneHCapable = Boolean(d.oneH);
           const using2H = Boolean(d.using2HBonus);
@@ -3711,7 +3872,8 @@ export function savedBuildToEquipment(
   if (isShield && shieldBlockBonus) summaryBits.push(`+${shieldBlockBonus} Block/Parry`);
   if (dvSummary) summaryBits.push(dvSummary);
   if (rm !== undefined) summaryBits.push(`RM ${rm}`);
-  if (initMod !== 0) summaryBits.push(`Init ${initMod > 0 ? `+${initMod}` : initMod}`);
+  if (initSummary) summaryBits.push(`Init ${initSummary}`);
+  else if (initMod !== 0) summaryBits.push(`Init ${initMod > 0 ? `+${initMod}` : initMod}`);
   if (rof) summaryBits.push(`ROF ${rof}`);
   if (clip) summaryBits.push(`Clip ${clip}`);
   if (meleeLength !== undefined) summaryBits.push(`Len ${meleeLength}`);
@@ -3755,6 +3917,7 @@ export function savedBuildToEquipment(
     rof,
     clip,
     initMod,
+    initSummary,
     meleeLength,
     meleeHands,
     meleeSkillMod,

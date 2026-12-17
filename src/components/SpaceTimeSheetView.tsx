@@ -942,7 +942,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const wireframeEquipRows = useMemo(() => {
     const list: { id: string; kind: 'ranged' | 'hth' | 'armor' | 'gear' | 'enh'; name: string; cost: number }[] = [];
     for (const w of character.rangedWeapons) list.push({ id: w.id, kind: 'ranged', name: `${w.name} (${w.dv}${w.dmgClass})`, cost: w.costCr });
-    for (const w of character.hthWeapons) list.push({ id: w.id, kind: 'hth', name: `${w.name} (${w.dv}${w.dmgClass})`, cost: w.costCr });
+    for (const w of character.hthWeapons) {
+      const dvLbl =
+        w.dvSecondary !== undefined
+          ? `${w.dv}${w.dmgClass}/${w.dvSecondary}${w.dmgClassSecondary || w.dmgClass}`
+          : `${w.dv}${w.dmgClass}`;
+      list.push({ id: w.id, kind: 'hth', name: `${w.name} (${dvLbl})`, cost: w.costCr });
+    }
     for (const a of character.armors) list.push({ id: a.id, kind: 'armor', name: `${a.name} (${a.avTotal}/${a.avBlunt})`, cost: a.costCr });
     for (const g of character.equipment) list.push({ id: g.id, kind: 'gear', name: g.name, cost: g.costCr });
     for (const e of character.enhancements) list.push({ id: e.id, kind: 'enh', name: `[Enh] ${e.name}`, cost: e.costCr });
@@ -4490,11 +4496,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   ) : (
                     character.hthWeapons.map((w) => {
                       const withStr = stMeleeWeaponWithStr(w.dv, derived.effectiveAttrs.STR, w.hands, w.useTwoHanded);
+                      const withStrSec =
+                        w.dvSecondary !== undefined
+                          ? stMeleeWeaponWithStr(w.dvSecondary, derived.effectiveAttrs.STR, w.hands, w.useTwoHanded)
+                          : undefined;
+                      const secClass = w.dmgClassSecondary || w.dmgClass;
                       const isDualGrip = w.hands.includes('1H/2H') || w.hands.includes('1/2');
                       return (
                         <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
                           <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex items-center gap-1.5 flex-wrap">
                               <select
                                 value={getSTCarryState(w)}
                                 onChange={(e) => {
@@ -4516,14 +4527,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 <option value="stowed">Stowed</option>
                               </select>
                               <span>{w.name}</span>
+                              {w.modeLabels && (
+                                <span className="text-[10px] font-normal px-1 py-0.2 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)]">
+                                  {w.modeLabels}
+                                </span>
+                              )}
                             </div>
                           </td>
-                          <td className="px-1.5 py-1.5 text-center">{w.dv}{w.dmgClass}</td>
+                          <td className="px-1.5 py-1.5 text-center">
+                            {w.dv}{w.dmgClass}
+                            {w.dvSecondary !== undefined ? ` / ${w.dvSecondary}${secClass}` : ''}
+                          </td>
                           <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
                             {withStr}{w.dmgClass}
+                            {withStrSec !== undefined ? ` / ${withStrSec}${secClass}` : ''}
                           </td>
                           <td className="px-1.5 py-1.5 text-right">{w.ia >= 0 ? `+${w.ia}` : w.ia}</td>
-                          <td className="px-1.5 py-1.5 text-right">{w.init >= 0 ? `+${w.init}` : w.init}</td>
+                          <td className="px-1.5 py-1.5 text-right">
+                            {w.init >= 0 ? `+${w.init}` : w.init}
+                            {w.initSecondary !== undefined
+                              ? ` / ${w.initSecondary >= 0 ? `+${w.initSecondary}` : w.initSecondary}`
+                              : ''}
+                          </td>
                           <td className="px-1.5 py-1.5 text-center">
                             {isDualGrip ? (
                               <button

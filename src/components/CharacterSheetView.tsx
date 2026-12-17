@@ -6524,7 +6524,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       if (it.isShield && it.shieldBlockBonus) bits.push(`+${it.shieldBlockBonus} Block/Parry`);
                       if (it.dvSummary) bits.push(formatWeaponDvStat(it.dvSummary) || it.dvSummary);
                       if (it.rm !== undefined) bits.push(`RM ${it.rm}`);
-                      if (it.initMod !== 0) bits.push(`Init ${signed(it.initMod)}`);
+                      if (it.initSummary) bits.push(`Init ${it.initSummary}`);
+                      else if (it.initMod !== 0) bits.push(`Init ${signed(it.initMod)}`);
                       if (it.rof) bits.push(`ROF ${it.rof}`);
                       if (it.clip && !it.ammo?.enabled) bits.push(it.clip);
                       if (it.meleeLength !== undefined) bits.push(`L${it.meleeLength}`);
@@ -7158,7 +7159,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   it.name,
                                   itemDv.formulaText,
                                   it.rm !== undefined ? `RM ${it.rm}` : '',
-                                  it.initMod !== 0 ? `Init ${signed(it.initMod)}` : '',
+                                  it.initSummary
+                                    ? `Init ${it.initSummary}`
+                                    : it.initMod !== 0
+                                      ? `Init ${signed(it.initMod)}`
+                                      : '',
                                   shieldTag,
                                 ]
                                   .filter(Boolean)
@@ -11218,7 +11223,8 @@ const EquipmentItemCard: React.FC<{
   if (item.isShield && item.shieldBlockBonus) statBadges.push(`+${item.shieldBlockBonus} Block/Parry`);
   if (item.dvSummary) statBadges.push(formatWeaponDvStat(item.dvSummary) || item.dvSummary);
   if (item.rm !== undefined) statBadges.push(`RM ${item.rm}`);
-  if (item.initMod !== 0) statBadges.push(`Init ${signed(item.initMod)}`);
+  if (item.initSummary) statBadges.push(`Init ${item.initSummary}`);
+  else if (item.initMod !== 0) statBadges.push(`Init ${signed(item.initMod)}`);
   if (item.rof) statBadges.push(`ROF ${item.rof}`);
   if (item.clip) statBadges.push(`Clip ${item.clip}`);
   if (item.weaponAv && item.weaponAv > 0) statBadges.push(`${item.isShield ? 'Shield' : 'Item'} AV ${item.weaponAv}`);

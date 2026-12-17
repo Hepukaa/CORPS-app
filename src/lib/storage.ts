@@ -49,6 +49,7 @@ export interface BuildSummary {
   speedSummary: string;
   rm?: number;          // CORPS integer Range Mod
   initMod?: number;     // CORPS Initiative modifier
+  initSummary?: string; // Optional dual-mode Initiative string (e.g. "-2/-1")
   rof?: string;         // Rate of fire string/number
   clip?: string;        // Clip/magazine code (e.g. 15c, 6i, 30c)
   extraClipMassKg?: number; // Extra clip/magazine mass in kg (never full weapon mass)
@@ -229,6 +230,7 @@ function sanitizeSummary(s: Partial<BuildSummary>): BuildSummary {
   };
   if (typeof s.rm === 'number' && Number.isFinite(s.rm)) out.rm = Math.round(s.rm);
   if (typeof s.initMod === 'number' && Number.isFinite(s.initMod)) out.initMod = Math.round(s.initMod);
+  if (typeof s.initSummary === 'string' && s.initSummary.trim()) out.initSummary = clampStr(s.initSummary, 24);
   if (typeof s.rof === 'string' && s.rof.trim()) out.rof = clampStr(s.rof, 32);
   if (typeof s.clip === 'string' && s.clip.trim()) out.clip = clampStr(s.clip, 24);
   if (typeof s.extraClipMassKg === 'number' && Number.isFinite(s.extraClipMassKg) && s.extraClipMassKg > 0) {

@@ -118,7 +118,7 @@ export const WeaponVisual: React.FC<WeaponVisualProps> = ({ hud }) => {
               if (!isoView || !dragRef.current) return;
               const dx = e.clientX - dragRef.current.x;
               const dy = e.clientY - dragRef.current.y;
-              setYawDeg(Math.round(((dragRef.current.yaw - dx * 0.85) % 360 + 360) % 360));
+              setYawDeg(Math.round(((dragRef.current.yaw + dx * 0.85) % 360 + 360) % 360));
               setPitchDeg(Math.max(-55, Math.min(60, Math.round(dragRef.current.pitch + dy * 0.55))));
             }}
             onPointerUp={(e) => {

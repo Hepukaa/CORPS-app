@@ -46,6 +46,7 @@ import {
   LW_OPTS,
   MLV,
   MNT,
+  MeleeDamageModeType,
   MeleeInput,
   OVERP_OPTS,
   OutputRow,
@@ -346,6 +347,7 @@ import { ConversionsView } from './components/ConversionsView';
 import type { EabaCharacter } from './engine/eabaConverter';
 import {
   SpaceTimeCharacter,
+  calcSpaceTimeCharacter,
   convertForgeBuildToTimeLords,
   convertSavedBuildToTimeLords,
   createBlankSpaceTimeCharacter,
@@ -3067,16 +3069,28 @@ function WorkbenchApp() {
         const cleanIniTail = (h.ini.includes('/') ? h.ini.split('/').pop()! : h.ini).replace(/\u2212/g, '-').trim();
         const corpsIniNum = Number.isFinite(Number(der.corpsIni))
           ? Number(der.corpsIni)
-          : Number.isFinite(Number(der.cIni))
-            ? Number(der.cIni)
-            : parseNum(cleanIniTail);
+          : Number.isFinite(Number(der.cIni1))
+            ? Number(der.cIni1)
+            : Number.isFinite(Number(der.cIni))
+              ? Number(der.cIni)
+              : parseNum(cleanIniTail);
         const corpsSizeNum = Number.isFinite(Number(der.corpsSize))
           ? Number(der.corpsSize)
           : Number.isFinite(Number(der.cSize))
             ? Number(der.cSize)
             : parseNum(h.sz.includes('CORPS') ? h.sz.slice(h.sz.indexOf('CORPS')) : h.sz);
-        const corpsIniLabel = corpsIniNum > 0 ? `+${corpsIniNum}` : `${corpsIniNum}`;
-        summary.dvSummary = cat === 'melee' ? h.dvc : `${h.dvc}DV`;
+        const corpsIniLabel =
+          typeof der.cIniSummary === 'string' && der.cIniSummary.includes('/')
+            ? der.cIniSummary
+            : corpsIniNum > 0
+              ? `+${corpsIniNum}`
+              : `${corpsIniNum}`;
+        summary.dvSummary =
+          cat === 'melee'
+            ? typeof der.dualSbStr === 'string' && Boolean(der.hasSecondary)
+              ? `DV ${der.dualSbStr}`
+              : h.dvc
+            : `${h.dvc}DV`;
         summary.rangeM = h.effRangeM || Number(der.effRangeM) || Number(der.throwMaxM) || 0;
         summary.massKg = parseMassKg(h.mass);
         summary.costCr = parseNum(h.cost);
@@ -3091,6 +3105,9 @@ function WorkbenchApp() {
           summary.rm = parseNum(h.rm);
         }
         summary.initMod = corpsIniNum;
+        if (typeof der.cIniSummary === 'string' && der.cIniSummary.includes('/')) {
+          summary.initSummary = der.cIniSummary;
+        }
         summary.rof = typeof der.rofStr === 'string' && der.rofStr ? der.rofStr : h.rof;
         if (typeof der.clipCode === 'string' && der.clipCode) summary.clip = der.clipCode;
         if (Number.isFinite(Number(der.extraClipMassKg)) && Number(der.extraClipMassKg) > 0) {
@@ -5478,6 +5495,8 @@ function WorkbenchApp() {
             spaceTimeLocked={Boolean(spaceTimeChar.locked)}
             corpsCharName={character.name || 'CORPS Sheet'}
             corpsLocked={activeCharTab.kind === 'shared' || activeCharTab.locked}
+            corpsStr={calcCharacter(character).effectiveAttrs.STR}
+            spaceTimeStr={calcSpaceTimeCharacter(spaceTimeChar).effectiveAttrs.STR}
             onAddToSpaceTime={handleAddForgeItemToSpaceTime}
             onAddToCorps={handleAddForgeItemToCorps}
             onNotify={showToast}
@@ -5545,7 +5564,14 @@ function WorkbenchApp() {
 
             {tab === 'conventional' && <ConventionalForm v={conv} setV={setConv} />}
             {tab === 'energy' && <EnergyForm v={en} setV={setEn} />}
-            {tab === 'melee' && <MeleeForm v={mel} setV={setMel} />}
+            {tab === 'melee' && (
+              <MeleeForm
+                v={mel}
+                setV={setMel}
+                corpsStr={calcCharacter(character).effectiveAttrs.STR}
+                spaceTimeStr={calcSpaceTimeCharacter(spaceTimeChar).effectiveAttrs.STR}
+              />
+            )}
             {tab === 'special' && <SpecialForm v={spc} setV={setSpc} />}
             {tab === 'vehicle' && <VehicleForm v={veh} setV={setVeh} />}
             {tab === 'reverse' && <ReverseForm v={rev} setV={setRev} />}
@@ -6642,13 +6668,23 @@ const EnergyForm: React.FC<{
 const MeleeForm: React.FC<{
   v: MeleeInput;
   setV: React.Dispatch<React.SetStateAction<MeleeInput>>;
-}> = ({ v, setV }) => {
+  corpsStr?: number;
+  spaceTimeStr?: number;
+}> = ({ v, setV, corpsStr = 5, spaceTimeStr = 10 }) => {
   const upd = <K extends keyof MeleeInput>(k: K, val: MeleeInput[K]) =>
     setV((prev) => ({ ...prev, [k]: val }));
 
   const lim = [8, 10, 12, 10, 8][v.k1] || 8;
-  const loc = Math.max(0.5, (v.len || 0) / 15);
-  const canUseOneHanded = (v.m || 0) * loc < lim;
+  const loc = Math.max(1, Math.ceil((v.len || 0) / 15));
+  const mx = (v.m || 0) * loc;
+  const isBaseOneH = mx < lim;
+  const strSystem: 'corps' | 'spacetime' = v.strSystem === 'spacetime' ? 'spacetime' : 'corps';
+  const normStr = strSystem === 'spacetime' ? 10 : 5;
+  const checkStr = Math.max(1, Math.round(v.str ?? normStr));
+  const strLimit = lim * Math.pow(checkStr / normStr, 2);
+  const reqStr1H = Math.max(1, Math.ceil(normStr * Math.sqrt(Math.max(0.01, mx) / lim)));
+  const oneHUnlocked = !isBaseOneH && checkStr > normStr && mx < strLimit;
+  const weakRequires2H = isBaseOneH && mx >= strLimit;
   const isAllHaftChecked = v.allHaftAv !== undefined ? Boolean(v.allHaftAv) : v.k1 === 1;
 
   return (
@@ -6671,11 +6707,37 @@ const MeleeForm: React.FC<{
         }}
       />
       <SelField
+        label="Primary damage type"
+        value={v.dmgType1 || 'auto'}
+        options={[
+          ['auto', 'Auto (from attack profile)'],
+          ['cut', 'Cut (×20 Init)'],
+          ['puncture', 'Puncture / Thrust (×10 Init)'],
+          ['blunt', 'Blunt (×20 Init)'],
+          ['entangle', 'Entangle (×20 Init)'],
+        ]}
+        onChange={(x) => upd('dmgType1', x as MeleeDamageModeType)}
+      />
+      <SelField
         label="Secondary attack"
         value={v.k2}
         options={[[-1, 'None'], ...KO_OPTS]}
         onChange={(x) => upd('k2', +x)}
       />
+      {v.k2 >= 0 && (
+        <SelField
+          label="Secondary damage type"
+          value={v.dmgType2 || 'auto'}
+          options={[
+            ['auto', 'Auto (from secondary profile)'],
+            ['cut', 'Cut (×20 Init)'],
+            ['puncture', 'Puncture / Thrust (×10 Init)'],
+            ['blunt', 'Blunt (×20 Init)'],
+            ['entangle', 'Entangle (×20 Init)'],
+          ]}
+          onChange={(x) => upd('dmgType2', x as MeleeDamageModeType)}
+        />
+      )}
       <SelField
         label="Balance / mass concentration"
         value={v.conc}
@@ -6698,7 +6760,82 @@ const MeleeForm: React.FC<{
         onChange={(x) => upd('qual', +x)}
       />
       <NumField label="TL cost diff (−4 to +3)" value={v.tld} onChange={(x) => upd('tld', x)} />
-      <NumField label="User STR (CORPS DV / throw)" value={v.str ?? 4} onChange={(x) => upd('str', x)} min={1} />
+
+      {/* Character STR 1H / 2H Check */}
+      <div className="my-2 p-2.5 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="font-semibold text-[var(--ink-main)]">
+            Base: {isBaseOneH ? '1H (Normal)' : '2H (Normal)'}
+          </span>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setV((prev) => ({ ...prev, strSystem: 'corps', str: corpsStr }))}
+              className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                strSystem === 'corps'
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              CORPS STR ({corpsStr})
+            </button>
+            <button
+              type="button"
+              onClick={() => setV((prev) => ({ ...prev, strSystem: 'spacetime', str: spaceTimeStr }))}
+              className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                strSystem === 'spacetime'
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              ST/TL STR ({spaceTimeStr})
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-[var(--ink-muted)] shrink-0">
+            Test {strSystem === 'spacetime' ? 'ST/TL' : 'CORPS'} STR:
+          </span>
+          <CompactNumInput
+            min={1}
+            value={checkStr}
+            onChange={(x) => upd('str', x)}
+            className="w-16 px-1.5 py-1 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+          />
+          <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+            Locs {loc} · M×L {mx.toFixed(1)} · Lim {strLimit.toFixed(1)}
+          </span>
+        </div>
+        {!isBaseOneH ? (
+          oneHUnlocked ? (
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--ok)]">
+                1H Unlocked at STR {checkStr} (limit {strLimit.toFixed(1)})
+              </div>
+              <CheckField
+                label="Wield 1-Handed (unlocked by character STR)"
+                checked={Boolean(v.useOneHanded)}
+                onChange={(x) => upd('useOneHanded', x)}
+              />
+            </div>
+          ) : (
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              <strong>2H Only</strong> — Requires {strSystem === 'spacetime' ? 'SpaceTime' : 'CORPS'} STR {reqStr1H} for 1-handed use.
+            </div>
+          )
+        ) : weakRequires2H ? (
+          <div className="text-[11px] font-semibold text-[var(--danger)]">
+            Requires 2H for STR {checkStr} (Needs STR {reqStr1H} for 1-handed use)
+          </div>
+        ) : (
+          <CheckField
+            label="Wield 1H weapon two-handed (×1.5 3G3 DV, +1 3G3 Init)"
+            checked={Boolean(v.useTwoHanded)}
+            onChange={(x) => upd('useTwoHanded', x)}
+          />
+        )}
+      </div>
+
       <SelField
         label="Energy-enhanced"
         value={v.en}
@@ -6711,13 +6848,6 @@ const MeleeForm: React.FC<{
         ]}
         onChange={(x) => upd('en', +x)}
       />
-      {canUseOneHanded && (
-        <CheckField
-          label="Wield 1H weapon two-handed (×1.5 3G3 DV, +1 3G3 Init)"
-          checked={Boolean(v.useTwoHanded)}
-          onChange={(x) => upd('useTwoHanded', x)}
-        />
-      )}
       <CheckField
         label="All-haft / Improvised AV (×0.25, 3G3 pp. 67/79/82)"
         checked={isAllHaftChecked}

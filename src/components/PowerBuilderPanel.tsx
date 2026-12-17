@@ -61,9 +61,11 @@ import {
   TRAIT_MOD_TARGET_META,
   TraitModTarget,
   TraitStatModifier,
+  formatTraitModChip,
   getParentAttrForTarget,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
+import { AttributeAspectPicker } from './AttributeAspectPicker';
 
 export interface PowerSheetSkillOption {
   key: string;
@@ -99,6 +101,8 @@ interface PowerBuilderPanelProps {
   ) => void;
   /** Whether a library power is currently loaded for update */
   editingLibraryBuildName?: string | null;
+  /** Storage location of currently loaded library power ('local' | 'cloud' | null) */
+  loadedBuildStorage?: 'local' | 'cloud' | null;
   /** Whether cloud save is available */
   isCloudSignedIn?: boolean;
   /** Optional banner message when editing a local character variant */
@@ -1170,6 +1174,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   saveToCharacterLabel,
   onSaveToLibrary,
   editingLibraryBuildName,
+  loadedBuildStorage = null,
   isCloudSignedIn = false,
   localVariantBanner,
   onCancel,
@@ -1367,13 +1372,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   const handleCopySummary = () => {
     const statModsLine = (input.statModifiers || [])
       .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
-      .map((m) => {
-        const target = (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
-        const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === target);
-        const label = m.customLabel?.trim() || meta?.label || target;
-        const unit = meta?.unit ? ` ${meta.unit}` : '';
-        return `${m.delta >= 0 ? '+' : ''}${m.delta}${unit} ${label}`;
-      })
+      .map((m) => formatTraitModChip(m))
       .join(', ');
     const castSkillOpt = input.modifiers.castingSkillKey
       ? sheetSkillOptions?.find((s) => s.key === input.modifiers.castingSkillKey)
@@ -1640,6 +1639,70 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               </span>
               <span className="font-mono-num text-[var(--accent)] font-semibold">{result.typeDef.effectFormulaHint}</span>
             </div>
+
+            {(input.powerType === 'add' || input.powerType === 'subtract') && (
+              <div className="border border-[var(--accent)] bg-[var(--accent-soft)]/25 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[var(--ink-main)]">
+                    {input.powerType === 'add'
+                      ? 'Add Power Target — Full Attribute or Specific Aspect'
+                      : 'Subtract Power Target — Full Attribute or Specific Aspect'}
+                  </span>
+                  <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                    Attached Targets: {(input.statModifiers || []).length}
+                  </span>
+                </div>
+                {(input.statModifiers || []).length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {(input.statModifiers || []).map((mod) => (
+                      <span
+                        key={mod.id}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                      >
+                        <span>{formatTraitModChip(mod)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setField(
+                              'statModifiers',
+                              (input.statModifiers || []).filter((m) => m.id !== mod.id)
+                            )
+                          }
+                          title="Remove attached target"
+                          className="text-[var(--danger)] hover:opacity-80 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <AttributeAspectPicker
+                  system="corps"
+                  compact
+                  defaultDelta={
+                    input.powerType === 'subtract'
+                      ? -Math.max(1, Math.round(result.effectivePow))
+                      : Math.max(1, Math.round(result.effectivePow))
+                  }
+                  title={
+                    input.powerType === 'add'
+                      ? 'Pick Attribute or Aspect to Boost'
+                      : 'Pick Attribute or Aspect to Reduce'
+                  }
+                  onAdd={(payload) => {
+                    const nextMod: TraitStatModifier = {
+                      id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                      target: payload.target as TraitModTarget,
+                      delta: payload.delta,
+                      customLabel: payload.customLabel,
+                      allowForSkills: payload.allowForSkills,
+                    };
+                    setField('statModifiers', [...(input.statModifiers || []), nextMod]);
+                  }}
+                />
+              </div>
+            )}
 
             {/* Campaign Cost Multiplier, Min 5 SP Order, Damage Mode & Religious Magic */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1 border-t border-[var(--border-line)] items-end">
@@ -2121,35 +2184,35 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
           </div>
 
           {/* 5. Attached Characteristic / Stat Modifiers (Optional — works like Traits) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
               <div>
                 <span className="font-bold text-xs uppercase tracking-wide block">
-                  5. Attached Characteristic / Stat Modifiers (Optional)
+                  5. Attached Characteristic / Stat Modifiers ({(input.statModifiers || []).length})
                 </span>
                 <span className="text-[10.5px] text-[var(--ink-muted)]">
-                  Attach attribute or sub-stat boosts (e.g., +2 STR, +3 Lifting, +2 AWR Cognitive). Full attribute boosts automatically raise CORPS Aptitude and dependent skills!
+                  Attach full Attribute boosts or specific Attribute Aspects (e.g. +2 AWR (Sight), -1 STR (Left Arm)). Specific Aspects never change base Attribute totals or Aptitudes.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextMod: TraitStatModifier = {
-                    id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-                    target: 'STR',
-                    delta: 1,
-                    allowForSkills: true,
-                  };
-                  setField('statModifiers', [...(input.statModifiers || []), nextMod]);
-                }}
-                className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer inline-flex items-center gap-1"
-              >
-                <Plus className="w-3 h-3" /> Add Stat Boost / Penalty
-              </button>
             </div>
+            <AttributeAspectPicker
+              system="corps"
+              defaultDelta={input.powerType === 'subtract' ? -1 : 1}
+              title="Pick Attribute, Named Aspect, or Stat Modifier"
+              onAdd={(payload) => {
+                const nextMod: TraitStatModifier = {
+                  id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                  target: payload.target as TraitModTarget,
+                  delta: payload.delta,
+                  customLabel: payload.customLabel,
+                  allowForSkills: payload.allowForSkills,
+                };
+                setField('statModifiers', [...(input.statModifiers || []), nextMod]);
+              }}
+            />
             {(input.statModifiers || []).length === 0 ? (
               <div className="text-[11px] text-[var(--ink-muted)] italic">
-                No attached stat modifiers. You can also attach or toggle stat boosts directly from the Character Sheet using the power&apos;s Stats button.
+                No attached stat modifiers yet. Click any Attribute above to expand Full Attribute, named Aspects, or Custom Aspect.
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -2160,7 +2223,10 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                       key={mod.id}
                       className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5"
                     >
-                      <div className="grid grid-cols-12 gap-1.5 items-center">
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--accent)] shrink-0">
+                          {formatTraitModChip(mod)}
+                        </span>
                         <select
                           aria-label="Power stat modifier target"
                           value={mod.target}
@@ -2179,7 +2245,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                               )
                             );
                           }}
-                          className="col-span-7 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                          className="flex-1 min-w-[140px] px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                         >
                           {TRAIT_MOD_TARGET_META.map((t) => (
                             <option key={t.target} value={t.target}>
@@ -2187,7 +2253,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                             </option>
                           ))}
                         </select>
-                        <div className="col-span-3 flex items-center gap-1">
+                        <div className="flex items-center gap-1 shrink-0">
                           <span className="text-[10px] text-[var(--ink-muted)]">±</span>
                           <CompactNumInput
                             ariaLabel="Power stat modifier delta"
@@ -2201,7 +2267,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                                 (input.statModifiers || []).map((m) => (m.id === mod.id ? { ...m, delta: v } : m))
                               )
                             }
-                            className="w-full px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-center"
+                            className="w-16 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-center"
                           />
                         </div>
                         <button
@@ -2212,7 +2278,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                               (input.statModifiers || []).filter((m) => m.id !== mod.id)
                             )
                           }
-                          className="col-span-2 px-1.5 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer inline-flex items-center justify-center"
+                          className="px-1.5 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer inline-flex items-center justify-center shrink-0"
                           title="Remove stat modifier"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2578,17 +2644,40 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                 {editingLibraryBuildName && (
                   <button
                     type="button"
-                    onClick={() => onSaveToLibrary(input, result, 'update', isCloudSignedIn ? 'cloud' : 'local')}
+                    onClick={() =>
+                      onSaveToLibrary(
+                        input,
+                        result,
+                        'update',
+                        loadedBuildStorage || (isCloudSignedIn ? 'cloud' : 'local')
+                      )
+                    }
                     className="w-full py-2 px-3 bg-[var(--accent)] text-[var(--accent-fg)] font-semibold text-xs hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Save className="w-4 h-4" />
-                    Update &ldquo;{editingLibraryBuildName}&rdquo; in Library
+                    Update &ldquo;{editingLibraryBuildName}&rdquo; (
+                    {(loadedBuildStorage || (isCloudSignedIn ? 'cloud' : 'local')) === 'cloud'
+                      ? 'Cloud'
+                      : 'Local'}
+                    )
                   </button>
                 )}
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onSaveToLibrary(input, result, 'new', 'local')}
+                    onClick={() =>
+                      onSaveToLibrary(
+                        input,
+                        result,
+                        editingLibraryBuildName ? 'update' : 'new',
+                        'local'
+                      )
+                    }
+                    title={
+                      editingLibraryBuildName
+                        ? `Save / overwrite "${editingLibraryBuildName}" locally`
+                        : 'Save new power to Local Browser storage'
+                    }
                     className={`py-2 px-2 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer border ${
                       !editingLibraryBuildName && !isCloudSignedIn
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
@@ -2600,8 +2689,23 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                   <button
                     type="button"
                     disabled={!isCloudSignedIn}
-                    onClick={() => onSaveToLibrary(input, result, 'new', 'cloud')}
-                    title={isCloudSignedIn ? 'Save new power to Cloud Library' : 'Sign in to save to Cloud Library'}
+                    onClick={() =>
+                      onSaveToLibrary(
+                        input,
+                        result,
+                        editingLibraryBuildName ? 'update' : 'new',
+                        'cloud'
+                      )
+                    }
+                    title={
+                      !isCloudSignedIn
+                        ? 'Sign in to save to Cloud Library'
+                        : editingLibraryBuildName && loadedBuildStorage === 'local'
+                          ? `Upgrade "${editingLibraryBuildName}" from Local to Cloud without creating a duplicate`
+                          : editingLibraryBuildName
+                            ? `Update "${editingLibraryBuildName}" in Cloud Library`
+                            : 'Save new power to Cloud Library'
+                    }
                     className={`py-2 px-2 text-xs font-semibold flex items-center justify-center gap-1 border ${
                       !isCloudSignedIn
                         ? 'bg-[var(--bg-well)] text-[var(--ink-muted)] border-[var(--border-line)] opacity-50 cursor-not-allowed'
@@ -2610,9 +2714,24 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                           : 'bg-[var(--bg-well)] text-[var(--accent)] border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
                     }`}
                   >
-                    <Cloud className="w-3.5 h-3.5" /> Save Cloud
+                    <Cloud className="w-3.5 h-3.5" />{' '}
+                    {editingLibraryBuildName && loadedBuildStorage === 'local'
+                      ? 'Save to Cloud'
+                      : 'Save Cloud'}
                   </button>
                 </div>
+                {editingLibraryBuildName && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveToLibrary(input, result, 'new', isCloudSignedIn ? 'cloud' : 'local')
+                    }
+                    title="Create a brand-new duplicate power entry in Library instead of overwriting"
+                    className="w-full py-1.5 px-2 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Save as New Copy
+                  </button>
+                )}
               </div>
             )}
 

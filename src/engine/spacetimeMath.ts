@@ -207,6 +207,196 @@ export function createDefaultCyberspaceState(): STCyberspaceState {
   };
 }
 
+export interface STTraitStatModifier {
+  id: string;
+  target: string;
+  delta: number;
+  customLabel?: string;
+  allowForSkills?: boolean;
+}
+
+export interface STAttrAspectOption {
+  target: string;
+  label: string;
+  shortLabel: string;
+  parentAttr: STAttrKey;
+  isFull?: boolean;
+  isCustom?: boolean;
+}
+
+export interface STAttrAspectGroup {
+  attr: STAttrKey;
+  title: string;
+  options: STAttrAspectOption[];
+}
+
+export const ST_ATTR_ASPECT_GROUPS: STAttrAspectGroup[] = [
+  {
+    attr: 'STR',
+    title: 'Strength (STR)',
+    options: [
+      { target: 'STR', label: 'Full Attribute (STR)', shortLabel: 'Full Attribute', parentAttr: 'STR', isFull: true },
+      { target: 'STR_upper_body', label: 'Upper Body / Punches', shortLabel: 'Upper Body / Punches', parentAttr: 'STR' },
+      { target: 'STR_grip', label: 'Grip / Holding', shortLabel: 'Grip / Holding', parentAttr: 'STR' },
+      { target: 'STR_legs', label: 'Legs / Kicks & Jumping', shortLabel: 'Legs / Kicks & Jumping', parentAttr: 'STR' },
+      { target: 'STR_lifting', label: 'Lifting / Carrying', shortLabel: 'Lifting / Carrying', parentAttr: 'STR' },
+      { target: 'STR_throwing', label: 'Throwing', shortLabel: 'Throwing', parentAttr: 'STR' },
+      { target: 'STR_damage', label: 'Damage Only (HTH / Melee)', shortLabel: 'Damage Only', parentAttr: 'STR' },
+      { target: 'STR_custom', label: 'Custom Aspect...', shortLabel: 'Custom STR Aspect', parentAttr: 'STR', isCustom: true },
+    ],
+  },
+  {
+    attr: 'DEX',
+    title: 'Dexterity (DEX)',
+    options: [
+      { target: 'DEX', label: 'Full Attribute (DEX)', shortLabel: 'Full Attribute', parentAttr: 'DEX', isFull: true },
+      { target: 'DEX_fine', label: 'Manual Dexterity / Fine Motor', shortLabel: 'Manual Dexterity', parentAttr: 'DEX' },
+      { target: 'DEX_combat', label: 'Melee / Aim Coordination', shortLabel: 'Combat Coordination', parentAttr: 'DEX' },
+      { target: 'DEX_balance', label: 'Balance & Contortion', shortLabel: 'Balance & Contortion', parentAttr: 'DEX' },
+      { target: 'DEX_offhand', label: 'Off-Hand (Ambidexterity)', shortLabel: 'Off-Hand', parentAttr: 'DEX' },
+      { target: 'DEX_reflexes', label: 'Combat Reflexes / Footwork', shortLabel: 'Combat Reflexes', parentAttr: 'DEX' },
+      { target: 'DEX_custom', label: 'Custom Aspect...', shortLabel: 'Custom DEX Aspect', parentAttr: 'DEX', isCustom: true },
+    ],
+  },
+  {
+    attr: 'CON',
+    title: 'Constitution (CON)',
+    options: [
+      { target: 'CON', label: 'Full Attribute (CON)', shortLabel: 'Full Attribute', parentAttr: 'CON', isFull: true },
+      { target: 'CON_disease', label: 'Disease & Toxin Resistance', shortLabel: 'Disease & Toxin Resist', parentAttr: 'CON' },
+      { target: 'CON_shock', label: 'Physical Shock / Trauma', shortLabel: 'Physical Shock', parentAttr: 'CON' },
+      { target: 'CON_temperature', label: 'Cold / Heat Tolerance', shortLabel: 'Cold / Heat Tolerance', parentAttr: 'CON' },
+      { target: 'CON_healing', label: 'Healing / Recovery', shortLabel: 'Healing / Recovery', parentAttr: 'CON' },
+      { target: 'CON_custom', label: 'Custom Aspect...', shortLabel: 'Custom CON Aspect', parentAttr: 'CON', isCustom: true },
+    ],
+  },
+  {
+    attr: 'INT',
+    title: 'Intelligence (INT)',
+    options: [
+      { target: 'INT', label: 'Full Attribute (INT)', shortLabel: 'Full Attribute', parentAttr: 'INT', isFull: true },
+      { target: 'INT_memory', label: 'Memory / Recall', shortLabel: 'Memory', parentAttr: 'INT' },
+      { target: 'INT_logic', label: 'Cognitive / Deduction', shortLabel: 'Cognitive / Deduction', parentAttr: 'INT' },
+      { target: 'INT_tech', label: 'Technical / Academic Aptitude', shortLabel: 'Technical / Academic', parentAttr: 'INT' },
+      { target: 'INT_languages', label: 'Linguistics / Codes', shortLabel: 'Linguistics', parentAttr: 'INT' },
+      { target: 'INT_custom', label: 'Custom Aspect...', shortLabel: 'Custom INT Aspect', parentAttr: 'INT', isCustom: true },
+    ],
+  },
+  {
+    attr: 'WIL',
+    title: 'Willpower (WIL)',
+    options: [
+      { target: 'WIL', label: 'Full Attribute (WIL)', shortLabel: 'Full Attribute', parentAttr: 'WIL', isFull: true },
+      { target: 'WIL_pain', label: 'Pain Resistance', shortLabel: 'Pain Resistance', parentAttr: 'WIL' },
+      { target: 'WIL_fear', label: 'Fear / Phobia Resistance', shortLabel: 'Fear Resistance', parentAttr: 'WIL' },
+      { target: 'WIL_mental', label: 'Mental / Psionic Defense', shortLabel: 'Mental Defense', parentAttr: 'WIL' },
+      { target: 'WIL_concentration', label: 'Focus & Concentration', shortLabel: 'Concentration', parentAttr: 'WIL' },
+      { target: 'WIL_custom', label: 'Custom Aspect...', shortLabel: 'Custom WIL Aspect', parentAttr: 'WIL', isCustom: true },
+    ],
+  },
+  {
+    attr: 'BRV',
+    title: 'Bravado (BRV)',
+    options: [
+      { target: 'BRV', label: 'Full Attribute (BRV)', shortLabel: 'Full Attribute', parentAttr: 'BRV', isFull: true },
+      { target: 'BRV_intimidation', label: 'Intimidation / Presence', shortLabel: 'Intimidation / Presence', parentAttr: 'BRV' },
+      { target: 'BRV_leadership', label: 'Leadership / Cool Under Fire', shortLabel: 'Cool Under Fire', parentAttr: 'BRV' },
+      { target: 'BRV_bluff', label: 'Audacity / Fast Talk', shortLabel: 'Audacity / Bluff', parentAttr: 'BRV' },
+      { target: 'BRV_custom', label: 'Custom Aspect...', shortLabel: 'Custom BRV Aspect', parentAttr: 'BRV', isCustom: true },
+    ],
+  },
+  {
+    attr: 'PER',
+    title: 'Perception (PER)',
+    options: [
+      { target: 'PER', label: 'Full Attribute (PER)', shortLabel: 'Full Attribute', parentAttr: 'PER', isFull: true },
+      { target: 'PER_sight', label: 'Sight / Keen Eyesight', shortLabel: 'Sight', parentAttr: 'PER' },
+      { target: 'PER_hearing', label: 'Hearing / Directional Hearing', shortLabel: 'Hearing', parentAttr: 'PER' },
+      { target: 'PER_smell_taste', label: 'Smell & Taste', shortLabel: 'Smell & Taste', parentAttr: 'PER' },
+      { target: 'PER_alertness', label: 'Light Sleeper / Alertness', shortLabel: 'Alertness', parentAttr: 'PER' },
+      { target: 'PER_search', label: 'Observation / Tracking', shortLabel: 'Observation', parentAttr: 'PER' },
+      { target: 'PER_custom', label: 'Custom Aspect...', shortLabel: 'Custom PER Aspect', parentAttr: 'PER', isCustom: true },
+    ],
+  },
+  {
+    attr: 'APP',
+    title: 'Appearance (APP)',
+    options: [
+      { target: 'APP', label: 'Full Attribute (APP)', shortLabel: 'Full Attribute', parentAttr: 'APP', isFull: true },
+      { target: 'APP_persuasion', label: 'Persuasion / Social Grace', shortLabel: 'Persuasion / Social', parentAttr: 'APP' },
+      { target: 'APP_sex_appeal', label: 'Sex Appeal / Allure', shortLabel: 'Sex Appeal', parentAttr: 'APP' },
+      { target: 'APP_disguise', label: 'First Impression / Poise', shortLabel: 'Poise / Impression', parentAttr: 'APP' },
+      { target: 'APP_custom', label: 'Custom Aspect...', shortLabel: 'Custom APP Aspect', parentAttr: 'APP', isCustom: true },
+    ],
+  },
+  {
+    attr: 'STA',
+    title: 'Stamina (STA)',
+    options: [
+      { target: 'STA', label: 'Full Attribute (STA)', shortLabel: 'Full Attribute', parentAttr: 'STA', isFull: true },
+      { target: 'STA_exertion', label: 'Exertion / Endurance Pool', shortLabel: 'Exertion / Endurance', parentAttr: 'STA' },
+      { target: 'STA_sprint', label: 'Running / Breath Control', shortLabel: 'Breath Control', parentAttr: 'STA' },
+      { target: 'STA_recovery', label: 'Fatigue Recovery', shortLabel: 'Fatigue Recovery', parentAttr: 'STA' },
+      { target: 'STA_custom', label: 'Custom Aspect...', shortLabel: 'Custom STA Aspect', parentAttr: 'STA', isCustom: true },
+    ],
+  },
+  {
+    attr: 'POW',
+    title: 'Power (POW)',
+    options: [
+      { target: 'POW', label: 'Full Attribute (POW)', shortLabel: 'Full Attribute', parentAttr: 'POW', isFull: true },
+      { target: 'POW_projection', label: 'Psionic / Magic Projection', shortLabel: 'Projection', parentAttr: 'POW' },
+      { target: 'POW_defense', label: 'Resistance / Defense', shortLabel: 'Resistance / Defense', parentAttr: 'POW' },
+      { target: 'POW_sensory', label: 'Sensory / Detection', shortLabel: 'Sensory / Detection', parentAttr: 'POW' },
+      { target: 'POW_pool', label: 'Specialized Power Pool', shortLabel: 'Specialized Power Pool', parentAttr: 'POW' },
+      { target: 'POW_custom', label: 'Custom Aspect...', shortLabel: 'Custom POW Aspect', parentAttr: 'POW', isCustom: true },
+    ],
+  },
+];
+
+export const ST_ATTR_ASPECT_FLAT: STAttrAspectOption[] = ST_ATTR_ASPECT_GROUPS.flatMap((g) => g.options);
+
+export function getSTParentAttrForTarget(target: string): STAttrKey | null {
+  const found = ST_ATTR_ASPECT_FLAT.find((o) => o.target === target && !o.isFull);
+  if (found) return found.parentAttr;
+  const prefix = target.split('_')[0] as STAttrKey;
+  if (target.includes('_') && ST_ATTR_KEYS.includes(prefix)) return prefix;
+  return null;
+}
+
+export function formatSTTraitModChip(m: STTraitStatModifier): string {
+  const deltaNum = Number(m.delta) || 0;
+  const signVal = deltaNum > 0 ? `+${deltaNum}` : `${deltaNum}`;
+  const found = ST_ATTR_ASPECT_FLAT.find((o) => o.target === m.target);
+  if (found && !found.isFull) {
+    const aspectName = m.customLabel?.trim() || found.shortLabel;
+    return `${signVal} ${found.parentAttr} (${aspectName})`;
+  }
+  const parent = getSTParentAttrForTarget(m.target);
+  if (parent) {
+    const aspectName = m.customLabel?.trim() || m.target.slice(parent.length + 1).replace(/_/g, ' ');
+    return `${signVal} ${parent} (${aspectName})`;
+  }
+  if (ST_ATTR_KEYS.includes(m.target as STAttrKey)) {
+    return `${signVal} ${m.target}${m.customLabel?.trim() ? ` (${m.customLabel.trim()})` : ''}`;
+  }
+  return `${signVal} ${m.customLabel?.trim() || m.target}`;
+}
+
+export interface STAttrAspectAttachment {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  parentAttr: STAttrKey;
+  target: string;
+  label: string;
+  delta: number;
+  effectiveValue: number;
+  effectiveApt: number;
+  color: string;
+  allowForSkills: boolean;
+}
+
 export interface STTrait {
   id: string;
   name: string;
@@ -215,6 +405,8 @@ export interface STTrait {
   pool: STPoolType;
   category?: STDisadCategory;
   note?: string;
+  modifiers?: STTraitStatModifier[];
+  highlightColor?: string;
 }
 
 export interface STSkill {
@@ -294,8 +486,11 @@ export interface STHthWeapon {
   name: string;
   dv: number;
   dmgClass: STDamageClass;
+  dvSecondary?: number;
+  dmgClassSecondary?: STDamageClass;
   ia: number;
   init: number;
+  initSecondary?: number;
   skill: string;
   massKg: number;
   size: string;
@@ -304,6 +499,7 @@ export interface STHthWeapon {
   costCr: number;
   hands: string;
   useTwoHanded?: boolean;
+  modeLabels?: string;
   av: number;
   bp: number;
   equipped: boolean;
@@ -579,6 +775,8 @@ export interface STDerived {
   armorByLocation: Record<STArmorLocKey, STArmorLocSummary>;
   cyberspaceLoad: STCyberspaceLoad;
   psychWilReminders: STPsychWilReminder[];
+  traitAttrDeltas: Record<STAttrKey, number>;
+  attrAspects: Record<STAttrKey, STAttrAspectAttachment[]>;
 }
 
 // ── CORE RULEBOOK TABLES & MATH (SPACETIME 1988 / TIMELORDS 2E) ──────────────
@@ -1329,10 +1527,43 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     unusableLocations[loc.key] = worstInRow <= -20;
   }
 
-  // 2. Effective attributes & aptitudes (Impairments + Stamina Loss p. 27: -1 to STA, STR, & all Skills)
+  // 2. Effective attributes & aptitudes (Impairments + Stamina Loss p. 27 + Full-Attribute Trait modifiers)
+  // NOTE: Specific Attribute Aspects (PER_sight, STR_custom, etc.) NEVER mutate effectiveAttrs or aptitudes.
   const effectiveAttrs = {} as Record<STAttrKey, number>;
   const aptitudes = {} as Record<STAttrKey, number>;
   const basePlusAdjAttrs = {} as Record<STAttrKey, number>;
+  const traitAttrDeltas: Record<STAttrKey, number> = {
+    STR: 0, DEX: 0, CON: 0, INT: 0, WIL: 0, BRV: 0, PER: 0, APP: 0, STA: 0, POW: 0,
+  };
+  const rawAttrAspects: Omit<STAttrAspectAttachment, 'effectiveValue' | 'effectiveApt'>[] = [];
+  for (const tr of ch.traits || []) {
+    const tColor = tr.highlightColor || '#16a34a';
+    for (const mod of tr.modifiers || []) {
+      const delta = Math.round(Number(mod.delta) || 0);
+      if (!mod.target || delta === 0) continue;
+      if (ST_ATTR_KEYS.includes(mod.target as STAttrKey)) {
+        const ak = mod.target as STAttrKey;
+        traitAttrDeltas[ak] = (traitAttrDeltas[ak] || 0) + delta;
+      } else {
+        const parentAttr = getSTParentAttrForTarget(mod.target);
+        if (parentAttr) {
+          const meta = ST_ATTR_ASPECT_FLAT.find((o) => o.target === mod.target);
+          rawAttrAspects.push({
+            id: mod.id || `${tr.id}_${mod.target}`,
+            sourceId: tr.id,
+            sourceName: tr.name || 'Trait',
+            parentAttr,
+            target: mod.target,
+            label: mod.customLabel?.trim() || meta?.shortLabel || mod.target,
+            delta,
+            color: tColor,
+            allowForSkills: mod.allowForSkills !== false,
+          });
+        }
+      }
+    }
+  }
+
   let apSpentAttrs = 0;
   const staminaLoss = Math.max(0, Math.round(Number(ch.staminaLoss) || 0));
   const drugImp = Math.max(0, Math.round(Number(ch.drugImpairment) || 0));
@@ -1349,10 +1580,22 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     // SpaceTime p. 27: Each point of Stamina loss gives -1 to STA, STR, and all Skills
     const staExert = k === 'STA' || k === 'STR' ? -staminaLoss : 0;
     const cyberBonus = k === 'INT' ? brainImplantBonus : 0;
-    const eff = Math.max(0, Math.round(basePlusAdj + cyberBonus + impMod + staExert));
+    const eff = Math.max(0, Math.round(basePlusAdj + (traitAttrDeltas[k] || 0) + cyberBonus + impMod + staExert));
     effectiveAttrs[k] = eff;
     aptitudes[k] = stAptitude(eff);
     apSpentAttrs += stAttrCost(entry.base) + Math.max(0, Math.round(entry.bank || 0));
+  }
+
+  const attrAspects: Record<STAttrKey, STAttrAspectAttachment[]> = {
+    STR: [], DEX: [], CON: [], INT: [], WIL: [], BRV: [], PER: [], APP: [], STA: [], POW: [],
+  };
+  for (const rawAtt of rawAttrAspects) {
+    const effVal = Math.max(0, Math.round((effectiveAttrs[rawAtt.parentAttr] || 0) + rawAtt.delta));
+    attrAspects[rawAtt.parentAttr].push({
+      ...rawAtt,
+      effectiveValue: effVal,
+      effectiveApt: stAptitude(effVal),
+    });
   }
   const staminaSkillPenalty = -staminaLoss;
   const totalSkillPenalty = impairmentTotals.SKILL - staminaLoss - drugImp;
@@ -1815,6 +2058,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     armorByLocation,
     cyberspaceLoad,
     psychWilReminders,
+    traitAttrDeltas,
+    attrAspects,
   };
 }
 
@@ -2192,11 +2437,22 @@ export function convertSpaceTimeItemToCorps(
   if (kind === 'hth') {
     const w = item as STHthWeapon;
     // 3G3 p. 83 + CORPS TimeLords p. 106: (DV / 4) - 1 (nearest)
+    const fmtSigned = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
     const corpsDv = Math.round(w.dv / 4 - 1);
-    const corpsInit = Math.floor(w.init / 2);
+    const corpsDv2 = w.dvSecondary !== undefined ? Math.round(w.dvSecondary / 4 - 1) : undefined;
+    const corpsInit = Math.ceil(w.init / 2);
+    const corpsInit2 = w.initSecondary !== undefined ? Math.ceil(w.initSecondary / 2) : undefined;
+    const initSummary = corpsInit2 !== undefined ? `${fmtSigned(corpsInit)}/${fmtSigned(corpsInit2)}` : undefined;
     const corpsSkillMod = Math.floor(w.ia / 2);
     const corpsAv = Math.max(1, Math.ceil((w.av * 2) / 3));
-    const dmgType = dmgClassToCorpsType(w.dmgClass);
+    const dmgType1 = dmgClassToCorpsType(w.dmgClass);
+    const dmgType2 = w.dmgClassSecondary ? dmgClassToCorpsType(w.dmgClassSecondary) : undefined;
+    const dmgType = w.modeLabels
+      ? w.modeLabels
+      : dmgType2 && dmgType2 !== dmgType1
+        ? `${dmgType1} / ${dmgType2}`
+        : dmgType1;
+    const dvSummaryStr = corpsDv2 !== undefined ? `DV ${fmtSigned(corpsDv)}/${fmtSigned(corpsDv2)}` : `DV ${fmtSigned(corpsDv)}`;
     const len = Math.max(1, Math.min(6, Math.round((w.lengthM || 0.5) / 0.45)));
     return {
       id: makeStId('eq'),
@@ -2204,7 +2460,7 @@ export function convertSpaceTimeItemToCorps(
       sourceCategory: 'melee',
       name: w.name,
       tl: w.tl,
-      summaryText: `STR${corpsDv >= 0 ? `+${corpsDv}` : corpsDv} (${dmgType}) · Len ${len} · Init ${corpsInit} (from TL DV ${w.dv}${w.dmgClass})`,
+      summaryText: `${dvSummaryStr} (${dmgType}) · Len ${len} · Init ${initSummary || corpsInit} (from TL DV ${w.dv}${w.dmgClass}${w.dvSecondary !== undefined ? `/${w.dvSecondary}${w.dmgClassSecondary || w.dmgClass}` : ''})`,
       size: sizeFromBulk(w.size, w.massKg),
       massKg: w.massKg,
       costCr: w.costCr,
@@ -2217,16 +2473,17 @@ export function convertSpaceTimeItemToCorps(
       avPer1mm: 0,
       armorMm: 0,
       volMult: 1,
-      dvSummary: `${corpsDv >= 0 ? `+${corpsDv}` : corpsDv}DV`,
+      dvSummary: dvSummaryStr,
       rmM: 0,
       rof: '1',
       initMod: corpsInit,
+      initSummary,
       meleeLength: len,
       meleeHands: w.hands || '1H',
       meleeSkillMod: corpsSkillMod,
       damageType: dmgType,
       imageData: '',
-      notes: w.notes || `Converted from TimeLords/SpaceTime Melee (DV ${w.dv}${w.dmgClass})`,
+      notes: w.notes || `Converted from TimeLords/SpaceTime Melee (DV ${w.dv}${w.dmgClass}${w.dvSecondary !== undefined ? `/${w.dvSecondary}${w.dmgClassSecondary || w.dmgClass}` : ''})`,
     };
   }
 
@@ -2422,15 +2679,27 @@ export function convertForgeBuildToTimeLords(opts: {
 
   // 2. Melee Weapon
   if (category === 'melee') {
-    const corpsDv = num(derived.corpsDv, parseFirstNum(summary?.dvSummary, 2));
-    const dv3g3 = Math.max(1, Math.round(num(derived.dv3g3 ?? derived.dv, (corpsDv + 1) * 4)));
+    const corpsDv = num(derived.activeSb1 ?? derived.sb1 ?? derived.corpsDv, parseFirstNum(summary?.dvSummary, 2));
+    const dv3g3 = Math.max(1, Math.round(num(derived.d1 ?? derived.dv3g3 ?? derived.dv, (corpsDv + 1) * 4)));
+    const hasSec = Boolean(derived.hasSecondary) && Number.isFinite(Number(derived.d2));
+    const dv3g3Sec = hasSec ? Math.max(1, Math.round(Number(derived.d2))) : undefined;
     const ia = Math.round(num(derived.ia, num(summary?.meleeSkillMod, 0) * 2));
-    const init3g3 = Math.round(num(derived.init3g3, num(derived.corpsInit ?? summary?.initMod, 0) * 2));
+    const init3g3 = Math.round(num(derived.effIni1 ?? derived.init3g3, num(derived.cIni1 ?? derived.corpsInit ?? summary?.initMod, 0) * 2));
+    const init3g3Sec = Number.isFinite(Number(derived.effIni2)) ? Math.round(Number(derived.effIni2)) : undefined;
     const av3g3 = Math.max(1, Math.round(num(derived.av3g3 ?? derived.av, Math.round(num(summary?.weaponAv, 5) * 1.5))));
     const bp = Math.max(1, Math.round(num(derived.bp, Math.sqrt(Math.max(0.1, massKg)) * 8)));
     const lengthM = Math.round(num(derived.lengthM ?? input.lengthM, (summary?.meleeLength || 2) * 0.45) * 100) / 100;
-    const hands = String(summary?.meleeHands || (lengthM >= 1.1 ? '2H' : '1H'));
-    const dmgClass = corpsTypeToDmgClass(summary?.damageType, /blunt|club|mace|hammer|staff/i.test(name));
+    const hands = String(derived.meleeHands || summary?.meleeHands || (lengthM >= 1.1 ? '2H' : '1H'));
+    const dmgPrimaryStr = typeof derived.dmgTypePrimary === 'string' ? derived.dmgTypePrimary : summary?.damageType;
+    const dmgSecondaryStr = typeof derived.dmgTypeSecondary === 'string' ? derived.dmgTypeSecondary : undefined;
+    const dmgClass = corpsTypeToDmgClass(dmgPrimaryStr, /blunt|club|mace|hammer|staff/i.test(dmgPrimaryStr || name));
+    const dmgClassSecondary = hasSec
+      ? corpsTypeToDmgClass(dmgSecondaryStr, /blunt|club|mace|hammer|staff/i.test(dmgSecondaryStr || ''))
+      : undefined;
+    const modeLabels =
+      typeof derived.shortDamageType === 'string' && derived.shortDamageType
+        ? derived.shortDamageType
+        : undefined;
     const sizeStr = lengthM < 0.35 ? 'VS' : lengthM < 0.8 ? 'S' : lengthM < 1.5 ? 'M' : 'L';
 
     const hth: STHthWeapon = {
@@ -2438,8 +2707,11 @@ export function convertForgeBuildToTimeLords(opts: {
       name,
       dv: dv3g3,
       dmgClass,
+      dvSecondary: dv3g3Sec,
+      dmgClassSecondary,
       ia,
       init: init3g3,
+      initSecondary: init3g3Sec,
       skill: 'Melee Weapon',
       massKg,
       size: sizeStr,
@@ -2447,18 +2719,30 @@ export function convertForgeBuildToTimeLords(opts: {
       tl,
       costCr,
       hands,
+      useTwoHanded: Boolean(derived.using2HBonus) || undefined,
+      modeLabels,
       av: av3g3,
       bp,
       equipped: true,
-      notes: `3G3 Native TimeLords/SpaceTime Melee (CORPS STR${corpsDv >= 0 ? `+${corpsDv}` : corpsDv})`,
+      notes: `3G3 Native TimeLords/SpaceTime Melee (${modeLabels ? `${modeLabels} · ` : ''}CORPS ${typeof derived.dualSbStr === 'string' ? derived.dualSbStr : `STR${corpsDv >= 0 ? `+${corpsDv}` : corpsDv}`})`,
       sourceBuildId,
     };
 
     const stats: [string, string][] = [
-      ['Damage Value (TimeLords / SpaceTime)', `${dv3g3} (Class ${dmgClass})`],
+      [
+        'Damage Value (TimeLords / SpaceTime)',
+        dv3g3Sec !== undefined
+          ? `${dv3g3} (Class ${dmgClass}) / ${dv3g3Sec} (Class ${dmgClassSecondary || dmgClass})${modeLabels ? ` · ${modeLabels}` : ''}`
+          : `${dv3g3} (Class ${dmgClass})`,
+      ],
       ['STR Damage Modifier', '(STR − 10) × 2 added to DV (+10 if 1/2H used 2H)'],
       ['Inherent Accuracy (IA)', `${ia >= 0 ? `+${ia}` : ia}`],
-      ['Initiative (TimeLords / SpaceTime)', `${init3g3 >= 0 ? `+${init3g3}` : init3g3}`],
+      [
+        'Initiative (TimeLords / SpaceTime)',
+        init3g3Sec !== undefined
+          ? `${init3g3 >= 0 ? `+${init3g3}` : init3g3} / ${init3g3Sec >= 0 ? `+${init3g3Sec}` : init3g3Sec}`
+          : `${init3g3 >= 0 ? `+${init3g3}` : init3g3}`,
+      ],
       ['Hands, Length & Bulk', `${hands} · ${lengthM} m · Size ${sizeStr}`],
       ['Mass', `${massKg} kg`],
       ['Weapon AV / Body Points (BP)', `AV ${av3g3} / BP ${bp}`],

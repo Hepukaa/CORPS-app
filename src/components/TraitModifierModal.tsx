@@ -1,19 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Palette, Plus, Sliders, Trash2, X } from 'lucide-react';
+import { Palette, Trash2, X, Sliders } from 'lucide-react';
 import {
   DEFAULT_TRAIT_HIGHLIGHT_COLOR,
   TRAIT_MOD_TARGET_META,
   TraitModTarget,
   TraitStatModifier,
+  formatTraitModChip,
   getParentAttrForTarget,
 } from '../engine/characterMath';
+import {
+  ST_ATTR_ASPECT_GROUPS,
+  STTraitStatModifier,
+  formatSTTraitModChip,
+  getSTParentAttrForTarget,
+} from '../engine/spacetimeMath';
 import { CompactNumInput } from './FormFields';
+import { AttributeAspectPicker } from './AttributeAspectPicker';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 
 export interface ModifiableTraitLike {
   id: string;
   name: string;
-  modifiers?: TraitStatModifier[];
+  modifiers?: (TraitStatModifier | STTraitStatModifier)[];
   highlightColor?: string;
 }
 
@@ -21,6 +29,7 @@ interface TraitModifierModalProps {
   open: boolean;
   trait: ModifiableTraitLike | null;
   kindLabel: 'Advantage' | 'Disadvantage' | 'Power';
+  system?: 'corps' | 'spacetime';
   onSave: (modifiers: TraitStatModifier[], highlightColor: string) => void;
   onClose: () => void;
 }
@@ -40,14 +49,12 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
   open,
   trait,
   kindLabel,
+  system = 'corps',
   onSave,
   onClose,
 }) => {
-  const [modifiers, setModifiers] = useState<TraitStatModifier[]>([]);
+  const [modifiers, setModifiers] = useState<STTraitStatModifier[]>([]);
   const [color, setColor] = useState<string>(DEFAULT_TRAIT_HIGHLIGHT_COLOR);
-  const [newTarget, setNewTarget] = useState<TraitModTarget>('STR');
-  const [newDelta, setNewDelta] = useState<number>(1);
-  const [newCustomLabel, setNewCustomLabel] = useState<string>('');
 
   useEffect(() => {
     if (open && trait) {
@@ -55,7 +62,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
         Array.isArray(trait.modifiers)
           ? trait.modifiers.map((m) => ({
               ...m,
-              target: (m.target as string) === 'HLT_movement' ? ('HLT_exertion' as TraitModTarget) : m.target,
+              target: m.target === 'HLT_movement' ? 'HLT_exertion' : m.target,
             }))
           : []
       );
@@ -63,13 +70,10 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
         trait.highlightColor ||
           (kindLabel === 'Power' ? '#8b5cf6' : DEFAULT_TRAIT_HIGHLIGHT_COLOR)
       );
-      setNewTarget('STR');
-      setNewDelta(kindLabel === 'Disadvantage' ? -1 : 1);
-      setNewCustomLabel('');
     }
   }, [open, trait, kindLabel]);
 
-  const groupedTargets = useMemo(() => {
+  const groupedCorpsTargets = useMemo(() => {
     const groups = new Map<string, typeof TRAIT_MOD_TARGET_META>();
     for (const item of TRAIT_MOD_TARGET_META) {
       const list = groups.get(item.group) || [];
@@ -81,25 +85,25 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
 
   if (!open || !trait) return null;
 
-  const newTargetParentAttr = getParentAttrForTarget(newTarget);
-
-  const addModifier = () => {
-    const d = Number(newDelta);
-    if (!Number.isFinite(d) || d === 0) return;
+  const handlePickerAdd = (payload: {
+    target: string;
+    delta: number;
+    customLabel?: string;
+    allowForSkills?: boolean;
+  }) => {
     setModifiers((prev) => [
       ...prev,
       {
         id: `tm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        target: newTarget,
-        delta: d,
-        customLabel: newCustomLabel.trim() || undefined,
-        allowForSkills: newTargetParentAttr ? true : undefined,
+        target: payload.target,
+        delta: payload.delta,
+        customLabel: payload.customLabel,
+        allowForSkills: payload.allowForSkills,
       },
     ]);
-    setNewCustomLabel('');
   };
 
-  const updateModifier = (id: string, patch: Partial<TraitStatModifier>) => {
+  const updateModifier = (id: string, patch: Partial<STTraitStatModifier>) => {
     setModifiers((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
   };
 
@@ -113,7 +117,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
       .map((m) => ({
         ...m,
         customLabel: m.customLabel?.trim() || undefined,
-      }));
+      })) as TraitStatModifier[];
     onSave(clean, color || DEFAULT_TRAIT_HIGHLIGHT_COLOR);
     onClose();
   };
@@ -127,7 +131,7 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
       {...backdropDismissProps(onClose)}
     >
       <div
-        className="w-full max-w-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col max-h-[88vh]"
+        className="w-full max-w-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -139,9 +143,11 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                 {trait.name || `Unnamed ${kindLabel}`}
               </h3>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                {kindLabel === 'Power'
-                  ? 'Attach attribute, aspect, armor, or movement boosts from this Power (raising Aptitude automatically boosts linked skills)'
-                  : 'Attach stat & named attribute aspect modifiers shown in the Attributes window & across the sheet'}
+                {system === 'spacetime'
+                  ? 'Attach full-attribute or specific Attribute Aspects (displayed under Primary Attributes without inflating base totals or Aptitudes)'
+                  : kindLabel === 'Power'
+                    ? 'Attach full attributes, specific Attribute Aspects, armor, or movement boosts from this Power'
+                    : 'Attach full attributes, specific Attribute Aspects, or stat modifiers without inflating base Aptitude'}
               </p>
             </div>
           </div>
@@ -201,57 +207,14 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
             </div>
           </div>
 
-          {/* Add New Modifier Row */}
-          <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Add Stat or Named Attribute Attachment
-            </div>
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-              <select
-                value={newTarget}
-                onChange={(e) => setNewTarget(e.target.value as TraitModTarget)}
-                className="flex-1 min-w-[180px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
-              >
-                {groupedTargets.map(([group, items]) => (
-                  <optgroup key={group} label={group}>
-                    {items.map((it) => (
-                      <option key={it.target} value={it.target}>
-                        {it.label}
-                        {it.unit ? ` (${it.unit})` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-              <CompactNumInput
-                allowFloat
-                value={newDelta}
-                onChange={(n) => setNewDelta(n)}
-                placeholder="+/-"
-                className="w-20 px-2 py-1.5 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
-              />
-              <button
-                type="button"
-                onClick={addModifier}
-                disabled={!Number.isFinite(newDelta) || newDelta === 0}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40 shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
-            </div>
-            {newTargetParentAttr && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={newCustomLabel}
-                  onChange={(e) => setNewCustomLabel(e.target.value)}
-                  placeholder={`Custom name in ${newTargetParentAttr} window (e.g. "Sprint Legs", "Cyber Arms", "Deduction")`}
-                  className="flex-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
-                />
-              </div>
-            )}
-          </div>
+          {/* Expandable Nested Attribute Aspects Picker */}
+          <AttributeAspectPicker
+            system={system}
+            defaultDelta={kindLabel === 'Disadvantage' ? -1 : 1}
+            accentColor={color}
+            title="Add Attribute, Named Aspect, or Custom Aspect"
+            onAdd={handlePickerAdd}
+          />
 
           {/* Active Modifiers List */}
           <div className="space-y-1.5">
@@ -260,42 +223,64 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
             </div>
             {modifiers.length === 0 ? (
               <div className="border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 text-center text-[11px] text-[var(--ink-muted)]">
-                No stat modifiers attached yet. Pick a full Attribute, a named Attribute Aspect (e.g. Lifting, Arms Only, Damage Only, Cognitive AWR, Movement HLT), Movement, Soak/B.T., or Combat stat above and click Add.
+                No stat modifiers attached yet. Click an Attribute tab above, choose Full Attribute, a named Aspect, or Custom Aspect..., set your value, and click Attach.
               </div>
             ) : (
               <div className="space-y-1.5">
                 {modifiers.map((mod) => {
-                  const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === mod.target);
-                  const parentAttr = getParentAttrForTarget(mod.target);
+                  const isSt = system === 'spacetime';
+                  const meta = !isSt
+                    ? TRAIT_MOD_TARGET_META.find((t) => t.target === mod.target)
+                    : undefined;
+                  const parentAttr = isSt
+                    ? getSTParentAttrForTarget(mod.target)
+                    : getParentAttrForTarget(mod.target as TraitModTarget);
+                  const formattedChip = isSt
+                    ? formatSTTraitModChip(mod)
+                    : formatTraitModChip(mod as TraitStatModifier);
+
                   return (
                     <div
                       key={mod.id}
                       className="px-2.5 py-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] space-y-1.5"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                         <span
-                          className="w-2 h-2 shrink-0"
-                          style={{ backgroundColor: color }}
-                        />
+                          className="px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border shrink-0"
+                          style={{ borderColor: color, color }}
+                        >
+                          {formattedChip}
+                        </span>
                         <select
+                          aria-label="Edit modifier target"
                           value={mod.target}
                           onChange={(e) =>
-                            updateModifier(mod.id, { target: e.target.value as TraitModTarget })
+                            updateModifier(mod.id, { target: e.target.value })
                           }
-                          className="flex-1 min-w-0 px-1.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          className="flex-1 min-w-[140px] px-1.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                         >
-                          {groupedTargets.map(([group, items]) => (
-                            <optgroup key={group} label={group}>
-                              {items.map((it) => (
-                                <option key={it.target} value={it.target}>
-                                  {it.label}
-                                </option>
+                          {isSt
+                            ? ST_ATTR_ASPECT_GROUPS.map((grp) => (
+                                <optgroup key={grp.attr} label={grp.title}>
+                                  {grp.options.map((opt) => (
+                                    <option key={opt.target} value={opt.target}>
+                                      {opt.isFull ? opt.label : `${grp.attr} — ${opt.label}`}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ))
+                            : groupedCorpsTargets.map(([group, items]) => (
+                                <optgroup key={group} label={group}>
+                                  {items.map((it) => (
+                                    <option key={it.target} value={it.target}>
+                                      {it.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
                               ))}
-                            </optgroup>
-                          ))}
                         </select>
                         <CompactNumInput
-                          allowFloat
+                          allowFloat={!isSt}
                           value={mod.delta}
                           onChange={(n) => updateModifier(mod.id, { delta: n })}
                           className="w-20 px-1.5 py-1 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
@@ -316,23 +301,25 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
                         </button>
                       </div>
                       {parentAttr && (
-                        <div className="flex flex-wrap items-center gap-2 pl-4">
+                        <div className="flex flex-wrap items-center gap-2 pl-2">
                           <input
                             type="text"
                             value={mod.customLabel || ''}
                             onChange={(e) => updateModifier(mod.id, { customLabel: e.target.value })}
-                            placeholder={`Custom label (default: ${meta?.shortLabel || meta?.label})`}
+                            placeholder={`Custom aspect name override for ${parentAttr}...`}
                             className="flex-1 min-w-[160px] px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                           />
-                          <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer select-none shrink-0">
-                            <input
-                              type="checkbox"
-                              checked={mod.allowForSkills !== false}
-                              onChange={(e) => updateModifier(mod.id, { allowForSkills: e.target.checked })}
-                              className="accent-[var(--accent)]"
-                            />
-                            <span>Usable for Skills</span>
-                          </label>
+                          {!isSt && (
+                            <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer select-none shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={mod.allowForSkills !== false}
+                                onChange={(e) => updateModifier(mod.id, { allowForSkills: e.target.checked })}
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>Usable for Skills</span>
+                            </label>
+                          )}
                         </div>
                       )}
                     </div>
