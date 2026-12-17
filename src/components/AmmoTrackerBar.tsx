@@ -96,6 +96,22 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
     });
   };
 
+  const fullReloadActiveMag = () => {
+    if (ammo.loaded >= ammo.capacity) return;
+    const needed = Math.max(0, ammo.capacity - ammo.loaded);
+    const nextLoose = ammo.looseRounds > 0 ? Math.max(0, ammo.looseRounds - needed) : 0;
+    onUpdateAmmo({
+      ...ammo,
+      loaded: ammo.capacity,
+      looseRounds: nextLoose,
+    });
+  };
+
+  const setLoadedExact = (val: number) => {
+    const clamped = Math.max(0, Math.min(ammo.capacity, Math.round(val)));
+    onUpdateAmmo({ ...ammo, loaded: clamped });
+  };
+
   const swapToFullestMag = () => {
     if (ammo.extraMags.length === 0) return;
     let bestIdx = 0;
@@ -243,8 +259,8 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
         </span>
       </div>
 
-      {/* Bullet Pips (<=20) or Progress Bar (>20) */}
-      {ammo.capacity <= 20 && ammo.capacity > 0 ? (
+      {/* Bullet Pips (<=20) */}
+      {ammo.capacity <= 20 && ammo.capacity > 0 && (
         <div className="flex flex-wrap gap-1" role="group" aria-label={`Loaded rounds for ${item.name}`}>
           {Array.from({ length: ammo.capacity }).map((_, idx) => {
             const filled = idx < ammo.loaded;
@@ -267,21 +283,44 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
             );
           })}
         </div>
-      ) : (
-        <div className="flex items-center gap-2">
-          <div className="flex-1 h-2.5 border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-hidden">
-            <div
-              className={`h-full transition-all ${
-                ammo.loaded === 0
-                  ? 'bg-[var(--danger)]'
-                  : pct <= 25
-                    ? 'bg-[var(--warn)]'
-                    : 'bg-[var(--accent)]'
-              }`}
-              style={{ width: `${pct}%` }}
+      )}
+
+      {/* Draggable Magazine Round Slider + Direct Numeric Setter */}
+      {ammo.capacity > 0 && (
+        <div
+          draggable
+          onDragStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          className="flex items-center gap-2"
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="range"
+            min={0}
+            max={ammo.capacity}
+            step={1}
+            value={ammo.loaded}
+            aria-label={`Drag to set loaded rounds for ${item.name}`}
+            title={`Drag slider to set loaded rounds (${ammo.loaded}/${ammo.capacity})`}
+            onChange={(e) => setLoadedExact(Number(e.target.value))}
+            className="flex-1 h-2 accent-[var(--accent)] cursor-pointer"
+          />
+          <div className="flex items-center gap-1 shrink-0 font-mono-num">
+            <CompactNumInput
+              value={ammo.loaded}
+              min={0}
+              max={ammo.capacity}
+              fallback={0}
+              onChange={(v) => setLoadedExact(v)}
+              aria-label={`Exact loaded rounds for ${item.name}`}
+              title="Set exact number of rounds in magazine"
+              className="w-12 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center text-[11px]"
             />
+            <span className="text-[11px] text-[var(--ink-muted)]">/{ammo.capacity} ({pct}%)</span>
           </div>
-          <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">{pct}%</span>
         </div>
       )}
 
@@ -316,6 +355,20 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
           className="px-2 py-0.5 min-h-[28px] font-mono-num font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40"
         >
           +1 Rd
+        </button>
+        <button
+          type="button"
+          disabled={ammo.loaded >= ammo.capacity}
+          onClick={fullReloadActiveMag}
+          aria-label={`Fully reload active magazine for ${item.name}`}
+          title={
+            ammo.looseRounds > 0
+              ? 'Refill active magazine to full capacity (deducts available loose rounds)'
+              : 'Refill active magazine back to full capacity'
+          }
+          className="px-2 py-0.5 min-h-[28px] font-semibold border border-[var(--ok)]/60 bg-[var(--bg-well)] text-[var(--ok)] cursor-pointer hover:border-[var(--ok)] disabled:opacity-40"
+        >
+          Full Reload
         </button>
         {ammo.extraMags.length > 0 && (
           <button
@@ -485,6 +538,15 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
                       <span className="text-[var(--ink-muted)]">/{mag.capacity}</span>
                     </div>
                     <div className="col-span-3 flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        disabled={mag.loaded >= mag.capacity}
+                        onClick={() => updateSpareMag(mag.id, { loaded: mag.capacity })}
+                        title="Refill this spare magazine to full capacity"
+                        className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ok)] font-semibold cursor-pointer hover:border-[var(--ok)] disabled:opacity-35"
+                      >
+                        Full
+                      </button>
                       <button
                         type="button"
                         onClick={() => loadSpecificMag(mag.id)}

@@ -47,6 +47,7 @@ import {
   CharCompanion,
   CharEquipmentItem,
   CharJournalEntry,
+  CharLoanEntry,
   CharPowerEntry,
   CharSkill,
   CharSubSkill,
@@ -69,7 +70,9 @@ import {
   calcContainerContentsMassKg,
   calcContainerContentsSize,
   calcItemAmmoMassKg,
+  calcItemFundingSplit,
   calcItemTotalMassKg,
+  calcLoanMonthlyPayment,
   calcPhysicalLimits,
   calcSurvivalDeprivation,
   computeItemTotalDv,
@@ -86,6 +89,7 @@ import {
   resolveItemReadiness,
   savedBuildToEquipment,
   scaleBodyForSizeChange,
+  sizeMassMultiplier,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import {
@@ -524,6 +528,22 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [showMediaUploader, setShowMediaUploader] = useState(false);
   const [videoMuted, setVideoMuted] = useState(true);
   const [partyPickerOpen, setPartyPickerOpen] = useState(false);
+  const internalGalleryDragRef = useRef(false);
+
+  // CORPS Basic pp. 28–29 Loans & Debt Manager state
+  const [loansPanelOpen, setLoansPanelOpen] = useState(false);
+  const [showLoanRules, setShowLoanRules] = useState(false);
+  const [newLoanName, setNewLoanName] = useState('');
+  const [newLoanLender, setNewLoanLender] = useState('');
+  const [newLoanType, setNewLoanType] = useState<CharLoanEntry['loanType']>('goods');
+  const [newLoanPrincipal, setNewLoanPrincipal] = useState(10000);
+  const [newLoanTermMonths, setNewLoanTermMonths] = useState(48);
+  const [newLoanApr, setNewLoanApr] = useState(0);
+  const [newLoanMonthly, setNewLoanMonthly] = useState(250);
+  const [newLoanDeductIncome, setNewLoanDeductIncome] = useState(true);
+  const [newLoanDepositBank, setNewLoanDepositBank] = useState(true);
+  const [newLoanSpGained, setNewLoanSpGained] = useState(0);
+  const [newLoanNote, setNewLoanNote] = useState('');
 
   // Formula calculator & Trait modifier modals + Skill collapse state
   const [formulaModalTarget, setFormulaModalTarget] = useState<
@@ -1424,10 +1444,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   };
 
   const updAttr = (k: CharAttrKey, val: number) =>
-    setCharacter((prev) => ({
-      ...prev,
-      attrs: { ...prev.attrs, [k]: Math.max(0, val) },
-    }));
+    setCharacter((prev) => {
+      const nextVal = Math.max(0, val);
+      const nextAttrs = { ...prev.attrs, [k]: nextVal };
+      if (k === 'STR' && !prev.weightDetachedFromStr && !prev.weightManualOverride) {
+        const strTraitDelta = derived.effectiveAttrs.STR - prev.attrs.STR;
+        const nextEffStr = Math.max(1, nextVal + strTraitDelta);
+        const nextWeight = Math.round(nextEffStr * 15 * sizeMassMultiplier(derived.sizeLevel) * 100) / 100;
+        return {
+          ...prev,
+          attrs: nextAttrs,
+          weightKg: nextWeight,
+        };
+      }
+      return {
+        ...prev,
+        attrs: nextAttrs,
+      };
+    });
 
   const updAttrCostMod = (k: CharAttrKey, nextMod: TraitCostMod) =>
     setCharacter((prev) => ({
@@ -2324,13 +2358,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         }
       }
       if (added.length > 0) {
+        const wasEmpty = character.photos.length === 0;
         setCharacter((prev) => ({
           ...prev,
           photos: [...prev.photos, ...added],
           activePhotoIdx: prev.photos.length,
         }));
         setPhotoCaptionInput('');
-        setShowMediaUploader(false);
+        // Keep Add Media open until the user explicitly turns it off
+        if (wasEmpty) setShowMediaUploader(true);
       }
       if (errors.length > 0) {
         setPhotoError(errors.length === 1 ? errors[0] : `${errors[0]} (+${errors.length - 1} more skipped)`);
@@ -2349,28 +2385,43 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const handlePhotoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setPhotoDragOver(false);
+    // Ignore internal drags originating from existing portrait images or other sheet cards
+    if (internalGalleryDragRef.current) {
+      internalGalleryDragRef.current = false;
+      return;
+    }
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length) {
       await processPhotoFiles(files);
       return;
     }
-    const droppedUrl = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
-    if (droppedUrl && (droppedUrl.startsWith('https://') || droppedUrl.startsWith('http://'))) {
-      const trimmed = droppedUrl.trim();
-      const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(trimmed);
-      setCharacter((prev) => ({
-        ...prev,
-        photos: [
-          ...prev.photos,
-          {
-            id: makeSafeId('ph'),
-            imageData: trimmed,
-            caption: isVid ? 'Dropped Video' : 'Dropped Image',
-            mediaType: isVid ? 'video' : 'image',
-          },
-        ],
-        activePhotoIdx: prev.photos.length,
-      }));
+    const rawDrop = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '';
+    const firstUrl =
+      rawDrop
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.startsWith('https://') || line.startsWith('http://')) || '';
+    if (firstUrl) {
+      const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(firstUrl);
+      setCharacter((prev) => {
+        // Prevent dragging an existing character picture back into the gallery from duplicating itself
+        if (prev.photos.some((p) => p.imageData === firstUrl)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          photos: [
+            ...prev.photos,
+            {
+              id: makeSafeId('ph'),
+              imageData: firstUrl,
+              caption: isVid ? 'Dropped Video' : 'Dropped Image',
+              mediaType: isVid ? 'video' : 'image',
+            },
+          ],
+          activePhotoIdx: prev.photos.length,
+        };
+      });
     }
   };
 
@@ -2381,6 +2432,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       setPhotoError('Please enter a valid http:// or https:// image, GIF, or video URL.');
       return;
     }
+    const wasEmpty = character.photos.length === 0;
     const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(u);
     setCharacter((prev) => ({
       ...prev,
@@ -2397,7 +2449,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }));
     setPhotoUrlInput('');
     setPhotoCaptionInput('');
-    setShowMediaUploader(false);
+    // Keep Add Media open until the user explicitly turns it off
+    if (wasEmpty) setShowMediaUploader(true);
   };
 
   const removePhoto = (idx: number) => {
@@ -2851,9 +2904,43 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       return obj;
     };
 
+    const resolvedPowers = (character.powers || []).map(resolveCharPowerEntry);
+    const customStatEvaluations = (character.customStats || []).map((label, idx) => {
+      const cfg = character.customStatFormulas?.[idx] || null;
+      return {
+        index: idx,
+        label,
+        formula: cfg,
+        evaluated: cfg ? evalAttackFormula(cfg, derived.effectiveAttrs, 0, derived.punchDamage) : null,
+      };
+    });
+    const equipmentEvaluations = (character.equipment || []).map((it) => ({
+      id: it.id,
+      name: it.name,
+      slot: it.slot,
+      readiness: resolveItemReadiness(it),
+      effectivelyStowed: isItemEffectivelyStowed(it, character.equipment),
+      totalMassKg: calcItemTotalMassKg(it),
+      ammoMassKg: calcItemAmmoMassKg(it.ammo),
+      fundingSplit: calcItemFundingSplit(it),
+      computedDv: it.dvSummary || it.dvFormula ? computeItemTotalDv(it, derived) : null,
+      coveredLimbs: getItemCoveredLimbs(it),
+      containerContentsSize: it.isContainer ? calcContainerContentsSize(it.id, character.equipment) : 0,
+      containerContentsMassKg: it.isContainer ? calcContainerContentsMassKg(it.id, character.equipment) : 0,
+    }));
+
     const debugObj = {
       app: '3G3-CORPS-Character-Sheet',
       timestamp: new Date().toISOString(),
+      sheetState: {
+        locked: isLocked,
+        isSharedTab,
+        subTab,
+        disableAutoDamageEffects: Boolean(character.disableAutoDamageEffects),
+        weightDetachedFromStr: Boolean(character.weightDetachedFromStr),
+        weightManualOverride: Boolean(character.weightManualOverride),
+        campaignTl: character.campaignTl ?? 10,
+      },
       storageState: {
         activeRecordId,
         activeRecordStorage,
@@ -2864,6 +2951,49 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       },
       character: redactImages(character),
       derived,
+      physicalLimits: physLimits,
+      unarmedAndFear: {
+        punchDisplay: derived.punchDamageDisplay,
+        punchFormula: derived.punchFormulaText,
+        kickDisplay: derived.kickDamageDisplay,
+        kickFormula: derived.kickFormulaText,
+        ownFearRating: derived.ownFearRating,
+      },
+      survivalAndExertion: {
+        survivalState: character.survivalState || null,
+        survivalSummary: derived.survivalSummary,
+        survivalExertion: derived.survivalExertion,
+        manualExertionUsed: character.exertionUsed,
+        totalExertionUsed: derived.totalExertionUsed,
+        exertionRemaining: derived.exertionRemaining,
+        exertionMax: derived.exertionMax,
+        currentHlt: derived.currentHlt,
+        exertionPenalty: derived.exertionPenalty,
+        sleepPenalty: derived.sleepPenalty,
+      },
+      wealthAndLoans: {
+        inTheBankCr: derived.inTheBankCr,
+        monthlyIncomeCr: derived.monthlyIncomeCr,
+        materialGoodsCr: derived.materialGoodsCr,
+        chargedToBankCr: derived.chargedToBankCr,
+        chargedToGoodsCr: derived.chargedToGoodsCr,
+        chargedToIncomeCr: derived.chargedToIncomeCr,
+        chargedToLoanCr: derived.chargedToLoanCr,
+        maxLoanedGoodsCr: derived.maxLoanedGoodsCr,
+        loanCapacityRemainingCr: derived.loanCapacityRemainingCr,
+        loanOverCap: derived.loanOverCap,
+        cashLoansBankCr: derived.cashLoansBankCr,
+        totalLoanPrincipalCr: derived.totalLoanPrincipalCr,
+        totalLoanRemainingCr: derived.totalLoanRemainingCr,
+        totalLoanMonthlyCr: derived.totalLoanMonthlyCr,
+        totalMissedLoanPayments: derived.totalMissedLoanPayments,
+        loanSpBonus: derived.loanSpBonus,
+        totalMonthlyUpkeepCr: derived.totalMonthlyUpkeepCr,
+        loans: character.loans || [],
+      },
+      customStatEvaluations,
+      resolvedPowers,
+      equipmentEvaluations,
       fieldCalculators: {
         inputs: calcInputs,
         outputs: calcResults,
@@ -3534,6 +3664,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               {(() => {
                 const wtMod = getTraitModHighlight('weightKg');
                 const detached = Boolean(character.weightDetachedFromStr);
+                const manualOverride = Boolean(character.weightManualOverride);
                 return (
                   <div
                     className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
@@ -3543,7 +3674,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         ? `${wtMod.title} — Normal CORPS weight for STR ${derived.effectiveAttrs.STR} at Size ${signed(derived.sizeLevel)} is ${derived.normalWeightKg} kg`
                         : detached
                           ? `Weight is detached from STR (custom mass). Normal STR ${derived.effectiveAttrs.STR} reference at Size ${signed(derived.sizeLevel)} would be ${derived.normalWeightKg} kg.`
-                          : `Normal CORPS weight for STR ${derived.effectiveAttrs.STR} at Size ${signed(derived.sizeLevel)} is ${derived.normalWeightKg} kg`
+                          : manualOverride
+                            ? `Manual weight override (${character.weightKg} kg). Normal STR ${derived.effectiveAttrs.STR} weight is ${derived.normalWeightKg} kg. Click "Sync" to resume auto-scaling with STR.`
+                            : `Auto-scales with STR (${derived.effectiveAttrs.STR} × 15 kg × Size ${derived.sizeEffects.massMult} = ${derived.normalWeightKg} kg)`
                     }
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -3553,23 +3686,61 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           : `Weight (${signed(derived.weightPctVsAvg)}% vs ${derived.normalWeightKg}kg)`}
                       </span>
                       {!isLocked && (
-                        <button
-                          type="button"
-                          onClick={() => upd('weightDetachedFromStr', !detached)}
-                          title={
-                            detached
-                              ? 'Detached from STR — click to link normal weight back to STR'
-                              : 'Linked to STR — click to detach weight from STR'
-                          }
-                          className={`inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] border cursor-pointer shrink-0 ${
-                            detached
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                              : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
-                          }`}
-                        >
-                          {detached ? <Unlink2 className="w-2.5 h-2.5" /> : <Link2 className="w-2.5 h-2.5" />}
-                          {detached ? 'Free' : 'STR'}
-                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {!detached && manualOverride && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCharacter((prev) => ({
+                                  ...prev,
+                                  weightKg: derived.normalWeightKg,
+                                  weightManualOverride: false,
+                                }))
+                              }
+                              title={`Reset weight to normal STR weight (${derived.normalWeightKg} kg) and re-enable STR auto-scaling`}
+                              className="px-1 py-0 text-[9.5px] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold cursor-pointer"
+                            >
+                              Sync
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCharacter((prev) => {
+                                const nextDetached = !Boolean(prev.weightDetachedFromStr);
+                                if (!nextDetached) {
+                                  const normalKg =
+                                    Math.round(
+                                      Math.max(1, derived.effectiveAttrs.STR) *
+                                        15 *
+                                        sizeMassMultiplier(derived.sizeLevel) *
+                                        100
+                                    ) / 100;
+                                  return {
+                                    ...prev,
+                                    weightDetachedFromStr: false,
+                                    weightManualOverride: false,
+                                    weightKg: normalKg,
+                                  };
+                                }
+                                return { ...prev, weightDetachedFromStr: true };
+                              })
+                            }
+                            title={
+                              detached
+                                ? 'Detached from STR — click to link normal weight back to STR'
+                                : 'Linked to STR — click to detach weight from STR'
+                            }
+                            className={`inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] border cursor-pointer shrink-0 ${
+                              detached
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            {detached ? <Unlink2 className="w-2.5 h-2.5" /> : <Link2 className="w-2.5 h-2.5" />}
+                            {detached ? 'Free' : 'STR'}
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="flex items-center gap-1">
@@ -3580,7 +3751,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         fallback={derived.normalWeightKg}
                         locked={isLocked}
                         lockedClassName="font-mono-num text-[var(--ink-main)] text-xs font-semibold"
-                        onChange={(v) => upd('weightKg', v)}
+                        onChange={(v) => {
+                          if (Math.abs(v - character.weightKg) < 0.0001) return;
+                          setCharacter((prev) => ({
+                            ...prev,
+                            weightKg: v,
+                            weightManualOverride: true,
+                          }));
+                        }}
                         className="w-full bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
                       />
                       <span className="text-[11px] text-[var(--ink-muted)] shrink-0">kg</span>
@@ -3599,6 +3777,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
               {(() => {
                 const szMod = getTraitModHighlight('sizeLevel');
+                const baseSize = Number.isFinite(Number(character.sizeLevel)) ? Math.round(Number(character.sizeLevel)) : 0;
                 return (
                   <label
                     className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
@@ -3621,7 +3800,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5">
                       <BufferedNumInput
-                        value={derived.sizeLevel}
+                        value={baseSize}
                         fallback={0}
                         locked={isLocked}
                         lockedDisplay={derived.sizeLevel === 0 ? '0 (Normal)' : signed(derived.sizeLevel)}
@@ -3631,7 +3810,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           setCharacter((prev) => {
                             const prevSize = Number.isFinite(Number(prev.sizeLevel))
                               ? Math.round(Number(prev.sizeLevel))
-                              : derived.sizeLevel;
+                              : 0;
                             if (nextSize === prevSize) return prev;
                             const scaled = scaleBodyForSizeChange(
                               prev.weightKg,
@@ -3649,6 +3828,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         }}
                         className="w-12 bg-transparent font-mono-num text-[var(--ink-main)] text-xs focus:outline-none"
                       />
+                      {!isLocked && derived.sizeLevel !== baseSize && (
+                        <span
+                          className="text-[10px] font-mono-num font-bold shrink-0"
+                          style={{ color: szMod ? szMod.color : 'var(--accent)' }}
+                          title="Effective Size Level including traits/powers"
+                        >
+                          →{signed(derived.sizeLevel)}
+                        </span>
+                      )}
                       {derived.sizeLevel !== 0 && (
                         <span
                           className="text-[10px] font-mono-num truncate font-semibold"
@@ -4848,10 +5036,30 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </>
                     );
                   })()}
-                  <div className="flex justify-between items-center text-[11px] text-[var(--ink-muted)] font-mono-num">
-                    <span>Max Loaned Goods (10×)</span>
-                    <span>{derived.maxLoanedGoodsCr.toLocaleString()}Cr</span>
+                  <div className="flex justify-between items-center text-[11px] font-mono-num">
+                    <span className="text-[var(--ink-muted)]">Loaned Goods (10× Cap)</span>
+                    <span
+                      className={
+                        derived.loanOverCap
+                          ? 'text-[var(--danger)] font-bold'
+                          : derived.chargedToLoanCr > 0
+                            ? 'text-[var(--accent-sec)] font-semibold'
+                            : 'text-[var(--ink-muted)]'
+                      }
+                      title="CORPS Basic p. 28: Up to 10× owned Material Goods may be bought on loan"
+                    >
+                      {derived.chargedToLoanCr.toLocaleString()} / {derived.maxLoanedGoodsCr.toLocaleString()}Cr
+                    </span>
                   </div>
+                  {(derived.totalLoanRemainingCr > 0 || derived.totalLoanMonthlyCr > 0) && (
+                    <div className="flex justify-between items-center text-[11px] font-mono-num">
+                      <span className="text-[var(--ink-muted)]">Active Debt / Monthly</span>
+                      <span className="text-[var(--danger)] font-semibold">
+                        {derived.totalLoanRemainingCr.toLocaleString()}Cr
+                        {derived.totalLoanMonthlyCr > 0 ? ` (−${derived.totalLoanMonthlyCr.toLocaleString()}/mo)` : ''}
+                      </span>
+                    </div>
+                  )}
                   <div className="border-t border-[var(--border-line)] pt-1.5 grid grid-cols-2 gap-2">
                     <label className="flex items-center justify-between gap-1">
                       <span className="text-[var(--ink-muted)]">Extra Sav.</span>
@@ -4917,20 +5125,473 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <span>Optional Seniority (+5 Cr/yr, max +50)</span>
                     </label>
                   </div>
-                  {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0 || derived.totalMonthlyUpkeepCr > 0) && (
+                  {(derived.chargedToBankCr > 0 ||
+                    derived.chargedToIncomeCr > 0 ||
+                    derived.chargedToGoodsCr > 0 ||
+                    derived.chargedToLoanCr > 0 ||
+                    derived.totalMonthlyUpkeepCr > 0 ||
+                    derived.totalLoanMonthlyCr > 0) && (
                     <div className="border-t border-[var(--border-line)] pt-1 text-[11px] font-mono-num text-[var(--ink-muted)] space-y-0.5">
-                      {(derived.chargedToBankCr > 0 || derived.chargedToIncomeCr > 0 || derived.chargedToGoodsCr > 0) && (
+                      {(derived.chargedToBankCr > 0 ||
+                        derived.chargedToIncomeCr > 0 ||
+                        derived.chargedToGoodsCr > 0 ||
+                        derived.chargedToLoanCr > 0) && (
                         <div>
-                          Equip Charged — Bank: {derived.chargedToBankCr.toLocaleString()}Cr · Inc: {derived.chargedToIncomeCr.toLocaleString()}Cr · Goods: {derived.chargedToGoodsCr.toLocaleString()}Cr
+                          Charged — Bank: {derived.chargedToBankCr.toLocaleString()}Cr · Goods:{' '}
+                          {derived.chargedToGoodsCr.toLocaleString()}Cr
+                          {derived.chargedToIncomeCr > 0 ? ` · Inc: ${derived.chargedToIncomeCr.toLocaleString()}Cr` : ''}
+                          {derived.chargedToLoanCr > 0 ? ` · Loan: ${derived.chargedToLoanCr.toLocaleString()}Cr` : ''}
                         </div>
                       )}
                       {derived.totalMonthlyUpkeepCr > 0 && (
                         <div className="text-[var(--accent-sec)] font-semibold">
-                          Monthly Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}Cr/mo
+                          Equip Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}Cr/mo
+                        </div>
+                      )}
+                      {derived.totalLoanMonthlyCr > 0 && (
+                        <div className="text-[var(--danger)] font-semibold">
+                          Loan Payments: −{derived.totalLoanMonthlyCr.toLocaleString()}Cr/mo
+                          {derived.totalMissedLoanPayments > 0 ? ` · ${derived.totalMissedLoanPayments} missed!` : ''}
                         </div>
                       )}
                     </div>
                   )}
+
+                  {/* CORPS Basic pp. 28–29 Loans & Debt Manager */}
+                  <div className="border-t border-[var(--border-line)] pt-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setLoansPanelOpen((o) => !o)}
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                      >
+                        {loansPanelOpen ? '▾ Hide Loans & Debt' : `▸ Loans & Debt (${(character.loans || []).length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoansPanelOpen(true);
+                          setShowLoanRules((r) => !r);
+                        }}
+                        className="text-[10px] text-[var(--ink-muted)] hover:text-[var(--accent)] underline cursor-pointer"
+                      >
+                        {showLoanRules ? 'Hide Rules' : 'CORPS Loan Rules'}
+                      </button>
+                    </div>
+
+                    {derived.loanOverCap && (
+                      <div className="px-2 py-1 border border-[var(--danger)] bg-[var(--danger)]/10 text-[var(--danger)] text-[10.5px] font-semibold">
+                        Loaned goods exceed CORPS 10× cap by +
+                        {(derived.chargedToLoanCr - derived.maxLoanedGoodsCr).toLocaleString()}Cr! (GM approval needed)
+                      </div>
+                    )}
+
+                    {loansPanelOpen && (
+                      <div className="space-y-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 text-[10.5px]">
+                        {showLoanRules && (
+                          <div className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] text-[10px] text-[var(--ink-muted)] space-y-1 leading-snug">
+                            <div className="font-bold text-[var(--ink-main)]">
+                              CORPS Basic pp. 28–29 — Loans, Credit &amp; Starting Debt
+                            </div>
+                            <p>
+                              • <strong>10× Loaned Goods Cap (p. 28):</strong> Owned Material Goods (2× Starting Bank)
+                              may be multiplied by <strong>10</strong> for items bought on loan (vehicles, housing,
+                              major gear). Example: 3,000 Cr Bank → 6,000 Cr owned → up to 60,000 Cr loaned goods.
+                            </p>
+                            <p>
+                              • <strong>Monthly Payments &amp; Lifestyle (p. 28–29):</strong> Standard financing
+                              benchmark is <strong>2.5%/mo</strong> (250 Cr/mo per 10,000 Cr car loan + insurance; paid
+                              off = ×0.25 insurance only). Total monthly lifestyle + loan payments should stay within
+                              after-tax take-home pay (~70% of gross in modern US).
+                            </p>
+                            <p>
+                              • <strong>Starting in Debt &amp; Missed Payments (p. 28):</strong> With GM permission,
+                              you may sell off employment years at <strong>2 SP/yr</strong> or start in debt. The GM
+                              sets loan length, payments, and consequences (repo, collections, credit freeze) for
+                              missed payments.
+                            </p>
+                          </div>
+                        )}
+
+                        {/* Equipment items bought on loan summary */}
+                        {character.equipment.filter((it) => it.chargeTo === 'loan').length > 0 && (
+                          <div className="space-y-0.5">
+                            <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+                              Financed Equipment Items
+                            </div>
+                            {character.equipment
+                              .filter((it) => it.chargeTo === 'loan')
+                              .map((it) => {
+                                const sp = calcItemFundingSplit(it);
+                                return (
+                                  <div
+                                    key={it.id}
+                                    className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
+                                  >
+                                    <span className="truncate font-sans font-medium text-[var(--ink-main)]">
+                                      {it.name}
+                                    </span>
+                                    <span className="shrink-0 text-[var(--accent-sec)]">
+                                      {sp.loanCr.toLocaleString()}Cr
+                                      {it.monthlyCostCr ? ` (${it.monthlyCostCr}/mo)` : ''}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        )}
+
+                        {/* Active Loans List */}
+                        {(character.loans || []).length > 0 ? (
+                          <div className="space-y-1.5">
+                            {(character.loans || []).map((loan) => {
+                              const remaining = Math.max(0, loan.principalCr - loan.paidPrincipalCr);
+                              const paidOff = remaining <= 0;
+                              const missed = loan.missedPayments || 0;
+                              const typeLbl =
+                                loan.loanType === 'goods'
+                                  ? 'Goods (10×)'
+                                  : loan.loanType === 'cash'
+                                    ? 'Cash → Bank'
+                                    : 'Starting Debt';
+                              return (
+                                <div
+                                  key={loan.id}
+                                  className={`border p-1.5 space-y-1 ${
+                                    paidOff
+                                      ? 'border-[var(--ok)]/50 bg-[var(--bg-well)] opacity-80'
+                                      : missed >= 2
+                                        ? 'border-[var(--danger)] bg-[var(--danger)]/5'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <div className="min-w-0 flex items-center gap-1 flex-wrap">
+                                      <span className="font-bold text-[var(--ink-main)] truncate">
+                                        {loan.name || 'Loan'}
+                                      </span>
+                                      <span className="px-1 py-0 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                        {typeLbl}
+                                      </span>
+                                      {paidOff && (
+                                        <span className="px-1 py-0 text-[9.5px] font-bold text-[var(--ok)]">
+                                          PAID OFF
+                                        </span>
+                                      )}
+                                      {missed > 0 && !paidOff && (
+                                        <span className="px-1 py-0 text-[9.5px] font-bold text-[var(--danger)]">
+                                          {missed} Missed
+                                        </span>
+                                      )}
+                                    </div>
+                                    {!isLocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCharacter((prev) => ({
+                                            ...prev,
+                                            loans: (prev.loans || []).filter((x) => x.id !== loan.id),
+                                          }))
+                                        }
+                                        title="Remove loan entry"
+                                        className="px-1 text-[var(--danger)] font-bold cursor-pointer"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="font-mono-num text-[10px] text-[var(--ink-muted)] flex flex-wrap justify-between gap-1">
+                                    <span>
+                                      Rem: <strong className="text-[var(--ink-main)]">{remaining.toLocaleString()}Cr</strong> /{' '}
+                                      {loan.principalCr.toLocaleString()}Cr
+                                    </span>
+                                    <span>
+                                      {loan.monthlyPaymentCr.toLocaleString()}Cr/mo
+                                      {loan.termMonths ? ` · ${loan.termMonths}m` : ''}
+                                      {loan.interestApr ? ` @ ${loan.interestApr}%` : ''}
+                                    </span>
+                                  </div>
+                                  {(loan.lender || loan.spGained || loan.note) && (
+                                    <div className="text-[10px] text-[var(--ink-muted)]">
+                                      {loan.lender ? `Lender: ${loan.lender}` : ''}
+                                      {loan.spGained ? `${loan.lender ? ' · ' : ''}+${loan.spGained} SP` : ''}
+                                      {loan.note ? `${loan.lender || loan.spGained ? ' · ' : ''}${loan.note}` : ''}
+                                    </div>
+                                  )}
+                                  {!isLocked && (
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5 border-t border-[var(--border-line)]">
+                                      <button
+                                        type="button"
+                                        disabled={paidOff || loan.monthlyPaymentCr <= 0}
+                                        onClick={() =>
+                                          setCharacter((prev) => ({
+                                            ...prev,
+                                            loans: (prev.loans || []).map((x) =>
+                                              x.id === loan.id
+                                                ? {
+                                                    ...x,
+                                                    paidPrincipalCr: Math.min(
+                                                      x.principalCr,
+                                                      x.paidPrincipalCr + x.monthlyPaymentCr
+                                                    ),
+                                                  }
+                                                : x
+                                            ),
+                                          }))
+                                        }
+                                        title="Record 1 monthly payment toward principal"
+                                        className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ok)] font-semibold cursor-pointer hover:border-[var(--ok)] disabled:opacity-40"
+                                      >
+                                        Pay 1 Mo
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={paidOff}
+                                        onClick={() =>
+                                          setCharacter((prev) => ({
+                                            ...prev,
+                                            loans: (prev.loans || []).map((x) =>
+                                              x.id === loan.id ? { ...x, paidPrincipalCr: x.principalCr } : x
+                                            ),
+                                          }))
+                                        }
+                                        title="Mark loan fully paid off"
+                                        className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] font-semibold cursor-pointer hover:border-[var(--accent)] disabled:opacity-40"
+                                      >
+                                        Pay Off
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={paidOff}
+                                        onClick={() =>
+                                          setCharacter((prev) => ({
+                                            ...prev,
+                                            loans: (prev.loans || []).map((x) =>
+                                              x.id === loan.id
+                                                ? { ...x, missedPayments: (x.missedPayments || 0) + 1 }
+                                                : x
+                                            ),
+                                          }))
+                                        }
+                                        title="Record a missed payment (GM consequences per CORPS p. 28)"
+                                        className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--danger)] cursor-pointer hover:border-[var(--danger)] disabled:opacity-40"
+                                      >
+                                        +Missed
+                                      </button>
+                                      {missed > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setCharacter((prev) => ({
+                                              ...prev,
+                                              loans: (prev.loans || []).map((x) =>
+                                                x.id === loan.id
+                                                  ? { ...x, missedPayments: Math.max(0, (x.missedPayments || 0) - 1) }
+                                                  : x
+                                              ),
+                                            }))
+                                          }
+                                          className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] cursor-pointer"
+                                        >
+                                          −Miss
+                                        </button>
+                                      )}
+                                      <label className="ml-auto inline-flex items-center gap-1 cursor-pointer text-[10px]">
+                                        <input
+                                          type="checkbox"
+                                          checked={loan.deductFromIncome !== false}
+                                          onChange={(e) =>
+                                            setCharacter((prev) => ({
+                                              ...prev,
+                                              loans: (prev.loans || []).map((x) =>
+                                                x.id === loan.id ? { ...x, deductFromIncome: e.target.checked } : x
+                                              ),
+                                            }))
+                                          }
+                                          className="accent-[var(--accent)]"
+                                        />
+                                        <span>Deduct /mo</span>
+                                      </label>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-[var(--ink-muted)] italic">
+                            No active loans recorded. You can finance goods up to{' '}
+                            {derived.maxLoanedGoodsCr.toLocaleString()}Cr (10× owned goods) or record cash loans /
+                            starting debt below.
+                          </div>
+                        )}
+
+                        {/* Add New Loan Form */}
+                        {!isLocked && (
+                          <div className="border-t border-[var(--border-line)] pt-1.5 space-y-1.5">
+                            <div className="font-bold text-[10px] uppercase text-[var(--ink-muted)]">
+                              + Take / Record Loan
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                value={newLoanName}
+                                onChange={(e) => setNewLoanName(e.target.value)}
+                                placeholder="Loan purpose (Car, House, Cash...)"
+                                className="col-span-2 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                              />
+                              <select
+                                value={newLoanType}
+                                onChange={(e) => setNewLoanType(e.target.value as CharLoanEntry['loanType'])}
+                                className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10.5px]"
+                              >
+                                <option value="goods">Loaned Goods (10× Cap)</option>
+                                <option value="cash">Cash Loan (→ Bank)</option>
+                                <option value="starting_debt">Starting Debt (+SP)</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={newLoanLender}
+                                onChange={(e) => setNewLoanLender(e.target.value)}
+                                placeholder="Lender (Bank, Dealer...)"
+                                className="px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10.5px]"
+                              />
+                              <label className="flex flex-col gap-0.5">
+                                <span className="text-[9.5px] text-[var(--ink-muted)]">Principal (Cr)</span>
+                                <BufferedNumInput
+                                  value={newLoanPrincipal}
+                                  min={0}
+                                  fallback={0}
+                                  onChange={(v) => {
+                                    setNewLoanPrincipal(v);
+                                    setNewLoanMonthly(calcLoanMonthlyPayment(v, newLoanTermMonths, newLoanApr));
+                                  }}
+                                  className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                />
+                              </label>
+                              <label className="flex flex-col gap-0.5">
+                                <span className="text-[9.5px] text-[var(--ink-muted)]">Monthly (Cr/mo)</span>
+                                <BufferedNumInput
+                                  value={newLoanMonthly}
+                                  min={0}
+                                  fallback={0}
+                                  onChange={setNewLoanMonthly}
+                                  className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                />
+                              </label>
+                              <label className="flex flex-col gap-0.5">
+                                <span className="text-[9.5px] text-[var(--ink-muted)]">Term (mo, 0=2.5%)</span>
+                                <BufferedNumInput
+                                  value={newLoanTermMonths}
+                                  min={0}
+                                  fallback={0}
+                                  onChange={(v) => {
+                                    setNewLoanTermMonths(v);
+                                    setNewLoanMonthly(calcLoanMonthlyPayment(newLoanPrincipal, v, newLoanApr));
+                                  }}
+                                  className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                />
+                              </label>
+                              <label className="flex flex-col gap-0.5">
+                                <span className="text-[9.5px] text-[var(--ink-muted)]">APR % (optional)</span>
+                                <BufferedNumInput
+                                  value={newLoanApr}
+                                  min={0}
+                                  allowFloat
+                                  fallback={0}
+                                  onChange={(v) => {
+                                    setNewLoanApr(v);
+                                    setNewLoanMonthly(calcLoanMonthlyPayment(newLoanPrincipal, newLoanTermMonths, v));
+                                  }}
+                                  className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                              <label className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={newLoanDeductIncome}
+                                  onChange={(e) => setNewLoanDeductIncome(e.target.checked)}
+                                  className="accent-[var(--accent)]"
+                                />
+                                <span>Deduct /mo from Income</span>
+                              </label>
+                              {newLoanType === 'cash' && (
+                                <label className="inline-flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={newLoanDepositBank}
+                                    onChange={(e) => setNewLoanDepositBank(e.target.checked)}
+                                    className="accent-[var(--accent)]"
+                                  />
+                                  <span>Deposit to Bank</span>
+                                </label>
+                              )}
+                              {newLoanType === 'starting_debt' && (
+                                <label className="inline-flex items-center gap-1">
+                                  <span className="text-[var(--ink-muted)]">SP Gained:</span>
+                                  <BufferedNumInput
+                                    value={newLoanSpGained}
+                                    min={0}
+                                    fallback={0}
+                                    onChange={setNewLoanSpGained}
+                                    className="w-10 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-center"
+                                  />
+                                </label>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newLoanNote}
+                                onChange={(e) => setNewLoanNote(e.target.value)}
+                                placeholder="Terms / collateral / GM note..."
+                                className="flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10.5px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (newLoanPrincipal <= 0) return;
+                                  const entry: CharLoanEntry = {
+                                    id: makeSafeId('loan'),
+                                    name:
+                                      newLoanName.trim() ||
+                                      (newLoanType === 'cash'
+                                        ? 'Cash Loan'
+                                        : newLoanType === 'starting_debt'
+                                          ? 'Starting Debt'
+                                          : 'Financed Goods'),
+                                    lender: newLoanLender.trim() || 'Bank',
+                                    loanType: newLoanType,
+                                    principalCr: Math.round(newLoanPrincipal),
+                                    paidPrincipalCr: 0,
+                                    monthlyPaymentCr: Math.round(newLoanMonthly),
+                                    interestApr: newLoanApr > 0 ? newLoanApr : undefined,
+                                    termMonths: newLoanTermMonths > 0 ? Math.round(newLoanTermMonths) : undefined,
+                                    missedPayments: 0,
+                                    deductFromIncome: newLoanDeductIncome,
+                                    depositToBank: newLoanType === 'cash' ? newLoanDepositBank : false,
+                                    spGained: newLoanType === 'starting_debt' ? Math.round(newLoanSpGained) : 0,
+                                    note: newLoanNote.trim() || undefined,
+                                  };
+                                  setCharacter((prev) => ({
+                                    ...prev,
+                                    loans: [entry, ...(prev.loans || [])],
+                                  }));
+                                  setNewLoanName('');
+                                  setNewLoanNote('');
+                                }}
+                                className="px-2.5 py-1 text-[10.5px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer shrink-0"
+                              >
+                                + Add Loan
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -4939,8 +5600,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             <div className="lg:order-3 min-w-0 space-y-3">
               {/* Appearance Multi-Photo Gallery (Taller + Drag-Drop Files) */}
               <div
+                onDragStartCapture={() => {
+                  internalGalleryDragRef.current = true;
+                }}
+                onDragEndCapture={() => {
+                  internalGalleryDragRef.current = false;
+                }}
                 onDragOver={(e) => {
-                  if (isLocked) return;
+                  if (isLocked || internalGalleryDragRef.current) return;
                   e.preventDefault();
                   setPhotoDragOver(true);
                 }}
@@ -5043,7 +5710,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 playsInline
                                 loop
                                 muted={videoMuted}
-                                className="w-full h-80 sm:h-96 object-contain bg-black"
+                                draggable={false}
+                                onDragStart={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                }}
+                                className="w-full h-80 sm:h-96 object-contain bg-black select-none"
                               />
                               <button
                                 type="button"
@@ -5059,7 +5731,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             <img
                               src={active.imageData}
                               alt={active.caption || 'Character portrait'}
-                              className="w-full h-80 sm:h-96 object-contain"
+                              draggable={false}
+                              onDragStart={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }}
+                              className="w-full h-80 sm:h-96 object-contain select-none"
                             />
                           )}
                           {character.photos.length > 1 && (
@@ -5207,7 +5884,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   alt={ph.caption}
                                   loading="lazy"
                                   decoding="async"
-                                  className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                  draggable={false}
+                                  onDragStart={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }}
+                                  className="w-full h-full object-contain bg-[var(--bg-well)] select-none"
                                 />
                               )}
                             </button>
@@ -5249,7 +5931,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 playsInline
                                 preload="metadata"
                                 muted={videoMuted}
-                                className="w-full h-36 sm:h-40 object-contain bg-black"
+                                draggable={false}
+                                onDragStart={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                }}
+                                className="w-full h-36 sm:h-40 object-contain bg-black select-none"
                               />
                             ) : (
                               <img
@@ -5257,7 +5944,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 alt={ph.caption}
                                 loading="lazy"
                                 decoding="async"
-                                className="w-full h-36 sm:h-40 object-contain"
+                                draggable={false}
+                                onDragStart={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                }}
+                                className="w-full h-36 sm:h-40 object-contain select-none"
                               />
                             )}
                             <span className="absolute top-0.5 left-0.5 px-1 text-[10px] font-mono-num bg-[var(--bg-surface)]/85 border border-[var(--border-line)] text-[var(--ink-muted)]">
@@ -5956,7 +6648,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 className="font-mono-num font-bold italic"
                                 style={punchMod ? { color: punchMod.color } : undefined}
                               >
-                                {derived.punchDamage}
+                                {derived.punchDamageDisplay}
                               </span>
                             </div>
                           </div>
@@ -6005,7 +6697,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 className="font-mono-num font-bold italic"
                                 style={kickMod ? { color: kickMod.color } : undefined}
                               >
-                                {derived.kickDamage}
+                                {derived.kickDamageDisplay}
                               </span>
                             </div>
                           </div>
@@ -6495,35 +7187,45 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="col-span-2 flex gap-0.5 justify-center">
+                            <div className="col-span-2 flex flex-col items-center justify-center gap-0.5">
                               {isLocked ? (
                                 <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
                                   {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
                                 </span>
                               ) : (
                                 <>
-                                  <BufferedNumInput
-                                    value={loc.modSoak}
-                                    fallback={0}
-                                    title={
-                                      isWhole
-                                        ? 'Entire Body Soak +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
-                                        : 'Custom Soak +/- modifier (innate armor / powers)'
-                                    }
-                                    onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
-                                    className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                                  />
-                                  <BufferedNumInput
-                                    value={loc.modBt}
-                                    fallback={0}
-                                    title={
-                                      isWhole
-                                        ? 'Entire Body Blunt Trauma +/- (automatically adds to Head, Torso, Arms, Abdomen, Legs)'
-                                        : 'Custom Blunt Trauma +/- modifier'
-                                    }
-                                    onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
-                                    className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                                  />
+                                  <div className="w-full flex gap-0.5 justify-center">
+                                    <BufferedNumInput
+                                      value={loc.ownModSoak}
+                                      fallback={0}
+                                      title={
+                                        isWhole
+                                          ? `Manual Entire Body Soak +/- (automatically adds to all limbs${loc.traitModSoak !== 0 ? `; Powers/Traits add ${signed(loc.traitModSoak)}` : ''})`
+                                          : `Manual Soak +/- for ${loc.label}${loc.traitModSoak !== 0 ? ` (Powers/Traits/Whole Body add ${signed(loc.traitModSoak)} automatically)` : ''}`
+                                      }
+                                      onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
+                                      className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                    />
+                                    <BufferedNumInput
+                                      value={loc.ownModBt}
+                                      fallback={0}
+                                      title={
+                                        isWhole
+                                          ? `Manual Entire Body Blunt Trauma +/- (automatically adds to all limbs${loc.traitModBt !== 0 ? `; Powers/Traits add ${signed(loc.traitModBt)}` : ''})`
+                                          : `Manual Blunt Trauma +/- for ${loc.label}${loc.traitModBt !== 0 ? ` (Powers/Traits/Whole Body add ${signed(loc.traitModBt)} automatically)` : ''}`
+                                      }
+                                      onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
+                                      className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                    />
+                                  </div>
+                                  {(loc.traitModSoak !== 0 || loc.traitModBt !== 0) && (
+                                    <span
+                                      className="text-[9px] font-mono-num leading-none text-[var(--accent)]"
+                                      title="Automatic bonus from Powers, Traits, and Whole Body modifier (not overwritten by manual boxes above)"
+                                    >
+                                      auto {signed(loc.traitModSoak)}/{signed(loc.traitModBt)}
+                                    </span>
+                                  )}
                                 </>
                               )}
                             </div>
@@ -8114,12 +8816,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             </div>
           )}
           {/* Live Funding Balance Strip */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs">
             <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between">
               <div>
                 <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">In the Bank</div>
                 <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
                   Charged: −{derived.chargedToBankCr.toLocaleString()}Cr
+                  {derived.cashLoansBankCr > 0 ? ` · Cash Loan +${derived.cashLoansBankCr.toLocaleString()}` : ''}
                 </div>
               </div>
               <span className={`font-mono-num text-sm font-bold ${derived.inTheBankCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}>
@@ -8130,7 +8833,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               <div>
                 <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Monthly Income</div>
                 <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
-                  One-time: −{derived.chargedToIncomeCr.toLocaleString()}Cr · Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}Cr/mo
+                  Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}/mo
+                  {derived.totalLoanMonthlyCr > 0 ? ` · Loans: −${derived.totalLoanMonthlyCr.toLocaleString()}/mo` : ''}
                 </div>
               </div>
               <span className={`font-mono-num text-sm font-bold ${derived.monthlyIncomeCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--accent-sec)]'}`}>
@@ -8141,11 +8845,26 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               <div>
                 <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Material Goods</div>
                 <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
-                  Charged: −{derived.chargedToGoodsCr.toLocaleString()}Cr · Max Loan: {derived.maxLoanedGoodsCr.toLocaleString()}Cr
+                  Charged: −{derived.chargedToGoodsCr.toLocaleString()}Cr
                 </div>
               </div>
               <span className={`font-mono-num text-sm font-bold ${derived.materialGoodsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
                 {derived.materialGoodsCr.toLocaleString()}Cr
+              </span>
+            </div>
+            <div className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Loans (10× Cap)</div>
+                <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                  Cap: {derived.maxLoanedGoodsCr.toLocaleString()}Cr · Debt: {derived.totalLoanRemainingCr.toLocaleString()}Cr
+                </div>
+              </div>
+              <span
+                className={`font-mono-num text-sm font-bold ${
+                  derived.loanOverCap ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'
+                }`}
+              >
+                {derived.chargedToLoanCr.toLocaleString()}Cr
               </span>
             </div>
           </div>
@@ -10833,7 +11552,28 @@ const EquipmentItemCard: React.FC<{
           <span className="text-[var(--ink-muted)]">Upfront:</span>
           <select
             value={item.chargeTo || 'free'}
-            onChange={(e) => onUpdate({ chargeTo: e.target.value as ChargeSource })}
+            onChange={(e) => {
+              const nextSrc = e.target.value as ChargeSource;
+              if (nextSrc === 'split') {
+                const half = Math.floor((Number(item.costCr) || 0) / 2);
+                onUpdate({
+                  chargeTo: 'split',
+                  splitGoodsCr: item.splitGoodsCr ?? half,
+                  splitBankCr: item.splitBankCr ?? Math.max(0, (Number(item.costCr) || 0) - half),
+                });
+              } else if (nextSrc === 'loan') {
+                const down = Math.max(0, Number(item.loanDownPaymentCr) || 0);
+                const estMonthly = item.monthlyCostCr || calcLoanMonthlyPayment(Math.max(0, item.costCr - down));
+                onUpdate({
+                  chargeTo: 'loan',
+                  loanDownPaymentCr: down,
+                  monthlyCostCr: estMonthly,
+                  chargeMonthlyTo: 'income',
+                });
+              } else {
+                onUpdate({ chargeTo: nextSrc });
+              }
+            }}
             className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
           >
             {Object.entries(CHARGE_SOURCE_LABELS).map(([k, lbl]) => (
@@ -10848,11 +11588,99 @@ const EquipmentItemCard: React.FC<{
             value={item.costCr}
             min={0}
             fallback={0}
-            onChange={(v) => onUpdate({ costCr: v })}
+            onChange={(v) => {
+              const nextCost = Math.max(0, v);
+              if (item.chargeTo === 'split') {
+                const curGoods = Math.min(nextCost, Math.max(0, Math.round(Number(item.splitGoodsCr ?? Math.floor(nextCost / 2)) || 0)));
+                onUpdate({ costCr: nextCost, splitGoodsCr: curGoods, splitBankCr: Math.max(0, nextCost - curGoods) });
+              } else {
+                onUpdate({ costCr: nextCost });
+              }
+            }}
             className="w-16 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
           />
           <span className="text-[var(--ink-muted)]">Cr</span>
         </label>
+        {item.chargeTo === 'split' && (() => {
+          const sp = calcItemFundingSplit(item);
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-0.5 border border-[var(--accent)]/50 bg-[var(--accent-soft)]/40 text-[10.5px]">
+              <label className="flex items-center gap-1" title="Amount paid from Material Goods">
+                <span className="text-[var(--ink-muted)] font-semibold">Material:</span>
+                <BufferedNumInput
+                  value={sp.goodsCr}
+                  min={0}
+                  max={item.costCr}
+                  fallback={0}
+                  onChange={(v) => {
+                    const g = Math.max(0, Math.min(item.costCr, Math.round(v)));
+                    onUpdate({ splitGoodsCr: g, splitBankCr: Math.max(0, item.costCr - g) });
+                  }}
+                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+              </label>
+              <label className="flex items-center gap-1" title="Amount paid from In the Bank">
+                <span className="text-[var(--ink-muted)] font-semibold">Bank:</span>
+                <BufferedNumInput
+                  value={sp.bankCr}
+                  min={0}
+                  max={item.costCr}
+                  fallback={0}
+                  onChange={(v) => {
+                    const b = Math.max(0, Math.min(item.costCr, Math.round(v)));
+                    onUpdate({ splitBankCr: b, splitGoodsCr: Math.max(0, item.costCr - b) });
+                  }}
+                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const half = Math.floor(item.costCr / 2);
+                  onUpdate({ splitGoodsCr: half, splitBankCr: Math.max(0, item.costCr - half) });
+                }}
+                className="px-1.5 py-0 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent)] font-semibold cursor-pointer hover:border-[var(--accent)]"
+                title="Split 50/50 between Material Goods and Bank"
+              >
+                50/50
+              </button>
+            </div>
+          );
+        })()}
+        {item.chargeTo === 'loan' && (() => {
+          const sp = calcItemFundingSplit(item);
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-0.5 border border-[var(--accent-sec)]/60 bg-[var(--accent-sec-soft)]/40 text-[10.5px]">
+              <label className="flex items-center gap-1" title="Upfront down payment deducted from Bank">
+                <span className="text-[var(--ink-muted)] font-semibold">Down (Bank):</span>
+                <BufferedNumInput
+                  value={item.loanDownPaymentCr ?? 0}
+                  min={0}
+                  max={item.costCr}
+                  fallback={0}
+                  onChange={(v) => onUpdate({ loanDownPaymentCr: Math.max(0, Math.min(item.costCr, Math.round(v))) })}
+                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
+                />
+              </label>
+              <span className="font-mono-num text-[var(--accent-sec)] font-semibold">
+                Financed: {sp.loanCr.toLocaleString()}Cr
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate({
+                    monthlyCostCr: calcLoanMonthlyPayment(sp.loanCr),
+                    chargeMonthlyTo: 'income',
+                  })
+                }
+                title="Set CORPS p. 29 standard 2.5%/mo financing payment"
+                className="px-1.5 py-0 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] font-semibold cursor-pointer hover:border-[var(--accent-sec)]"
+              >
+                2.5%/mo
+              </button>
+            </div>
+          );
+        })()}
         <label className="flex items-center gap-1" title="Recurring monthly upkeep (mortgage, insurance, rent, boarding, maintenance)">
           <span className="text-[var(--ink-muted)]">Upkeep:</span>
           <BufferedNumInput

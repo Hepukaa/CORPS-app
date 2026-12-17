@@ -1003,7 +1003,7 @@ export type EquipSlot =
   | 'carried'
   | 'stowed';
 
-export type ChargeSource = 'free' | 'bank' | 'income' | 'goods';
+export type ChargeSource = 'free' | 'bank' | 'income' | 'goods' | 'split' | 'loan';
 
 export type EquipReadiness = 'drawn' | 'carried' | 'stowed';
 
@@ -1012,6 +1012,40 @@ export const EQUIP_READINESS_LABELS: Record<EquipReadiness, string> = {
   carried: 'Carried (On Person)',
   stowed: 'Stowed / Locker',
 };
+
+export interface CharLoanEntry {
+  id: string;
+  name: string;
+  lender: string;
+  /** 'goods' counts against CORPS p. 28 10x Material Goods cap; 'cash' deposits principal to Bank; 'starting_debt' tracks debt at chargen (2 SP/yr sold) */
+  loanType: 'goods' | 'cash' | 'starting_debt';
+  principalCr: number;
+  paidPrincipalCr: number;
+  monthlyPaymentCr: number;
+  interestApr?: number;
+  termMonths?: number;
+  missedPayments?: number;
+  deductFromIncome?: boolean;
+  depositToBank?: boolean;
+  spGained?: number;
+  note?: string;
+}
+
+/** Standard CORPS p. 29 loan payment helper (2.5%/mo default if apr=0 & no term, or standard amortized payment when APR & term provided) */
+export function calcLoanMonthlyPayment(principalCr: number, termMonths?: number, interestApr?: number): number {
+  const p = Math.max(0, Number(principalCr) || 0);
+  if (p <= 0) return 0;
+  const n = Math.max(0, Math.round(Number(termMonths) || 0));
+  const apr = Math.max(0, Number(interestApr) || 0);
+  if (n <= 0) {
+    // CORPS Basic p. 29 standard financing benchmark: 250 Cr/mo per 10,000 Cr (2.5%/mo)
+    return Math.round(p * 0.025);
+  }
+  if (apr <= 0) return Math.round(p / n);
+  const rMonth = apr / 100 / 12;
+  const factor = Math.pow(1 + rMonth, n);
+  return Math.round((p * (rMonth * factor)) / (factor - 1));
+}
 
 export interface CharEquipmentItem {
   id: string;
@@ -1024,6 +1058,12 @@ export interface CharEquipmentItem {
   massKg: number;
   costCr: number;
   chargeTo?: ChargeSource;
+  /** When chargeTo === 'split', portion charged to Material Goods (remainder charged to Bank unless splitBankCr set) */
+  splitGoodsCr?: number;
+  /** When chargeTo === 'split', portion charged to In the Bank */
+  splitBankCr?: number;
+  /** When chargeTo === 'loan', optional upfront down payment deducted from In the Bank */
+  loanDownPaymentCr?: number;
   monthlyCostCr?: number;
   chargeMonthlyTo?: 'none' | 'income';
   equipped: boolean;
@@ -1437,6 +1477,8 @@ export interface CorpsCharacter {
   heightCm: number;
   weightKg: number;
   weightDetachedFromStr?: boolean;
+  /** True once user manually edits Weight so STR changes won't overwrite custom human mass until re-synced */
+  weightManualOverride?: boolean;
   ignoreOverweightEncumbrance?: boolean;
   sizeLevel?: number; // CORPS p. 26: integer -10 to +20 (5 AP per level in Ads & Disads)
   moveBonus?: number; // Custom flat m/s movement modifier
@@ -1485,6 +1527,7 @@ export interface CorpsCharacter {
   spentCr: number;
   moneyMultiplier: number; // Social Class multiplier (scales BOTH Bank and Salary)
   bankMultiplier: number;  // Expansion Wealth multiplier (scales Bank ONLY; default 1)
+  loans?: CharLoanEntry[]; // CORPS Basic pp. 28–29 loans, financed goods (10x cap) & starting debt
   equipment: CharEquipmentItem[];
   bleedingWounds?: BleedingWound[];
   companions?: CharCompanion[];
@@ -1522,10 +1565,42 @@ export const EQUIP_SLOT_LABELS: Record<EquipSlot, string> = {
 
 export const CHARGE_SOURCE_LABELS: Record<ChargeSource, string> = {
   free: 'Not Charged (Owned)',
-  bank: 'Charge: In the Bank',
-  income: 'Charge: Monthly Income',
   goods: 'Charge: Material Goods',
+  bank: 'Charge: In the Bank',
+  split: 'Split: Material + Bank',
+  loan: 'Buy on Loan (10× Cap)',
+  income: 'Charge: Monthly Income',
 };
+
+/** Resolve exact funding split across Goods, Bank, Income, and Loan for an equipment item */
+export function calcItemFundingSplit(it: CharEquipmentItem): {
+  bankCr: number;
+  goodsCr: number;
+  incomeCr: number;
+  loanCr: number;
+} {
+  const cost = Math.max(0, Math.round(Number(it.costCr) || 0));
+  const src = it.chargeTo || 'free';
+  if (src === 'bank') return { bankCr: cost, goodsCr: 0, incomeCr: 0, loanCr: 0 };
+  if (src === 'goods') return { bankCr: 0, goodsCr: cost, incomeCr: 0, loanCr: 0 };
+  if (src === 'income') return { bankCr: 0, goodsCr: 0, incomeCr: cost, loanCr: 0 };
+  if (src === 'split') {
+    const goodsPart = Math.max(
+      0,
+      Math.min(cost, Math.round(Number(it.splitGoodsCr ?? Math.floor(cost / 2)) || 0))
+    );
+    const bankPart =
+      it.splitBankCr !== undefined
+        ? Math.max(0, Math.round(Number(it.splitBankCr) || 0))
+        : Math.max(0, cost - goodsPart);
+    return { bankCr: bankPart, goodsCr: goodsPart, incomeCr: 0, loanCr: 0 };
+  }
+  if (src === 'loan') {
+    const down = Math.max(0, Math.min(cost, Math.round(Number(it.loanDownPaymentCr) || 0)));
+    return { bankCr: down, goodsCr: 0, incomeCr: 0, loanCr: Math.max(0, cost - down) };
+  }
+  return { bankCr: 0, goodsCr: 0, incomeCr: 0, loanCr: 0 };
+}
 
 export interface SizeEffectsSummary {
   sizeLevel: number;
@@ -2022,6 +2097,13 @@ export interface CharHitLocComputed {
   skillPenaltyBreakdown: string;
   brokenBone: boolean;
   ampFatal: boolean;
+  /** User's own raw manual modifier stored on this specific hit location */
+  ownModSoak: number;
+  ownModBt: number;
+  /** Automatic modifier contributed by powers, traits, and Whole Body modifier */
+  traitModSoak: number;
+  traitModBt: number;
+  /** Combined modifier (ownMod + traitMod) */
   modSoak: number;
   modBt: number;
   armorAv: number;
@@ -2097,6 +2179,10 @@ export interface CharDerived {
   kickSkillEffective: number;
   punchDamage: number;
   kickDamage: number;
+  punchSecondaryDamage?: number;
+  kickSecondaryDamage?: number;
+  punchDamageDisplay: string;
+  kickDamageDisplay: string;
   punchFormulaText: string;
   kickFormulaText: string;
   exertionBaseHlt: number;
@@ -2128,6 +2214,15 @@ export interface CharDerived {
   chargedToBankCr: number;
   chargedToIncomeCr: number;
   chargedToGoodsCr: number;
+  chargedToLoanCr: number;
+  cashLoansBankCr: number;
+  totalLoanPrincipalCr: number;
+  totalLoanRemainingCr: number;
+  totalLoanMonthlyCr: number;
+  loanCapacityRemainingCr: number;
+  loanOverCap: boolean;
+  totalMissedLoanPayments: number;
+  loanSpBonus: number;
   totalMonthlyUpkeepCr: number;
   inTheBankCr: number;
   monthlyIncomeCr: number;
@@ -2502,7 +2597,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   );
 
   // Misc SP, Powers SP, and ASP-from-SP count toward SP spent!
-  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + Math.round(getMod('spBudget'));
+  const loanSpBonus = Math.round(
+    (ch.loans || []).reduce((s, l) => s + (l.loanType === 'starting_debt' ? Math.max(0, Number(l.spGained) || 0) : 0), 0)
+  );
+  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + loanSpBonus + Math.round(getMod('spBudget'));
   const remainingSp = totalSpBudget - advSpSum - powerSpSum - aspSpSpent - skillCostSum - skillMiscSum;
   const aspTotal = aspBaseTotal + journalAspDelta + Math.round(getMod('asp'));
 
@@ -2561,15 +2659,51 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     equip.reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
   );
 
-  const chargedToBankCr = Math.round(
-    equip.filter((it) => it.chargeTo === 'bank').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  let chargedToBankCr = 0;
+  let chargedToIncomeCr = 0;
+  let chargedToGoodsCr = 0;
+  let equipChargedToLoanCr = 0;
+  for (const it of equip) {
+    const sp = calcItemFundingSplit(it);
+    chargedToBankCr += sp.bankCr;
+    chargedToGoodsCr += sp.goodsCr;
+    chargedToIncomeCr += sp.incomeCr;
+    equipChargedToLoanCr += sp.loanCr;
+  }
+  chargedToBankCr = Math.round(chargedToBankCr);
+  chargedToIncomeCr = Math.round(chargedToIncomeCr);
+  chargedToGoodsCr = Math.round(chargedToGoodsCr);
+  equipChargedToLoanCr = Math.round(equipChargedToLoanCr);
+
+  const loansList = Array.isArray(ch.loans) ? ch.loans : [];
+  const manualGoodsLoansCr = Math.round(
+    loansList
+      .filter((l) => l.loanType === 'goods')
+      .reduce((s, l) => s + Math.max(0, (Number(l.principalCr) || 0) - (Number(l.paidPrincipalCr) || 0)), 0)
   );
-  const chargedToIncomeCr = Math.round(
-    equip.filter((it) => it.chargeTo === 'income').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  const chargedToLoanCr = equipChargedToLoanCr + manualGoodsLoansCr;
+  const cashLoansBankCr = Math.round(
+    loansList
+      .filter((l) => l.loanType === 'cash' && l.depositToBank !== false)
+      .reduce((s, l) => s + Math.max(0, Number(l.principalCr) || 0), 0)
   );
-  const chargedToGoodsCr = Math.round(
-    equip.filter((it) => it.chargeTo === 'goods').reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+  const totalLoanPrincipalCr = Math.round(
+    equipChargedToLoanCr + loansList.reduce((s, l) => s + Math.max(0, Number(l.principalCr) || 0), 0)
   );
+  const totalLoanRemainingCr = Math.round(
+    equipChargedToLoanCr +
+      loansList.reduce(
+        (s, l) => s + Math.max(0, (Number(l.principalCr) || 0) - (Number(l.paidPrincipalCr) || 0)),
+        0
+      )
+  );
+  const totalLoanMonthlyCr = Math.round(
+    loansList
+      .filter((l) => l.deductFromIncome !== false && (Number(l.principalCr) || 0) > (Number(l.paidPrincipalCr) || 0))
+      .reduce((s, l) => s + Math.max(0, Number(l.monthlyPaymentCr) || 0), 0)
+  );
+  const totalMissedLoanPayments = loansList.reduce((s, l) => s + Math.max(0, Math.round(Number(l.missedPayments) || 0)), 0);
+
   const companionUpkeepCr = (ch.companions || [])
     .filter((c) => c.chargeMonthlyTo === 'income')
     .reduce((s, c) => s + Math.max(0, Number(c.monthlyUpkeepCr) || 0), 0);
@@ -2663,10 +2797,48 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         kickSkillEffective
       );
 
-  const punchDamage = Math.max(0, punchEval.total + Math.round(getMod('punchDv')));
-  const kickDamage = Math.max(0, kickEval.total + Math.round(getMod('kickDv')));
-  const punchFormulaText = punchEval.formulaText;
-  const kickFormulaText = kickEval.formulaText;
+  const punchTraitMod = Math.round(getMod('punchDv'));
+  const kickTraitMod = Math.round(getMod('kickDv'));
+  const punchDamage = Math.max(0, punchEval.total + punchTraitMod);
+  const kickDamage = Math.max(0, kickEval.total + kickTraitMod);
+  const fmtSignedVal = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+  const formatUnarmedDisplay = (
+    cfg: AttackFormulaConfig | undefined,
+    ev: ReturnType<typeof evalAttackFormula>,
+    primary: number,
+    traitMod: number
+  ): { display: string; secondary?: number; formulaText: string } => {
+    const unitClean = cfg?.unit?.trim() || '';
+    const unitSuffix =
+      unitClean && unitClean.toUpperCase() !== 'DV'
+        ? ` ${unitClean}`
+        : cfg?.dualEnabled && unitClean.toUpperCase() === 'DV'
+          ? 'DV'
+          : '';
+    if (cfg?.dualEnabled && ev.secondaryTotal !== undefined) {
+      const secVal = cfg.dualDisplayStyle === 'signed'
+        ? ev.secondaryTotal + traitMod
+        : Math.max(0, ev.secondaryTotal + traitMod);
+      const priVal = cfg.dualDisplayStyle === 'signed' ? ev.total + traitMod : primary;
+      const disp =
+        cfg.dualDisplayStyle === 'signed'
+          ? `${fmtSignedVal(priVal)}/${fmtSignedVal(secVal)}`
+          : `${priVal}/${secVal}${unitSuffix}`;
+      const fTxt = traitMod !== 0 ? `${ev.formulaText} (${fmtSignedVal(traitMod)} trait → ${disp})` : ev.formulaText;
+      return { display: disp, secondary: Math.max(0, secVal), formulaText: fTxt };
+    }
+    const disp = `${primary}${unitSuffix}`;
+    const fTxt = traitMod !== 0 ? `${ev.formulaText} (${fmtSignedVal(traitMod)} trait → ${disp})` : ev.formulaText;
+    return { display: disp, secondary: undefined, formulaText: fTxt };
+  };
+  const punchFmt = formatUnarmedDisplay(ch.punchFormula, punchEval, punchDamage, punchTraitMod);
+  const kickFmt = formatUnarmedDisplay(ch.kickFormula, kickEval, kickDamage, kickTraitMod);
+  const punchDamageDisplay = punchFmt.display;
+  const kickDamageDisplay = kickFmt.display;
+  const punchSecondaryDamage = punchFmt.secondary;
+  const kickSecondaryDamage = kickFmt.secondary;
+  const punchFormulaText = punchFmt.formulaText;
+  const kickFormulaText = kickFmt.formulaText;
 
   // Exertion Max = sum(1..exertionBaseHlt) + flat Exertion Pool mod (CORPS p. 82)
   // HLT_exertion aspect adds directly to HLT for the Exertion pool calculation.
@@ -2826,9 +2998,11 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     const ownModBt = Number.isFinite(Number(raw.modBt)) ? Number(raw.modBt) : 0;
     const locTraitSoak = meta.key !== 'wholeBody' ? Math.round(getMod(`soak_${meta.key}` as TraitModTarget)) : 0;
     const locTraitBt = meta.key !== 'wholeBody' ? Math.round(getMod(`bt_${meta.key}` as TraitModTarget)) : 0;
+    const traitModSoak = (meta.key !== 'wholeBody' ? wholeBodyModSoak : 0) + traitAllSoak + locTraitSoak;
+    const traitModBt = (meta.key !== 'wholeBody' ? wholeBodyModBt : 0) + traitAllBt + locTraitBt;
 
-    const modSoak = ownModSoak + (meta.key !== 'wholeBody' ? wholeBodyModSoak : 0) + traitAllSoak + locTraitSoak;
-    const modBt = ownModBt + (meta.key !== 'wholeBody' ? wholeBodyModBt : 0) + traitAllBt + locTraitBt;
+    const modSoak = ownModSoak + traitModSoak;
+    const modBt = ownModBt + traitModBt;
 
     const soak = Math.max(0, equipSoak + modSoak);
     const bt = Math.max(0, equipBt + modBt);
@@ -2847,6 +3021,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       imp,
       maxLt,
       turnShock,
+      ownModSoak,
+      ownModBt,
+      traitModSoak,
+      traitModBt,
       modSoak,
       modBt,
       armorAv: soak,
@@ -2939,7 +3117,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   }
   const ownFearRating = calcCharacterOwnFearRating(
     sizeLevel,
-    Math.max(punchDamage, kickDamage),
+    Math.max(punchDamage, punchSecondaryDamage ?? 0, kickDamage, kickSecondaryDamage ?? 0),
     sizeToHitMod,
     bestWeaponFearMod
   );
@@ -2956,12 +3134,14 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const baseMaterialGoodsCr = Math.round(startingBankCr * 2);
 
   const inTheBankCr =
-    startingBankCr + journalBankDelta + Math.round(getMod('bankCr')) - (Number(ch.spentCr) || 0) - chargedToBankCr;
+    startingBankCr + cashLoansBankCr + journalBankDelta + Math.round(getMod('bankCr')) - (Number(ch.spentCr) || 0) - chargedToBankCr;
   const monthlyIncomeCr =
-    baseMonthlyIncomeCr + journalIncomeDelta + Math.round(getMod('incomeCr')) - chargedToIncomeCr - totalMonthlyUpkeepCr;
+    baseMonthlyIncomeCr + journalIncomeDelta + Math.round(getMod('incomeCr')) - chargedToIncomeCr - totalMonthlyUpkeepCr - totalLoanMonthlyCr;
   const materialGoodsCr =
     baseMaterialGoodsCr + journalGoodsDelta + Math.round(getMod('goodsCr')) - chargedToGoodsCr;
   const maxLoanedGoodsCr = Math.max(0, baseMaterialGoodsCr * 10);
+  const loanCapacityRemainingCr = maxLoanedGoodsCr - chargedToLoanCr;
+  const loanOverCap = chargedToLoanCr > maxLoanedGoodsCr;
 
   return {
     effectiveAttrs,
@@ -3031,6 +3211,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     kickSkillEffective,
     punchDamage,
     kickDamage,
+    punchSecondaryDamage,
+    kickSecondaryDamage,
+    punchDamageDisplay,
+    kickDamageDisplay,
     punchFormulaText,
     kickFormulaText,
     exertionBaseHlt,
@@ -3061,6 +3245,15 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     chargedToBankCr,
     chargedToIncomeCr,
     chargedToGoodsCr,
+    chargedToLoanCr,
+    cashLoansBankCr,
+    totalLoanPrincipalCr,
+    totalLoanRemainingCr,
+    totalLoanMonthlyCr,
+    loanCapacityRemainingCr,
+    loanOverCap,
+    totalMissedLoanPayments,
+    loanSpBonus,
     totalMonthlyUpkeepCr,
     inTheBankCr,
     monthlyIncomeCr,

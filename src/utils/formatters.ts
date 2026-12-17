@@ -2,6 +2,7 @@ import { CalcResult, OutputRow, signed } from '../engine/weaponMath';
 import { VehicleResult } from '../engine/vehicleMath';
 import {
   CHAR_ATTR_KEYS,
+  CHARGE_SOURCE_LABELS,
   CharDerived,
   CorpsCharacter,
   EQUIP_SLOT_LABELS,
@@ -9,10 +10,15 @@ import {
   TraitCostModValue,
   TraitStatModifier,
   calcCharacter,
+  calcItemFundingSplit,
   calcPhysicalLimits,
   computeItemTotalDv,
+  evalAttackFormula,
+  formatLimbCoverageLabel,
   formatTraitCostModLabel,
+  getItemCoveredLimbs,
   normalizeTraitCostMod,
+  resolveItemReadiness,
 } from '../engine/characterMath';
 import {
   formatPowerAttrLabel,
@@ -1250,13 +1256,21 @@ function resolveSkillKeyLabel(derived: CharDerived, key?: string): string {
   return '';
 }
 
-function buildWeaponLine(it: CorpsCharacter['equipment'][number], derived?: CharDerived): string {
+function buildWeaponLine(
+  it: CorpsCharacter['equipment'][number],
+  derived?: CharDerived,
+  allEquip?: CorpsCharacter['equipment'],
+  includeFunding = false
+): string {
   const parts: string[] = [];
   const tlStr = it.tl !== undefined && it.tl !== null ? String(it.tl).trim() : '';
   if (tlStr && tlStr !== '0') parts.push(`TL ${tlStr}`);
   if (it.dvSummary || it.dvFormula) {
-    const dvText = derived ? computeItemTotalDv(it, derived).totalText : it.dvSummary;
-    if (dvText) parts.push(dvText);
+    const dvEval = derived ? computeItemTotalDv(it, derived) : null;
+    const dvText = dvEval ? dvEval.totalText : it.dvSummary;
+    if (dvText) {
+      parts.push(it.attackDisplayName?.trim() ? `${it.attackDisplayName.trim()}: ${dvText}` : dvText);
+    }
   }
   if (it.rm !== undefined) parts.push(`RM ${it.rm}`);
   if (it.initMod !== 0) parts.push(`Init ${signed(it.initMod)}`);
@@ -1273,9 +1287,90 @@ function buildWeaponLine(it: CorpsCharacter['equipment'][number], derived?: Char
   const btVal = it.bt ?? 0;
   if (soakVal > 0 || btVal > 0) parts.push(`AV ${soakVal}/${btVal}${it.hardened ? 'H' : ''}`);
   else if (it.weaponAv && it.weaponAv > 0) parts.push(`AV ${it.weaponAv}`);
+  if (it.isShield && (it.shieldBlockBonus || 0) > 0) {
+    parts.push(`Shield +${it.shieldBlockBonus} Blk`);
+  }
+  const limbs = getItemCoveredLimbs(it);
+  if (limbs.length > 0 && (soakVal > 0 || btVal > 0 || it.winterClothing || it.clothingLayer || it.sealedSuit)) {
+    parts.push(`Cov ${formatLimbCoverageLabel(limbs)}`);
+  }
+  if (it.winterClothing) parts.push(`Winter${it.winterTl ? ` TL${it.winterTl}` : ''}`);
+  if (it.sealedSuit) parts.push('Sealed');
+  if (it.climateLvl && it.climateLvl > 0) parts.push(`Climate L${it.climateLvl}`);
   if (it.meleeLength !== undefined) parts.push(`Len ${it.meleeLength}`);
   if (it.meleeHands) parts.push(it.meleeHands);
+  if (it.isContainer) {
+    const capBits = [
+      it.containerCapacityKg ? `${it.containerCapacityKg}kg` : '',
+      it.containerCapacitySize ? `${it.containerCapacitySize} Sz` : '',
+    ].filter(Boolean);
+    parts.push(`Container${capBits.length ? ` (${capBits.join('/')})` : ''}`);
+  }
+  if (it.containerId && allEquip) {
+    const parent = allEquip.find((x) => x.id === it.containerId);
+    if (parent) parts.push(`In ${parent.name}`);
+  }
+  if (includeFunding) {
+    const src = it.chargeTo || 'free';
+    if (src !== 'free' && (it.costCr || 0) > 0) {
+      const split = calcItemFundingSplit(it);
+      if (src === 'split') {
+        parts.push(`Paid: Goods ${split.goodsCr.toLocaleString()} + Bank ${split.bankCr.toLocaleString()} Cr`);
+      } else if (src === 'loan') {
+        parts.push(
+          `Loan ${split.loanCr.toLocaleString()} Cr${split.bankCr > 0 ? ` (Down ${split.bankCr.toLocaleString()} Bank)` : ''}`
+        );
+      } else {
+        parts.push(`${CHARGE_SOURCE_LABELS[src].replace(/^Charge:\s*/, '')}: ${(it.costCr || 0).toLocaleString()} Cr`);
+      }
+    }
+    if ((it.monthlyCostCr || 0) > 0 && it.chargeMonthlyTo === 'income') {
+      parts.push(`Upkeep ${(it.monthlyCostCr || 0).toLocaleString()} Cr/mo`);
+    }
+  }
   return parts.join(' · ');
+}
+
+function formatCustomStatsList(ch: CorpsCharacter, derived: CharDerived): string[] {
+  const out: string[] = [];
+  const raw = ch.customStats || [];
+  const formulas = ch.customStatFormulas || [];
+  const len = Math.max(raw.length, formulas.length);
+  for (let i = 0; i < len; i++) {
+    const label = (raw[i] || '').trim();
+    const formula = formulas[i];
+    if (formula) {
+      const ev = evalAttackFormula(formula, derived.effectiveAttrs, 0, derived.punchDamage);
+      out.push(label ? `${label}: ${ev.displayText}` : ev.displayText);
+    } else if (label) {
+      out.push(label);
+    }
+  }
+  return out;
+}
+
+function buildSurvivalLine(ch: CorpsCharacter, derived: CharDerived): string {
+  const sv = ch.survivalState;
+  const sum = derived.survivalSummary;
+  const bits: string[] = [];
+  if (sv && sv.daysNoFood > 0) {
+    bits.push(
+      `No Food ${sv.daysNoFood}d${sv.halfRations ? ' (½ rat)' : ''}${sv.restingFood ? ' (rest)' : ''} → +${sum.hungerExertion} Ex`
+    );
+  }
+  if (sv && sv.hoursNoWater > 0) {
+    bits.push(
+      `No Water ${sv.hoursNoWater}h${sv.hotHumidWater ? ' (hot)' : ''} → +${sum.thirstExertion} Ex`
+    );
+  }
+  if (sum.daysSleepMissed > 0) {
+    bits.push(
+      `Sleep Missed ${sum.daysSleepMissed}d → −${sum.sleepPenalty} Attr/+${sum.sleepPenalty} Diff${sv?.poorSleepConditions ? ' (poor)' : ''}`
+    );
+  }
+  if (sv?.secondWindActive) bits.push('Second Wind Active');
+  if (sum.survivalDeathImminent) bits.push('STARVATION/DEHYDRATION CRITICAL');
+  return bits.join(' · ');
 }
 
 export function formatCharacterDiscord(
@@ -1287,10 +1382,15 @@ export function formatCharacterDiscord(
   const occ = ch.occupation.trim() || 'Operative';
   const bleeders = Array.isArray(ch.bleedingWounds) ? ch.bleedingWounds : [];
   const companions = Array.isArray(ch.companions) ? ch.companions : [];
+  const loans = Array.isArray(ch.loans) ? ch.loans : [];
+  const permInjuries = Array.isArray(ch.permanentInjuries) ? ch.permanentInjuries : [];
+  const journal = Array.isArray(ch.journal) ? ch.journal : [];
+  const agingRolls = Array.isArray(ch.agingRolls) ? ch.agingRolls : [];
   const resolvedPowers = (ch.powers || []).map(resolveCharPowerEntry);
   const limits = calcPhysicalLimits(ch, derived);
-  const equipped = (ch.equipment || []).filter((it) => it.equipped && it.slot !== 'stowed');
-  const stowed = (ch.equipment || []).filter((it) => !it.equipped || it.slot === 'stowed');
+  const allEquip = ch.equipment || [];
+  const equipped = allEquip.filter((it) => resolveItemReadiness(it) !== 'stowed');
+  const stowed = allEquip.filter((it) => resolveItemReadiness(it) === 'stowed');
   const costModTag = (m?: TraitCostModValue | null) => {
     const norm = normalizeTraitCostMod(m);
     if (norm.kind === 'normal') return '';
@@ -1311,10 +1411,17 @@ export function formatCharacterDiscord(
     )
   );
 
-  const ageStr =
-    derived.mechanicalAge !== ch.age
-      ? `${ch.age} (Mech ${derived.mechanicalAge})`
-      : String(ch.age);
+  const ageBits: string[] = [];
+  if (derived.mechanicalAge !== ch.age) ageBits.push(`Mech ${derived.mechanicalAge}`);
+  if (derived.apparentAge !== ch.age && derived.apparentAge !== derived.mechanicalAge) {
+    ageBits.push(`App ${derived.apparentAge}`);
+  }
+  const ageStr = ageBits.length > 0 ? `${ch.age} (${ageBits.join(', ')})` : String(ch.age);
+  const weightTag = ch.weightDetachedFromStr
+    ? ' (Free)'
+    : ch.weightManualOverride
+      ? ' (Custom)'
+      : '';
   const sizeStr =
     derived.sizeLevel !== 0
       ? ` · **Size:** ${signed(derived.sizeLevel)} (Hit ${signed(derived.sizeToHitMod)}, Reach ${signed(derived.sizeReachMod)})`
@@ -1326,17 +1433,49 @@ export function formatCharacterDiscord(
     limits.injuryMovePenalty > 0 ? ` [Injury −${limits.injuryMovePenalty}: ${injuryMoveParts.join(', ')}]` : '';
   const exertionHltNote =
     derived.exertionBaseHlt !== effAttrs.HLT ? ` (Exert HLT ${derived.exertionBaseHlt})` : '';
+  const punchName = ch.punchDisplayName?.trim() || 'Punch';
+  const kickName = ch.kickDisplayName?.trim() || 'Kick';
+  const punchVal = derived.punchDamageDisplay || String(derived.punchDamage);
+  const kickVal = derived.kickDamageDisplay || String(derived.kickDamage);
+  const survivalLine = buildSurvivalLine(ch, derived);
+  const customStatsList = formatCustomStatsList(ch, derived);
+  const hasCoverage =
+    derived.wornCoverage.armorLimbs.length > 0 ||
+    derived.wornCoverage.clothingLimbs.length > 0 ||
+    derived.wornCoverage.winterLimbs.length > 0;
+  const coverageLine = hasCoverage
+    ? [
+        derived.wornCoverage.armorLimbs.length > 0
+          ? `Armor: ${derived.wornCoverage.armorCoverageLabel} (Avg BT ${derived.wornCoverage.weightedArmorBt})`
+          : '',
+        derived.wornCoverage.winterLimbs.length > 0
+          ? `Winter: ${formatLimbCoverageLabel(derived.wornCoverage.winterLimbs)}`
+          : derived.wornCoverage.clothingLimbs.length > 0
+            ? `Clothing: ${formatLimbCoverageLabel(derived.wornCoverage.clothingLimbs)}`
+            : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const hasLoans = loans.length > 0 || derived.chargedToLoanCr > 0 || derived.totalLoanRemainingCr > 0;
+  const tlLabel = ch.campaignTl !== undefined ? `TL ${ch.campaignTl}` : '';
 
   // ── MODE 2: COMPACT COMBAT CARD (< 2,000 chars) ──
   if (mode === 'compact_combat') {
     const lines: string[] = [];
-    lines.push(`## ${name} — ${occ}`);
+    lines.push(`## ${name} — ${occ}${tlLabel ? ` (${tlLabel})` : ''}`);
     lines.push(
-      `> **Age:** ${ageStr} · **Ht/Wt:** ${ch.heightCm}cm / ${ch.weightKg}kg${sizeStr} · **HLT:** ${derived.currentHlt}/${effAttrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote}`
+      `> **Age:** ${ageStr} · **Ht/Wt:** ${derived.effectiveHeightCm}cm / ${derived.effectiveWeightKg}kg${weightTag}${sizeStr} · **HLT:** ${derived.currentHlt}/${effAttrs.HLT} · **Exertion:** ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote} · **FR:** ${derived.ownFearRating}`
     );
     lines.push(
       `> **Move:** ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h; Walk ${limits.walkMs}/Jog ${limits.jogMs})${injuryMoveNote} · **Jump:** Stand ${limits.standingHorizJumpM}m/${limits.standingVertJumpM}m · Run ${limits.runningHorizJumpM}m/${limits.runningVertJumpM}m`
     );
+    if (survivalLine) {
+      lines.push(`> **Survival:** ${survivalLine}`);
+    }
+    if (ch.disableAutoDamageEffects) {
+      lines.push('> *Auto-Damage Penalties: DISABLED*');
+    }
 
     // Narrow 42-char Attributes + Defense table
     const apt = derived.attrApt;
@@ -1348,14 +1487,17 @@ export function formatCharacterDiscord(
     lines.push(`AGL  ${fmtEff('AGL')}  HLT  ${fmtEff('HLT')}  +Dodge  : ${derived.plusDodge}`);
     lines.push(`AWR  ${fmtEff('AWR')}  POW  ${fmtEff('POW')}  +Block  : ${derived.plusBlock}`);
     lines.push(
-      `Punch: ${padR(String(derived.punchDamage), 4)}  Kick: ${padR(String(derived.kickDamage), 4)}  +Both   : ${derived.plusBoth}`
+      `${padR(punchName.slice(0, 5), 5)}: ${padR(punchVal, 6)} ${padR(kickName.slice(0, 4), 4)}: ${padR(kickVal, 6)} +Both   : ${derived.plusBoth}`
     );
     lines.push(
-      `Load : ${padR(`${derived.carriedMassKg}kg`, 8)} Enc: ${padR(String(derived.encumbrancePenalty), 3)}  Bleed   : -${derived.bleedHltLost} HLT`
+      `Load : ${padR(`${derived.carriedMassKg}kg`, 8)} Enc: ${padR(String(derived.encumbrancePenalty), 3)}  Fear FR : ${derived.ownFearRating}`
     );
     lines.push('```');
     if (namedAspectsList.length > 0) {
       lines.push(`**Aspects:** ${namedAspectsList.join(' · ')}`);
+    }
+    if (customStatsList.length > 0) {
+      lines.push(`**Custom Stats:** ${customStatsList.join(' · ')}`);
     }
 
     // Compact Armor & Wounds
@@ -1382,12 +1524,13 @@ export function formatCharacterDiscord(
       lines.push(`**Bleeding:** ${bStr}`);
     }
 
-    const weapons = equipped.filter((it) => it.dvSummary || it.dvFormula || it.slot === 'weapon_hand' || it.ammo?.enabled);
+    const weapons = equipped.filter((it) => it.dvSummary || it.dvFormula || it.slot === 'weapon_hand' || it.ammo?.enabled || it.isShield);
     if (weapons.length > 0) {
-      lines.push('**Equipped Weapons**');
+      lines.push('**Equipped Weapons & Shields**');
       for (const w of weapons.slice(0, 8)) {
-        const stats = buildWeaponLine(w, derived);
-        lines.push(`• **${w.name}**${stats ? ` — ${stats}` : ''}`);
+        const rd = resolveItemReadiness(w) === 'drawn' ? '[DRAWN] ' : '';
+        const stats = buildWeaponLine(w, derived, allEquip, false);
+        lines.push(`• ${rd}**${w.name}**${stats ? ` — ${stats}` : ''}`);
       }
     }
 
@@ -1448,18 +1591,24 @@ export function formatCharacterDiscord(
     const lines: string[] = [];
     lines.push(`CORPS OPERATIVE DOSSIER: ${name.toUpperCase()}`);
     lines.push('='.repeat(Math.min(54, 26 + name.length)));
-    lines.push(`Occupation : ${occ}`);
+    lines.push(`Occupation : ${occ}${tlLabel ? ` | Campaign ${tlLabel}` : ''}`);
     if (ch.background.trim()) lines.push(`Background : ${ch.background.trim()}`);
     lines.push(
-      `Vitals     : Age ${ageStr} | Height ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) | Weight ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)${
+      `Vitals     : Age ${ageStr} | Height ${derived.effectiveHeightCm} cm (${signed(derived.heightPctVsAvg)}%) | Weight ${derived.effectiveWeightKg} kg${weightTag} (${signed(derived.weightPctVsAvg)}%)${
         derived.sizeLevel !== 0
           ? ` | Size ${signed(derived.sizeLevel)} (Hit ${signed(derived.sizeToHitMod)}, Reach ${signed(derived.sizeReachMod)})`
           : ''
       }`
     );
+    if (derived.overweightEncumbranceKg > 0) {
+      lines.push(`Overweight : +${derived.overweightEncumbranceKg} kg counted toward encumbrance`);
+    }
     lines.push(
       `Points     : AP ${derived.remainingAp}/${derived.totalApBudget} | SP ${derived.remainingSp}/${derived.totalSpBudget} | ASP ${derived.aspTotal}`
     );
+    if (ch.disableAutoDamageEffects) {
+      lines.push('Flags      : Auto-Damage Penalties DISABLED');
+    }
     lines.push('');
 
     lines.push('ATTRIBUTES');
@@ -1477,11 +1626,17 @@ export function formatCharacterDiscord(
 
     lines.push('COMBAT, MOVEMENT & PHYSICAL LIMITS');
     lines.push(
-      `  Base Def: ${derived.baseDefense} | +Dodge: ${derived.plusDodge} | +Block: ${derived.plusBlock} | +Both (-2): ${derived.plusBoth}`
+      `  Base Def: ${derived.baseDefense} | +Dodge: ${derived.plusDodge} | +Block: ${derived.plusBlock}${derived.shieldBlockBonus > 0 ? ` (incl. +${derived.shieldBlockBonus} Shield)` : ''} | +Both (-2): ${derived.plusBoth}`
     );
     lines.push(
-      `  Punch: ${derived.punchDamage} | Kick: ${derived.kickDamage} | Current HLT: ${derived.currentHlt}/${effAttrs.HLT} | Exertion: ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote}`
+      `  ${punchName}: ${punchVal}${ch.punchFormula ? ` [${derived.punchFormulaText}]` : ''} | ${kickName}: ${kickVal}${ch.kickFormula ? ` [${derived.kickFormulaText}]` : ''} | Fear Rating: FR ${derived.ownFearRating}`
     );
+    lines.push(
+      `  Current HLT: ${derived.currentHlt}/${effAttrs.HLT} | Exertion: ${derived.exertionRemaining}/${derived.exertionMax}${exertionHltNote}${derived.exertionPenalty > 0 ? ` (Exert Pen −${derived.exertionPenalty})` : ''}${derived.sleepPenalty > 0 ? ` (Sleep Pen −${derived.sleepPenalty})` : ''}`
+    );
+    if (survivalLine) {
+      lines.push(`  Survival: ${survivalLine}`);
+    }
     lines.push(
       `  Movement: ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h) | Walk ${limits.walkMs} / Jog ${limits.jogMs} m/s${injuryMoveNote}`
     );
@@ -1491,6 +1646,12 @@ export function formatCharacterDiscord(
     lines.push(
       `  Carried Load: ${derived.carriedMassKg} kg (${derived.encumbranceLabel}, ${derived.encumbrancePenalty}) | Carry Full ${limits.fullLoadKg}kg / Max ${limits.maxCapKg}kg`
     );
+    if (customStatsList.length > 0) {
+      lines.push(`  Custom Stats: ${customStatsList.join(' | ')}`);
+    }
+    if (coverageLine) {
+      lines.push(`  Worn Coverage: ${coverageLine}`);
+    }
     lines.push('');
 
     lines.push('HIT LOCATIONS & ARMOR (NL / LT / Imp | Soak/BT)');
@@ -1499,6 +1660,8 @@ export function formatCharacterDiscord(
         loc.totalSkillPenalty > 0 ? `Pen -${loc.totalSkillPenalty}` : '',
         loc.turnShock > 0 ? `Shock ${loc.turnShock}` : '',
         loc.brokenBone ? 'BROKEN' : '',
+        loc.ampFatal ? 'AMP/FATAL' : '',
+        loc.traitModSoak !== 0 || loc.traitModBt !== 0 ? `Auto ${signed(loc.traitModSoak)}/${signed(loc.traitModBt)}` : '',
       ]
         .filter(Boolean)
         .join(', ');
@@ -1515,10 +1678,28 @@ export function formatCharacterDiscord(
         );
       }
     }
-    if (ch.injuries.filter((x) => x.trim()).length > 0) {
+    const legacyInj = (ch.injuries || []).filter((x) => x.trim());
+    if (permInjuries.length > 0 || legacyInj.length > 0 || (ch.cumulativeLethalTaken || 0) > 0) {
       lines.push('');
-      lines.push('PERMANENT INJURIES');
-      for (const inj of ch.injuries.filter((x) => x.trim())) lines.push(`  - ${inj}`);
+      lines.push(
+        `PERMANENT INJURIES${(ch.cumulativeLethalTaken || 0) > 0 ? ` (Cumulative Lethal Taken: ${ch.cumulativeLethalTaken})` : ''}`
+      );
+      for (const pi of permInjuries) {
+        const status = pi.recovered ? 'RECOVERED' : pi.surgeryRecovered ? 'SURGERY RECOVERED' : `${pi.apLost} AP lost`;
+        lines.push(
+          `  - ${pi.description || 'Permanent Injury'} [${status}${pi.targetAttr ? `, ${pi.targetAttr}` : ''}]${pi.notes?.trim() ? ` — ${pi.notes.trim()}` : ''}`
+        );
+      }
+      for (const inj of legacyInj) lines.push(`  - ${inj}`);
+    }
+    if (agingRolls.length > 0) {
+      lines.push('');
+      lines.push('AGING ROLLS');
+      for (const ar of agingRolls) {
+        lines.push(
+          `  - Age ${ar.ageRolled} (${ar.blockYears}yr block): HLT ${ar.hltUsed} vs Diff ${ar.diff}, Roll ${ar.roll} → ${ar.passed ? 'PASSED' : `FAILED (-${ar.apSpLost} AP/SP${ar.offsetWithFrailness ? ', offset w/ Frailness' : ''})`}${ar.note ? ` — ${ar.note}` : ''}`
+        );
+      }
     }
 
     lines.push('');
@@ -1618,18 +1799,21 @@ export function formatCharacterDiscord(
 
     lines.push('');
     lines.push('EQUIPMENT');
-    if (ch.equipment.length === 0) {
+    if (allEquip.length === 0) {
       lines.push('  (None)');
     } else {
       for (const it of equipped) {
-        const stats = buildWeaponLine(it, derived);
+        const rd = resolveItemReadiness(it) === 'drawn' ? 'DRAWN' : 'CARRIED';
+        const stats = buildWeaponLine(it, derived, allEquip, true);
         lines.push(
-          `  [EQ] ${it.name} (${EQUIP_SLOT_LABELS[it.slot]}, ${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`
+          `  [${rd}] ${it.name} (${EQUIP_SLOT_LABELS[it.slot]}, ${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}${it.notes?.trim() ? ` | Note: ${it.notes.trim()}` : ''}`
         );
       }
       for (const it of stowed) {
-        const stats = buildWeaponLine(it, derived);
-        lines.push(`  [STOW] ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`);
+        const stats = buildWeaponLine(it, derived, allEquip, true);
+        lines.push(
+          `  [STOW] ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}${it.notes?.trim() ? ` | Note: ${it.notes.trim()}` : ''}`
+        );
       }
     }
 
@@ -1644,12 +1828,48 @@ export function formatCharacterDiscord(
     }
 
     lines.push('');
-    lines.push('WEALTH & UPKEEP');
+    lines.push('WEALTH, UPKEEP & LOANS');
     lines.push(
       `  Bank: ${derived.inTheBankCr.toLocaleString()} Cr | Monthly Income: ${derived.monthlyIncomeCr.toLocaleString()} Cr | Material Goods: ${derived.materialGoodsCr.toLocaleString()} Cr`
     );
+    const multBits = [
+      (ch.moneyMultiplier || 1) !== 1 ? `Social Mult ×${ch.moneyMultiplier}` : '',
+      (ch.bankMultiplier || 1) !== 1 ? `Bank Mult ×${ch.bankMultiplier}` : '',
+      ch.useWealthSeniority ? 'Seniority Rule ON' : '',
+    ].filter(Boolean);
+    if (multBits.length > 0) lines.push(`  Modifiers: ${multBits.join(' | ')}`);
     if (derived.totalMonthlyUpkeepCr > 0) {
-      lines.push(`  Monthly Upkeep: -${derived.totalMonthlyUpkeepCr.toLocaleString()} Cr/mo`);
+      lines.push(`  Monthly Upkeep & Loan Payments: -${derived.totalMonthlyUpkeepCr.toLocaleString()} Cr/mo`);
+    }
+    if (hasLoans) {
+      lines.push(
+        `  Loans (CORPS pp. 28-29): Remaining ${derived.totalLoanRemainingCr.toLocaleString()} Cr | Monthly -${derived.totalLoanMonthlyCr.toLocaleString()} Cr/mo | Goods Loan Cap ${derived.chargedToLoanCr.toLocaleString()}/${derived.maxLoanedGoodsCr.toLocaleString()} Cr${derived.loanOverCap ? ' [OVER 10x CAP]' : ''}${derived.totalMissedLoanPayments > 0 ? ` | Missed: ${derived.totalMissedLoanPayments}` : ''}${derived.loanSpBonus > 0 ? ` | Debt SP +${derived.loanSpBonus}` : ''}`
+      );
+      for (const ln of loans) {
+        const rem = Math.max(0, Math.round((ln.principalCr || 0) - (ln.paidPrincipalCr || 0)));
+        const typeLbl = ln.loanType === 'cash' ? 'Cash' : ln.loanType === 'starting_debt' ? 'Starting Debt' : 'Goods';
+        lines.push(
+          `    - ${ln.name || 'Loan'} (${typeLbl}${ln.lender ? `, ${ln.lender}` : ''}): ${rem.toLocaleString()}/${(ln.principalCr || 0).toLocaleString()} Cr rem | ${(ln.monthlyPaymentCr || 0).toLocaleString()} Cr/mo${ln.missedPayments ? ` | Missed ${ln.missedPayments}` : ''}${ln.note ? ` — ${ln.note}` : ''}`
+        );
+      }
+    }
+
+    if (journal.length > 0) {
+      lines.push('');
+      lines.push('CAMPAIGN JOURNAL');
+      for (const j of journal) {
+        const deltas = [
+          j.apDelta ? `${signed(j.apDelta)} AP` : '',
+          j.spDelta ? `${signed(j.spDelta)} SP` : '',
+          j.aspDelta ? `${signed(j.aspDelta)} ASP` : '',
+          j.bankDelta ? `${signed(j.bankDelta)} Bank` : '',
+          j.incomeDelta ? `${signed(j.incomeDelta)} Inc` : '',
+          j.goodsDelta ? `${signed(j.goodsDelta)} Goods` : '',
+        ].filter(Boolean);
+        lines.push(
+          `  - [${j.date || '—'}] ${j.title || 'Session'}${deltas.length ? ` (${deltas.join(', ')})` : ''}${j.notes?.trim() ? `: ${j.notes.trim()}` : ''}`
+        );
+      }
     }
 
     if (ch.notes.trim()) {
@@ -1665,10 +1885,16 @@ export function formatCharacterDiscord(
 
   // Header & Identity
   const headerLines = [
-    `## ${name} — ${occ}`,
-    `> **Age:** ${ageStr} · **Height:** ${ch.heightCm} cm (${signed(derived.heightPctVsAvg)}%) · **Weight:** ${ch.weightKg} kg (${signed(derived.weightPctVsAvg)}%)${sizeStr}`,
-    `> **AP:** ${derived.remainingAp}/${derived.totalApBudget} · **SP:** ${derived.remainingSp}/${derived.totalSpBudget} · **ASP:** ${derived.aspTotal}${ch.background.trim() ? ` · **Background:** ${ch.background.trim()}` : ''}`,
+    `## ${name} — ${occ}${tlLabel ? ` *(${tlLabel})*` : ''}`,
+    `> **Age:** ${ageStr} · **Height:** ${derived.effectiveHeightCm} cm (${signed(derived.heightPctVsAvg)}%) · **Weight:** ${derived.effectiveWeightKg} kg${weightTag} (${signed(derived.weightPctVsAvg)}%)${sizeStr}`,
+    `> **AP:** ${derived.remainingAp}/${derived.totalApBudget} · **SP:** ${derived.remainingSp}/${derived.totalSpBudget} · **ASP:** ${derived.aspTotal} · **Fear Rating:** FR ${derived.ownFearRating}${ch.background.trim() ? ` · **Background:** ${ch.background.trim()}` : ''}`,
   ];
+  if (derived.overweightEncumbranceKg > 0) {
+    headerLines.push(`> **Overweight Encumbrance:** +${derived.overweightEncumbranceKg} kg counted toward load`);
+  }
+  if (ch.disableAutoDamageEffects) {
+    headerLines.push('> **Damage Rules:** *Automatic Damage Penalties Disabled*');
+  }
   sections.push(headerLines.join('\n'));
 
   // Attributes & Combat Profile (narrow <=44 char monospace)
@@ -1684,17 +1910,32 @@ export function formatCharacterDiscord(
     `AGL  ${fmtAttrLvl('AGL')}  ${padL(String(apt.AGL), 2)}  ${padL(String(cost.AGL), 3)}   HLT  ${fmtAttrLvl('HLT')}  ${padL(String(apt.HLT), 2)}  ${padL(String(cost.HLT), 3)}`,
     `AWR  ${fmtAttrLvl('AWR')}  ${padL(String(apt.AWR), 2)}  ${padL(String(cost.AWR), 3)}   POW  ${fmtAttrLvl('POW')}  ${padL(String(apt.POW), 2)}  ${padL(String(cost.POW), 3)}`,
     '-----------------------------------------',
-    `Base Def  : ${padR(String(derived.baseDefense), 9)} Punch Dmg : ${derived.punchDamage}`,
-    `+Dodge    : ${padR(String(derived.plusDodge), 9)} Kick Dmg  : ${derived.kickDamage}`,
+    `Base Def  : ${padR(String(derived.baseDefense), 9)} ${padR(punchName.slice(0, 9), 9)} : ${punchVal}`,
+    `+Dodge    : ${padR(String(derived.plusDodge), 9)} ${padR(kickName.slice(0, 9), 9)} : ${kickVal}`,
     `+Block    : ${padR(derived.plusBlock, 9)} Exertion  : ${derived.exertionRemaining}/${derived.exertionMax}`,
     `+Both(-2) : ${padR(derived.plusBoth, 9)} Curr HLT  : ${derived.currentHlt}/${effAttrs.HLT}`,
     `Move Run  : ${padR(`${limits.maxRunMs} m/s`, 9)} Walk/Jog  : ${limits.walkMs}/${limits.jogMs}`,
-    `Load      : ${padR(`${derived.carriedMassKg}kg`, 9)} Encumb    : ${derived.encumbrancePenalty} (${derived.encumbranceLabel.slice(0, 8)})`,
+    `Load      : ${padR(`${derived.carriedMassKg}kg`, 9)} Fear (FR) : ${derived.ownFearRating}`,
     '```',
   ];
   attrTable.push(
-    `> **Movement:** ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h)${injuryMoveNote} · **Jump:** Stand ${limits.standingHorizJumpM}m H / ${limits.standingVertJumpM}m V · Run ${limits.runningHorizJumpM}m H / ${limits.runningVertJumpM}m V · **Carry:** ${limits.fullLoadKg}kg Full / ${limits.maxCapKg}kg Max${exertionHltNote ? ` · **Exertion:** HLT ${derived.exertionBaseHlt}` : ''}`
+    `> **Movement:** ${limits.maxRunMs} m/s (${limits.maxRunKph} km/h)${injuryMoveNote} · **Jump:** Stand ${limits.standingHorizJumpM}m H / ${limits.standingVertJumpM}m V · Run ${limits.runningHorizJumpM}m H / ${limits.runningVertJumpM}m V · **Carry:** ${limits.fullLoadKg}kg Full / ${limits.maxCapKg}kg Max (${derived.encumbrancePenalty} ${derived.encumbranceLabel})${exertionHltNote ? ` · **Exertion:** HLT ${derived.exertionBaseHlt}` : ''}`
   );
+  if (ch.punchFormula || ch.kickFormula || derived.shieldBlockBonus > 0) {
+    const cBits = [
+      ch.punchFormula ? `**${punchName}:** \`${derived.punchFormulaText}\`` : '',
+      ch.kickFormula ? `**${kickName}:** \`${derived.kickFormulaText}\`` : '',
+      derived.shieldBlockBonus > 0 ? `**Shield Block:** +${derived.shieldBlockBonus}` : '',
+    ].filter(Boolean);
+    if (cBits.length > 0) attrTable.push(`> ${cBits.join(' · ')}`);
+  }
+  if (survivalLine || derived.exertionPenalty > 0) {
+    const sBits = [
+      survivalLine,
+      derived.exertionPenalty > 0 ? `Exertion Pen −${derived.exertionPenalty}` : '',
+    ].filter(Boolean);
+    attrTable.push(`> **Survival & Fatigue:** ${sBits.join(' · ')}`);
+  }
   if (modifiedAttrsList.length > 0) {
     attrTable.push(`> **Active Stat Boosts (*):** ${modifiedAttrsList.join(' · ')}`);
   }
@@ -1704,9 +1945,8 @@ export function formatCharacterDiscord(
   if (nonNormalAttrMods.length > 0) {
     attrTable.push(`> **Attribute Cost Mods:** ${nonNormalAttrMods.join(' · ')}`);
   }
-  const customNonEmpty = (ch.customStats || []).filter((s) => s.trim());
-  if (customNonEmpty.length > 0) {
-    attrTable.push(`> **Custom Stats:** ${customNonEmpty.join(' · ')}`);
+  if (customStatsList.length > 0) {
+    attrTable.push(`> **Custom Stats:** ${customStatsList.join(' · ')}`);
   }
   sections.push(attrTable.join('\n'));
 
@@ -1721,11 +1961,27 @@ export function formatCharacterDiscord(
     ),
     '```',
   ];
+  const locNotes = derived.hitLocRows
+    .map((loc) => {
+      const f = [
+        loc.turnShock > 0 ? `Shock ${loc.turnShock}` : '',
+        loc.brokenBone ? 'BROKEN' : '',
+        loc.ampFatal ? 'AMP/FATAL' : '',
+      ].filter(Boolean);
+      return f.length > 0 ? `${loc.label}: ${f.join(', ')}` : '';
+    })
+    .filter(Boolean);
+  if (coverageLine) {
+    locSection.push(`> **Worn Coverage:** ${coverageLine}`);
+  }
+  if (locNotes.length > 0) {
+    locSection.push(`> **Trauma Flags:** ${locNotes.join(' · ')}`);
+  }
   sections.push(locSection.join('\n'));
 
   // Active Bleeding & Permanent Injuries
   const injuriesClean = (ch.injuries || []).filter((x) => x.trim());
-  if (bleeders.length > 0 || injuriesClean.length > 0) {
+  if (bleeders.length > 0 || permInjuries.length > 0 || injuriesClean.length > 0 || (ch.cumulativeLethalTaken || 0) > 0) {
     const medLines = ['### Trauma, Bleeding & Permanent Injuries'];
     if (bleeders.length > 0) {
       medLines.push(
@@ -1737,12 +1993,32 @@ export function formatCharacterDiscord(
         );
       }
     }
+    if ((ch.cumulativeLethalTaken || 0) > 0) {
+      medLines.push(`> **Cumulative Lethal Taken:** ${ch.cumulativeLethalTaken} (CORPS p. 52 threshold: every +10 = −1 AP / Phys Lim)`);
+    }
+    for (const pi of permInjuries) {
+      const status = pi.recovered ? 'Recovered' : pi.surgeryRecovered ? 'Surgery Recovered' : `−${pi.apLost} AP`;
+      medLines.push(
+        `• **Permanent Injury:** ${pi.description || 'Injury'} *(${status}${pi.targetAttr ? `, ${pi.targetAttr}` : ''})*${pi.notes?.trim() ? ` — ${pi.notes.trim()}` : ''}`
+      );
+    }
     if (injuriesClean.length > 0) {
       for (const inj of injuriesClean) {
         medLines.push(`• *Permanent Injury:* ${inj}`);
       }
     }
     sections.push(medLines.join('\n'));
+  }
+
+  // Aging Rolls
+  if (agingRolls.length > 0) {
+    const arLines = ['### Aging Rolls'];
+    for (const ar of agingRolls) {
+      arLines.push(
+        `• **Age ${ar.ageRolled}** (${ar.blockYears}yr) — HLT ${ar.hltUsed} vs Diff ${ar.diff}, Roll ${ar.roll}: **${ar.passed ? 'Passed' : `Failed (−${ar.apSpLost} AP/SP${ar.offsetWithFrailness ? ', Frailness offset' : ''})`}**${ar.note ? ` · *${ar.note}*` : ''}`
+      );
+    }
+    sections.push(arLines.join('\n'));
   }
 
   // Skills
@@ -1853,24 +2129,27 @@ export function formatCharacterDiscord(
   }
 
   // Equipment
-  if (ch.equipment.length > 0) {
+  if (allEquip.length > 0) {
     const eqLines = [
       `### Equipment & Loadout (${derived.carriedMassKg} kg Carried · ${derived.ownedMassKg} kg Owned)`,
     ];
     if (equipped.length > 0) {
       eqLines.push('**Equipped / Carried**');
       for (const it of equipped) {
-        const stats = buildWeaponLine(it, derived);
+        const rd = resolveItemReadiness(it) === 'drawn' ? '`[DRAWN]` ' : '';
+        const stats = buildWeaponLine(it, derived, allEquip, true);
         eqLines.push(
-          `• **${it.name}** (${it.massKg}kg, Sz ${it.size})${stats ? ` — \`${stats}\`` : ''}`
+          `• ${rd}**${it.name}** (${it.massKg}kg, Sz ${it.size})${stats ? ` — \`${stats}\`` : ''}${it.notes?.trim() ? ` · *${it.notes.trim()}*` : ''}`
         );
       }
     }
     if (stowed.length > 0) {
       eqLines.push('**Stowed / Owned Locker**');
       for (const it of stowed) {
-        const stats = buildWeaponLine(it, derived);
-        eqLines.push(`• ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}`);
+        const stats = buildWeaponLine(it, derived, allEquip, true);
+        eqLines.push(
+          `• ${it.name} (${it.massKg}kg, Sz ${it.size})${stats ? ` — ${stats}` : ''}${it.notes?.trim() ? ` · *${it.notes.trim()}*` : ''}`
+        );
       }
     }
     sections.push(eqLines.join('\n'));
@@ -1887,12 +2166,53 @@ export function formatCharacterDiscord(
     sections.push(cLines.join('\n'));
   }
 
-  // Wealth
+  // Wealth & Loans
   const wLines = [
-    '### Wealth & Finances',
-    `> **Bank:** ${derived.inTheBankCr.toLocaleString()} Cr · **Monthly Income:** ${derived.monthlyIncomeCr.toLocaleString()} Cr · **Material Goods:** ${derived.materialGoodsCr.toLocaleString()} Cr${derived.totalMonthlyUpkeepCr > 0 ? ` · **Upkeep:** −${derived.totalMonthlyUpkeepCr.toLocaleString()} Cr/mo` : ''}`,
+    '### Wealth, Finances & Loans',
+    `> **Bank:** ${derived.inTheBankCr.toLocaleString()} Cr · **Monthly Income:** ${derived.monthlyIncomeCr.toLocaleString()} Cr · **Material Goods:** ${derived.materialGoodsCr.toLocaleString()} Cr${derived.totalMonthlyUpkeepCr > 0 ? ` · **Upkeep/Payments:** −${derived.totalMonthlyUpkeepCr.toLocaleString()} Cr/mo` : ''}`,
   ];
+  const wModBits = [
+    (ch.moneyMultiplier || 1) !== 1 ? `**Social Mult:** ×${ch.moneyMultiplier}` : '',
+    (ch.bankMultiplier || 1) !== 1 ? `**Bank Mult:** ×${ch.bankMultiplier}` : '',
+    ch.useWealthSeniority ? '**Seniority Rule:** Active' : '',
+    derived.cashLoansBankCr > 0 ? `**Cash Loans to Bank:** +${derived.cashLoansBankCr.toLocaleString()} Cr` : '',
+    derived.loanSpBonus > 0 ? `**Debt SP Bonus:** +${derived.loanSpBonus} SP` : '',
+  ].filter(Boolean);
+  if (wModBits.length > 0) {
+    wLines.push(`> ${wModBits.join(' · ')}`);
+  }
+  if (hasLoans) {
+    wLines.push(
+      `> **Loans (CORPS pp. 28–29):** Remaining **${derived.totalLoanRemainingCr.toLocaleString()} Cr** · Monthly **−${derived.totalLoanMonthlyCr.toLocaleString()} Cr/mo** · Goods Loan Cap **${derived.chargedToLoanCr.toLocaleString()} / ${derived.maxLoanedGoodsCr.toLocaleString()} Cr**${derived.loanOverCap ? ' ⚠️ **OVER 10× CAP**' : ''}${derived.totalMissedLoanPayments > 0 ? ` · **Missed Payments:** ${derived.totalMissedLoanPayments}` : ''}`
+    );
+    for (const ln of loans) {
+      const rem = Math.max(0, Math.round((ln.principalCr || 0) - (ln.paidPrincipalCr || 0)));
+      const typeLbl = ln.loanType === 'cash' ? 'Cash Loan' : ln.loanType === 'starting_debt' ? 'Starting Debt' : 'Goods Loan';
+      wLines.push(
+        `• **${ln.name || 'Loan'}** *(${typeLbl}${ln.lender ? ` · ${ln.lender}` : ''})* — \`${rem.toLocaleString()} / ${(ln.principalCr || 0).toLocaleString()} Cr\` rem · \`${(ln.monthlyPaymentCr || 0).toLocaleString()} Cr/mo\`${ln.missedPayments ? ` · **${ln.missedPayments} missed**` : ''}${ln.note ? ` · *${ln.note}*` : ''}`
+      );
+    }
+  }
   sections.push(wLines.join('\n'));
+
+  // Campaign Journal
+  if (journal.length > 0) {
+    const jLines = [`### Campaign Journal (${journal.length})`];
+    for (const j of journal) {
+      const deltas = [
+        j.apDelta ? `${signed(j.apDelta)} AP` : '',
+        j.spDelta ? `${signed(j.spDelta)} SP` : '',
+        j.aspDelta ? `${signed(j.aspDelta)} ASP` : '',
+        j.bankDelta ? `${signed(j.bankDelta)} Bank` : '',
+        j.incomeDelta ? `${signed(j.incomeDelta)} Inc` : '',
+        j.goodsDelta ? `${signed(j.goodsDelta)} Goods` : '',
+      ].filter(Boolean);
+      jLines.push(
+        `• **${j.title || 'Entry'}** *(${j.date || '—'})*${deltas.length ? ` · \`${deltas.join(', ')}\`` : ''}${j.notes?.trim() ? ` — ${j.notes.trim()}` : ''}`
+      );
+    }
+    sections.push(jLines.join('\n'));
+  }
 
   // Notes
   if (ch.notes.trim()) {
@@ -2086,6 +2406,12 @@ export function formatPartyExport(opts: {
           baseHlt: m.derived.effectiveAttrs.HLT,
           exertionBaseHlt: m.derived.exertionBaseHlt,
           exertionMax: m.derived.exertionMax,
+          exertionRemaining: m.derived.exertionRemaining,
+          survivalExertion: m.derived.survivalExertion,
+          sleepPenalty: m.derived.sleepPenalty,
+          ownFearRating: m.derived.ownFearRating,
+          punchDamageDisplay: m.derived.punchDamageDisplay,
+          kickDamageDisplay: m.derived.kickDamageDisplay,
           maxRunMs: calcPhysicalLimits(m.ch, m.derived).maxRunMs,
           injuryMovePenalty: calcPhysicalLimits(m.ch, m.derived).injuryMovePenalty,
           powersCount: (m.ch.powers || []).length,
@@ -2098,6 +2424,8 @@ export function formatPartyExport(opts: {
           bankCr: m.derived.inTheBankCr,
           goodsCr: m.derived.materialGoodsCr,
           monthlyIncomeCr: m.derived.monthlyIncomeCr,
+          totalLoanRemainingCr: m.derived.totalLoanRemainingCr,
+          totalLoanMonthlyCr: m.derived.totalLoanMonthlyCr,
         },
       })),
       stash,
@@ -2218,24 +2546,24 @@ export function formatSpaceTimeCharacterExport(
   if (isMd) {
     lines.push(`## ${ch.name || 'Unnamed Operative'} — *SpaceTime / TimeLords*`);
     lines.push(
-      `> **Background:** ${ch.background || '—'} · **Age:** ${ch.age || '—'} · **Height:** ${d.heightCm} cm · **Weight:** ${d.weightKg} kg`
+      `> **Background:** ${ch.background || '—'} · **Sex/Origin:** ${ch.sex || 'male'}/${ch.origin || 'earth'} · **Age:** ${ch.age || '—'} · **Height:** ${d.heightCm} cm · **Weight:** ${d.weightKg} kg${ch.illiterate ? ' · **Illiterate**' : ''}`
     );
     lines.push(
-      `> **Physical Speed:** ${d.physicalSpeedEff} (Base ${d.physicalSpeedBase}) · **Mental Speed:** ${d.mentalSpeed} · **BP:** ${d.currentBp}/${d.bodyPoints} · **BR:** ${d.currentBr}/${d.bruisePoints}`
+      `> **Physical Speed:** ${d.physicalSpeedEff} (Unimpaired ${d.physicalSpeedUnimpaired}) · **Mental Speed:** ${d.mentalSpeed} · **BP (static):** ${d.bodyPoints} · **BR (static):** ${d.bruisePoints}${ch.staminaLoss > 0 ? ` · **Stamina Loss:** ${ch.staminaLoss}` : ''}`
     );
     lines.push(
-      `> **HTH:** Punch ${d.punchDv}${d.punchClass} / Kick ${d.kickDv}${d.kickClass} · **Lift:** ${d.maxLiftKg} kg · **Init:** ${d.quickInitValue} (${d.quickInitLabel}) · **Phases:** \`${phasesStr}\` (Off-phase ${d.offPhaseMod})`
+      `> **HTH:** Punch ${d.punchDv}${d.punchClass} / Kick ${d.kickDv}${d.kickClass} (Eff STR ${d.effStrForHth}) · **Lift:** ${d.maxLiftKg} kg · **Free:** ${d.freeCarryKg} kg · **Run:** ${d.runningSpeedMs} m/s · **Init:** ${d.quickInitValue} (${d.quickInitLabel}) · **Phases:** \`${phasesStr}\` (Off-phase ${d.offPhaseMod})`
     );
     lines.push(
-      `> **Points:** AP ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) · SP ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail) · **Credits:** ${d.remainingCreditsCr.toLocaleString()} Cr`
+      `> **Points:** AP ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) · SP ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail) · **Funds:** ${d.remainingCreditsCr.toLocaleString()} Cr (Credit ${d.walletBalances.credit_card.toLocaleString()} / Debit ${d.walletBalances.debit_card.toLocaleString()} / Last ${d.walletBalances.last.toLocaleString()})`
     );
   } else {
     lines.push(`SPACETIME / TIMELORDS CHARACTER SHEET — ${ch.name || 'Unnamed Operative'}`);
-    lines.push(`Background: ${ch.background || '—'} | Age: ${ch.age || '—'} | Height: ${d.heightCm}cm | Weight: ${d.weightKg}kg`);
-    lines.push(`Physical Speed: ${d.physicalSpeedEff} | Mental Speed: ${d.mentalSpeed} | BP: ${d.currentBp}/${d.bodyPoints} | BR: ${d.currentBr}/${d.bruisePoints}`);
-    lines.push(`HTH: ${d.punchDv}${d.punchClass} | Kick: ${d.kickDv}${d.kickClass} | Lift: ${d.maxLiftKg}kg | Init: ${d.quickInitValue} ${d.quickInitLabel}`);
+    lines.push(`Background: ${ch.background || '—'} | Sex/Origin: ${ch.sex || 'male'}/${ch.origin || 'earth'} | Age: ${ch.age || '—'} | Height: ${d.heightCm}cm | Weight: ${d.weightKg}kg${ch.illiterate ? ' | Illiterate' : ''}`);
+    lines.push(`Physical Speed: ${d.physicalSpeedEff} | Mental Speed: ${d.mentalSpeed} | BP (static): ${d.bodyPoints} | BR (static): ${d.bruisePoints}${ch.staminaLoss > 0 ? ` | Stamina Loss: ${ch.staminaLoss}` : ''}`);
+    lines.push(`HTH: ${d.punchDv}${d.punchClass} | Kick: ${d.kickDv}${d.kickClass} (Eff STR ${d.effStrForHth}) | Lift: ${d.maxLiftKg}kg | Free: ${d.freeCarryKg}kg | Run: ${d.runningSpeedMs}m/s | Init: ${d.quickInitValue} ${d.quickInitLabel}`);
     lines.push(`Actions (1-10): [${phasesStr}] Off-phase: ${d.offPhaseMod}`);
-    lines.push(`AP: ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) | SP: ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail)`);
+    lines.push(`AP: ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) | SP: ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail) | Funds: ${d.remainingCreditsCr.toLocaleString()} Cr (Credit ${d.walletBalances.credit_card.toLocaleString()} / Debit ${d.walletBalances.debit_card.toLocaleString()} / Last ${d.walletBalances.last.toLocaleString()})`);
   }
 
   lines.push('');
@@ -2265,8 +2593,9 @@ export function formatSpaceTimeCharacterExport(
     lines.push(`${'Skill'.padEnd(28)} ${'Lvl'.padStart(3)} ${'Apt'.padStart(3)} ${'Diff'.padStart(4)} ${'Bank'.padStart(4)} ${'SP'.padStart(4)}`);
     for (const sk of ch.skills) {
       const sb = d.skillBreakdown[sk.id];
+      const displayName = sk.isSpecific ? `  -> ${sk.name}` : sk.name;
       lines.push(
-        `${sk.name.slice(0, 27).padEnd(28)} ${String(sk.level).padStart(3)} ${String(sb?.apt ?? 0).padStart(3)} ${String(sb?.totalDiff ?? 0).padStart(4)} ${String(sk.bank || 0).padStart(4)} ${String(sb?.spCost ?? 0).padStart(4)}`
+        `${displayName.slice(0, 27).padEnd(28)} ${String(sk.level).padStart(3)} ${String(sb?.apt ?? 0).padStart(3)} ${String(sb?.totalDiff ?? 0).padStart(4)} ${String(sk.bank || 0).padStart(4)} ${String(sb?.spCost ?? 0).padStart(4)}`
       );
     }
     if (isMd) lines.push('```');
@@ -2294,6 +2623,37 @@ export function formatSpaceTimeCharacterExport(
     for (const g of ch.equipment) {
       lines.push(`- [Gear] ${g.name} — ${g.massKg}kg, ${g.costCr} Cr${g.notes ? ` (${g.notes})` : ''}`);
     }
+  }
+
+  if ((ch.enhancements || []).length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Cybernetics & Enhancements' : 'CYBERNETICS & ENHANCEMENTS');
+    for (const enh of ch.enhancements) {
+      const pts = [
+        enh.apCost ? `${enh.apCost} AP` : '',
+        enh.spCost ? `${enh.spCost} SP` : '',
+      ].filter(Boolean).join(', ');
+      lines.push(
+        `- ${enh.name}${enh.type ? ` (${enh.type})` : ''} — ${enh.costCr.toLocaleString()} Cr${pts ? `, ${pts}` : ''}${enh.notes ? ` (${enh.notes})` : ''}`
+      );
+    }
+  }
+
+  if ((ch.psionics || []).length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Psionics' : 'PSIONICS');
+    for (const psi of ch.psionics) {
+      lines.push(
+        `- ${psi.name} (${psi.kind}) — Lv ${psi.level}${psi.powerCost ? `, Pwr ${psi.powerCost}` : ''}${psi.notes ? ` (${psi.notes})` : ''}`
+      );
+    }
+  }
+
+  const impairNonZero = Object.entries(d.impairmentTotals).filter(([, v]) => v !== 0);
+  if (impairNonZero.length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Active Impairments' : 'ACTIVE IMPAIRMENTS');
+    lines.push(impairNonZero.map(([k, v]) => `${k}: ${v}`).join(' · '));
   }
 
   if (ch.notes.trim()) {

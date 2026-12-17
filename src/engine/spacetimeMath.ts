@@ -84,6 +84,9 @@ export const ST_ATTR_LABELS: Record<STAttrKey, string> = {
 export type STPoolType = 'A' | 'S';
 export type STDamageClass = 'I' | 'II' | 'III' | 'IV' | 'V';
 export type STSkillCostMode = 'spacetime_raw' | 'timelords_2e';
+export type STSex = 'male' | 'female' | 'unspecified';
+export type STOrigin = 'earth' | 'mars' | 'moon' | 'uman';
+export type STWalletAccount = 'credit_card' | 'debit_card' | 'last';
 
 export type STImpairLocKey = 'head' | 'rArm' | 'lArm' | 'torso' | 'rLeg' | 'lLeg' | 'all';
 export type STImpairStatKey = 'INT' | 'DEX' | 'STR' | 'STA' | 'RUN' | 'SKILL';
@@ -99,6 +102,19 @@ export const ST_IMPAIR_LOCS: { key: STImpairLocKey; label: string }[] = [
 ];
 
 export const ST_IMPAIR_STATS: STImpairStatKey[] = ['INT', 'DEX', 'STR', 'STA', 'RUN', 'SKILL'];
+
+export const ST_ORIGIN_INFO: Record<STOrigin, { label: string; heightMod: number; note: string }> = {
+  earth: { label: 'Earth', heightMod: 0, note: 'Standard 1G Terran gravity (+0 Height)' },
+  mars: { label: 'Mars', heightMod: 1, note: 'Low-G Martian upbringing (+1 Height)' },
+  moon: { label: 'Moon / Lunar', heightMod: 1, note: 'Lunar 1/6G upbringing (+1 Height)' },
+  uman: { label: 'Uman / Heavy-G', heightMod: -1, note: 'High-G / Uman stock (-1 Height)' },
+};
+
+export const ST_SEX_INFO: Record<STSex, { label: string; heightMod: number; rollLabel: string }> = {
+  male: { label: 'Male', heightMod: 1, rollLabel: '2d6 + 1' },
+  female: { label: 'Female', heightMod: -1, rollLabel: '2d6 - 1' },
+  unspecified: { label: 'Neutral / Table Row', heightMod: 0, rollLabel: 'Direct Row' },
+};
 
 export interface STAttrEntry {
   base: number;
@@ -118,7 +134,10 @@ export interface STTrait {
 export interface STSkill {
   id: string;
   name: string;
+  /** Primary governing attribute (always populated for backward compatibility) */
   attr: STAttrKey;
+  /** Optional list of governing attributes for multi-attribute skills (SpaceTime pp. 21, 30) */
+  attrs?: STAttrKey[];
   level: number;
   /** Skill-inherent difficulty rating from SpaceTime p. 30 (e.g. +0, +2, +4, +6, -5) */
   skillDiff: number;
@@ -126,11 +145,32 @@ export interface STSkill {
   customApt?: number | null;
   /** Unspent banked skill points invested toward next level */
   bank: number;
-  /** SpaceTime p. 21: Native language starts at 14 for free (0 SP) */
+  /** SpaceTime p. 21/37: Native language starts at 14 for free (0 SP) */
   isFreeNative?: boolean;
-  /** Specific skills start at level 0 rather than Apt */
+  /** Specific skills (p. 29) attach to a parent skill, start at 0 with 0 Apt subtraction */
   isSpecific?: boolean;
+  /** Parent skill ID when isSpecific is true */
+  parentSkillId?: string | null;
+  /** Locked to official rulebook Name/Attrs/Diff when added from catalog */
+  isCatalog?: boolean;
+  /** Flagged when skill requires literacy (blocked/warned when character is Illiterate, p. 37) */
+  requiresReading?: boolean;
   note?: string;
+}
+
+export interface STWalletTx {
+  id: string;
+  date: string;
+  kind: 'income' | 'spend' | 'buy' | 'launder' | 'transfer';
+  account: STWalletAccount;
+  targetAccount?: STWalletAccount;
+  /** Gross amount entered */
+  amountCr: number;
+  /** Net amount applied (e.g., 50% for laundering into Last) */
+  netCr: number;
+  /** Loss incurred (e.g., 50% laundering loss) */
+  lossCr: number;
+  note: string;
 }
 
 export interface STRangedWeapon {
@@ -157,6 +197,7 @@ export interface STRangedWeapon {
   av: number;
   bp: number;
   equipped: boolean;
+  paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
 }
@@ -179,6 +220,7 @@ export interface STHthWeapon {
   av: number;
   bp: number;
   equipped: boolean;
+  paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
 }
@@ -195,6 +237,7 @@ export interface STArmorItem {
   tl: number;
   costCr: number;
   equipped: boolean;
+  paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
 }
@@ -213,6 +256,7 @@ export interface STGearItem {
   costCr: number;
   location: string;
   equipped: boolean;
+  paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
 }
@@ -224,6 +268,7 @@ export interface STEnhancementItem {
   costCr: number;
   apCost: number;
   spCost: number;
+  paidViaWallet?: boolean;
   notes?: string;
 }
 
@@ -242,30 +287,41 @@ export interface SpaceTimeCharacter {
   name: string;
   background: string;
   age: string;
+  sex: STSex;
+  origin: STOrigin;
   folder?: string;
   locked?: boolean;
-  /** 1..10 corresponding to SpaceTime p. 21 Height table (<2 = 150cm .. >9 = 200cm, 5 = 175cm) */
+  /** Base height roll (2d6 or table row 1..10; 5 = 175cm) */
   heightRoll: number;
+  /** Manual roll shift (±1 costs 1 AP or SP) */
   heightMod: number;
   heightPool: STPoolType;
-  /** Direct kg adjustment or roll mod from p. 21 Weight table */
+  /** Weight Disadvantage (p. 22): -2 to +2 STR column shift, grants +5 AP or SP per column */
   weightMod: number;
   weightPool: STPoolType;
-  /** Optional custom height/weight override if user wants non-table physique */
+  /** Optional custom height/weight override (Campaign/GM Settings) */
   customHeightCm?: number | null;
   customWeightKg?: number | null;
+  /** SpaceTime p. 37: Illiterate refunds half native language SP cost into chosen pool */
+  illiterate: boolean;
+  illiteratePool: STPoolType;
+  /** Campaign / GM overrides */
   startingAp: number;
   startingSp: number;
   skillCostMode: STSkillCostMode;
   useOptionalDiff: boolean;
+  /** Optional BP/BR threshold modifiers from traits or cybernetic augments (GM Settings) */
+  bpMod: number;
+  brMod: number;
   attrs: Record<STAttrKey, STAttrEntry>;
-  /** Manual bonus/mod in the wireframe Initiative cell */
+  /** Manual bonus/mod for Initiative (GM Settings) */
   initiativeMod: number;
-  /** Optional skill ID used for the Combat quick-box "Init 19 MA" display */
+  /** Optional skill ID used for the Combat quick-box "Init" display */
   initSkillId?: string | null;
-  /** Current Body Point & Bruise Point damage sustained */
-  bpDamage: number;
-  brDamage: number;
+  /** In-play Stamina / Exertion loss (interactive even when sheet is locked) */
+  staminaLoss: number;
+  /** Wearing boots/shoes/gauntlets/knucks upgrades unarmed Punch/Kick from Class IV to Class III */
+  hthFootwearOrGauntlets: boolean;
   /** SpaceTime p. 122 7x6 Impairments Matrix */
   impairments: Record<STImpairLocKey, Record<STImpairStatKey, number>>;
   traits: STTrait[];
@@ -281,6 +337,8 @@ export interface SpaceTimeCharacter {
   apTradedForCr: number;
   spTradedForCr: number;
   spentCr: number;
+  /** Credit Card / Debit Card / Last (cash) transaction ledger */
+  walletTxs: STWalletTx[];
   notes: string;
   photos: CharPhoto[];
   activePhotoIdx: number;
@@ -289,55 +347,98 @@ export interface SpaceTimeCharacter {
 
 export interface STDerivedSkill {
   id: string;
+  govAttrs: STAttrKey[];
   apt: number;
   attrCostMod: number;
   totalDiff: number;
+  effLevel: number;
   spCost: number;
+  specificError?: string;
+  illiterateBlocked?: boolean;
+}
+
+export type STArmorLocKey = 'head' | 'torso' | 'rArm' | 'lArm' | 'rLeg' | 'lLeg';
+
+export interface STArmorLocSummary {
+  avTotal: number;
+  avBlunt: number;
+  items: string[];
+}
+
+export interface STCyberspaceLoad {
+  hasDeck: boolean;
+  hasDatajack: boolean;
+  deckNames: string[];
+  computerSkillLevel: number;
+  mentalSpeed: number;
+  mentalPhases: number[];
+  mentalOffPhaseMod: number;
 }
 
 export interface STDerived {
   effectiveAttrs: Record<STAttrKey, number>;
   aptitudes: Record<STAttrKey, number>;
   impairmentTotals: Record<STImpairStatKey, number>;
+  sexHeightMod: number;
+  originHeightMod: number;
+  effectiveHeightRoll: number;
   heightCm: number;
+  baseWeightKg: number;
   weightKg: number;
+  clampedWeightMod: number;
+  permanentWeightEncumbranceKg: number;
+  /** Static UMC Damage Level thresholds (never decrease on damage) */
   bodyPoints: number;
   bruisePoints: number;
-  currentBp: number;
-  currentBr: number;
+  physicalSpeedUnimpaired: number;
   physicalSpeedBase: number;
   physicalSpeedEff: number;
+  staminaSpeedPenalty: number;
+  exhausted: boolean;
   mentalSpeed: number;
   activePhases: number[];
   offPhaseMod: number;
   maxLiftKg: number;
   freeCarryKg: number;
+  gearCarriedMassKg: number;
   carriedMassKg: number;
   encumbranceSteps: number;
   encumbranceSpeedPenalty: number;
   runningSpeedMs: number;
+  martialArtsLevel: number;
+  effStrForHth: number;
   punchDv: number;
   punchClass: STDamageClass;
   kickDv: number;
   kickClass: STDamageClass;
-  martialArtsLevel: number;
+  footwearOrGauntletsActive: boolean;
   quickInitValue: number;
   quickInitLabel: string;
   apSpentAttrs: number;
+  apSpentHeight: number;
+  apWeightBonus: number;
   apSpentHeightWeight: number;
   apSpentTraits: number;
+  apIlliterateRefund: number;
   apSpentTotal: number;
   apAvailable: number;
   spSpentSkills: number;
+  spSpentHeight: number;
+  spWeightBonus: number;
   spSpentHeightWeight: number;
   spSpentTraits: number;
+  spIlliterateRefund: number;
   spSpentTotal: number;
   spAvailable: number;
   skillBreakdown: Record<string, STDerivedSkill>;
   powerLevel: number;
   totalCreditsCr: number;
   totalEquipmentCostCr: number;
+  unloggedEquipmentCostCr: number;
+  walletBalances: Record<STWalletAccount, number>;
   remainingCreditsCr: number;
+  armorByLocation: Record<STArmorLocKey, STArmorLocSummary>;
+  cyberspaceLoad: STCyberspaceLoad;
 }
 
 // ── CORE RULEBOOK TABLES & MATH (SPACETIME 1988 / TIMELORDS 2E) ──────────────
@@ -382,48 +483,138 @@ export function stApplyUmc(baseVal: number, mod: number): number {
   return Math.round(baseVal * mult);
 }
 
-/** SpaceTime p. 21 Height & Weight Table (rows 1..10 = <2..>9, cols STR 6..15) */
-const ST_HEIGHT_BY_ROLL: number[] = [150, 160, 165, 170, 175, 180, 185, 190, 195, 200];
+/** SpaceTime p. 21 Height Table (rows 1..10 = <2..>9) */
+export const ST_HEIGHT_BY_ROLL: number[] = [150, 160, 165, 170, 175, 180, 185, 190, 195, 200];
 
-const ST_WEIGHT_TABLE: number[][] = [
-  // STR: 6   7   8   9  10  11  12  13  14  15
-  [44, 46, 48, 50, 52, 54, 57, 60, 63, 66], // 1: 150cm (<2)
-  [48, 50, 52, 54, 56, 59, 62, 65, 68, 72], // 2: 160cm
-  [51, 53, 56, 58, 61, 64, 67, 70, 74, 78], // 3: 165cm
-  [54, 57, 59, 62, 65, 68, 71, 75, 79, 83], // 4: 170cm
-  [58, 61, 64, 67, 70, 73, 77, 81, 85, 89], // 5: 175cm  (STR 11 = 73kg!)
-  [61, 64, 67, 71, 74, 78, 82, 86, 90, 95], // 6: 180cm
-  [65, 68, 71, 75, 79, 83, 87, 91, 96, 101], // 7: 185cm
-  [69, 72, 76, 79, 83, 88, 92, 97, 102, 107], // 8: 190cm
-  [73, 76, 80, 84, 88, 93, 97, 102, 107, 113], // 9: 195cm
-  [77, 81, 85, 89, 93, 98, 103, 108, 114, 120], // 10: 200cm (>9)
+/**
+ * Exact SpaceTime (1988) p. 21 Height & Weight Table (STR 6..15, 150..200cm)
+ * extended seamlessly with TimeLords p. 36 (STR 1..22, 100..300cm).
+ * Key verified anchors:
+ * - 175 cm / STR 11 = 73 kg (SpaceTime p. 21 & Karissa sheet)
+ * - 175 cm / STR 15 = 86 kg (SpaceTime p. 21)
+ * - 175 cm / STR 18 = 96 kg (TimeLords p. 36)
+ * - 185 cm / STR 18 = 103 kg (TimeLords p. 36)
+ */
+const ST_EXTENDED_HEIGHTS: number[] = [
+  100, 110, 120, 130, 140,
+  150, 160, 165, 170, 175, 180, 185, 190, 195, 200,
+  210, 220, 230, 240, 250, 260, 270, 280, 290, 300,
 ];
+
+// Columns represent STR 1 through STR 22 (index = STR - 1)
+const ST_EXTENDED_WEIGHT_TABLE: Record<number, number[]> = {
+  //        STR: 1   2   3   4   5 |  6   7   8   9  10  11  12  13  14  15 | 16  17  18  19  20  21  22
+  100:        [ 14, 15, 16, 17, 18,  19, 20, 21, 22, 23, 24, 25, 26, 27, 28,  29, 30, 31, 32, 33, 34, 35],
+  110:        [ 17, 18, 19, 21, 22,  23, 24, 25, 27, 28, 29, 30, 31, 33, 34,  35, 36, 38, 39, 40, 41, 42],
+  120:        [ 20, 22, 23, 24, 26,  27, 29, 30, 32, 33, 35, 36, 37, 39, 40,  42, 43, 45, 46, 48, 49, 50],
+  130:        [ 24, 25, 27, 29, 30,  32, 34, 35, 37, 39, 41, 42, 44, 46, 47,  49, 51, 52, 54, 56, 57, 59],
+  140:        [ 27, 29, 31, 33, 35,  37, 39, 41, 43, 45, 47, 49, 51, 53, 55,  57, 59, 61, 63, 65, 67, 69],
+  // ── Verbatim SpaceTime (1988) p. 21 Core Block (STR 6..15) + TimeLords p. 36 wings ──
+  150:        [ 32, 34, 36, 38, 41,  43, 45, 47, 49, 52, 54, 56, 58, 61, 63,  65, 68, 70, 72, 74, 77, 79],
+  160:        [ 36, 38, 41, 44, 46,  49, 51, 54, 56, 59, 61, 64, 67, 69, 72,  74, 77, 79, 82, 84, 87, 90],
+  165:        [ 38, 41, 44, 46, 49,  52, 54, 57, 60, 63, 65, 68, 71, 74, 76,  79, 82, 85, 87, 90, 93, 96],
+  170:        [ 40, 43, 46, 49, 52,  55, 58, 61, 64, 66, 69, 72, 75, 78, 81,  84, 87, 90, 93, 96, 99, 102],
+  175:        [ 43, 46, 49, 52, 55,  58, 61, 64, 67, 70, 73, 77, 80, 83, 86,  89, 93, 96, 99, 103, 106, 110],
+  180:        [ 46, 49, 52, 55, 59,  62, 65, 68, 71, 75, 78, 81, 84, 87, 91,  94, 97, 100, 103, 106, 109, 113],
+  185:        [ 48, 51, 55, 58, 62,  65, 68, 72, 75, 79, 82, 86, 89, 92, 96,  98, 101, 103, 106, 109, 112, 115],
+  190:        [ 51, 54, 58, 61, 65,  69, 72, 76, 79, 83, 87, 90, 94, 97, 101, 104, 107, 110, 113, 116, 119, 122],
+  195:        [ 53, 57, 61, 65, 68,  72, 76, 80, 84, 87, 91, 95, 99, 103, 106, 109, 112, 115, 118, 121, 125, 128],
+  200:        [ 56, 60, 64, 68, 72,  76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 115, 119, 122, 125, 129, 132, 136],
+  // ── TimeLords p. 36 Tall Extension (210..300 cm) ──
+  210:        [ 62, 66, 71, 75, 79,  84, 88, 93, 97, 101, 106, 110, 115, 119, 123, 128, 132, 137, 141, 145, 150, 154],
+  220:        [ 68, 73, 77, 82, 87,  92, 97, 102, 106, 111, 116, 121, 126, 131, 136, 140, 145, 150, 155, 160, 165, 169],
+  230:        [ 74, 79, 85, 90, 95, 101, 106, 111, 116, 122, 127, 132, 138, 143, 148, 153, 159, 164, 169, 175, 180, 185],
+  240:        [ 81, 86, 92, 98, 104, 109, 115, 121, 127, 132, 138, 144, 150, 156, 161, 167, 173, 179, 184, 190, 196, 202],
+  250:        [ 88, 94, 100, 106, 113, 119, 125, 131, 138, 144, 150, 156, 163, 169, 175, 181, 188, 194, 200, 206, 213, 219],
+  260:        [ 95, 101, 108, 115, 122, 128, 135, 142, 149, 155, 162, 169, 176, 183, 189, 196, 203, 210, 216, 223, 230, 237],
+  270:        [102, 109, 117, 124, 131, 139, 146, 153, 160, 168, 175, 182, 189, 197, 204, 211, 219, 226, 233, 241, 248, 255],
+  280:        [110, 118, 125, 133, 141, 149, 157, 165, 172, 180, 188, 196, 204, 212, 220, 227, 235, 243, 251, 259, 267, 274],
+  290:        [118, 126, 135, 143, 151, 160, 168, 177, 185, 193, 202, 210, 219, 227, 235, 244, 252, 261, 269, 278, 286, 294],
+  300:        [126, 135, 144, 153, 162, 171, 180, 189, 198, 207, 216, 225, 234, 243, 252, 261, 270, 279, 288, 297, 306, 315],
+};
+
+/** Look up weight (kg) for any heightCm (100–300cm+) and STR (1–22+) from exact combined table */
+export function stLookupWeightForHeightStr(heightCm: number, strCol: number): number {
+  const h = Math.max(50, Number(heightCm) || 175);
+  const s = Math.max(1, Math.round(Number(strCol) || 10));
+
+  const rowWeightForStr = (row: number[], strVal: number): number => {
+    if (strVal <= 22) return row[Math.max(0, strVal - 1)];
+    const step = Math.max(1, row[21] - row[20]);
+    return Math.round(row[21] + (strVal - 22) * step);
+  };
+
+  if (ST_EXTENDED_WEIGHT_TABLE[h]) {
+    return rowWeightForStr(ST_EXTENDED_WEIGHT_TABLE[h], s);
+  }
+  if (h < ST_EXTENDED_HEIGHTS[0]) {
+    const base = rowWeightForStr(ST_EXTENDED_WEIGHT_TABLE[100], s);
+    return Math.max(5, Math.round(base * Math.pow(h / 100, 2)));
+  }
+  if (h > ST_EXTENDED_HEIGHTS[ST_EXTENDED_HEIGHTS.length - 1]) {
+    const base = rowWeightForStr(ST_EXTENDED_WEIGHT_TABLE[300], s);
+    return Math.round(base * Math.pow(h / 300, 2));
+  }
+  // Linear interpolation between nearest bounding height rows
+  let lowH = ST_EXTENDED_HEIGHTS[0];
+  let highH = ST_EXTENDED_HEIGHTS[ST_EXTENDED_HEIGHTS.length - 1];
+  for (let i = 0; i < ST_EXTENDED_HEIGHTS.length - 1; i++) {
+    if (h >= ST_EXTENDED_HEIGHTS[i] && h <= ST_EXTENDED_HEIGHTS[i + 1]) {
+      lowH = ST_EXTENDED_HEIGHTS[i];
+      highH = ST_EXTENDED_HEIGHTS[i + 1];
+      break;
+    }
+  }
+  const t = highH === lowH ? 0 : (h - lowH) / (highH - lowH);
+  const wLow = rowWeightForStr(ST_EXTENDED_WEIGHT_TABLE[lowH], s);
+  const wHigh = rowWeightForStr(ST_EXTENDED_WEIGHT_TABLE[highH], s);
+  return Math.round(wLow + t * (wHigh - wLow));
+}
 
 export function stHeightWeightFromTable(
   heightRoll: number,
   heightMod: number,
   strVal: number,
-  weightMod: number
-): { heightCm: number; weightKg: number } {
-  const effHeightIdx = Math.max(1, Math.min(10, Math.round(heightRoll + heightMod))) - 1;
+  weightMod: number,
+  sex: STSex = 'unspecified',
+  origin: STOrigin = 'earth'
+): {
+  sexHeightMod: number;
+  originHeightMod: number;
+  effectiveHeightRoll: number;
+  heightCm: number;
+  baseWeightKg: number;
+  weightKg: number;
+  clampedWeightMod: number;
+} {
+  const sexHeightMod = ST_SEX_INFO[sex]?.heightMod ?? 0;
+  const originHeightMod = ST_ORIGIN_INFO[origin]?.heightMod ?? 0;
+  const effectiveHeightRoll = Math.round((Number(heightRoll) || 5) + sexHeightMod + originHeightMod + (Number(heightMod) || 0));
+  const effHeightIdx = Math.max(1, Math.min(10, effectiveHeightRoll)) - 1;
   const heightCm = ST_HEIGHT_BY_ROLL[effHeightIdx];
 
-  const effStrCol = Math.max(6, Math.min(15, Math.round(strVal + weightMod)));
-  let weightKg = ST_WEIGHT_TABLE[effHeightIdx][effStrCol - 6];
-  // Extrapolate smoothly outside STR 6..15
-  if (strVal + weightMod > 15) {
-    const extra = Math.round(strVal + weightMod - 15);
-    weightKg = Math.round(weightKg * Math.pow(1.05, extra));
-  } else if (strVal + weightMod < 6) {
-    const under = Math.round(6 - (strVal + weightMod));
-    weightKg = Math.max(20, Math.round(weightKg * Math.pow(0.95, under)));
-  }
-  return { heightCm, weightKg };
+  const clampedWeightMod = Math.max(-2, Math.min(2, Math.round(Number(weightMod) || 0)));
+  const baseStr = Math.max(1, Math.round(Number(strVal) || 10));
+  const baseWeightKg = stLookupWeightForHeightStr(heightCm, baseStr);
+  const weightKg = stLookupWeightForHeightStr(heightCm, Math.max(1, baseStr + clampedWeightMod));
+
+  return {
+    sexHeightMod,
+    originHeightMod,
+    effectiveHeightRoll,
+    heightCm,
+    baseWeightKg,
+    weightKg,
+    clampedWeightMod,
+  };
 }
 
-/** SpaceTime pp. 21-22: Body Points & Bruise Points = round(sqrt(massKg) * 3.3) */
+/**
+ * SpaceTime pp. 21-22: Body Points & Bruise Points = ceil(sqrt(massKg) * 3.3) (round UP).
+ * Matches p. 22 table: 95–100 kg = 33 BP, 101–106 kg = 34 BP.
+ */
 export function stBodyPoints(massKg: number): number {
-  return Math.max(1, Math.round(Math.sqrt(Math.max(1, massKg)) * 3.3));
+  return Math.max(1, Math.ceil(Math.sqrt(Math.max(1, massKg)) * 3.3));
 }
 
 /** SpaceTime p. 42: 10-Phase Action Sequence & Off-Phase Penalty */
@@ -486,15 +677,15 @@ export function stSplitDamage(
   }
 }
 
-/** SpaceTime p. 60 Damage Level (ratio of damage to BP) */
-export function stDamageLevel(damage: number, maxBp: number): { level: number; label: string } {
-  const pct = maxBp > 0 ? (damage / maxBp) * 100 : 100;
-  if (pct <= 10) return { level: 1, label: 'Level 1 (Minor — ≤10% BP)' };
-  if (pct <= 25) return { level: 2, label: 'Level 2 (Light — 11–25% BP)' };
-  if (pct <= 40) return { level: 3, label: 'Level 3 (Moderate — 26–40% BP)' };
-  if (pct <= 60) return { level: 4, label: 'Level 4 (Serious — 41–60% BP)' };
-  if (pct <= 80) return { level: 5, label: 'Level 5 (Critical — 61–80% BP)' };
-  return { level: 6, label: 'Level 6 (Mortal — >80% BP)' };
+/** SpaceTime p. 60 Damage Level (ratio of damage to static BP/BR threshold) */
+export function stDamageLevel(damage: number, threshold: number): { level: number; label: string } {
+  const pct = threshold > 0 ? (damage / threshold) * 100 : 100;
+  if (pct <= 10) return { level: 1, label: 'Level 1 (Minor — ≤10%)' };
+  if (pct <= 25) return { level: 2, label: 'Level 2 (Light — 11–25%)' };
+  if (pct <= 40) return { level: 3, label: 'Level 3 (Moderate — 26–40%)' };
+  if (pct <= 60) return { level: 4, label: 'Level 4 (Serious — 41–60%)' };
+  if (pct <= 80) return { level: 5, label: 'Level 5 (Critical — 61–80%)' };
+  return { level: 6, label: 'Level 6 (Mortal — >80%)' };
 }
 
 export function createEmptyImpairments(): Record<STImpairLocKey, Record<STImpairStatKey, number>> {
@@ -507,6 +698,15 @@ export function createEmptyImpairments(): Record<STImpairLocKey, Record<STImpair
 
 export function makeStId(prefix = 'st'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Parse governing attributes from skill.attrs or fallback to [skill.attr] */
+export function getSkillGovAttrs(skill: Pick<STSkill, 'attr' | 'attrs'>): STAttrKey[] {
+  if (Array.isArray(skill.attrs) && skill.attrs.length > 0) {
+    const valid = skill.attrs.filter((a): a is STAttrKey => ST_ATTR_KEYS.includes(a));
+    if (valid.length > 0) return valid;
+  }
+  return [ST_ATTR_KEYS.includes(skill.attr) ? skill.attr : 'DEX'];
 }
 
 export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeCharacter>): SpaceTimeCharacter {
@@ -528,6 +728,8 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     name: 'New Operative',
     background: '',
     age: '24',
+    sex: 'unspecified',
+    origin: 'earth',
     folder: 'General',
     locked: false,
     heightRoll: 5,
@@ -537,26 +739,32 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     weightPool: 'A',
     customHeightCm: null,
     customWeightKg: null,
+    illiterate: false,
+    illiteratePool: 'S',
     startingAp: 300,
     startingSp: 600,
     skillCostMode: 'spacetime_raw',
     useOptionalDiff: true,
+    bpMod: 0,
+    brMod: 0,
     attrs: baseAttrs,
     initiativeMod: 0,
     initSkillId: null,
-    bpDamage: 0,
-    brDamage: 0,
+    staminaLoss: 0,
+    hthFootwearOrGauntlets: false,
     impairments: createEmptyImpairments(),
     traits: [],
     skills: [
       {
         id: makeStId('sk'),
-        name: 'English (INT)(-5)',
+        name: 'Anglic (INT)(+0)',
         attr: 'INT',
+        attrs: ['INT'],
         level: 14,
-        skillDiff: -5,
+        skillDiff: 0,
         bank: 0,
         isFreeNative: true,
+        isCatalog: true,
       },
     ],
     rangedWeapons: [],
@@ -569,6 +777,7 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     apTradedForCr: 0,
     spTradedForCr: 0,
     spentCr: 0,
+    walletTxs: [],
     notes: '',
     photos: [],
     activePhotoIdx: 0,
@@ -577,8 +786,10 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
   };
 }
 
-/** Normalize loaded JSON safely so older or partial SpaceTime records never crash */
-export function normalizeSpaceTimeCharacter(raw: Partial<SpaceTimeCharacter> | null | undefined): SpaceTimeCharacter {
+/** Normalize loaded JSON safely so older or partial SpaceTime records never crash (and strip deprecated bpDamage/brDamage) */
+export function normalizeSpaceTimeCharacter(
+  raw: (Partial<SpaceTimeCharacter> & Record<string, unknown>) | null | undefined
+): SpaceTimeCharacter {
   const blank = createBlankSpaceTimeCharacter();
   if (!raw || typeof raw !== 'object') return blank;
   const attrs = { ...blank.attrs };
@@ -605,78 +816,278 @@ export function normalizeSpaceTimeCharacter(raw: Partial<SpaceTimeCharacter> | n
       }
     }
   }
+
+  const rawSkills = Array.isArray(raw.skills) ? raw.skills : blank.skills;
+  const normalizedSkills: STSkill[] = rawSkills.map((sk) => {
+    const primaryAttr: STAttrKey = ST_ATTR_KEYS.includes(sk.attr) ? sk.attr : 'DEX';
+    const attrsList = getSkillGovAttrs({ attr: primaryAttr, attrs: sk.attrs });
+    return {
+      ...sk,
+      id: typeof sk.id === 'string' && sk.id.trim() ? sk.id : makeStId('sk'),
+      name: typeof sk.name === 'string' ? sk.name : 'Unnamed Skill',
+      attr: attrsList[0],
+      attrs: attrsList,
+      level: Math.max(0, Math.round(Number(sk.level) || 0)),
+      skillDiff: Math.round(Number(sk.skillDiff) || 0),
+      bank: Math.max(0, Math.round(Number(sk.bank) || 0)),
+      isFreeNative: Boolean(sk.isFreeNative),
+      isSpecific: Boolean(sk.isSpecific),
+      parentSkillId: sk.parentSkillId || null,
+      isCatalog: Boolean(sk.isCatalog),
+      requiresReading: Boolean(sk.requiresReading),
+    };
+  });
+
+  const validSex: STSex = raw.sex === 'male' || raw.sex === 'female' ? raw.sex : 'unspecified';
+  const validOrigin: STOrigin =
+    raw.origin === 'mars' || raw.origin === 'moon' || raw.origin === 'uman' ? raw.origin : 'earth';
+
+  const walletTxs: STWalletTx[] = Array.isArray(raw.walletTxs)
+    ? raw.walletTxs.map((tx) => ({
+        id: typeof tx.id === 'string' && tx.id ? tx.id : makeStId('tx'),
+        date: typeof tx.date === 'string' ? tx.date : new Date().toISOString().slice(0, 10),
+        kind:
+          tx.kind === 'income' || tx.kind === 'spend' || tx.kind === 'buy' || tx.kind === 'launder' || tx.kind === 'transfer'
+            ? tx.kind
+            : 'spend',
+        account:
+          tx.account === 'debit_card' || tx.account === 'last' ? tx.account : 'credit_card',
+        targetAccount:
+          tx.targetAccount === 'credit_card' || tx.targetAccount === 'debit_card' || tx.targetAccount === 'last'
+            ? tx.targetAccount
+            : undefined,
+        amountCr: Math.max(0, Math.round(Number(tx.amountCr) || 0)),
+        netCr: Math.max(0, Math.round(Number(tx.netCr) || 0)),
+        lossCr: Math.max(0, Math.round(Number(tx.lossCr) || 0)),
+        note: typeof tx.note === 'string' ? tx.note : '',
+      }))
+    : [];
+
+  // Strip any deprecated bpDamage / brDamage fields so saved JSON stays clean
+  const rest: Record<string, unknown> = { ...raw };
+  delete rest.bpDamage;
+  delete rest.brDamage;
+
   return {
     ...blank,
-    ...raw,
+    ...(rest as Partial<SpaceTimeCharacter>),
     system: 'spacetime',
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id : blank.id,
     name: typeof raw.name === 'string' ? raw.name : blank.name,
     background: typeof raw.background === 'string' ? raw.background : '',
     age: raw.age !== undefined ? String(raw.age) : '24',
+    sex: validSex,
+    origin: validOrigin,
     folder: typeof raw.folder === 'string' && raw.folder.trim() ? raw.folder : 'General',
     locked: Boolean(raw.locked),
-    heightRoll: Math.max(1, Math.min(10, Math.round(Number(raw.heightRoll) || 5))),
+    heightRoll: Math.max(1, Math.min(12, Math.round(Number(raw.heightRoll) || 5))),
     heightMod: Math.round(Number(raw.heightMod) || 0),
     heightPool: raw.heightPool === 'S' ? 'S' : 'A',
-    weightMod: Math.round(Number(raw.weightMod) || 0),
+    weightMod: Math.max(-2, Math.min(2, Math.round(Number(raw.weightMod) || 0))),
     weightPool: raw.weightPool === 'S' ? 'S' : 'A',
+    customHeightCm:
+      raw.customHeightCm !== undefined && raw.customHeightCm !== null && Number(raw.customHeightCm) > 0
+        ? Math.round(Number(raw.customHeightCm))
+        : null,
+    customWeightKg:
+      raw.customWeightKg !== undefined && raw.customWeightKg !== null && Number(raw.customWeightKg) > 0
+        ? Math.round(Number(raw.customWeightKg))
+        : null,
+    illiterate: Boolean(raw.illiterate),
+    illiteratePool: raw.illiteratePool === 'A' ? 'A' : 'S',
     startingAp: Math.max(0, Math.round(Number(raw.startingAp ?? 300))),
     startingSp: Math.max(0, Math.round(Number(raw.startingSp ?? 600))),
     skillCostMode: raw.skillCostMode === 'timelords_2e' ? 'timelords_2e' : 'spacetime_raw',
     useOptionalDiff: raw.useOptionalDiff !== false,
+    bpMod: Math.round(Number(raw.bpMod) || 0),
+    brMod: Math.round(Number(raw.brMod) || 0),
+    initiativeMod: Math.round(Number(raw.initiativeMod) || 0),
+    staminaLoss: Math.max(0, Math.round(Number(raw.staminaLoss) || 0)),
+    hthFootwearOrGauntlets: Boolean(raw.hthFootwearOrGauntlets),
     attrs,
     impairments,
     traits: Array.isArray(raw.traits) ? raw.traits : [],
-    skills: Array.isArray(raw.skills) ? raw.skills : [],
+    skills: normalizedSkills,
     rangedWeapons: Array.isArray(raw.rangedWeapons) ? raw.rangedWeapons : [],
     hthWeapons: Array.isArray(raw.hthWeapons) ? raw.hthWeapons : [],
     armors: Array.isArray(raw.armors) ? raw.armors : [],
     equipment: Array.isArray(raw.equipment) ? raw.equipment : [],
     enhancements: Array.isArray(raw.enhancements) ? raw.enhancements : [],
     psionics: Array.isArray(raw.psionics) ? raw.psionics : [],
+    baseCreditsCr: Math.max(0, Math.round(Number(raw.baseCreditsCr ?? 1000))),
+    apTradedForCr: Math.max(0, Math.round(Number(raw.apTradedForCr) || 0)),
+    spTradedForCr: Math.max(0, Math.round(Number(raw.spTradedForCr) || 0)),
+    spentCr: Math.max(0, Math.round(Number(raw.spentCr) || 0)),
+    walletTxs,
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
     photos: Array.isArray(raw.photos) ? raw.photos : [],
     activePhotoIdx: Math.max(0, Math.round(Number(raw.activePhotoIdx) || 0)),
     photoViewMode: raw.photoViewMode === 'grid' ? 'grid' : 'single',
   };
 }
 
-/** Calculate SP cost of a single SpaceTime/TimeLords skill */
+/**
+ * Calculate SP cost of a single SpaceTime/TimeLords skill:
+ * - Multi-attribute skills use the highest Aptitude among governing attributes (p. 21)
+ * - Optional Difficulty (p. 30) sums stAttrCostMod across all listed governing attributes + skillDiff:
+ *     effLevel = max(0, level + skillDiff + totalAttrCostMod)
+ *     SP Cost = max(0, effLevel^2 - Apt^2) + bank (clamped >= 0; level <= Apt costs 0)
+ * - Specific Skills (p. 29): start at 0 with 0 Aptitude subtraction (cost = level^2 + bank),
+ *   cannot exceed parent.level and parent.level + specific.level <= 40.
+ */
 export function calcSpaceTimeSkillCost(
   skill: STSkill,
-  govAttrVal: number,
+  effectiveAttrsOrVal: Record<STAttrKey, number> | number,
   mode: STSkillCostMode,
-  useOptionalDiff: boolean
+  useOptionalDiff: boolean,
+  parentSkill?: STSkill | null,
+  illiterate = false
 ): STDerivedSkill {
-  const baseApt = skill.isSpecific ? 0 : stAptitude(govAttrVal);
+  const govAttrs = getSkillGovAttrs(skill);
+  const getAttrVal = (a: STAttrKey): number =>
+    typeof effectiveAttrsOrVal === 'number'
+      ? effectiveAttrsOrVal
+      : (effectiveAttrsOrVal[a] ?? 10);
+
+  // Highest Aptitude among governing attributes (SpaceTime p. 21)
+  const baseApt = skill.isSpecific
+    ? 0
+    : Math.max(...govAttrs.map((a) => stAptitude(getAttrVal(a))));
   const apt =
-    skill.customApt !== undefined && skill.customApt !== null
-      ? Math.max(0, Math.round(skill.customApt))
-      : baseApt;
-  const attrCostMod = useOptionalDiff ? stAttrCostMod(govAttrVal) : 0;
-  const totalDiff = useOptionalDiff ? Math.round((Number(skill.skillDiff) || 0) + attrCostMod) : 0;
+    skill.isSpecific
+      ? 0
+      : skill.customApt !== undefined && skill.customApt !== null
+        ? Math.max(0, Math.round(skill.customApt))
+        : baseApt;
+
+  // Sum governing attribute cost modifiers across ALL listed attributes (p. 30)
+  const attrCostMod = useOptionalDiff
+    ? govAttrs.reduce((sum, a) => sum + stAttrCostMod(getAttrVal(a)), 0)
+    : 0;
+  const totalDiff = useOptionalDiff
+    ? Math.round((Number(skill.skillDiff) || 0) + attrCostMod)
+    : 0;
   const bank = Math.max(0, Math.round(Number(skill.bank) || 0));
   const lvl = Math.max(0, Math.round(Number(skill.level) || 0));
+  const effLevel = useOptionalDiff ? Math.max(0, lvl + totalDiff) : lvl;
 
-  if (skill.isFreeNative || lvl <= 0) {
-    return { id: skill.id, apt, attrCostMod, totalDiff, spCost: bank };
+  const illiterateBlocked = Boolean(illiterate && skill.requiresReading);
+
+  // Specific skill validation (p. 29)
+  let specificError: string | undefined;
+  if (skill.isSpecific && parentSkill) {
+    if (lvl > parentSkill.level) {
+      specificError = `Specific level (${lvl}) exceeds parent ${parentSkill.name} (${parentSkill.level})`;
+    } else if (parentSkill.level + lvl > 40) {
+      specificError = `Combined level (${parentSkill.level + lvl}) exceeds SpaceTime cap of 40`;
+    }
   }
 
-  const mult = useOptionalDiff ? Math.max(0.1, 1 + totalDiff * 0.05) : 1;
+  // Specific skill cost: level^2 (0 Aptitude subtraction, p. 29)
+  if (skill.isSpecific) {
+    return {
+      id: skill.id,
+      govAttrs,
+      apt: 0,
+      attrCostMod,
+      totalDiff,
+      effLevel: lvl,
+      spCost: lvl * lvl + bank,
+      specificError,
+      illiterateBlocked,
+    };
+  }
+
+  // Free native language: free up to level 14; raising above 14 pays incremental cost
+  if (skill.isFreeNative) {
+    if (lvl <= 14) {
+      return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: bank, illiterateBlocked };
+    }
+    const costAt = (targetLvl: number): number => {
+      if (targetLvl <= apt) return 0;
+      const eff = useOptionalDiff ? Math.max(0, targetLvl + totalDiff) : targetLvl;
+      return Math.max(0, eff * eff - apt * apt);
+    };
+    const inc = Math.max(0, costAt(lvl) - costAt(14));
+    return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: inc + bank, illiterateBlocked };
+  }
+
+  if (lvl <= 0) {
+    return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel: 0, spCost: bank, illiterateBlocked };
+  }
+
   let spCost = 0;
   if (mode === 'timelords_2e') {
-    // Matches the TimeLords 2E / Karissa spreadsheet: ceil(floor(L^2 / 2) * (1 + Diff*0.05)) + bank
+    const mult = useOptionalDiff ? Math.max(0.1, 1 + totalDiff * 0.05) : 1;
     const raw = Math.floor((lvl * lvl) / 2);
     spCost = Math.ceil(raw * mult) + bank;
   } else {
-    // SpaceTime (1988) pp. 21 & 30 RAW: (L^2 - Apt^2) modified by UMC Diff + bank
+    // SpaceTime (1988) pp. 21 & 30 RAW: effLevel = max(0, level + skillDiff + sum(attrCostMod)); SP = max(0, effLevel^2 - Apt^2)
     if (lvl <= apt) {
       spCost = bank;
     } else {
-      const raw = lvl * lvl - apt * apt;
-      spCost = Math.round(raw * mult) + bank;
+      spCost = Math.max(0, effLevel * effLevel - apt * apt) + bank;
     }
   }
-  return { id: skill.id, apt, attrCostMod, totalDiff, spCost: Math.max(0, spCost) };
+  return {
+    id: skill.id,
+    govAttrs,
+    apt,
+    attrCostMod,
+    totalDiff,
+    effLevel,
+    spCost: Math.max(0, spCost),
+    illiterateBlocked,
+  };
+}
+
+/** Parse equipped STArmorItem location strings into per-location AV breakdown */
+export function calcSpaceTimeArmorByLocation(armors: STArmorItem[]): Record<STArmorLocKey, STArmorLocSummary> {
+  const out: Record<STArmorLocKey, STArmorLocSummary> = {
+    head: { avTotal: 0, avBlunt: 0, items: [] },
+    torso: { avTotal: 0, avBlunt: 0, items: [] },
+    rArm: { avTotal: 0, avBlunt: 0, items: [] },
+    lArm: { avTotal: 0, avBlunt: 0, items: [] },
+    rLeg: { avTotal: 0, avBlunt: 0, items: [] },
+    lLeg: { avTotal: 0, avBlunt: 0, items: [] },
+  };
+  for (const a of armors || []) {
+    if (!a.equipped) continue;
+    const low = (a.locations || '').toLowerCase();
+    const targets = new Set<STArmorLocKey>();
+    if (low.includes('all') || low.includes('full')) {
+      targets.add('head');
+      targets.add('torso');
+      targets.add('rArm');
+      targets.add('lArm');
+      targets.add('rLeg');
+      targets.add('lLeg');
+    } else {
+      if (low.includes('head') || low.includes('helm') || low.includes('face')) targets.add('head');
+      if (low.includes('torso') || low.includes('chest') || low.includes('body') || low.includes('abdomen') || low.includes('vest')) targets.add('torso');
+      if (low.includes('arms') || low.includes('both arm') || (low.includes('arm') && !low.includes('l.arm') && !low.includes('r.arm'))) {
+        targets.add('rArm');
+        targets.add('lArm');
+      } else {
+        if (low.includes('r.arm') || low.includes('right arm')) targets.add('rArm');
+        if (low.includes('l.arm') || low.includes('left arm')) targets.add('lArm');
+      }
+      if (low.includes('legs') || low.includes('both leg') || (low.includes('leg') && !low.includes('l.leg') && !low.includes('r.leg'))) {
+        targets.add('rLeg');
+        targets.add('lLeg');
+      } else {
+        if (low.includes('r.leg') || low.includes('right leg')) targets.add('rLeg');
+        if (low.includes('l.leg') || low.includes('left leg')) targets.add('lLeg');
+      }
+      if (targets.size === 0) targets.add('torso');
+    }
+    for (const loc of targets) {
+      out[loc].avTotal += Math.max(0, Math.round(Number(a.avTotal) || 0));
+      out[loc].avBlunt += Math.max(0, Math.round(Number(a.avBlunt) || 0));
+      out[loc].items.push(a.name);
+    }
+  }
+  return out;
 }
 
 /** Full SpaceTime / TimeLords Character Derived Calculation Engine */
@@ -698,92 +1109,140 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     }
   }
 
-  // 2. Effective attributes & aptitudes
+  // 2. Effective attributes & aptitudes (with Impairments and Stamina/Exertion loss)
   const effectiveAttrs = {} as Record<STAttrKey, number>;
   const aptitudes = {} as Record<STAttrKey, number>;
+  const basePlusAdjAttrs = {} as Record<STAttrKey, number>;
   let apSpentAttrs = 0;
+  const staminaLoss = Math.max(0, Math.round(Number(ch.staminaLoss) || 0));
 
   for (const k of ST_ATTR_KEYS) {
     const entry = ch.attrs[k] || { base: 0, adj: 0, bank: 0 };
+    const basePlusAdj = Math.max(0, Math.round(entry.base + entry.adj));
+    basePlusAdjAttrs[k] = basePlusAdj;
     const impMod =
       k === 'INT' || k === 'DEX' || k === 'STR' || k === 'STA'
         ? impairmentTotals[k]
         : 0;
-    const eff = Math.max(0, Math.round(entry.base + entry.adj + impMod));
+    const staExert = k === 'STA' ? -staminaLoss : 0;
+    const eff = Math.max(0, Math.round(basePlusAdj + impMod + staExert));
     effectiveAttrs[k] = eff;
     aptitudes[k] = stAptitude(eff);
     apSpentAttrs += stAttrCost(entry.base) + Math.max(0, Math.round(entry.bank || 0));
   }
 
-  // 3. Height & Weight (SpaceTime p. 21)
+  // 3. Height & Weight (SpaceTime pp. 20-22 & TimeLords p. 36)
   const tableHw = stHeightWeightFromTable(
     ch.heightRoll,
     ch.heightMod,
     ch.attrs.STR?.base ?? 10,
-    ch.weightMod
+    ch.weightMod,
+    ch.sex || 'unspecified',
+    ch.origin || 'earth'
   );
   const heightCm =
     ch.customHeightCm && ch.customHeightCm > 0 ? Math.round(ch.customHeightCm) : tableHw.heightCm;
+  const baseWeightKg =
+    ch.customHeightCm && ch.customHeightCm > 0
+      ? stLookupWeightForHeightStr(heightCm, ch.attrs.STR?.base ?? 10)
+      : tableHw.baseWeightKg;
   const weightKg =
-    ch.customWeightKg && ch.customWeightKg > 0 ? Math.round(ch.customWeightKg) : tableHw.weightKg;
+    ch.customWeightKg && ch.customWeightKg > 0
+      ? Math.round(ch.customWeightKg)
+      : ch.customHeightCm && ch.customHeightCm > 0
+        ? stLookupWeightForHeightStr(heightCm, Math.max(1, (ch.attrs.STR?.base ?? 10) + tableHw.clampedWeightMod))
+        : tableHw.weightKg;
 
-  // Height/Weight mod costs 1 point per step into chosen pool (A or S)
+  // Height mod costs 1 AP or SP per ±1 (p. 21)
   const hCost = Math.abs(Math.round(ch.heightMod || 0));
-  const wCost = Math.abs(Math.round(ch.weightMod || 0));
-  const apSpentHeightWeight =
-    (ch.heightPool === 'A' ? hCost : 0) + (ch.weightPool === 'A' ? wCost : 0);
-  const spSpentHeightWeight =
-    (ch.heightPool === 'S' ? hCost : 0) + (ch.weightPool === 'S' ? wCost : 0);
+  const apSpentHeight = ch.heightPool === 'A' ? hCost : 0;
+  const spSpentHeight = ch.heightPool === 'S' ? hCost : 0;
 
-  // 4. Body Points & Bruise Points
-  const bodyPoints = stBodyPoints(weightKg);
-  const bruisePoints = bodyPoints;
-  const currentBp = bodyPoints - Math.max(0, Math.round(ch.bpDamage || 0));
-  const currentBr = bruisePoints - Math.max(0, Math.round(ch.brDamage || 0));
+  // Weight Disadvantage (p. 22): -2..+2 STR column shift GRANTS +5 AP or +5 SP per column
+  const wBonus = Math.abs(tableHw.clampedWeightMod) * 5;
+  const apWeightBonus = ch.weightPool === 'A' ? wBonus : 0;
+  const spWeightBonus = ch.weightPool === 'S' ? wBonus : 0;
 
-  // 5. Carried Mass & Encumbrance (SpaceTime pp. 24, 74)
+  const apSpentHeightWeight = apSpentHeight - apWeightBonus;
+  const spSpentHeightWeight = spSpentHeight - spWeightBonus;
+
+  // Heavier shifts (weightMod > 0) add permanent encumbrance equal to newWeight - baseWeight
+  const permanentWeightEncumbranceKg =
+    tableHw.clampedWeightMod > 0 ? Math.max(0, weightKg - baseWeightKg) : 0;
+
+  // 4. Static Body Points & Bruise Points thresholds (never subtracted for damage)
+  const baseBp = stBodyPoints(weightKg);
+  const bodyPoints = Math.max(1, baseBp + Math.round(Number(ch.bpMod) || 0));
+  const bruisePoints = Math.max(1, baseBp + Math.round(Number(ch.brMod) || 0));
+
+  // 5. Carried Mass & Encumbrance (SpaceTime pp. 22, 24, 74)
   const maxLiftKg = Math.max(1, effectiveAttrs.STR * effectiveAttrs.STR);
   const freeCarryKg = Math.round(maxLiftKg * 0.1 * 10) / 10;
-  let carriedMassKg = 0;
+  let gearCarriedMassKg = 0;
   let totalEquipmentCostCr = 0;
+  let unloggedEquipmentCostCr = 0;
 
   for (const w of ch.rangedWeapons || []) {
-    totalEquipmentCostCr += Number(w.costCr) || 0;
-    if (w.equipped) carriedMassKg += Number(w.massKg) || 0;
+    const c = Number(w.costCr) || 0;
+    totalEquipmentCostCr += c;
+    if (!w.paidViaWallet) unloggedEquipmentCostCr += c;
+    if (w.equipped) gearCarriedMassKg += Number(w.massKg) || 0;
   }
   for (const w of ch.hthWeapons || []) {
-    totalEquipmentCostCr += Number(w.costCr) || 0;
-    if (w.equipped) carriedMassKg += Number(w.massKg) || 0;
+    const c = Number(w.costCr) || 0;
+    totalEquipmentCostCr += c;
+    if (!w.paidViaWallet) unloggedEquipmentCostCr += c;
+    if (w.equipped) gearCarriedMassKg += Number(w.massKg) || 0;
   }
   for (const a of ch.armors || []) {
-    totalEquipmentCostCr += Number(a.costCr) || 0;
-    if (a.equipped) carriedMassKg += Number(a.massKg) || 0;
+    const c = Number(a.costCr) || 0;
+    totalEquipmentCostCr += c;
+    if (!a.paidViaWallet) unloggedEquipmentCostCr += c;
+    if (a.equipped) gearCarriedMassKg += Number(a.massKg) || 0;
   }
   for (const g of ch.equipment || []) {
-    totalEquipmentCostCr += Number(g.costCr) || 0;
-    if (g.equipped) carriedMassKg += Number(g.massKg) || 0;
+    const c = Number(g.costCr) || 0;
+    totalEquipmentCostCr += c;
+    if (!g.paidViaWallet) unloggedEquipmentCostCr += c;
+    if (g.equipped) gearCarriedMassKg += Number(g.massKg) || 0;
   }
   for (const e of ch.enhancements || []) {
-    totalEquipmentCostCr += Number(e.costCr) || 0;
+    const c = Number(e.costCr) || 0;
+    totalEquipmentCostCr += c;
+    if (!e.paidViaWallet) unloggedEquipmentCostCr += c;
   }
-  carriedMassKg = Math.round(carriedMassKg * 100) / 100;
+  gearCarriedMassKg = Math.round(gearCarriedMassKg * 100) / 100;
+  const carriedMassKg = Math.round((gearCarriedMassKg + permanentWeightEncumbranceKg) * 100) / 100;
 
   const excessMass = Math.max(0, carriedMassKg - freeCarryKg);
   const stepKg = Math.max(0.1, maxLiftKg * 0.1);
   const encumbranceSteps = excessMass > 0 ? Math.ceil(excessMass / stepKg) : 0;
   const encumbranceSpeedPenalty = encumbranceSteps * 2;
 
-  // 6. Speed & Actions (SpaceTime pp. 22, 42)
+  // 6. Speed & Actions (SpaceTime pp. 22, 42 — dynamically reflects Impairments, Encumbrance, & Exhaustion)
+  const physicalSpeedUnimpaired = Math.max(
+    1,
+    Math.floor((basePlusAdjAttrs.STR + basePlusAdjAttrs.DEX) / 2)
+  );
   const physicalSpeedBase = Math.max(
     1,
     Math.floor((effectiveAttrs.STR + effectiveAttrs.DEX) / 2)
   );
-  const physicalSpeedEff = Math.max(1, physicalSpeedBase - encumbranceSpeedPenalty);
+  const exhausted = staminaLoss > 0 && effectiveAttrs.STA <= 0;
+  const staminaSpeedPenalty = exhausted
+    ? 4
+    : staminaLoss > 0 && effectiveAttrs.STA < Math.ceil(Math.max(1, basePlusAdjAttrs.STA) / 2)
+      ? 2
+      : 0;
+  const physicalSpeedEff = Math.max(
+    1,
+    physicalSpeedBase - encumbranceSpeedPenalty - staminaSpeedPenalty
+  );
   const mentalSpeed = Math.max(1, effectiveAttrs.INT);
   const { phases: activePhases, offPhaseMod } = stActionsForSpeed(physicalSpeedEff);
   const runningSpeedMs = Math.max(
     1,
-    Math.round(physicalSpeedBase / 2) - encumbranceSpeedPenalty + impairmentTotals.RUN
+    Math.round(physicalSpeedBase / 2) - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
   );
 
   // 7. Traits (Value < 0 reduces spent points, Value > 0 spends points)
@@ -799,26 +1258,42 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     spSpentTraits += Math.round(Number(enh.spCost) || 0);
   }
 
-  // 8. Skills & Martial Arts / Quick Init
+  // 8. Skills, Specific Skills, Illiterate refund, Martial Arts & Quick Init
+  const skillById = new Map<string, STSkill>();
+  for (const sk of ch.skills || []) skillById.set(sk.id, sk);
+
   const skillBreakdown: Record<string, STDerivedSkill> = {};
   let spSpentSkills = 0;
   let martialArtsLevel = 0;
+  let computerSkillLevel = 0;
   let bestCombatSkill: STSkill | null = null;
 
+  // Use creation attributes (base + adj) for SP cost so in-play impairments don't mutate SP spent!
   for (const sk of ch.skills || []) {
-    const govVal = effectiveAttrs[sk.attr] ?? 10;
-    const res = calcSpaceTimeSkillCost(sk, govVal, ch.skillCostMode, ch.useOptionalDiff);
+    const parentSkill = sk.isSpecific && sk.parentSkillId ? skillById.get(sk.parentSkillId) || null : null;
+    const res = calcSpaceTimeSkillCost(
+      sk,
+      basePlusAdjAttrs,
+      ch.skillCostMode,
+      ch.useOptionalDiff,
+      parentSkill,
+      Boolean(ch.illiterate)
+    );
     skillBreakdown[sk.id] = res;
     spSpentSkills += res.spCost;
 
     const lower = (sk.name || '').toLowerCase();
-    if (lower.includes('martial art')) {
+    if (lower.includes('martial art') && !sk.isSpecific) {
       martialArtsLevel = Math.max(martialArtsLevel, sk.level);
+    }
+    if (lower.includes('computer') && !sk.isSpecific) {
+      computerSkillLevel = Math.max(computerSkillLevel, sk.level);
     }
     if (
       !bestCombatSkill ||
-      (sk.id === ch.initSkillId) ||
-      (ch.initSkillId == null && sk.level > bestCombatSkill.level &&
+      sk.id === ch.initSkillId ||
+      (ch.initSkillId == null &&
+        sk.level > bestCombatSkill.level &&
         /martial|pistol|rifle|knife|sword|melee|brawl|hth|boxing|smg|shotgun|bow/i.test(sk.name))
     ) {
       if (ch.initSkillId == null || sk.id === ch.initSkillId) {
@@ -827,7 +1302,19 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     }
   }
 
-  // Exact match for wireframe: if initSkillId is set, find it; else pick best combat skill
+  // SpaceTime p. 37 Illiterate refund: half the cost of buying level 14 native language (+0)
+  let apIlliterateRefund = 0;
+  let spIlliterateRefund = 0;
+  if (ch.illiterate) {
+    const intApt = stAptitude(basePlusAdjAttrs.INT);
+    const intMod = ch.useOptionalDiff ? stAttrCostMod(basePlusAdjAttrs.INT) : 0;
+    const eff14 = Math.max(0, 14 + intMod);
+    const nativeCost14 = Math.max(0, eff14 * eff14 - intApt * intApt);
+    const refund = Math.floor(nativeCost14 / 2);
+    if (ch.illiteratePool === 'A') apIlliterateRefund = refund;
+    else spIlliterateRefund = refund;
+  }
+
   const initSkill =
     (ch.initSkillId ? ch.skills.find((s) => s.id === ch.initSkillId) : null) || bestCombatSkill;
   const quickInitValue = initSkill
@@ -844,65 +1331,238 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     : 'BASE';
 
   // 9. Unarmed HTH (SpaceTime pp. 24, 33)
-  // Base Punch = floor(STR / 2) IV, Base Kick = STR IV (wireframe Karissa STR 11 -> Punch 5IV, Kick 11IV)
-  const punchDv = Math.max(1, Math.floor(effectiveAttrs.STR / 2));
-  const kickDv = Math.max(1, effectiveAttrs.STR);
+  // Martial Arts adds +2 effective STR per level for unarmed Punch/Kick DV.
+  // Shoes/gauntlets/knucks switch Damage Class from IV to III.
+  const effStrForHth = effectiveAttrs.STR + martialArtsLevel * 2;
+  const punchDv = Math.max(1, Math.floor(effStrForHth / 2));
+  const kickDv = Math.max(1, effStrForHth);
+  const hasEquippedKnucks = (ch.hthWeapons || []).some(
+    (w) => w.equipped && /knuck|gauntlet|hard glove|cestus|boot/i.test(w.name)
+  );
+  const footwearOrGauntletsActive = Boolean(ch.hthFootwearOrGauntlets || hasEquippedKnucks);
+  const punchClass: STDamageClass = footwearOrGauntletsActive ? 'III' : 'IV';
+  const kickClass: STDamageClass = footwearOrGauntletsActive ? 'III' : 'IV';
 
   // 10. Point Totals
   const apTraded = Math.max(0, Math.round(ch.apTradedForCr || 0));
   const spTraded = Math.max(0, Math.round(ch.spTradedForCr || 0));
-  const apSpentTotal = apSpentAttrs + apSpentHeightWeight + apSpentTraits + apTraded;
-  const spSpentTotal = spSpentSkills + spSpentHeightWeight + spSpentTraits + spTraded;
+  const apSpentTotal = apSpentAttrs + apSpentHeightWeight + apSpentTraits - apIlliterateRefund + apTraded;
+  const spSpentTotal = spSpentSkills + spSpentHeightWeight + spSpentTraits - spIlliterateRefund + spTraded;
   const apAvailable = (ch.startingAp || 0) - apSpentTotal;
   const spAvailable = (ch.startingSp || 0) - spSpentTotal;
 
-  // 11. Money (SpaceTime p. 22)
+  // 11. Money & Wallet Ledger (SpaceTime p. 22: Credit Card, Debit Card, Last)
   const totalCreditsCr = (ch.baseCreditsCr ?? 1000) + (apTraded + spTraded) * 50;
-  const remainingCreditsCr = totalCreditsCr - totalEquipmentCostCr - (ch.spentCr || 0);
+  const walletBalances: Record<STWalletAccount, number> = {
+    credit_card: totalCreditsCr - unloggedEquipmentCostCr - (ch.spentCr || 0),
+    debit_card: 0,
+    last: 0,
+  };
+  for (const tx of ch.walletTxs || []) {
+    if (tx.kind === 'income') {
+      walletBalances[tx.account] += tx.netCr;
+    } else if (tx.kind === 'spend' || tx.kind === 'buy') {
+      walletBalances[tx.account] -= tx.amountCr;
+    } else if (tx.kind === 'launder') {
+      walletBalances[tx.account] -= tx.amountCr;
+      walletBalances[tx.targetAccount || 'last'] += tx.netCr;
+    } else if (tx.kind === 'transfer') {
+      walletBalances[tx.account] -= tx.amountCr;
+      if (tx.targetAccount) walletBalances[tx.targetAccount] += tx.netCr;
+    }
+  }
+  const remainingCreditsCr =
+    walletBalances.credit_card + walletBalances.debit_card + walletBalances.last;
+
+  // 12. Armor by Location & Cyberspace Load
+  const armorByLocation = calcSpaceTimeArmorByLocation(ch.armors || []);
+  const deckItems = (ch.equipment || []).filter(
+    (g) => g.equipped && /computer|deck|terminal|cyber/i.test(`${g.name} ${g.notes || ''}`)
+  );
+  const hasDatajack = (ch.enhancements || []).some((e) =>
+    /datajack|neural|cyber|chip|deck/i.test(`${e.name} ${e.type} ${e.notes || ''}`)
+  );
+  const mentalActions = stActionsForSpeed(mentalSpeed);
+  const cyberspaceLoad: STCyberspaceLoad = {
+    hasDeck: deckItems.length > 0,
+    hasDatajack,
+    deckNames: deckItems.map((d) => d.name),
+    computerSkillLevel,
+    mentalSpeed,
+    mentalPhases: mentalActions.phases,
+    mentalOffPhaseMod: mentalActions.offPhaseMod,
+  };
 
   return {
     effectiveAttrs,
     aptitudes,
     impairmentTotals,
+    sexHeightMod: tableHw.sexHeightMod,
+    originHeightMod: tableHw.originHeightMod,
+    effectiveHeightRoll: tableHw.effectiveHeightRoll,
     heightCm,
+    baseWeightKg,
     weightKg,
+    clampedWeightMod: tableHw.clampedWeightMod,
+    permanentWeightEncumbranceKg,
     bodyPoints,
     bruisePoints,
-    currentBp,
-    currentBr,
+    physicalSpeedUnimpaired,
     physicalSpeedBase,
     physicalSpeedEff,
+    staminaSpeedPenalty,
+    exhausted,
     mentalSpeed,
     activePhases,
     offPhaseMod,
     maxLiftKg,
     freeCarryKg,
+    gearCarriedMassKg,
     carriedMassKg,
     encumbranceSteps,
     encumbranceSpeedPenalty,
     runningSpeedMs,
-    punchDv,
-    punchClass: 'IV',
-    kickDv,
-    kickClass: 'IV',
     martialArtsLevel,
+    effStrForHth,
+    punchDv,
+    punchClass,
+    kickDv,
+    kickClass,
+    footwearOrGauntletsActive,
     quickInitValue,
     quickInitLabel,
     apSpentAttrs,
+    apSpentHeight,
+    apWeightBonus,
     apSpentHeightWeight,
     apSpentTraits,
+    apIlliterateRefund,
     apSpentTotal,
     apAvailable,
     spSpentSkills,
+    spSpentHeight,
+    spWeightBonus,
     spSpentHeightWeight,
     spSpentTraits,
+    spIlliterateRefund,
     spSpentTotal,
     spAvailable,
     skillBreakdown,
     powerLevel: stPowerLevel(effectiveAttrs.POW),
     totalCreditsCr,
     totalEquipmentCostCr,
+    unloggedEquipmentCostCr,
+    walletBalances,
     remainingCreditsCr,
+    armorByLocation,
+    cyberspaceLoad,
+  };
+}
+
+/** Build a comprehensive Debug Snapshot containing raw character JSON + all derived calculations */
+export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
+  schemaVersion: string;
+  exportedAt: string;
+  character: SpaceTimeCharacter;
+  debugCalculated: Record<string, unknown>;
+} {
+  const d = calcSpaceTimeCharacter(ch);
+  return {
+    schemaVersion: 'spacetime-1988-v2',
+    exportedAt: new Date().toISOString(),
+    character: ch,
+    debugCalculated: {
+      effectiveAttrs: d.effectiveAttrs,
+      aptitudes: d.aptitudes,
+      impairmentTotals: d.impairmentTotals,
+      heightWeight: {
+        sex: ch.sex,
+        origin: ch.origin,
+        heightRoll: ch.heightRoll,
+        sexHeightMod: d.sexHeightMod,
+        originHeightMod: d.originHeightMod,
+        heightMod: ch.heightMod,
+        effectiveHeightRoll: d.effectiveHeightRoll,
+        heightCm: d.heightCm,
+        baseWeightKg: d.baseWeightKg,
+        weightMod: d.clampedWeightMod,
+        weightKg: d.weightKg,
+        permanentWeightEncumbranceKg: d.permanentWeightEncumbranceKg,
+      },
+      thresholds: {
+        bodyPoints: d.bodyPoints,
+        bruisePoints: d.bruisePoints,
+        bpMod: ch.bpMod,
+        brMod: ch.brMod,
+        staminaLoss: ch.staminaLoss,
+        exhausted: d.exhausted,
+      },
+      speedAndActions: {
+        physicalSpeedUnimpaired: d.physicalSpeedUnimpaired,
+        physicalSpeedBase: d.physicalSpeedBase,
+        physicalSpeedEff: d.physicalSpeedEff,
+        encumbranceSpeedPenalty: d.encumbranceSpeedPenalty,
+        staminaSpeedPenalty: d.staminaSpeedPenalty,
+        mentalSpeed: d.mentalSpeed,
+        activePhases: d.activePhases,
+        offPhaseMod: d.offPhaseMod,
+        runningSpeedMs: d.runningSpeedMs,
+      },
+      encumbrance: {
+        gearCarriedMassKg: d.gearCarriedMassKg,
+        permanentWeightEncumbranceKg: d.permanentWeightEncumbranceKg,
+        carriedMassKg: d.carriedMassKg,
+        freeCarryKg: d.freeCarryKg,
+        maxLiftKg: d.maxLiftKg,
+        encumbranceSteps: d.encumbranceSteps,
+        encumbranceSpeedPenalty: d.encumbranceSpeedPenalty,
+      },
+      hth: {
+        martialArtsLevel: d.martialArtsLevel,
+        effStrForHth: d.effStrForHth,
+        punchDv: d.punchDv,
+        punchClass: d.punchClass,
+        kickDv: d.kickDv,
+        kickClass: d.kickClass,
+        footwearOrGauntletsActive: d.footwearOrGauntletsActive,
+      },
+      initiative: {
+        quickInitValue: d.quickInitValue,
+        quickInitLabel: d.quickInitLabel,
+        initiativeMod: ch.initiativeMod,
+      },
+      points: {
+        startingAp: ch.startingAp,
+        apSpentAttrs: d.apSpentAttrs,
+        apSpentHeight: d.apSpentHeight,
+        apWeightBonus: d.apWeightBonus,
+        apSpentTraits: d.apSpentTraits,
+        apIlliterateRefund: d.apIlliterateRefund,
+        apTradedForCr: ch.apTradedForCr,
+        apSpentTotal: d.apSpentTotal,
+        apAvailable: d.apAvailable,
+        startingSp: ch.startingSp,
+        spSpentSkills: d.spSpentSkills,
+        spSpentHeight: d.spSpentHeight,
+        spWeightBonus: d.spWeightBonus,
+        spSpentTraits: d.spSpentTraits,
+        spIlliterateRefund: d.spIlliterateRefund,
+        spTradedForCr: ch.spTradedForCr,
+        spSpentTotal: d.spSpentTotal,
+        spAvailable: d.spAvailable,
+      },
+      wallet: {
+        startingCreditsCr: d.totalCreditsCr,
+        totalEquipmentCostCr: d.totalEquipmentCostCr,
+        unloggedEquipmentCostCr: d.unloggedEquipmentCostCr,
+        balances: d.walletBalances,
+        remainingCreditsCr: d.remainingCreditsCr,
+        transactionCount: (ch.walletTxs || []).length,
+      },
+      armorByLocation: d.armorByLocation,
+      cyberspaceLoad: d.cyberspaceLoad,
+      skillBreakdown: d.skillBreakdown,
+    },
   };
 }
 
