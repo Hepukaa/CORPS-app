@@ -5852,10 +5852,170 @@ export async function hydrateSpaceTimePayload(payloadJson: string): Promise<stri
   return hydrateLocalCharacterPayload(payloadJson);
 }
 
+/** Detect which RPG system a SavedCharacterRecord payloadJson belongs to */
+export function getPayloadSystem(payloadJson: string): 'corps' | 'spacetime' | 'eaba' {
+  try {
+    const parsed = JSON.parse(payloadJson || '{}') as { system?: unknown };
+    if (parsed.system === 'spacetime') return 'spacetime';
+    if (parsed.system === 'eaba') return 'eaba';
+  } catch {
+    // default to corps
+  }
+  return 'corps';
+}
 
+export function toSpaceTimeRecordFromCloud(rec: SavedCharacterRecord): SavedSpaceTimeRecord & { storage: 'cloud' } {
+  let background = rec.occupation || '';
+  let age = String(rec.age || '');
+  try {
+    const parsed = JSON.parse(rec.payloadJson || '{}') as { background?: unknown; age?: unknown };
+    if (typeof parsed.background === 'string') background = parsed.background;
+    if (parsed.age !== undefined && parsed.age !== null) age = String(parsed.age);
+  } catch {
+    // keep fallbacks
+  }
+  return {
+    id: rec.id,
+    name: rec.name || 'Unnamed Operative',
+    background,
+    age,
+    folder: rec.folder || 'SpaceTime',
+    payloadJson: rec.payloadJson,
+    createdAtMs: rec.createdAtMs,
+    updatedAtMs: rec.updatedAtMs,
+    storage: 'cloud',
+  };
+}
 
+export async function saveCloudSpaceTimeChar(
+  uid: string,
+  rec: SavedSpaceTimeRecord,
+  isExistingCloudDoc = false
+): Promise<SavedSpaceTimeRecord & { storage: 'cloud' }> {
+  const numericAge = Math.max(1, Math.min(999, parseInt(rec.age, 10) || 24));
+  const cloudRec: SavedCharacterRecord = {
+    id: rec.id,
+    ownerId: uid,
+    name: rec.name || 'Unnamed Operative',
+    occupation: rec.background || 'SpaceTime / TimeLords',
+    age: numericAge,
+    folder: sanitizeCharFolder(rec.folder || 'SpaceTime'),
+    presencePrivacy: 'hidden',
+    payloadJson: rec.payloadJson,
+    storage: 'cloud',
+    createdAtMs: rec.createdAtMs || Date.now(),
+    updatedAtMs: Date.now(),
+  };
+  const saved = await saveCloudCharacter(uid, cloudRec, isExistingCloudDoc);
+  return toSpaceTimeRecordFromCloud(saved);
+}
 
+export async function deleteCloudSpaceTimeChar(uid: string, id: string): Promise<void> {
+  await deleteCloudCharacter(uid, id);
+}
 
+// ── EABA CONVERTED CHARACTER STORAGE (LOCAL + CLOUD) ─────────────────────────
 
+export interface SavedEabaRecord {
+  id: string;
+  name: string;
+  sourceSystem: 'spacetime' | 'timelords' | 'corps';
+  sourceCharacterName: string;
+  payloadJson: string;
+  storage?: 'local' | 'cloud';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
 
+const LOCAL_EABA_CHARS_KEY = '3g3_eaba_saved_chars_v1';
 
+export function loadLocalEabaChars(): SavedEabaRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_EABA_CHARS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && typeof x.payloadJson === 'string')
+      .map((x) => ({
+        id: String(x.id),
+        name: String(x.name || 'Converted EABA Character'),
+        sourceSystem:
+          x.sourceSystem === 'corps' || x.sourceSystem === 'timelords' ? x.sourceSystem : 'spacetime',
+        sourceCharacterName: String(x.sourceCharacterName || ''),
+        payloadJson: String(x.payloadJson),
+        storage: 'local' as const,
+        createdAtMs: Number(x.createdAtMs) || Date.now(),
+        updatedAtMs: Number(x.updatedAtMs) || Date.now(),
+      }))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export function upsertLocalEabaChar(rec: SavedEabaRecord): SavedEabaRecord[] {
+  const all = loadLocalEabaChars();
+  const clean: SavedEabaRecord = { ...rec, storage: 'local', updatedAtMs: Date.now() };
+  const idx = all.findIndex((c) => c.id === clean.id);
+  const next = idx >= 0 ? all.map((c, i) => (i === idx ? clean : c)) : [clean, ...all];
+  localStorage.setItem(LOCAL_EABA_CHARS_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function deleteLocalEabaChar(id: string): SavedEabaRecord[] {
+  const next = loadLocalEabaChars().filter((c) => c.id !== id);
+  localStorage.setItem(LOCAL_EABA_CHARS_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function toEabaRecordFromCloud(rec: SavedCharacterRecord): SavedEabaRecord {
+  let sourceSystem: 'spacetime' | 'timelords' | 'corps' = 'spacetime';
+  let sourceCharacterName = '';
+  try {
+    const parsed = JSON.parse(rec.payloadJson || '{}') as {
+      sourceSystem?: unknown;
+      sourceCharacterName?: unknown;
+    };
+    if (parsed.sourceSystem === 'corps' || parsed.sourceSystem === 'timelords') {
+      sourceSystem = parsed.sourceSystem;
+    }
+    if (typeof parsed.sourceCharacterName === 'string') {
+      sourceCharacterName = parsed.sourceCharacterName;
+    }
+  } catch {
+    // keep defaults
+  }
+  return {
+    id: rec.id,
+    name: rec.name || 'Converted EABA Character',
+    sourceSystem,
+    sourceCharacterName,
+    payloadJson: rec.payloadJson,
+    storage: 'cloud',
+    createdAtMs: rec.createdAtMs,
+    updatedAtMs: rec.updatedAtMs,
+  };
+}
+
+export async function saveCloudEabaChar(
+  uid: string,
+  rec: SavedEabaRecord,
+  isExistingCloudDoc = false
+): Promise<SavedEabaRecord> {
+  const cloudRec: SavedCharacterRecord = {
+    id: rec.id,
+    ownerId: uid,
+    name: rec.name || 'Converted EABA Character',
+    occupation: `EABA (from ${rec.sourceSystem.toUpperCase()})`,
+    age: 24,
+    folder: 'EABA',
+    presencePrivacy: 'hidden',
+    payloadJson: rec.payloadJson,
+    storage: 'cloud',
+    createdAtMs: rec.createdAtMs || Date.now(),
+    updatedAtMs: Date.now(),
+  };
+  const saved = await saveCloudCharacter(uid, cloudRec, isExistingCloudDoc);
+  return toEabaRecordFromCloud(saved);
+}

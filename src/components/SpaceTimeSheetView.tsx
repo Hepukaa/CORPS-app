@@ -2,17 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ArrowUpDown,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Cloud,
   Code2,
   Copy,
   Dices,
   Download,
   FolderOpen,
   Grid2x2,
+  GripVertical,
   Image as ImageIcon,
   Lock,
   Plus,
@@ -22,6 +25,7 @@ import {
   Shield,
   Sparkles,
   Square,
+  Star,
   Swords,
   Trash2,
   Unlock,
@@ -50,6 +54,7 @@ import {
   STRangedWeapon,
   STSex,
   STSkill,
+  STSkillCostMode,
   STWalletAccount,
   STWalletTx,
   SpaceTimeCharacter,
@@ -87,6 +92,7 @@ import {
 import {
   SavedBuild,
   SavedCharacterRecord,
+  SavedEabaRecord,
   SavedSpaceTimeRecord,
   deleteLocalSpaceTimeChar,
   hydrateSpaceTimePayload,
@@ -99,6 +105,8 @@ import { formatSpaceTimeCharacterExport } from '../utils/formatters';
 import { SpaceTimeDamageRecoveryPanel } from './SpaceTimeDamageRecoveryPanel';
 import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
 import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
+import { SystemConverterModal } from './SystemConverterModal';
+import { EabaCharacter, isLanguageSkillName } from '../engine/eabaConverter';
 
 interface SpaceTimeSheetViewProps {
   character: SpaceTimeCharacter;
@@ -109,6 +117,17 @@ interface SpaceTimeSheetViewProps {
   onConvertToCorps: (converted: CorpsCharacter, report: string[]) => void;
   onSendItemToCorps: (item: CharEquipmentItem) => void;
   onNotify: (msg: string) => void;
+  /** Cloud persistence & EABA conversion hooks */
+  isSignedIn?: boolean;
+  cloudSavedRecords?: (SavedSpaceTimeRecord & { storage?: 'cloud' })[];
+  cloudSaving?: boolean;
+  cloudSaveStatus?: string;
+  onSaveToCloud?: (ch: SpaceTimeCharacter) => Promise<void>;
+  onDeleteCloudRecord?: (id: string) => Promise<void>;
+  onRequestSignIn?: () => void;
+  savedEabaRecords?: SavedEabaRecord[];
+  onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
+  onDeleteEabaRecord?: (id: string, storage?: 'local' | 'cloud') => Promise<void> | void;
 }
 
 type STSubTab = 'sheet' | 'damage' | 'combat' | 'equipment' | 'cyberspace' | 'roster';
@@ -139,6 +158,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   onConvertToCorps,
   onSendItemToCorps,
   onNotify,
+  isSignedIn = false,
+  cloudSavedRecords = [],
+  cloudSaving = false,
+  cloudSaveStatus = '',
+  onSaveToCloud,
+  onDeleteCloudRecord,
+  onRequestSignIn,
+  savedEabaRecords = [],
+  onSaveEabaCharacter,
+  onDeleteEabaRecord,
 }) => {
   const [subTab, setSubTab] = useState<STSubTab>('sheet');
   const [savedRecords, setSavedRecords] = useState<SavedSpaceTimeRecord[]>(() =>
@@ -146,16 +175,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   );
   const [saving, setSaving] = useState(false);
 
-  // Skill catalog picker & notes-column collapsible sections
+  // Skill catalog picker, folding, sorting & drag-to-reorder state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
   const [skillCatalogSearch, setSkillCatalogSearch] = useState('');
+  const [skillSort, setSkillSort] = useState<'custom' | 'name' | 'level' | 'cost' | 'attr'>('custom');
+  const [collapsedSkillIds, setCollapsedSkillIds] = useState<Record<string, boolean>>({});
+  const [dragSkillId, setDragSkillId] = useState<string | null>(null);
+  const [dragOverSkillId, setDragOverSkillId] = useState<string | null>(null);
+
+  // Bottom Notes collapsible sections & dock
   const [impairmentsOpen, setImpairmentsOpen] = useState(false);
   const [psionicsOpen, setPsionicsOpen] = useState(false);
   const [equipDockTab, setEquipDockTab] = useState<'forge' | 'catalog' | 'corps' | 'custom'>('forge');
   const [equipDockSearch, setEquipDockSearch] = useState('');
 
-  // Campaign / GM Settings modal & Debug JSON modal state
+  // Modals: Campaign/GM Settings, Debug JSON, and System Converter (SpaceTime/TimeLords -> EABA)
   const [gmSettingsOpen, setGmSettingsOpen] = useState(false);
+  const [converterModalOpen, setConverterModalOpen] = useState(false);
   const [debugModalOpen, setDebugModalOpen] = useState(false);
   const [debugPreviewMode, setDebugPreviewMode] = useState<'raw' | 'snapshot'>('snapshot');
   const [debugPasteText, setDebugPasteText] = useState('');
@@ -679,10 +715,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     return list;
   }, [character.rangedWeapons, character.hthWeapons, character.armors, character.equipment, character.enhancements]);
 
-  // Order skills so Specific Skills always appear nested directly beneath their parent skill
-  const orderedSkills = useMemo(() => {
+  // Order skills: support sorting, collapse/expand specific skills, and drag-to-reorder custom order
+  const { orderedSkills, childCountByParentId } = useMemo(() => {
     const all = character.skills || [];
-    const parentIds = new Set(all.filter((s) => !s.isSpecific).map((s) => s.id));
+    const parentList = all.filter((s) => !s.isSpecific);
+    const parentIds = new Set(parentList.map((s) => s.id));
     const childrenByParent = new Map<string, STSkill[]>();
     const orphans: STSkill[] = [];
     for (const sk of all) {
@@ -694,18 +731,121 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
         orphans.push(sk);
       }
     }
-    const out: { skill: STSkill; parent: STSkill | null }[] = [];
-    for (const sk of all) {
-      if (sk.isSpecific) continue;
-      out.push({ skill: sk, parent: null });
-      const kids = childrenByParent.get(sk.id);
-      if (kids) {
-        for (const kid of kids) out.push({ skill: kid, parent: sk });
+
+    const sortedParents = [...parentList];
+    if (skillSort === 'name') {
+      sortedParents.sort((a, b) => a.name.localeCompare(b.name));
+    } else if (skillSort === 'level') {
+      sortedParents.sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
+    } else if (skillSort === 'cost') {
+      sortedParents.sort(
+        (a, b) =>
+          (derived.skillBreakdown[b.id]?.spCost ?? 0) - (derived.skillBreakdown[a.id]?.spCost ?? 0) ||
+          a.name.localeCompare(b.name)
+      );
+    } else if (skillSort === 'attr') {
+      sortedParents.sort((a, b) => {
+        const aa = getSkillGovAttrs(a).join('/');
+        const bb = getSkillGovAttrs(b).join('/');
+        return aa.localeCompare(bb) || a.name.localeCompare(b.name);
+      });
+    }
+
+    const counts: Record<string, number> = {};
+    const out: { skill: STSkill; parent: STSkill | null; childCount: number }[] = [];
+    for (const sk of sortedParents) {
+      const kids = childrenByParent.get(sk.id) || [];
+      counts[sk.id] = kids.length;
+      out.push({ skill: sk, parent: null, childCount: kids.length });
+      if (kids.length > 0 && !collapsedSkillIds[sk.id]) {
+        for (const kid of kids) out.push({ skill: kid, parent: sk, childCount: 0 });
       }
     }
-    for (const orph of orphans) out.push({ skill: orph, parent: null });
-    return out;
-  }, [character.skills]);
+    for (const orph of orphans) out.push({ skill: orph, parent: null, childCount: 0 });
+    return { orderedSkills: out, childCountByParentId: counts };
+  }, [character.skills, skillSort, collapsedSkillIds, derived.skillBreakdown]);
+
+  const reorderParentSkills = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setSkillSort('custom');
+    updateChar((prev) => {
+      const all = prev.skills || [];
+      const parents = all.filter((s) => !s.isSpecific);
+      const fromIdx = parents.findIndex((s) => s.id === sourceId);
+      const toIdx = parents.findIndex((s) => s.id === targetId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const reorderedParents = [...parents];
+      const [moved] = reorderedParents.splice(fromIdx, 1);
+      reorderedParents.splice(toIdx, 0, moved);
+
+      // Rebuild flat array keeping specific skills grouped directly after their parent
+      const kidsByParent = new Map<string, STSkill[]>();
+      const orphans: STSkill[] = [];
+      const parentSet = new Set(reorderedParents.map((p) => p.id));
+      for (const sk of all) {
+        if (!sk.isSpecific) continue;
+        if (sk.parentSkillId && parentSet.has(sk.parentSkillId)) {
+          const arr = kidsByParent.get(sk.parentSkillId) || [];
+          arr.push(sk);
+          kidsByParent.set(sk.parentSkillId, arr);
+        } else {
+          orphans.push(sk);
+        }
+      }
+      const nextSkills: STSkill[] = [];
+      for (const p of reorderedParents) {
+        nextSkills.push(p);
+        const kids = kidsByParent.get(p.id);
+        if (kids) nextSkills.push(...kids);
+      }
+      nextSkills.push(...orphans);
+      return { ...prev, skills: nextSkills };
+    });
+  };
+
+  const toggleNativeLanguageSkill = (skillId: string) => {
+    updateChar((prev) => ({
+      ...prev,
+      skills: prev.skills.map((sk) => {
+        if (sk.id === skillId) {
+          const nextNative = !sk.isFreeNative;
+          return {
+            ...sk,
+            isFreeNative: nextNative,
+            skillDiff: nextNative ? 0 : sk.skillDiff,
+          };
+        }
+        // Only one language can be the Free Native Language at a time (SpaceTime p. 37)
+        return sk.isFreeNative ? { ...sk, isFreeNative: false } : sk;
+      }),
+    }));
+  };
+
+  const isInCloud = useMemo(
+    () => cloudSavedRecords.some((r) => r.id === character.id),
+    [cloudSavedRecords, character.id]
+  );
+
+  const combinedRosterRecords = useMemo(() => {
+    const map = new Map<string, SavedSpaceTimeRecord & { storage: 'cloud' | 'local'; inCloud?: boolean; inLocal?: boolean }>();
+    for (const c of cloudSavedRecords) {
+      map.set(c.id, { ...c, storage: 'cloud', inCloud: true, inLocal: false });
+    }
+    for (const l of savedRecords) {
+      const existing = map.get(l.id);
+      if (existing) {
+        map.set(l.id, {
+          ...(l.updatedAtMs > existing.updatedAtMs ? l : existing),
+          storage: 'cloud',
+          inCloud: true,
+          inLocal: true,
+        });
+      } else {
+        map.set(l.id, { ...l, storage: 'local', inCloud: false, inLocal: true });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }, [cloudSavedRecords, savedRecords]);
 
   // ── ADD FORGE / CATALOG / CORPS / CUSTOM ITEMS (SUPPORTS WALLET BUY!) ─────
 
@@ -894,7 +1034,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   'cyberspace',
                   `Cyberspace${character.cyberspace?.jackedIn ? ' (LIVE)' : ''}`,
                 ],
-                ['roster', `Roster & Converter (${savedRecords.length})`],
+                ['roster', `Roster & Converter (${combinedRosterRecords.length})`],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -938,11 +1078,53 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             type="button"
             disabled={saving}
             onClick={() => void handleSaveLocal()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer whitespace-nowrap disabled:opacity-50 transition-colors"
+            title="Save to local browser roster"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save'}</span>
+            <span>{saving ? 'Saving...' : 'Save Local'}</span>
           </button>
+
+          <button
+            type="button"
+            disabled={cloudSaving}
+            onClick={() => {
+              if (!isSignedIn) {
+                onRequestSignIn?.();
+                return;
+              }
+              void onSaveToCloud?.(character);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            title={
+              isSignedIn
+                ? isInCloud
+                  ? 'Update this character in your Firebase Cloud library'
+                  : 'Save this SpaceTime/TimeLords character to Firebase Cloud'
+                : 'Sign in with Google to save characters to the Cloud'
+            }
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>
+              {cloudSaving
+                ? 'Syncing...'
+                : isSignedIn
+                  ? isInCloud
+                    ? 'Save to Cloud'
+                    : 'Save to Cloud'
+                  : 'Cloud Sign-In'}
+            </span>
+          </button>
+
+          {(cloudSaveStatus || isInCloud) && (
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)] whitespace-nowrap"
+              title="Cloud sync status"
+            >
+              <Check className="w-3 h-3" />
+              {cloudSaveStatus || 'Synced in Cloud'}
+            </span>
+          )}
 
           <button
             type="button"
@@ -970,6 +1152,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setConverterModalOpen(true)}
+            title="Convert SpaceTime/TimeLords ↔ EABA (Conversions 1, p. 1.1) or switch SpaceTime ↔ TimeLords"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>Convert System</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               const { character: corpsConv, report } = convertSpaceTimeToCorps(character);
               onConvertToCorps(corpsConv, report);
@@ -978,7 +1170,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer whitespace-nowrap transition-colors"
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>Convert → CORPS</span>
+            <span>→ CORPS</span>
           </button>
 
           <button
@@ -1047,10 +1239,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB 1: MAIN SHEET — EXACT 4-COLUMN WIREFRAME LAYOUT                 */}
+      {/* SUB-TAB 1: MAIN SHEET — WIDE 3-COLUMN UPPER ROW + FULL-WIDTH BOTTOM NOTES */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {subTab === 'sheet' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-[356px_minmax(280px,1fr)_minmax(380px,1.2fr)_minmax(240px,0.85fr)] gap-3 items-stretch">
+        <div className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(400px,1.08fr)_minmax(310px,0.88fr)_minmax(500px,1.48fr)] gap-4 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
             {/* Title Bar */}
@@ -1416,22 +1609,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
 
             {/* Split Row: Primary Attributes Table (Left) + HTH/Kick/Lift/Free/Run/Init & 10-Phase Actions (Right) */}
-            <div className="grid grid-cols-[1fr_92px] border-b-2 border-[var(--border-strong)]">
-              {/* Primary Attributes Table */}
+            <div className="grid grid-cols-[1fr_108px] border-b-2 border-[var(--border-strong)]">
+              {/* Primary Attributes Table (strictly aligned fixed-width numeric columns) */}
               <div className="border-r border-[var(--border-strong)]">
-                <div className="px-2 py-1 text-xs font-bold text-[var(--ink-main)] bg-[var(--bg-well)] border-b border-[var(--border-strong)]">
+                <div className="px-2.5 py-1.5 text-xs font-bold text-[var(--ink-main)] bg-[var(--bg-well)] border-b border-[var(--border-strong)]">
                   Primary Attributes
                 </div>
-                <table className="w-full border-collapse text-[11px]">
+                <table className="w-full table-fixed border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10px] text-[var(--ink-muted)]">
-                      <th className="text-left px-1.5 py-0.5 font-semibold">Attr</th>
-                      <th className="text-right px-1 py-0.5 font-semibold w-9">Base</th>
-                      <th className="text-right px-1 py-0.5 font-semibold w-8">Adj</th>
-                      <th className="text-right px-1 py-0.5 font-semibold w-8" title="In-play Attribute Bank (always editable)">
+                    <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
+                      <th className="text-left px-2 py-1 font-semibold">Attr</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-12 border-l border-[var(--border-line)]">Base</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-11 border-l border-[var(--border-line)]">Adj</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-11 border-l border-[var(--border-line)]" title="In-play Attribute Bank (always editable)">
                         Bank
                       </th>
-                      <th className="text-right px-1.5 py-0.5 font-semibold w-7" title="Derived Aptitude (read-only)">
+                      <th className="text-right px-2 py-1 font-semibold w-10 border-l border-[var(--border-line)]" title="Derived Aptitude (read-only)">
                         Apt
                       </th>
                     </tr>
@@ -2161,8 +2354,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
                 <div className="px-2.5 py-1.5 bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
                   <span className="text-[var(--ink-muted)]">
-                    {character.skillCostMode === 'timelords_2e' ? 'TL 2E (½L²)' : 'ST 1988 (L²−Apt²)'} ·{' '}
-                    {character.useOptionalDiff ? 'Opt Diff ON' : 'Opt Diff OFF'}
+                    {character.skillCostMode === 'house_half_umc'
+                      ? 'House (½L²)'
+                      : character.skillCostMode === 'timelords_2e'
+                        ? 'TL 2E (effL²−Apt²)'
+                        : 'ST 1988 (effL²−Apt²)'}{' '}
+                    · {character.useOptionalDiff ? 'Opt Diff ON' : 'Opt Diff OFF'}
                   </span>
                   <button
                     type="button"
@@ -2178,51 +2375,100 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           </div>
 
-          {/* ── COLUMN 3: SKILLS TABLE + EQUIPMENT QUICK LIST ── */}
+          {/* ── COLUMN 3: SKILLS TABLE (ALIGNED, FOLDABLE, SORTABLE, DRAG-REORDER) + EQUIPMENT ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col justify-between">
             {/* Skills Section */}
             <div className="flex-1 flex flex-col">
-              <div className="px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-1.5">
-                <span className="text-sm font-bold text-[var(--ink-main)]">Skills</span>
-                {!locked && (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setSkillCatalogOpen((o) => !o)}
-                      className="px-2 py-0.5 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-                    >
-                      + Catalog
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateChar((p) => ({
-                          ...p,
-                          skills: [
-                            ...p.skills,
-                            {
-                              id: makeStId('sk'),
-                              name: 'Custom Skill (DEX)(+0)',
-                              attr: 'DEX',
-                              level: 10,
-                              skillDiff: 0,
-                              bank: 0,
-                              isCatalog: false,
-                            },
-                          ],
-                        }))
+              <div className="px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-[var(--ink-main)]">Skills</span>
+                  <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                    ({(character.skills || []).filter((s) => !s.isSpecific).length})
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)]">
+                    <ArrowUpDown className="w-3 h-3" />
+                    <select
+                      aria-label="Sort skills"
+                      value={skillSort}
+                      onChange={(e) =>
+                        setSkillSort(e.target.value as 'custom' | 'name' | 'level' | 'cost' | 'attr')
                       }
-                      className="px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                      className="px-1.5 py-0.5 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
                     >
-                      + Blank
+                      <option value="custom">Custom Order</option>
+                      <option value="name">Name A–Z</option>
+                      <option value="level">Level ↓</option>
+                      <option value="cost">Cost (SP) ↓</option>
+                      <option value="attr">Attr A–Z</option>
+                    </select>
+                  </label>
+                  {Object.values(childCountByParentId).some((c) => c > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const anyExpanded = Object.entries(childCountByParentId).some(
+                          ([pid, cnt]) => cnt > 0 && !collapsedSkillIds[pid]
+                        );
+                        if (anyExpanded) {
+                          const allCollapsed: Record<string, boolean> = {};
+                          for (const [pid, cnt] of Object.entries(childCountByParentId)) {
+                            if (cnt > 0) allCollapsed[pid] = true;
+                          }
+                          setCollapsedSkillIds(allCollapsed);
+                        } else {
+                          setCollapsedSkillIds({});
+                        }
+                      }}
+                      className="px-1.5 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                      title="Collapse or expand all specific skills"
+                    >
+                      {Object.entries(childCountByParentId).some(([pid, cnt]) => cnt > 0 && !collapsedSkillIds[pid])
+                        ? 'Fold All'
+                        : 'Unfold All'}
                     </button>
-                  </div>
-                )}
+                  )}
+                  {!locked && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSkillCatalogOpen((o) => !o)}
+                        className="px-2 py-0.5 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        + Catalog
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateChar((p) => ({
+                            ...p,
+                            skills: [
+                              ...p.skills,
+                              {
+                                id: makeStId('sk'),
+                                name: 'Custom Skill (DEX)(+0)',
+                                attr: 'DEX',
+                                level: 10,
+                                skillDiff: 0,
+                                bank: 0,
+                                isCatalog: false,
+                              },
+                            ],
+                          }))
+                        }
+                        className="px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                      >
+                        + Blank
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Searchable SpaceTime Skill Catalog Drawer */}
               {skillCatalogOpen && !locked && (
-                <div className="p-2 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] space-y-1.5">
+                <div className="p-2.5 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] space-y-1.5">
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
@@ -2293,50 +2539,97 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               )}
 
-              {/* Wireframe Skills Grid: Name | Attr | Level | Apt | Diff | Bank */}
+              {/* Aligned Skills Grid: Drag | Name | Attr | Level | Apt | Diff | Bank | Cost | Actions */}
               <div className="overflow-x-auto flex-1">
-                <table className="w-full border-collapse text-[11.5px]">
+                <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] text-[var(--ink-muted)]">
+                    <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
+                      <th className="w-6 px-1 py-1 text-center font-semibold" title="Drag parent skills to reorder">
+                        ⋮⋮
+                      </th>
                       <th className="text-left px-2 py-1 font-semibold">Name</th>
-                      <th className="text-center px-1 py-1 font-semibold w-12">Attr</th>
-                      <th className="text-right px-1 py-1 font-semibold w-11">Level</th>
-                      <th className="text-right px-1 py-1 font-semibold w-8">Apt</th>
-                      <th className="text-right px-1 py-1 font-semibold w-11">Diff</th>
-                      <th className="text-right px-1 py-1 font-semibold w-10" title="In-play Skill Bank (always editable)">
+                      <th className="text-center px-1.5 py-1 font-semibold w-16 border-l border-[var(--border-line)]">Attr</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-12 border-l border-[var(--border-line)]">Lvl</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-10 border-l border-[var(--border-line)]">Apt</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-11 border-l border-[var(--border-line)]">Diff</th>
+                      <th className="text-right px-1.5 py-1 font-semibold w-11 border-l border-[var(--border-line)]" title="In-play Skill Bank (always editable)">
                         Bank
                       </th>
-                      <th className="w-16" />
+                      <th className="text-right px-1.5 py-1 font-semibold w-12 border-l border-[var(--border-line)]" title="Calculated SP Cost">
+                        Cost
+                      </th>
+                      <th className="w-20 px-1 py-1 text-right font-semibold border-l border-[var(--border-line)]">
+                        Act
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-line)]">
                     {orderedSkills.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-3 py-4 text-center text-xs text-[var(--ink-muted)]">
+                        <td colSpan={9} className="px-3 py-5 text-center text-xs text-[var(--ink-muted)]">
                           No skills yet. Click &ldquo;+ Catalog&rdquo; to add SpaceTime / TimeLords skills.
                         </td>
                       </tr>
                     ) : (
-                      orderedSkills.map(({ skill: sk, parent }) => {
+                      orderedSkills.map(({ skill: sk, parent, childCount }) => {
                         const sb = derived.skillBreakdown[sk.id];
                         const isInitDriver = character.initSkillId === sk.id;
                         const isCatalogLocked = Boolean(sk.isCatalog && !sk.isSpecific);
                         const govAttrs = sb?.govAttrs || getSkillGovAttrs(sk);
                         const attrDisplay = govAttrs.join('/');
                         const maxSpecLevel = parent ? Math.max(0, Math.min(parent.level, 40 - parent.level)) : 99;
+                        const isCollapsed = Boolean(collapsedSkillIds[sk.id]);
+                        const isLang = Boolean(sk.isFreeNative || isLanguageSkillName(sk.name));
+                        const isDropTarget = !sk.isSpecific && dragOverSkillId === sk.id && dragSkillId !== sk.id;
+
                         return (
                           <tr
                             key={sk.id}
-                            className={`hover:bg-[var(--bg-hover)] ${
-                              sk.isSpecific ? 'bg-[var(--bg-canvas)]/60' : ''
-                            }`}
+                            draggable={!locked && !sk.isSpecific}
+                            onDragStart={(e) => {
+                              if (locked || sk.isSpecific) return;
+                              setDragSkillId(sk.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragOver={(e) => {
+                              if (locked || sk.isSpecific || !dragSkillId) return;
+                              e.preventDefault();
+                              setDragOverSkillId(sk.id);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverSkillId === sk.id) setDragOverSkillId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              if (!locked && !sk.isSpecific && dragSkillId) {
+                                reorderParentSkills(dragSkillId, sk.id);
+                              }
+                              setDragSkillId(null);
+                              setDragOverSkillId(null);
+                            }}
+                            onDragEnd={() => {
+                              setDragSkillId(null);
+                              setDragOverSkillId(null);
+                            }}
+                            className={`hover:bg-[var(--bg-hover)]/70 transition-colors ${
+                              sk.isSpecific ? 'bg-[var(--bg-canvas)]/70' : ''
+                            } ${isDropTarget ? 'border-t-2 border-t-[var(--accent)]' : ''}`}
                           >
-                            {/* Name Cell: Catalog skills locked to rulebook name; Free Native switches language; Custom/Specific editable */}
-                            <td className="p-0">
+                            {/* Drag Handle */}
+                            <td className="px-1 py-1 text-center align-middle text-[var(--ink-muted)]">
+                              {!locked && !sk.isSpecific ? (
+                                <GripVertical className="w-3.5 h-3.5 mx-auto cursor-grab active:cursor-grabbing opacity-65 hover:opacity-100" />
+                              ) : (
+                                <span className="text-[10px] opacity-40">{sk.isSpecific ? '↳' : '·'}</span>
+                              )}
+                            </td>
+
+                            {/* Name Cell + Fold Chevron on RIGHT of skill name + Native Language toggle */}
+                            <td className="p-0 align-middle">
                               <div className={`flex flex-col ${sk.isSpecific ? 'pl-3' : ''}`}>
-                                <div className="flex items-center">
+                                <div className="flex items-center gap-1 pr-1 min-w-0">
                                   {sk.isSpecific && (
-                                    <span className="pl-1 pr-0.5 text-[10px] font-mono-num text-[var(--accent)] select-none">
+                                    <span className="pl-1 text-[10px] font-mono-num text-[var(--accent)] select-none shrink-0">
                                       ↳
                                     </span>
                                   )}
@@ -2345,8 +2638,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                       aria-label="Free native language"
                                       value={
                                         ST_NATIVE_LANGUAGES.find((l) =>
-                                          sk.name.toLowerCase().startsWith(l.name.toLowerCase())
-                                        )?.name || 'Anglic'
+                                          sk.name.toLowerCase().startsWith(l.name.split(' ')[0].toLowerCase())
+                                        )?.name || ST_NATIVE_LANGUAGES[0].name
                                       }
                                       onChange={(e) => {
                                         const lang = ST_NATIVE_LANGUAGES.find((l) => l.name === e.target.value);
@@ -2357,9 +2650,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                             x.id === sk.id
                                               ? {
                                                   ...x,
-                                                  name: `${lang.name} (INT)(+0)`,
+                                                  name: lang.name,
                                                   attr: 'INT',
-                                                  attrs: undefined,
+                                                  attrs: ['INT'],
                                                   skillDiff: 0,
                                                   isCatalog: true,
                                                   isFreeNative: true,
@@ -2368,19 +2661,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                           ),
                                         }));
                                       }}
-                                      title={`Free Native Language (p. 37) · SP Cost: ${sb?.spCost ?? 0} SP`}
-                                      className="w-full px-1.5 py-1 bg-transparent text-[var(--ink-main)] font-medium focus:outline-none cursor-pointer"
+                                      title={`Free Native Language (p. 37: 0 SP up to Lv 14) · SP Cost: ${sb?.spCost ?? 0} SP`}
+                                      className="flex-1 min-w-0 px-1.5 py-1 bg-transparent text-[var(--ink-main)] font-semibold focus:outline-none cursor-pointer"
                                     >
                                       {ST_NATIVE_LANGUAGES.map((l) => (
                                         <option key={l.name} value={l.name}>
-                                          {l.name} (INT)(+0) [Native]
+                                          {l.name} [Native]
                                         </option>
                                       ))}
                                     </select>
                                   ) : isCatalogLocked ? (
                                     <span
-                                      className="px-2 py-1 text-[var(--ink-main)] truncate block"
-                                      title={`Official Catalog Skill (locked metadata) · SP Cost: ${sb?.spCost ?? 0} SP${sk.isFreeNative ? ' (Free Native)' : ''}`}
+                                      className="flex-1 min-w-0 px-2 py-1 text-[var(--ink-main)] font-medium truncate block"
+                                      title={`Official Catalog Skill · SP Cost: ${sb?.spCost ?? 0} SP${sk.isFreeNative ? ' (Free Native)' : ''}`}
                                     >
                                       {sk.name}
                                     </span>
@@ -2398,8 +2691,57 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                         }))
                                       }
                                       title={`${sk.isSpecific ? 'Specific Skill (Apt 0, cost = L²)' : 'Custom Skill'} · SP Cost: ${sb?.spCost ?? 0} SP`}
-                                      className="w-full px-1.5 py-1 bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                                      className="flex-1 min-w-0 px-2 py-1 bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
                                     />
+                                  )}
+
+                                  {/* Native Language Toggle Star (for language skills, p. 37) */}
+                                  {!locked && !sk.isSpecific && isLang && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleNativeLanguageSkill(sk.id)}
+                                      title={
+                                        sk.isFreeNative
+                                          ? 'Free Native Language (0 SP up to level 14) — click to unset'
+                                          : 'Mark as Free Native Language (p. 37: 0 SP up to level 14)'
+                                      }
+                                      className={`shrink-0 p-0.5 cursor-pointer ${
+                                        sk.isFreeNative
+                                          ? 'text-[var(--warn)]'
+                                          : 'text-[var(--ink-muted)] hover:text-[var(--warn)] opacity-50 hover:opacity-100'
+                                      }`}
+                                    >
+                                      <Star
+                                        className="w-3 h-3"
+                                        fill={sk.isFreeNative ? 'currentColor' : 'none'}
+                                      />
+                                    </button>
+                                  )}
+
+                                  {/* Fold / Unfold Chevron placed strictly to the RIGHT of the skill name */}
+                                  {!sk.isSpecific && childCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCollapsedSkillIds((prev) => ({
+                                          ...prev,
+                                          [sk.id]: !prev[sk.id],
+                                        }))
+                                      }
+                                      title={
+                                        isCollapsed
+                                          ? `Expand ${childCount} specific skill${childCount > 1 ? 's' : ''}`
+                                          : `Collapse ${childCount} specific skill${childCount > 1 ? 's' : ''}`
+                                      }
+                                      className="shrink-0 inline-flex items-center gap-0.5 px-1 py-0.5 text-[10px] font-mono-num text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-well)] cursor-pointer"
+                                    >
+                                      {isCollapsed && <span>+{childCount}</span>}
+                                      {isCollapsed ? (
+                                        <ChevronRight className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
                                   )}
                                 </div>
                                 {(sb?.specificError || sb?.illiterateBlocked) && (
@@ -2413,11 +2755,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               </div>
                             </td>
 
-                            {/* Attr Cell: Locked read-only for Catalog & Specific Skills; editable select for Custom Blank skills */}
-                            <td className="p-0 border-l border-[var(--border-line)] text-center">
+                            {/* Attr Cell */}
+                            <td className="p-0 border-l border-[var(--border-line)] text-center align-middle">
                               {isCatalogLocked || sk.isSpecific ? (
                                 <span
-                                  className="px-1 py-1 text-[9.5px] font-mono-num text-[var(--ink-muted)] block select-none"
+                                  className="px-1 py-1 text-[10.5px] font-mono-num text-[var(--ink-muted)] block select-none whitespace-nowrap"
                                   title={`Governing attribute(s): ${attrDisplay}`}
                                 >
                                   {sk.isSpecific ? 'SPEC' : attrDisplay}
@@ -2436,7 +2778,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                       ),
                                     }))
                                   }
-                                  className="w-full px-0.5 py-1 text-[10px] font-mono-num text-center bg-transparent text-[var(--ink-muted)] focus:outline-none cursor-pointer disabled:opacity-75"
+                                  className="w-full px-1 py-1 text-[10.5px] font-mono-num text-center bg-transparent text-[var(--ink-muted)] focus:outline-none cursor-pointer disabled:opacity-75"
                                 >
                                   {ST_ATTR_KEYS.map((k) => (
                                     <option key={k} value={k}>
@@ -2447,8 +2789,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               )}
                             </td>
 
-                            {/* Level Cell (locked during In-Play; Specific Skills clamped to min(parent, 40-parent)) */}
-                            <td className="p-0 border-l border-[var(--border-line)]">
+                            {/* Level Cell */}
+                            <td className="p-0 border-l border-[var(--border-line)] align-middle">
                               <input
                                 type="number"
                                 min={0}
@@ -2465,7 +2807,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     ),
                                   }));
                                 }}
-                                className={`w-full px-1 py-1 text-right font-mono-num font-semibold bg-transparent focus:outline-none focus:bg-[var(--bg-well)] ${
+                                className={`w-full px-1.5 py-1 text-right font-mono-num font-semibold bg-transparent focus:outline-none focus:bg-[var(--bg-well)] ${
                                   locked ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-main)]'
                                 }`}
                               />
@@ -2473,7 +2815,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                             {/* Apt Cell (strictly read-only) */}
                             <td
-                              className="px-1 py-1 text-right font-mono-num text-[var(--ink-muted)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none"
+                              className="px-1.5 py-1 text-right font-mono-num text-[var(--ink-muted)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none align-middle"
                               title={
                                 sk.isSpecific
                                   ? 'Specific Skill Aptitude = 0 (SpaceTime p. 29)'
@@ -2483,9 +2825,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               {sb?.apt ?? 0}
                             </td>
 
-                            {/* Diff Cell: Strictly read-only for Catalog/Specific; editable skillDiff for Custom Blank skills */}
+                            {/* Diff Cell */}
                             <td
-                              className="p-0 border-l border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                              className="p-0 border-l border-[var(--border-line)] bg-[var(--bg-canvas)] align-middle"
                               title={
                                 sk.isSpecific
                                   ? `Specific Skill: Cost = Level² (${sb?.spCost ?? 0} SP)`
@@ -2505,17 +2847,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                       ),
                                     }))
                                   }
-                                  className="w-full px-1 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                                  className="w-full px-1.5 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
                                 />
                               ) : (
-                                <div className="flex items-center justify-end px-1 py-1 font-mono-num select-none">
-                                  <span className="text-[var(--ink-main)]">{sb?.totalDiff ?? 0}</span>
+                                <div className="px-1.5 py-1 text-right font-mono-num select-none text-[var(--ink-main)]">
+                                  {sb?.totalDiff ?? 0}
                                 </div>
                               )}
                             </td>
 
-                            {/* Skill Bank (ALWAYS interactive even when locked) */}
-                            <td className="p-0 border-l border-[var(--border-line)]">
+                            {/* Skill Bank */}
+                            <td className="p-0 border-l border-[var(--border-line)] align-middle">
                               <input
                                 type="number"
                                 min={0}
@@ -2531,12 +2873,20 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     true
                                   )
                                 }
-                                className="w-full px-1 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                                className="w-full px-1.5 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
                               />
                             </td>
 
-                            {/* Actions: Roll 1d20 & IN always interactive; +Sp & Delete only when unlocked */}
-                            <td className="px-1 border-l border-[var(--border-line)] whitespace-nowrap">
+                            {/* SP Cost (strictly read-only, aligned right) */}
+                            <td
+                              className="px-1.5 py-1 text-right font-mono-num font-semibold text-[var(--ink-muted)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none align-middle"
+                              title={`Eff Level ${sb?.effLevel ?? 0} · Cost ${sb?.spCost ?? 0} SP`}
+                            >
+                              {sb?.spCost ?? 0}
+                            </td>
+
+                            {/* Actions */}
+                            <td className="px-1 border-l border-[var(--border-line)] whitespace-nowrap align-middle">
                               <div className="flex items-center justify-end gap-0.5">
                                 <button
                                   type="button"
@@ -2596,6 +2946,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                         parentSkillId: sk.id,
                                         isCatalog: false,
                                       };
+                                      setCollapsedSkillIds((prev) => ({ ...prev, [sk.id]: false }));
                                       updateChar((p) => ({ ...p, skills: [...p.skills, spec] }));
                                     }}
                                     className="px-1 text-[9.5px] font-mono-num font-semibold text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
@@ -2673,30 +3024,85 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
 
-          {/* ── COLUMN 4: IN-PLAY NOTES + IMPAIRMENTS MATRIX + PSIONICS ── */}
-          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
-            <div className="px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex items-center justify-between">
-              <span className="text-sm font-bold text-[var(--ink-main)]">Notes</span>
-              <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
-                Run {derived.runningSpeedMs} m/s · Free {derived.freeCarryKg} kg
-              </span>
+        {/* ── FULL-WIDTH BOTTOM SECTION: NOTES, PSYCH/PHOBIA WILLPOWER REMINDERS, IMPAIRMENTS & PSIONICS ── */}
+        <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
+          <div className="px-3 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-bold text-[var(--ink-main)]">
+              Notes, Willpower Reminders &amp; In-Play Trackers
+            </span>
+            <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+              Run {derived.runningSpeedMs} m/s · Free Carry {derived.freeCarryKg} kg · Max Lift {derived.maxLiftKg} kg
+              {derived.cyberspaceLoad.jackedIn &&
+                ` · Cyberspace LIVE (INT ${derived.cyberspaceLoad.effectiveCyberspaceInt}, Load ${derived.cyberspaceLoad.loadPct}%)`}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-line)]">
+            {/* Wide Notes Editor */}
+            <div className="xl:col-span-7 flex flex-col">
+              <textarea
+                value={character.notes}
+                onChange={(e) => updateChar((p) => ({ ...p, notes: e.target.value }), true)}
+                placeholder="Campaign notes, timeline history, contacts, enemies, injuries, gear details..."
+                className="flex-1 min-h-[180px] w-full p-3 text-xs bg-transparent text-[var(--ink-main)] resize-y focus:outline-none leading-relaxed"
+              />
             </div>
-            {/* Notes stay editable during In-Play lock */}
-            <textarea
-              value={character.notes}
-              onChange={(e) => updateChar((p) => ({ ...p, notes: e.target.value }), true)}
-              placeholder="Campaign notes, timeline history, contacts, enemies, injuries, gear details..."
-              className="flex-1 min-h-[280px] w-full p-2.5 text-xs bg-transparent text-[var(--ink-main)] resize-none focus:outline-none leading-relaxed"
-            />
 
-            {/* Collapsible SpaceTime p. 122 Impairments Matrix (ALWAYS interactive in-play!) */}
-            <div className="border-t-2 border-[var(--border-strong)]">
-              <button
-                type="button"
-                onClick={() => setImpairmentsOpen((o) => !o)}
-                className="w-full px-2.5 py-1.5 bg-[var(--bg-well)] flex items-center justify-between text-xs font-bold text-[var(--ink-main)] cursor-pointer hover:bg-[var(--bg-hover)]"
-              >
+            {/* Right Sub-Column: Phobia / Psych Trait Willpower Reminders */}
+            <div className="xl:col-span-5 p-3 bg-[var(--bg-canvas)]/50 space-y-2">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+                <span className="text-xs font-bold text-[var(--ink-main)]">
+                  Phobia / Psych Willpower Reminders (p. 22)
+                </span>
+                <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                  WIL {derived.effectiveAttrs.WIL} · 20 always fails
+                </span>
+              </div>
+              {derived.psychWilReminders.length === 0 ? (
+                <p className="text-[11px] text-[var(--ink-muted)] italic">
+                  No active psychological disadvantages or phobias detected. Add a negative Psych trait (e.g., Impulsive -2, Overconfident -4, Stubborn -3) to track Willpower roll targets here.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {derived.psychWilReminders.map((rem) => (
+                    <div
+                      key={rem.traitId}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 border border-[var(--warn)]/40 bg-[var(--bg-surface)] text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink-main)] truncate">
+                          {rem.name}{' '}
+                          <span className="font-mono-num text-[var(--warn)]">(−{rem.penalty})</span>
+                        </div>
+                        <div className="text-[10px] text-[var(--ink-muted)]">
+                          Roll 1d20 ≤ <strong className="font-mono-num text-[var(--ink-main)]">{rem.targetRoll}</strong> ({rem.wilValue} WIL − {rem.penalty}) · <strong>20 always fails</strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => executeRoll(`WIL vs ${rem.name}`, rem.wilValue, -rem.penalty)}
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
+                        title={`Roll 1d20 vs WIL ${rem.wilValue} − ${rem.penalty} (target ≤ ${rem.targetRoll}, 20 always fails)`}
+                      >
+                        <Dices className="w-3 h-3" />
+                        Roll ≤{rem.targetRoll}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Collapsible SpaceTime p. 122 Impairments Matrix (ALWAYS interactive in-play!) */}
+          <div className="border-t-2 border-[var(--border-strong)]">
+            <button
+              type="button"
+              onClick={() => setImpairmentsOpen((o) => !o)}
+              className="w-full px-3 py-1.5 bg-[var(--bg-well)] flex items-center justify-between text-xs font-bold text-[var(--ink-main)] cursor-pointer hover:bg-[var(--bg-hover)]"
+            >
                 <span>
                   Impairments Matrix (p. 122)
                   {Object.values(derived.impairmentTotals).some((v) => v !== 0) && (
@@ -4211,12 +4617,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {subTab === 'roster' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Column 1: Saved SpaceTime Roster */}
+          {/* Column 1: Saved SpaceTime Roster (Cloud + Local) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
               <h3 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-1.5">
                 <FolderOpen className="w-4 h-4 text-[var(--accent)]" />
-                Saved SpaceTime Roster ({savedRecords.length})
+                Saved SpaceTime Roster ({combinedRosterRecords.length})
               </h3>
               <button
                 type="button"
@@ -4231,13 +4637,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </button>
             </div>
 
-            {savedRecords.length === 0 ? (
+            {combinedRosterRecords.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)]">
-                No saved SpaceTime/TimeLords characters yet. Click Save in the top bar to store your current sheet.
+                No saved SpaceTime/TimeLords characters yet. Click Save Local or Save to Cloud in the top bar.
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-[420px] overflow-y-auto">
-                {savedRecords.map((rec) => (
+              <div className="space-y-1.5 max-h-[340px] overflow-y-auto">
+                {combinedRosterRecords.map((rec) => (
                   <div
                     key={rec.id}
                     className={`border p-2 text-xs flex flex-col gap-1.5 ${
@@ -4248,7 +4654,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-[var(--ink-main)] truncate">{rec.name}</div>
+                        <div className="font-bold text-[var(--ink-main)] truncate flex items-center gap-1.5">
+                          <span className="truncate">{rec.name}</span>
+                          {rec.inCloud ? (
+                            <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.2 text-[9.5px] font-bold border border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]">
+                              <Cloud className="w-2.5 h-2.5" /> Cloud
+                            </span>
+                          ) : (
+                            <span className="shrink-0 px-1.5 py-0.2 text-[9.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                              Local
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-[var(--ink-muted)] truncate">
                           {rec.background || 'SpaceTime Operative'} · Age {rec.age || '—'}
                         </div>
@@ -4272,7 +4689,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </div>
                     {pendingDeleteRecordId === rec.id && (
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--danger)]/40 text-[11px]">
-                        <span className="text-[var(--danger)] font-semibold">Delete permanently?</span>
+                        <span className="text-[var(--danger)] font-semibold">
+                          Delete {rec.inCloud ? 'from Cloud & Local' : 'permanently'}?
+                        </span>
                         <div className="flex gap-1">
                           <button
                             type="button"
@@ -4283,7 +4702,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteRecord(rec.id)}
+                            onClick={() => {
+                              if (rec.inLocal) handleDeleteRecord(rec.id);
+                              if (rec.inCloud && onDeleteCloudRecord) void onDeleteCloudRecord(rec.id);
+                              setPendingDeleteRecordId(null);
+                            }}
                             className="px-2 py-0.5 bg-[var(--danger)] text-white font-semibold cursor-pointer"
                           >
                             Delete
@@ -4293,6 +4716,64 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {/* Saved Converted EABA Characters */}
+            {savedEabaRecords.length > 0 && (
+              <div className="pt-2 border-t border-[var(--border-line)] space-y-1.5">
+                <div className="text-xs font-bold text-[var(--ink-main)] flex items-center justify-between">
+                  <span>Converted EABA Characters ({savedEabaRecords.length})</span>
+                </div>
+                <div className="space-y-1 max-h-44 overflow-y-auto">
+                  {savedEabaRecords.map((er) => (
+                    <div
+                      key={er.id}
+                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink-main)] truncate flex items-center gap-1.5">
+                          <span className="truncate">{er.name}</span>
+                          <span className="text-[9.5px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                            {er.storage === 'cloud' ? 'Cloud' : 'Local'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                          From {er.sourceSystem.toUpperCase()} ({er.sourceCharacterName})
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const blob = new Blob([er.payloadJson], { type: 'application/json' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `${er.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase()}.json`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                            onNotify(`Exported "${er.name}" EABA JSON.`);
+                          }}
+                          className="p-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                          title="Download EABA JSON"
+                        >
+                          <Download className="w-3 h-3" />
+                        </button>
+                        {onDeleteEabaRecord && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteEabaRecord(er.id, er.storage)}
+                            className="p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            title="Delete saved EABA character"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -4549,13 +5030,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       onChange={(e) =>
                         updateChar((p) => ({
                           ...p,
-                          skillCostMode: e.target.value as 'spacetime_raw' | 'timelords_2e',
+                          skillCostMode: e.target.value as STSkillCostMode,
                         }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     >
                       <option value="spacetime_raw">SpaceTime 1988 (effLevel² − Apt²)</option>
-                      <option value="timelords_2e">TimeLords 2E (½ effLevel²)</option>
+                      <option value="timelords_2e">TimeLords 2E (effLevel² − Apt²)</option>
+                      <option value="house_half_umc">House Rule (½ Level² legacy)</option>
                     </select>
                   </label>
                   <label className="inline-flex items-center gap-2 pt-4 cursor-pointer">
@@ -4848,6 +5330,25 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Character System Converter Modal (SpaceTime/TimeLords -> EABA & SpaceTime <-> TimeLords) */}
+      <SystemConverterModal
+        open={converterModalOpen}
+        onClose={() => setConverterModalOpen(false)}
+        sourceSystem="spacetime"
+        spaceTimeCharacter={character}
+        isSignedIn={isSignedIn}
+        onApplySpaceTimeMode={(nextChar, summaryMsg) => {
+          updateChar(() => nextChar);
+          onNotify(summaryMsg);
+        }}
+        onSaveEabaCharacter={async (eabaChar, saveToCloud) => {
+          if (onSaveEabaCharacter) {
+            await onSaveEabaCharacter(eabaChar, saveToCloud);
+          }
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

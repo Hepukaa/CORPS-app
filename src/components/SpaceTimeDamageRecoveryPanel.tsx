@@ -510,30 +510,30 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       {/* Top Row: Incoming Hit Calculator + Resolution Summary */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Incoming Hit Calculator */}
-        <div className="xl:col-span-7 rounded-xl border border-slate-700/80 bg-slate-900/85 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+        <div className="xl:col-span-7 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
             <div>
-              <h3 className="text-sm font-bold text-rose-300 flex items-center gap-2">
+              <h3 className="text-sm font-bold text-[var(--danger)] flex items-center gap-2">
                 <AlertOctagon className="w-4 h-4" />
                 Incoming Hit Calculator (SpaceTime pp. 59–69, 77)
               </h3>
-              <p className="text-[11px] text-slate-400">
-                Full static thresholds: <span className="text-rose-300 font-semibold">BP {derived.bodyPoints}</span> ·{' '}
-                <span className="text-amber-300 font-semibold">BR {derived.bruisePoints}</span> (never subtracted)
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Full static thresholds: <span className="text-[var(--danger)] font-semibold">BP {derived.bodyPoints}</span> ·{' '}
+                <span className="text-[var(--warn)] font-semibold">BR {derived.bruisePoints}</span> (never subtracted)
               </p>
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleRollHitLocation}
-                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-amber-200 flex items-center gap-1"
+                className="px-2.5 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--warn)] flex items-center gap-1"
               >
                 <Dices className="w-3.5 h-3.5" /> Roll 1d31 Loc
               </button>
               <button
                 type="button"
                 onClick={handleRollDamageDice}
-                className="px-2.5 py-1 rounded bg-rose-900/50 hover:bg-rose-800/60 border border-rose-500/50 text-[11px] text-rose-200 flex items-center gap-1"
+                className="px-2.5 py-1 rounded bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[11px] text-[var(--danger)] flex items-center gap-1"
               >
                 <Dices className="w-3.5 h-3.5" /> Roll 1d10 Tables
               </button>
@@ -542,13 +542,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
             <label className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Hit Location (p. 59 Chart 1–31 / Whole Body)
               </span>
               <select
                 value={hitLocCode}
                 onChange={(e) => handleSelectHitLoc(e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
               >
                 {ST_HIT_LOCATIONS.map((l) => (
                   <option key={l.code} value={l.code}>
@@ -560,7 +560,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Raw Damage (DV pts)
               </span>
               <input
@@ -568,18 +568,18 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 min={0}
                 value={rawDamage}
                 onChange={(e) => setRawDamage(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-rose-200"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs font-mono text-[var(--danger)]"
               />
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Damage Type (p. 60)
               </span>
               <select
                 value={damageType}
                 onChange={(e) => setDamageType(e.target.value as STDamageClass)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
               >
                 {DAMAGE_CLASSES.map((dc) => (
                   <option key={dc} value={dc}>
@@ -590,13 +590,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Weapon Effect (p. 61)
               </span>
               <select
                 value={weaponEffect}
                 onChange={(e) => setWeaponEffect(e.target.value as STWeaponEffect)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
               >
                 {(Object.keys(ST_WEAPON_EFFECT_INFO) as STWeaponEffect[]).map((k) => (
                   <option key={k} value={k}>
@@ -607,13 +607,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Special Ammo
               </span>
               <select
                 value={specialAmmo}
                 onChange={(e) => setSpecialAmmo(e.target.value as STSpecialAmmo)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
               >
                 {(Object.keys(ST_SPECIAL_AMMO_INFO) as STSpecialAmmo[]).map((k) => (
                   <option key={k} value={k}>
@@ -626,44 +626,44 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
           {/* Toggles & Flame / Manual Armor / Dice */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 text-[11px]">
-            <label className="flex items-center gap-2 bg-slate-950/70 border border-slate-800 rounded px-2.5 py-1.5 cursor-pointer">
+            <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={quickResults}
                 onChange={(e) => setQuickResults(e.target.checked)}
                 className="accent-amber-500"
               />
-              <span className="text-slate-300">Quick Results (skip 1d10)</span>
+              <span className="text-[var(--ink-main)]">Quick Results (skip 1d10)</span>
             </label>
-            <label className="flex items-center gap-2 bg-slate-950/70 border border-slate-800 rounded px-2.5 py-1.5 cursor-pointer">
+            <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={optionalNeckX4}
                 onChange={(e) => setOptionalNeckX4(e.target.checked)}
                 className="accent-rose-500"
               />
-              <span className="text-slate-300">Optional Neck x4 (&gt;1 pt)</span>
+              <span className="text-[var(--ink-main)]">Optional Neck x4 (&gt;1 pt)</span>
             </label>
-            <label className="flex items-center gap-2 bg-slate-950/70 border border-slate-800 rounded px-2.5 py-1.5 cursor-pointer">
+            <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={bcSharpThrust}
                 onChange={(e) => setBcSharpThrust(e.target.checked)}
                 className="accent-cyan-500"
               />
-              <span className="text-slate-300">Ballistic Cloth ¼(u) AV</span>
+              <span className="text-[var(--ink-main)]">Ballistic Cloth ¼(u) AV</span>
             </label>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs items-end">
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-amber-300/90 flex items-center gap-1">
+              <span className="text-[10px] text-[var(--warn)] flex items-center gap-1">
                 <Flame className="w-3 h-3" /> Flame Phase (p.77)
               </span>
               <select
                 value={flamePhase === null ? '' : String(flamePhase)}
                 onChange={(e) => setFlamePhase(e.target.value ? parseInt(e.target.value, 10) : null)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
               >
                 <option value="">Not Flame</option>
                 <option value="1">1st Phase (4x AV)</option>
@@ -677,7 +677,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Lethal 1d10 Roll</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Lethal 1d10 Roll</span>
               <input
                 type="number"
                 min={1}
@@ -685,12 +685,12 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 disabled={quickResults}
                 value={quickResults ? 5 : rollBp}
                 onChange={(e) => setRollBp(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-rose-200 disabled:opacity-50"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
               />
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Bruise 1d10 Roll</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Bruise 1d10 Roll</span>
               <input
                 type="number"
                 min={1}
@@ -698,61 +698,61 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 disabled={quickResults}
                 value={quickResults ? 5 : rollBr}
                 onChange={(e) => setRollBr(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-amber-200 disabled:opacity-50"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
               />
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Extra Col Shift</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Extra Col Shift</span>
               <input
                 type="number"
                 min={-10}
                 max={10}
                 value={manualColShift}
                 onChange={(e) => setManualColShift(parseInt(e.target.value, 10) || 0)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-200"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
               />
             </label>
 
-            <label className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 rounded px-2 py-1.5 cursor-pointer text-[11px]">
+            <label className="flex items-center gap-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 cursor-pointer text-[11px]">
               <input
                 type="checkbox"
                 checked={useManualArmor}
                 onChange={(e) => setUseManualArmor(e.target.checked)}
                 className="accent-indigo-500"
               />
-              <span className="text-slate-300">Override AV</span>
+              <span className="text-[var(--ink-main)]">Override AV</span>
             </label>
           </div>
 
           {useManualArmor && (
-            <div className="grid grid-cols-2 gap-2 bg-slate-950/70 border border-indigo-500/30 rounded p-2 text-xs">
+            <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 rounded p-2 text-xs">
               <label className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">Manual AV (x):</span>
+                <span className="text-[var(--ink-muted)]">Manual AV (x):</span>
                 <input
                   type="number"
                   min={0}
                   value={manualAvTotal}
                   onChange={(e) => setManualAvTotal(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-indigo-200"
+                  className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">BluntStop (y):</span>
+                <span className="text-[var(--ink-muted)]">BluntStop (y):</span>
                 <input
                   type="number"
                   min={0}
                   value={manualAvBlunt}
                   onChange={(e) => setManualAvBlunt(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-indigo-200"
+                  className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
                 />
               </label>
             </div>
           )}
 
           {/* Affected Stats Picker */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800 text-[11px]">
-            <span className="text-slate-400 mr-1">Apply Impairments to ({hitRes.location.region.toUpperCase()}):</span>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border-line)] text-[11px]">
+            <span className="text-[var(--ink-muted)] mr-1">Apply Impairments to ({hitRes.location.region.toUpperCase()}):</span>
             {ST_IMPAIR_STATS.map((st) => {
               const active = targetStats.includes(st);
               return (
@@ -767,8 +767,8 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   }}
                   className={`px-2 py-0.5 rounded border font-mono text-[10px] ${
                     active
-                      ? 'bg-rose-900/50 border-rose-500/60 text-rose-200'
-                      : 'bg-slate-950 border-slate-700 text-slate-500 hover:text-slate-300'
+                      ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
+                      : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
                   }`}
                 >
                   {st}
@@ -779,48 +779,48 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         </div>
 
         {/* Resolution Output & Apply Card */}
-        <div className="xl:col-span-5 rounded-xl border border-slate-700/80 bg-slate-900/90 p-4 flex flex-col justify-between gap-3">
+        <div className="xl:col-span-5 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3">
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                <Shield className="w-4 h-4 text-cyan-400" />
+            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--ink-main)] flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[var(--accent)]" />
                 Hit Resolution Breakdown
               </span>
-              <span className="text-[11px] font-mono text-cyan-300">
+              <span className="text-[11px] font-mono text-[var(--accent)]">
                 AV {hitRes.armorUsed.avTotal}/{hitRes.armorUsed.avBlunt}
               </span>
             </div>
 
-            <div className="text-[11px] text-slate-300 space-y-1 bg-slate-950/70 border border-slate-800 rounded p-2.5 font-mono">
-              <div className="text-slate-400 truncate">
+            <div className="text-[11px] text-[var(--ink-main)] space-y-1 bg-[var(--bg-well)] border border-[var(--border-line)] rounded p-2.5 font-mono">
+              <div className="text-[var(--ink-muted)] truncate">
                 Armor: {hitRes.armorUsed.layers.length > 0 ? hitRes.armorUsed.layers.join(' + ') : 'Unarmored (0/0)'}
               </div>
               <div>
-                vs Armor: <span className="text-slate-100">{hitRes.dmgVsArmor}</span> → Stopped (y):{' '}
-                <span className="text-emerald-300">{hitRes.stoppedByBlunt}</span> · Blunted:{' '}
-                <span className="text-amber-300">
+                vs Armor: <span className="text-[var(--ink-main)]">{hitRes.dmgVsArmor}</span> → Stopped (y):{' '}
+                <span className="text-[var(--ok)]">{hitRes.stoppedByBlunt}</span> · Blunted:{' '}
+                <span className="text-[var(--warn)]">
                   {hitRes.bluntedPoints} {hitRes.bluntedClass ? `(Type ${hitRes.bluntedClass})` : '(>V = 0)'}
                 </span>
               </div>
               <div>
-                Penetrated: <span className="text-rose-300">{hitRes.penetratedRaw}</span>
+                Penetrated: <span className="text-[var(--danger)]">{hitRes.penetratedRaw}</span>
                 {specialAmmo !== 'standard' && (
-                  <> → After-Pen ({ST_SPECIAL_AMMO_INFO[specialAmmo].afterPen}x): <span className="text-rose-200">{hitRes.penetratedAfterAmmo}</span></>
+                  <> → After-Pen ({ST_SPECIAL_AMMO_INFO[specialAmmo].afterPen}x): <span className="text-[var(--danger)]">{hitRes.penetratedAfterAmmo}</span></>
                 )}
                 {hitRes.locationMultApplied > 1 && hitRes.penetratedAfterAmmo > hitRes.locationThresholdApplied && (
-                  <> → Loc x{hitRes.locationMultApplied} (&gt;{hitRes.locationThresholdApplied}): <span className="text-rose-300 font-bold">{hitRes.penetratedMultiplied}</span></>
+                  <> → Loc x{hitRes.locationMultApplied} (&gt;{hitRes.locationThresholdApplied}): <span className="text-[var(--danger)] font-bold">{hitRes.penetratedMultiplied}</span></>
                 )}
               </div>
-              <div className="pt-1 border-t border-slate-800 flex items-center justify-between">
+              <div className="pt-1 border-t border-[var(--border-line)] flex items-center justify-between">
                 <span>
-                  Lethal BP Taken: <strong className="text-rose-300">{hitRes.totalBpTaken}</strong>{' '}
-                  <span className="text-slate-500">
+                  Lethal BP Taken: <strong className="text-[var(--danger)]">{hitRes.totalBpTaken}</strong>{' '}
+                  <span className="text-[var(--ink-muted)]">
                     (DL {hitRes.bpUmc.damageLevel}{hitRes.bpUmc.scaleFactorK > 1 ? ` · k=${hitRes.bpUmc.scaleFactorK}` : ''})
                   </span>
                 </span>
                 <span>
-                  Bruise BR Taken: <strong className="text-amber-300">{hitRes.totalBrTaken}</strong>{' '}
-                  <span className="text-slate-500">
+                  Bruise BR Taken: <strong className="text-[var(--warn)]">{hitRes.totalBrTaken}</strong>{' '}
+                  <span className="text-[var(--ink-muted)]">
                     (DL {hitRes.brUmc.damageLevel}{hitRes.brUmc.scaleFactorK > 1 ? ` · k=${hitRes.brUmc.scaleFactorK}` : ''})
                   </span>
                 </span>
@@ -828,41 +828,41 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </div>
 
             {/* Lethal Result Box */}
-            <div className="rounded-lg border border-rose-500/40 bg-rose-950/25 p-2.5">
+            <div className="rounded-lg border border-[var(--danger)]/50 bg-[var(--danger)]/12 p-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-rose-300">Lethal (BP) Effect</span>
+                <span className="font-bold text-[var(--danger)]">Lethal (BP) Effect</span>
                 {hitRes.lethalEffect ? (
-                  <span className="font-mono text-[11px] text-rose-200">
+                  <span className="font-mono text-[11px] text-[var(--danger)]">
                     Row {hitRes.lethalEffect.effectiveRow} / Col {hitRes.lethalEffect.effectiveCol} (Shift {hitRes.lethalEffect.totalColShift >= 0 ? `+${hitRes.lethalEffect.totalColShift}` : hitRes.lethalEffect.totalColShift})
                   </span>
                 ) : (
-                  <span className="text-[11px] text-slate-500">None (0 BP)</span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">None (0 BP)</span>
                 )}
               </div>
               {hitRes.lethalEffect && (
                 <div className="mt-1">
-                  <div className="text-sm font-mono font-bold text-rose-100">{hitRes.lethalEffect.code}</div>
-                  <div className="text-[11px] text-rose-200/80">{hitRes.lethalEffect.summary}</div>
+                  <div className="text-sm font-mono font-bold text-[var(--danger)]">{hitRes.lethalEffect.code}</div>
+                  <div className="text-[11px] text-[var(--danger)]">{hitRes.lethalEffect.summary}</div>
                 </div>
               )}
             </div>
 
             {/* Bruise Result Box */}
-            <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-2.5">
+            <div className="rounded-lg border border-[var(--warn)]/50 bg-[var(--warn)]/12 p-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-amber-300">Bruise (BR) Effect <span className="text-[10px] font-normal text-amber-400/80">(no E/F/B)</span></span>
+                <span className="font-bold text-[var(--warn)]">Bruise (BR) Effect <span className="text-[10px] font-normal text-[var(--warn)]">(no E/F/B)</span></span>
                 {hitRes.bruiseEffect ? (
-                  <span className="font-mono text-[11px] text-amber-200">
+                  <span className="font-mono text-[11px] text-[var(--warn)]">
                     Row {hitRes.bruiseEffect.effectiveRow} / Col {hitRes.bruiseEffect.effectiveCol}
                   </span>
                 ) : (
-                  <span className="text-[11px] text-slate-500">None (0 BR)</span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">None (0 BR)</span>
                 )}
               </div>
               {hitRes.bruiseEffect && (
                 <div className="mt-1">
-                  <div className="text-sm font-mono font-bold text-amber-100">{hitRes.bruiseEffect.code}</div>
-                  <div className="text-[11px] text-amber-200/80">{hitRes.bruiseEffect.summary}</div>
+                  <div className="text-sm font-mono font-bold text-[var(--warn)]">{hitRes.bruiseEffect.code}</div>
+                  <div className="text-[11px] text-[var(--warn)]">{hitRes.bruiseEffect.summary}</div>
                 </div>
               )}
             </div>
@@ -879,17 +879,17 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       </div>
 
       {/* Active Trauma Conditions, Eventually Fatal & Permanent Damage Checks */}
-      <div className="rounded-xl border border-slate-700/80 bg-slate-900/85 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-          <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
-            <HeartPulse className="w-4 h-4 text-rose-400" />
+      <div className="rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
+          <h3 className="text-sm font-bold text-[var(--warn)] flex items-center gap-2">
+            <HeartPulse className="w-4 h-4 text-[var(--danger)]" />
             Active Trauma Conditions, Stabilization (p. 66), &amp; Permanent Damage (p. 60)
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="text-slate-400">
-              Current WIL: <strong className="text-cyan-300 font-mono">{wilNow}</strong>
+            <span className="text-[var(--ink-muted)]">
+              Current WIL: <strong className="text-[var(--accent)] font-mono">{wilNow}</strong>
             </span>
-            <label className="flex items-center gap-1 text-slate-400">
+            <label className="flex items-center gap-1 text-[var(--ink-muted)]">
               Med Margin:
               <input
                 type="number"
@@ -897,10 +897,10 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 max={20}
                 value={stabMargin}
                 onChange={(e) => setStabMargin(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                className="w-12 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center font-mono text-emerald-200"
+                className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--ok)]"
               />
             </label>
-            <label className="flex items-center gap-1 text-slate-400">
+            <label className="flex items-center gap-1 text-[var(--ink-muted)]">
               MedTech TL:
               <input
                 type="number"
@@ -908,14 +908,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 max={20}
                 value={permMedTL}
                 onChange={(e) => setPermMedTL(Math.max(1, parseInt(e.target.value, 10) || 10))}
-                className="w-12 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center font-mono text-cyan-200"
+                className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--accent)]"
               />
             </label>
             {(character.activeConditions || []).length > 0 && (
               <button
                 type="button"
                 onClick={() => onUpdateInPlay((prev) => ({ ...prev, activeConditions: [] }))}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600"
+                className="px-2 py-0.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] text-[var(--ink-main)] border border-[var(--border-line)]"
               >
                 Clear All
               </button>
@@ -924,7 +924,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         </div>
 
         {(character.activeConditions || []).length === 0 ? (
-          <p className="text-xs text-slate-500 italic">
+          <p className="text-xs text-[var(--ink-muted)] italic">
             No active Stun, Daze, Unconscious, Out of It, Eventually Fatal, or Permanent Damage alerts.
           </p>
         ) : (
@@ -939,25 +939,25 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   key={cond.id}
                   className={`rounded-lg border p-2.5 text-xs space-y-1.5 ${
                     isFatal
-                      ? 'border-red-500/70 bg-red-950/40'
+                      ? 'border-[var(--danger)]/50 bg-[var(--danger)]/12'
                       : isEf
                         ? cond.efStabilized
-                          ? 'border-emerald-500/50 bg-emerald-950/20'
-                          : 'border-rose-500/60 bg-rose-950/30'
+                          ? 'border-[var(--ok)]/50 bg-[var(--ok)]/12'
+                          : 'border-[var(--danger)]/50 bg-[var(--danger)]/12'
                         : isPerm
-                          ? 'border-purple-500/60 bg-purple-950/25'
-                          : 'border-amber-500/40 bg-amber-950/15'
+                          ? 'border-[var(--accent-sec)]/50 bg-[var(--accent-sec-soft)]'
+                          : 'border-[var(--warn)]/50 bg-[var(--warn)]/12'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                        {isFatal && <Skull className="w-3.5 h-3.5 text-red-400" />}
-                        {isEf && <Stethoscope className="w-3.5 h-3.5 text-rose-400" />}
+                      <div className="font-bold text-[var(--ink-main)] flex items-center gap-1.5">
+                        {isFatal && <Skull className="w-3.5 h-3.5 text-[var(--danger)]" />}
+                        {isEf && <Stethoscope className="w-3.5 h-3.5 text-[var(--danger)]" />}
                         {cond.label}
                       </div>
                       {cond.durationNote && (
-                        <div className="text-[11px] text-slate-300/90 mt-0.5">{cond.durationNote}</div>
+                        <div className="text-[11px] text-[var(--ink-main)] mt-0.5">{cond.durationNote}</div>
                       )}
                     </div>
                     <button
@@ -968,7 +968,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           activeConditions: (prev.activeConditions || []).filter((c) => c.id !== cond.id),
                         }))
                       }
-                      className="text-slate-400 hover:text-rose-300 p-0.5"
+                      className="text-[var(--ink-muted)] hover:text-[var(--danger)] p-0.5"
                       title="Dismiss condition"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -977,10 +977,10 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
                   {/* WIL Check Helper */}
                   {wilTarget !== null && (
-                    <div className="flex items-center justify-between bg-slate-950/70 rounded px-2 py-1 text-[11px]">
-                      <span className="text-slate-300">
-                        WIL Target: <strong className="font-mono text-cyan-300">{wilTarget}</strong>{' '}
-                        <span className="text-slate-500">({wilNow} WIL - {cond.wilPenalty})</span>
+                    <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px]">
+                      <span className="text-[var(--ink-main)]">
+                        WIL Target: <strong className="font-mono text-[var(--accent)]">{wilTarget}</strong>{' '}
+                        <span className="text-[var(--ink-muted)]">({wilNow} WIL - {cond.wilPenalty})</span>
                       </span>
                       <button
                         type="button"
@@ -991,7 +991,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             `WIL Check (${cond.label}): Rolled ${r} vs ${wilTarget} → ${ok ? 'PASSED (Resist/Recover!)' : 'FAILED'}`
                           );
                         }}
-                        className="px-2 py-0.5 rounded bg-cyan-900/50 hover:bg-cyan-800/60 border border-cyan-500/50 text-cyan-200 font-semibold"
+                        className="px-2 py-0.5 rounded bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] font-semibold"
                       >
                         Roll 1d20
                       </button>
@@ -1001,15 +1001,15 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   {/* Eventually Fatal Countdown & Stabilization */}
                   {isEf && (
                     <div className="space-y-1.5 pt-1">
-                      <div className="flex items-center justify-between bg-slate-950/80 rounded px-2 py-1 text-[11px] font-mono">
+                      <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px] font-mono">
                         <span>
-                          Col <strong className="text-rose-300">E{cond.efCol}</strong> (1d10={cond.efRoll}) →{' '}
-                          <strong className={cond.efStabilized ? 'text-emerald-300' : 'text-rose-200'}>
+                          Col <strong className="text-[var(--danger)]">E{cond.efCol}</strong> (1d10={cond.efRoll}) →{' '}
+                          <strong className={cond.efStabilized ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}>
                             {cond.efCountdown}
                           </strong>
                         </span>
                         {cond.efShaded && !cond.efStabilized && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-900/70 text-red-200 font-sans font-semibold">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--danger)]/12 text-[var(--danger)] font-sans font-semibold">
                             SHADED (No First Aid)
                           </span>
                         )}
@@ -1020,14 +1020,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             type="button"
                             disabled={Boolean(cond.efShaded)}
                             onClick={() => handleStabilizeCondition(cond, 'first_aid')}
-                            className="flex-1 px-2 py-1 rounded bg-emerald-900/40 hover:bg-emerald-800/50 disabled:opacity-40 border border-emerald-500/40 text-emerald-200 text-[11px]"
+                            className="flex-1 px-2 py-1 rounded bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 disabled:opacity-40 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px]"
                           >
                             First Aid (+{stabMargin * 2} cols)
                           </button>
                           <button
                             type="button"
                             onClick={() => handleStabilizeCondition(cond, 'medicine')}
-                            className="flex-1 px-2 py-1 rounded bg-cyan-900/40 hover:bg-cyan-800/50 border border-cyan-500/40 text-cyan-200 text-[11px]"
+                            className="flex-1 px-2 py-1 rounded bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] text-[11px]"
                           >
                             Medicine (+{stabMargin * 4} cols)
                           </button>
@@ -1039,8 +1039,8 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   {/* Permanent Damage Check */}
                   {isPerm && (
                     <div className="space-y-1 pt-1">
-                      <div className="flex items-center justify-between bg-slate-950/75 rounded px-2 py-1 text-[11px]">
-                        <span className="text-purple-200">
+                      <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px]">
+                        <span className="text-[var(--accent-sec)]">
                           TL{permMedTL} Mod: <strong>{permMedTL > 10 ? `-${(permMedTL - 10) * 5}` : '0'}</strong>
                         </span>
                         <button
@@ -1051,13 +1051,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             setPermRollReport((p) => ({ ...p, [cond.id]: res.note }));
                             onNotify(res.note);
                           }}
-                          className="px-2 py-0.5 rounded bg-purple-800/60 hover:bg-purple-700/60 border border-purple-400/50 text-purple-100 font-semibold"
+                          className="px-2 py-0.5 rounded bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec)]/20 border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] font-semibold"
                         >
                           Roll 1d20 Check
                         </button>
                       </div>
                       {permRollReport[cond.id] && (
-                        <div className="text-[11px] text-purple-200 font-mono px-1">
+                        <div className="text-[11px] text-[var(--accent-sec)] font-mono px-1">
                           {permRollReport[cond.id]}
                         </div>
                       )}
@@ -1073,14 +1073,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       {/* Bottom Row: Dual Impairments Matrix + Stamina/Recovery Calculator */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Dual Impairments Matrix (p. 122) */}
-        <div className="xl:col-span-7 rounded-xl border border-slate-700/80 bg-slate-900/85 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+        <div className="xl:col-span-7 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                <Activity className="w-4 h-4 text-rose-400" />
+              <h3 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[var(--danger)]" />
                 Impairments Matrix (SpaceTime p. 122)
               </h3>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-[var(--ink-muted)]">
                 Tracks Lethal (BP, days) &amp; Bruise (BR, hours) separately. Regions at ≤ -20 are flagged UNUSABLE.
               </p>
             </div>
@@ -1093,11 +1093,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   className={`px-2 py-1 rounded text-[11px] font-semibold border ${
                     matrixMode === m
                       ? m === 'lethal'
-                        ? 'bg-rose-900/60 border-rose-400 text-rose-100'
+                        ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
                         : m === 'bruise'
-                          ? 'bg-amber-900/60 border-amber-400 text-amber-100'
-                          : 'bg-indigo-900/60 border-indigo-400 text-indigo-100'
-                      : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                          ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)]'
+                          : 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                      : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
                   }`}
                 >
                   {m === 'combined' ? 'Combined' : m === 'lethal' ? 'Lethal (BP)' : 'Bruise (BR)'}
@@ -1114,7 +1114,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     brokenLocations: { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false },
                   }))
                 }
-                className="px-2 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300"
+                className="px-2 py-1 rounded text-[11px] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 title="Clear all impairments and broken bones"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -1125,7 +1125,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
-                <tr className="border-b border-slate-700 text-[10px] uppercase text-slate-400">
+                <tr className="border-b border-[var(--border-line)] text-[10px] uppercase text-[var(--ink-muted)]">
                   <th className="text-left py-1.5 px-1.5">Region / Status</th>
                   {ST_IMPAIR_STATS.map((st) => (
                     <th key={st} className="text-center py-1.5 px-1 font-mono">
@@ -1142,11 +1142,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   return (
                     <tr
                       key={loc.key}
-                      className={`border-b border-slate-800/80 ${
-                        isUnusable ? 'bg-red-950/35' : ''
+                      className={`border-b border-[var(--border-line)] ${
+                        isUnusable ? 'bg-[var(--danger)]/12' : ''
                       }`}
                     >
-                      <td className="py-1 px-1.5 font-semibold text-slate-200 whitespace-nowrap">
+                      <td className="py-1 px-1.5 font-semibold text-[var(--ink-main)] whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span>{loc.label}</span>
                           {isUnusable && (
@@ -1166,17 +1166,17 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                               <span
                                 className={
                                   cVal <= -20
-                                    ? 'text-red-400 font-bold'
+                                    ? 'text-[var(--danger)] font-bold'
                                     : cVal < 0
-                                      ? 'text-rose-300 font-semibold'
-                                      : 'text-slate-600'
+                                      ? 'text-[var(--danger)] font-semibold'
+                                      : 'text-[var(--ink-muted)]'
                                 }
                                 title={`Lethal: ${lVal}, Bruise: ${bVal}`}
                               >
                                 {cVal}
                               </span>
                               {(lVal < 0 || bVal < 0) && (
-                                <div className="text-[9px] text-slate-500 leading-none">
+                                <div className="text-[9px] text-[var(--ink-muted)] leading-none">
                                   {lVal}/{bVal}
                                 </div>
                               )}
@@ -1193,10 +1193,10 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                               onChange={(e) =>
                                 handleEditMatrixCell(matrixMode, loc.key, st, parseInt(e.target.value, 10) || 0)
                               }
-                              className={`w-12 bg-slate-950 border rounded px-1 py-0.5 text-center font-mono text-xs ${
+                              className={`w-12 bg-[var(--bg-well)] border rounded px-1 py-0.5 text-center font-mono text-xs ${
                                 matrixMode === 'lethal'
-                                  ? 'border-rose-700/60 text-rose-200'
-                                  : 'border-amber-700/60 text-amber-200'
+                                  ? 'border-[var(--danger)]/50 text-[var(--danger)]'
+                                  : 'border-[var(--warn)]/50 text-[var(--warn)]'
                               }`}
                             />
                           </td>
@@ -1216,8 +1216,8 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           }
                           className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 ${
                             isBroken
-                              ? 'bg-amber-800/60 border-amber-400 text-amber-100 font-bold'
-                              : 'bg-slate-950 border-slate-700 text-slate-500 hover:text-slate-300'
+                              ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)] font-bold'
+                              : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
                           }`}
                           title="Broken bone: first 1 pt of lethal impairment takes 4x time to heal (p. 62)"
                         >
@@ -1227,20 +1227,20 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     </tr>
                   );
                 })}
-                <tr className="bg-slate-950/90 font-bold">
-                  <td className="py-1.5 px-1.5 text-slate-300">TOTAL MODS</td>
+                <tr className="bg-[var(--bg-well)] font-bold">
+                  <td className="py-1.5 px-1.5 text-[var(--ink-main)]">TOTAL MODS</td>
                   {ST_IMPAIR_STATS.map((st) => (
                     <td
                       key={st}
                       className={`py-1.5 px-1 text-center font-mono ${
-                        derived.impairmentTotals[st] < 0 ? 'text-rose-300' : 'text-slate-500'
+                        derived.impairmentTotals[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
                       }`}
                     >
                       {derived.impairmentTotals[st]}
                     </td>
                   ))}
-                  <td className="py-1.5 px-1 text-center text-[10px] text-slate-400">
-                    Skill Net: <span className="font-mono text-rose-300">{derived.totalSkillPenalty}</span>
+                  <td className="py-1.5 px-1 text-center text-[10px] text-[var(--ink-muted)]">
+                    Skill Net: <span className="font-mono text-[var(--danger)]">{derived.totalSkillPenalty}</span>
                   </td>
                 </tr>
               </tbody>
@@ -1249,23 +1249,23 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         </div>
 
         {/* Stamina/Exertion Loss & Recovery Table (pp. 27, 67) */}
-        <div className="xl:col-span-5 rounded-xl border border-slate-700/80 bg-slate-900/85 p-4 space-y-3">
-          <div className="border-b border-slate-800 pb-2">
-            <h3 className="text-sm font-bold text-emerald-300 flex items-center gap-2">
+        <div className="xl:col-span-5 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="border-b border-[var(--border-line)] pb-2">
+            <h3 className="text-sm font-bold text-[var(--ok)] flex items-center gap-2">
               <Clock className="w-4 h-4" />
               Stamina Loss &amp; Recovery Table (pp. 27, 67)
             </h3>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-[var(--ink-muted)]">
               Stamina Loss applies -1 per point to STA, STR, &amp; all Skills. Recovers 1 pt / 15m rest (1h active-rest).
             </p>
           </div>
 
           {/* Stamina Loss & Drug Impairment */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div className="rounded-lg border border-amber-500/30 bg-slate-950/75 p-2.5 space-y-1.5">
+            <div className="rounded-lg border border-[var(--warn)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-amber-300">Stamina Loss</span>
-                <span className="font-mono text-xs text-amber-200">-{character.staminaLoss || 0}</span>
+                <span className="text-[11px] font-semibold text-[var(--warn)]">Stamina Loss</span>
+                <span className="font-mono text-xs text-[var(--warn)]">-{character.staminaLoss || 0}</span>
               </div>
               <div className="flex items-center gap-1">
                 <button
@@ -1273,7 +1273,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   onClick={() =>
                     onUpdateInPlay((p) => ({ ...p, staminaLoss: Math.max(0, (p.staminaLoss || 0) - 1) }))
                   }
-                  className="flex-1 py-1 rounded bg-emerald-900/40 hover:bg-emerald-800/50 border border-emerald-500/40 text-emerald-200 text-[11px]"
+                  className="flex-1 py-1 rounded bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px]"
                 >
                   -1 Recover
                 </button>
@@ -1282,22 +1282,22 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   onClick={() =>
                     onUpdateInPlay((p) => ({ ...p, staminaLoss: (p.staminaLoss || 0) + 1 }))
                   }
-                  className="flex-1 py-1 rounded bg-amber-900/40 hover:bg-amber-800/50 border border-amber-500/40 text-amber-200 text-[11px]"
+                  className="flex-1 py-1 rounded bg-[var(--warn)]/12 hover:bg-[var(--warn)]/20 border border-[var(--warn)]/50 text-[var(--warn)] text-[11px]"
                 >
                   +1 Failed STA
                 </button>
               </div>
               {derived.exhausted && (
-                <div className="text-[10px] text-rose-300 flex items-center gap-1">
+                <div className="text-[10px] text-[var(--danger)] flex items-center gap-1">
                   <AlertTriangle className="w-3 h-3" /> EXHAUSTED (0 STA)
                 </div>
               )}
             </div>
 
-            <div className="rounded-lg border border-purple-500/30 bg-slate-950/75 p-2.5 space-y-1.5">
+            <div className="rounded-lg border border-[var(--accent-sec)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-purple-300">Drug Impair</span>
-                <span className="font-mono text-xs text-purple-200">-{character.drugImpairment || 0}</span>
+                <span className="text-[11px] font-semibold text-[var(--accent-sec)]">Drug Impair</span>
+                <span className="font-mono text-xs text-[var(--accent-sec)]">-{character.drugImpairment || 0}</span>
               </div>
               <div className="flex items-center gap-1">
                 <button
@@ -1305,7 +1305,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   onClick={() =>
                     onUpdateInPlay((p) => ({ ...p, drugImpairment: Math.max(0, (p.drugImpairment || 0) - 1) }))
                   }
-                  className="flex-1 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px]"
+                  className="flex-1 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] text-[11px]"
                 >
                   -1
                 </button>
@@ -1314,23 +1314,23 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   onClick={() =>
                     onUpdateInPlay((p) => ({ ...p, drugImpairment: (p.drugImpairment || 0) + 1 }))
                   }
-                  className="flex-1 py-1 rounded bg-purple-900/40 hover:bg-purple-800/50 border border-purple-500/40 text-purple-200 text-[11px]"
+                  className="flex-1 py-1 rounded bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec-soft)] border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] text-[11px]"
                 >
                   +1 Drug
                 </button>
               </div>
-              <div className="text-[10px] text-slate-400">Clears 1/10th max effect/hr</div>
+              <div className="text-[10px] text-[var(--ink-muted)]">Clears 1/10th max effect/hr</div>
             </div>
           </div>
 
           {/* Care Condition Controls */}
           <div className="grid grid-cols-2 gap-2 text-xs">
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Care Condition (p. 67)</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Care Condition (p. 67)</span>
               <select
                 value={careCondition}
                 onChange={(e) => setCareCondition(e.target.value as STCareCondition)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
               >
                 <option value="poor">Poor (-10 CON)</option>
                 <option value="fair">Fair (-5 CON)</option>
@@ -1341,11 +1341,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Activity Level</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Activity Level</span>
               <select
                 value={activityLevel}
                 onChange={(e) => setActivityLevel(e.target.value as STActivityLevel)}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-100"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
               >
                 <option value="resting">Resting / Bedrest (1x)</option>
                 <option value="moderate">Moderate Activity (½ rate / 2x time)</option>
@@ -1354,32 +1354,32 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-slate-400">Medical Tech Level (TL-10)</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Medical Tech Level (TL-10)</span>
               <input
                 type="number"
                 min={1}
                 max={20}
                 value={recoveryTL}
                 onChange={(e) => setRecoveryTL(Math.max(1, parseInt(e.target.value, 10) || 10))}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-cyan-200"
+                className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
               />
             </label>
 
             {careCondition === 'trained' ? (
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-slate-400">Caregiver Med/FA Skill</span>
+                <span className="text-[10px] text-[var(--ink-muted)]">Caregiver Med/FA Skill</span>
                 <input
                   type="number"
                   min={0}
                   max={30}
                   value={trainedSkill}
                   onChange={(e) => setTrainedSkill(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-emerald-200"
+                  className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--ok)]"
                 />
               </label>
             ) : (
               <div className="flex flex-col justify-end">
-                <div className="bg-slate-950/70 border border-slate-800 rounded px-2 py-1 text-[11px] font-mono text-emerald-300">
+                <div className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-[11px] font-mono text-[var(--ok)]">
                   Eff CON: <strong>{recovery.effectiveCon}</strong>
                 </div>
               </div>
@@ -1387,63 +1387,63 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           </div>
 
           {/* Recovery Times Readout */}
-          <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-2.5 text-[11px] font-mono space-y-1">
+          <div className="rounded-lg bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5 text-[11px] font-mono space-y-1">
             <div className="flex justify-between">
-              <span className="text-rose-300">Lethal (BP):</span>
-              <span className="text-slate-200">
+              <span className="text-[var(--danger)]">Lethal (BP):</span>
+              <span className="text-[var(--ink-main)]">
                 {recovery.lethalDaysPerPoint}d/pt · Full: <strong>{healingSummary.lethalFullDays}d</strong>
                 {healingSummary.maxLethalBroken ? ` (incl. ${recovery.brokenFirstPointDays}d broken)` : ''}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-amber-300">Bruise (BR):</span>
-              <span className="text-slate-200">
+              <span className="text-[var(--warn)]">Bruise (BR):</span>
+              <span className="text-[var(--ink-main)]">
                 {recovery.bruiseHoursPerPoint}h/pt · Full: <strong>{healingSummary.bruiseFullHours}h</strong>
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-cyan-300">Stamina:</span>
-              <span className="text-slate-200">
+              <span className="text-[var(--accent)]">Stamina:</span>
+              <span className="text-[var(--ink-main)]">
                 {recovery.staminaMinutesPerPoint}m/pt · Full: <strong>{healingSummary.staminaFullMin}m</strong>
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-purple-300">Drugs:</span>
-              <span className="text-slate-400">{recovery.drugStepNote}</span>
+              <span className="text-[var(--accent-sec)]">Drugs:</span>
+              <span className="text-[var(--ink-muted)]">{recovery.drugStepNote}</span>
             </div>
           </div>
 
           {/* Pass Time / Heal Step Buttons */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
               Pass Time / Heal Step
             </div>
             <div className="grid grid-cols-5 gap-1.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => handlePassTimeHeal('15m')}
-                className="py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 font-semibold"
+                className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--accent)] font-semibold"
               >
                 +15m
               </button>
               <button
                 type="button"
                 onClick={() => handlePassTimeHeal('1h')}
-                className="py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-200 font-semibold"
+                className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--warn)] font-semibold"
               >
                 +1 hr
               </button>
               <button
                 type="button"
                 onClick={() => handlePassTimeHeal('1d')}
-                className="py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-200 font-semibold"
+                className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold"
               >
                 +1 day
               </button>
               <button
                 type="button"
                 onClick={() => handlePassTimeHeal('1w')}
-                className="py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-300 font-semibold"
+                className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold"
               >
                 +1 wk
               </button>

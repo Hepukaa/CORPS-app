@@ -39,8 +39,9 @@ export interface STSkillCatalogEntry {
 }
 
 export const ST_NATIVE_LANGUAGES: { name: string; diff: number; note: string }[] = [
-  { name: 'Anglic (INT)(+0)', diff: 0, note: 'Standard Earth/Solar trade tongue (p. 37)' },
-  { name: 'Uman (INT)(+0)', diff: 0, note: 'Uman native language (p. 37)' },
+  { name: 'Anglic (INT)(+0)', diff: 0, note: 'Standard Earth/Solar trade tongue (+0, p. 37)' },
+  { name: 'English (INT)(+0)', diff: 0, note: 'Standard Terran language (+0, p. 37)' },
+  { name: 'Uman (INT)(+0)', diff: 0, note: 'Uman native language (+0, p. 37)' },
   { name: 'Mandarin (INT)(+0)', diff: 0, note: 'Terran native language (+0)' },
   { name: 'Spanish (INT)(+0)', diff: 0, note: 'Terran native language (+0)' },
   { name: 'Japanese (INT)(+0)', diff: 0, note: 'Terran native language (+0)' },
@@ -61,7 +62,8 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   { name: 'Bow', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'archery_thrown', note: 'Longbow, recurve, compound' },
   { name: 'Crossbow', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'archery_thrown', note: 'Mechanical & repeating crossbows' },
   { name: 'Throwing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'archery_thrown', note: 'Grenades, knives, spears, shuriken' },
-  { name: 'Martial Arts', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Combat', closeGroup: 'unarmed', note: '+2 effective STR/level for unarmed Punch/Kick (p. 33)' },
+  { name: 'Martial Arts', attr: 'DEX', attrs: ['DEX'], diff: 6, category: 'Combat', closeGroup: 'unarmed', note: 'SpaceTime p. 33 (DEX)(+6): +2 effective STR/level for unarmed Punch/Kick' },
+  { name: 'Martial Arts (TimeLords)', attr: 'STR', attrs: ['STR', 'DEX'], diff: 2, category: 'Combat', closeGroup: 'unarmed', note: 'TimeLords 2E (STR/DEX)(+2): +2 effective STR/level for unarmed Punch/Kick' },
   { name: 'Brawling / HTH', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Combat', closeGroup: 'unarmed', note: 'Unarmed punching, kicking, dirty fighting' },
   { name: 'Boxing', attr: 'DEX', attrs: ['DEX'], diff: 2, category: 'Combat', closeGroup: 'unarmed', note: 'Focused strikes & footwork' },
   { name: 'Wrestling / Grappling', attr: 'DEX', attrs: ['DEX', 'STR'], diff: 2, category: 'Combat', closeGroup: 'unarmed', note: 'Holds, pins, throws, takedowns' },
@@ -102,7 +104,7 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   { name: 'Animal Handling', attr: 'INT', attrs: ['INT', 'WIL'], diff: 2, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Training & calming beasts' },
   { name: 'Scrounging', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Outdoors & Social', closeGroup: 'outdoors_survival', note: 'Locating scarce supplies & parts' },
   { name: 'Climbing', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Rock, urban & rope ascent' },
-  { name: 'Catfall', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Reduces falling damage' },
+  { name: 'Catfall', attr: 'STR', attrs: ['STR', 'DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'SpaceTime p. 34 (STR/DEX)(+0): Reduces falling damage' },
   { name: 'Acrobatics', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Tumbling, vaults, balance' },
   { name: 'Swimming', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Surface & underwater swimming' },
   { name: 'Running', attr: 'STA', attrs: ['STA'], diff: 0, category: 'Outdoors & Social', closeGroup: 'athletics', note: 'Sprint & distance endurance' },
@@ -161,8 +163,9 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   { name: 'Fine Arts / Photography', attr: 'INT', attrs: ['INT', 'DEX'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', note: 'Drawing, holo-capture, sculpting' },
   { name: 'Writing / Journalism', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Arts & Sciences', closeGroup: 'arts_performance', requiresReading: true },
 
-  // ── LANGUAGES (p. 37) ──
+  // ── LANGUAGES (p. 37: Standard languages are +0; Space/Street/Trade are -5; Jargon is -10) ──
   { name: 'Anglic', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Standard trade language (+0, p. 37)' },
+  { name: 'English', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Standard spoken/written language (+0, p. 37)' },
   { name: 'Uman', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Uman language (+0, p. 37)' },
   { name: 'Mandarin', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
   { name: 'Japanese', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
@@ -172,8 +175,10 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   { name: 'French', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
   { name: 'German', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
   { name: 'Arabic', attr: 'INT', attrs: ['INT'], diff: 0, category: 'Languages', closeGroup: 'languages', note: 'Terran language (+0)' },
-  { name: 'Space (Cant)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Spacer cant/jargon (-5, p. 37)' },
-  { name: 'Street (Slang)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Street slang/jargon (-5, p. 37)' },
+  { name: 'Space (Cant)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Spacer cant (-5, p. 37)' },
+  { name: 'Street (Slang)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Street slang (-5, p. 37)' },
+  { name: 'Trade (Cant)', attr: 'INT', attrs: ['INT'], diff: -5, category: 'Languages', closeGroup: 'languages', note: 'Trade cant (-5, p. 37)' },
+  { name: 'Jargon (Specialist)', attr: 'INT', attrs: ['INT'], diff: -10, category: 'Languages', closeGroup: 'languages', note: 'Technical/professional jargon (-10, p. 37)' },
   { name: 'Sign Language', attr: 'DEX', attrs: ['DEX', 'INT'], diff: -2, category: 'Languages', closeGroup: 'languages', note: 'Silent hand signals' },
 
   // ── MEDICAL (p. 37) ──
@@ -184,8 +189,8 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   { name: 'Forensics', attr: 'INT', attrs: ['INT', 'PER'], diff: 4, category: 'Medical', closeGroup: 'medical', requiresReading: true, note: 'Autopsy & crime-scene analysis' },
 
   // ── CRIMINAL & COVERT (pp. 34–39) ──
-  { name: 'Stealth', attr: 'DEX', attrs: ['DEX'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Silent movement & concealment' },
-  { name: 'Searching', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Finding hidden items, traps, clues' },
+  { name: 'Stealth', attr: 'INT', attrs: ['INT', 'DEX'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'SpaceTime p. 39 (INT/DEX)(+0): Silent movement & concealment' },
+  { name: 'Searching', attr: 'INT', attrs: ['INT', 'PER'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'SpaceTime p. 38 (INT/PER)(+0): Finding hidden items, traps, clues' },
   { name: 'Observation', attr: 'PER', attrs: ['PER'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Spotting ambushes & subtle details' },
   { name: 'Shadowing / Surveillance', attr: 'PER', attrs: ['PER', 'INT'], diff: 0, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Tailing targets undetected' },
   { name: 'Lockpicking', attr: 'DEX', attrs: ['DEX'], diff: 4, category: 'Criminal & Covert', closeGroup: 'stealth_criminal', note: 'Mechanical locks & safes' },
@@ -325,22 +330,22 @@ export const ST_CHARACTER_TEMPLATES: STTemplateDef[] = [
           POW: { base: 0, adj: 0, bank: 0 },
         },
         traits: [
-          { id: makeStId('tr'), name: '18 max on STR', value: -4, pool: 'A' },
-          { id: makeStId('tr'), name: 'Impulsive-2', value: -2, pool: 'A' },
-          { id: makeStId('tr'), name: 'Overconfident-4', value: -4, pool: 'A' },
-          { id: makeStId('tr'), name: 'Stubborn-3', value: -3, pool: 'A' },
+          { id: makeStId('tr'), name: '18 max on STR', value: -4, pool: 'A', category: 'attr_max' },
+          { id: makeStId('tr'), name: 'Impulsive-2', value: -2, pool: 'A', category: 'psych' },
+          { id: makeStId('tr'), name: 'Overconfident-4', value: -4, pool: 'A', category: 'psych' },
+          { id: makeStId('tr'), name: 'Stubborn-3', value: -3, pool: 'A', category: 'psych' },
         ],
         skills: [
           { id: makeStId('sk'), name: 'Pistol (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 14, skillDiff: 0, bank: 0, isCatalog: true },
           { id: maId, name: 'Martial Arts (DEX)(+6)', attr: 'DEX', attrs: ['DEX'], level: 22, skillDiff: 6, bank: 0, isCatalog: true },
           { id: makeStId('sk'), name: 'Auto-Driving (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 12, skillDiff: 0, bank: 0, isCatalog: true },
           { id: makeStId('sk'), name: 'Knife (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 13, skillDiff: 0, bank: 3, isCatalog: true },
-          { id: makeStId('sk'), name: 'Korean (INT)(-5)', attr: 'INT', attrs: ['INT'], level: 12, skillDiff: -5, bank: 0 },
-          { id: makeStId('sk'), name: 'English (INT)(-5)', attr: 'INT', attrs: ['INT'], level: 12, skillDiff: -5, bank: 0 },
+          { id: makeStId('sk'), name: 'Korean (INT)(+0)', attr: 'INT', attrs: ['INT'], level: 14, skillDiff: 0, bank: 0, isFreeNative: true, isCatalog: true },
+          { id: makeStId('sk'), name: 'English (INT)(+0)', attr: 'INT', attrs: ['INT'], level: 12, skillDiff: 0, bank: 0, isCatalog: true },
           { id: makeStId('sk'), name: 'Climbing (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 15, skillDiff: 0, bank: 0, isCatalog: true },
-          { id: makeStId('sk'), name: 'Catfall (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 14, skillDiff: 0, bank: 0, isCatalog: true },
-          { id: makeStId('sk'), name: 'Searching (INT)', attr: 'INT', attrs: ['INT'], level: 10, skillDiff: 0, bank: 0 },
-          { id: makeStId('sk'), name: 'Stealth (DEX)(+0)', attr: 'DEX', attrs: ['DEX'], level: 18, skillDiff: 0, customApt: 3, bank: 0, isCatalog: true },
+          { id: makeStId('sk'), name: 'Catfall (STR/DEX)(+0)', attr: 'STR', attrs: ['STR', 'DEX'], level: 14, skillDiff: 0, bank: 0, isCatalog: true },
+          { id: makeStId('sk'), name: 'Searching (INT/PER)(+0)', attr: 'INT', attrs: ['INT', 'PER'], level: 10, skillDiff: 0, bank: 0, isCatalog: true },
+          { id: makeStId('sk'), name: 'Stealth (INT/DEX)(+0)', attr: 'INT', attrs: ['INT', 'DEX'], level: 18, skillDiff: 0, bank: 0, isCatalog: true },
         ],
       });
     },

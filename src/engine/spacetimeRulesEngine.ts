@@ -1370,8 +1370,8 @@ export function calcCyberspaceState(
 
   const activeItems = (cyb.programs || []).filter((p) => p.active);
   const activeLoad = activeItems.reduce((sum, p) => {
-    const effLvl = Math.max(0, Math.round(p.level) - Math.max(0, Math.round(p.degradation || 0)));
-    return sum + effLvl * effLvl;
+    const baseLvl = Math.max(0, Math.round(Number(p.level) || 0));
+    return sum + baseLvl * baseLvl;
   }, 0);
 
   const loadPct = maxLoad > 0 ? Math.round((activeLoad / maxLoad) * 1000) / 10 : 0;
@@ -1397,7 +1397,15 @@ export function calcCyberspaceState(
     mentalSpeedEff = Math.max(1, mentalSpeedBase - mentalSpeedPenalty);
   }
 
+  // Renegade Dreams p. 34: No Speed chart in cyberspace — full effectiveness on all 10 phases when jacked in
   const actions = stActionsForSpeed(Math.max(1, mentalSpeedEff));
+  const mentalPhases = disconnected
+    ? []
+    : cyb.jackedIn
+      ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      : actions.phases;
+  const mentalOffPhaseMod = disconnected ? -10 : cyb.jackedIn ? 0 : actions.offPhaseMod;
+
   const activeCount = activeItems.length;
   const simultaneousCap = cyberIntApt;
   const simultaneousOverBy = Math.max(0, activeCount - simultaneousCap);
@@ -1417,8 +1425,8 @@ export function calcCyberspaceState(
     mentalSpeedBase,
     mentalSpeedPenalty,
     mentalSpeedEff,
-    mentalPhases: disconnected ? [] : actions.phases,
-    mentalOffPhaseMod: disconnected ? -10 : actions.offPhaseMod,
+    mentalPhases,
+    mentalOffPhaseMod,
     disconnected,
     severeOverload,
     activeCount,

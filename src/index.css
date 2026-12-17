@@ -10,6 +10,7 @@
     /* Crisp Azure & Ice-Slate (Light) */
     --bg-canvas: #eef4fb;
     --bg-surface: #ffffff;
+    --bg-card: #ffffff;
     --bg-well: #e1ecf8;
     --bg-hover: #d2e3f6;
     --border-line: #b8cde6;
@@ -30,6 +31,7 @@
     /* Cobalt & Midnight-Slate (Dark) */
     --bg-canvas: #0b1424;
     --bg-surface: #121f36;
+    --bg-card: #121f36;
     --bg-well: #1a2c4a;
     --bg-hover: #243a5e;
     --border-line: #2d466d;

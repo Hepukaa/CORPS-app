@@ -235,19 +235,24 @@ import {
   createCharShare,
   createSharedCollection,
   deleteCharShare,
+  SavedEabaRecord,
+  SavedSpaceTimeRecord,
   deleteCloudBuild,
   deleteCloudCharacter,
   deleteCloudMap,
   deleteCloudNpcEncounter,
   deleteCloudSkillTree,
+  deleteCloudSpaceTimeChar,
   deleteLocalBuild,
   deleteLocalCharacter,
+  deleteLocalEabaChar,
   deleteLocalMap,
   deleteLocalNpcEncounter,
   deleteLocalSkillTree,
   deletePartyCarry,
   deletePartySkillTree,
   deleteSharedCollection,
+  getPayloadSystem,
   listCloudBuilds,
   listCloudCharacters,
   listCloudMaps,
@@ -258,6 +263,7 @@ import {
   listMyShares,
   loadLocalBuilds,
   loadLocalCharacters,
+  loadLocalEabaChars,
   loadLocalMaps,
   loadLocalNpcEncounters,
   loadLocalSkillTrees,
@@ -277,12 +283,17 @@ import {
   sanitizePresencePrivacy,
   saveCloudBuild,
   saveCloudCharacter,
+  saveCloudEabaChar,
   saveCloudMap,
   saveCloudNpcEncounter,
   saveCloudSkillTree,
+  saveCloudSpaceTimeChar,
   saveUserSubscription,
   sendPartyChatMessage,
   setPartyCampaignActive,
+  toEabaRecordFromCloud,
+  toSpaceTimeRecordFromCloud,
+  upsertLocalEabaChar,
   subscribeMyDmThreads,
   subscribeToBlockedUsers,
   subscribeToFriendRequests,
@@ -328,6 +339,7 @@ import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
 import { SpaceTimeSheetView } from './components/SpaceTimeSheetView';
+import type { EabaCharacter } from './engine/eabaConverter';
 import {
   SpaceTimeCharacter,
   convertForgeBuildToTimeLords,
@@ -702,8 +714,22 @@ function WorkbenchApp() {
 
   const [localChars, setLocalChars] = useState<SavedCharacterRecord[]>(() => loadLocalCharacters());
   const [cloudChars, setCloudChars] = useState<SavedCharacterRecord[]>([]);
+  const [cloudSpaceTimeChars, setCloudSpaceTimeChars] = useState<(SavedSpaceTimeRecord & { storage: 'cloud' })[]>([]);
+  const [stCloudSaving, setStCloudSaving] = useState(false);
+  const [stCloudSaveStatus, setStCloudSaveStatus] = useState('');
+  const [localEabaChars, setLocalEabaChars] = useState<SavedEabaRecord[]>(() => loadLocalEabaChars());
+  const [cloudEabaChars, setCloudEabaChars] = useState<SavedEabaRecord[]>([]);
   const [charSaving, setCharSaving] = useState(false);
   const [charSaveStatus, setCharSaveStatus] = useState('');
+
+  const allEabaRecords = useMemo(() => {
+    const map = new Map<string, SavedEabaRecord>();
+    for (const c of cloudEabaChars) map.set(c.id, { ...c, storage: 'cloud' });
+    for (const l of localEabaChars) {
+      if (!map.has(l.id)) map.set(l.id, { ...l, storage: 'local' });
+    }
+    return [...map.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }, [cloudEabaChars, localEabaChars]);
   const lastCharEditAtRef = useRef<number>(0);
   const suppressEditMarkRef = useRef<boolean>(true);
   const lastPresenceStateRef = useRef<PresenceActivityState | null>(null);
@@ -988,7 +1014,16 @@ function WorkbenchApp() {
       ]);
       setCloudBuilds(bList);
       setCloudMaps(mList);
-      setCloudChars(cList);
+      const corpsCloudList = cList.filter((c) => getPayloadSystem(c.payloadJson) === 'corps');
+      const stCloudList = cList
+        .filter((c) => getPayloadSystem(c.payloadJson) === 'spacetime')
+        .map(toSpaceTimeRecordFromCloud);
+      const eabaCloudList = cList
+        .filter((c) => getPayloadSystem(c.payloadJson) === 'eaba')
+        .map(toEabaRecordFromCloud);
+      setCloudChars(corpsCloudList);
+      setCloudSpaceTimeChars(stCloudList);
+      setCloudEabaChars(eabaCloudList);
       setMyShares(sList);
       setMyCharShares(csList);
       setMyParties(pList);
@@ -997,7 +1032,7 @@ function WorkbenchApp() {
       if (charErrMsg) {
         showToast(charErrMsg);
       }
-      return { bList, mList, cList, sList, csList, pList, nList, stList };
+      return { bList, mList, cList: corpsCloudList, sList, csList, pList, nList, stList };
     } catch (err) {
       console.error('Failed loading cloud library:', err);
       showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
@@ -1015,6 +1050,8 @@ function WorkbenchApp() {
       setCloudBuilds([]);
       setCloudMaps([]);
       setCloudChars([]);
+      setCloudSpaceTimeChars([]);
+      setCloudEabaChars([]);
       setMyShares([]);
       setMyCharShares([]);
       setMyParties([]);
@@ -1023,6 +1060,94 @@ function WorkbenchApp() {
       setCloudSkillTrees([]);
     }
   }, [authReady, user?.uid]);
+
+  const handleSaveSpaceTimeToCloud = async (ch: SpaceTimeCharacter) => {
+    if (!user?.uid) {
+      showToast('Sign in with Google to save SpaceTime / TimeLords characters to the Cloud.');
+      return;
+    }
+    setStCloudSaving(true);
+    try {
+      const now = Date.now();
+      const existing = cloudSpaceTimeChars.find((r) => r.id === ch.id);
+      const rec: SavedSpaceTimeRecord = {
+        id: ch.id || makeSafeId('stchar'),
+        name: ch.name || 'Unnamed Operative',
+        background: ch.background || '',
+        age: ch.age || '',
+        folder: ch.folder || 'SpaceTime',
+        payloadJson: JSON.stringify(ch),
+        createdAtMs: existing?.createdAtMs || now,
+        updatedAtMs: now,
+      };
+      const saved = await saveCloudSpaceTimeChar(user.uid, rec, Boolean(existing));
+      setCloudSpaceTimeChars((prev) => {
+        const idx = prev.findIndex((x) => x.id === saved.id);
+        return idx >= 0 ? prev.map((x, i) => (i === idx ? saved : x)) : [saved, ...prev];
+      });
+      const hhmm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setStCloudSaveStatus(`Saved to Cloud ${hhmm}`);
+      showToast(`Saved "${saved.name}" to Firebase Cloud!`);
+    } catch (err) {
+      console.error('Failed saving SpaceTime character to cloud:', err);
+      showToast(err instanceof Error ? err.message : 'Failed to save SpaceTime character to Cloud.');
+    } finally {
+      setStCloudSaving(false);
+    }
+  };
+
+  const handleDeleteCloudSpaceTime = async (id: string) => {
+    if (!user?.uid) return;
+    try {
+      await deleteCloudSpaceTimeChar(user.uid, id);
+      setCloudSpaceTimeChars((prev) => prev.filter((x) => x.id !== id));
+      showToast('Deleted SpaceTime character from Cloud.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete Cloud SpaceTime character.');
+    }
+  };
+
+  const handleSaveEabaCharacter = async (eabaChar: EabaCharacter, saveToCloud: boolean) => {
+    const now = Date.now();
+    const rec: SavedEabaRecord = {
+      id: eabaChar.id || makeSafeId('eaba'),
+      name: eabaChar.name || 'Converted EABA Character',
+      sourceSystem: eabaChar.sourceSystem,
+      sourceCharacterName: eabaChar.sourceCharacterName,
+      payloadJson: JSON.stringify(eabaChar),
+      storage: saveToCloud && user?.uid ? 'cloud' : 'local',
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    const nextLocal = upsertLocalEabaChar(rec);
+    setLocalEabaChars(nextLocal);
+    if (saveToCloud && user?.uid) {
+      try {
+        const isExisting = cloudEabaChars.some((c) => c.id === rec.id);
+        const saved = await saveCloudEabaChar(user.uid, rec, isExisting);
+        setCloudEabaChars((prev) => {
+          const idx = prev.findIndex((x) => x.id === saved.id);
+          return idx >= 0 ? prev.map((x, i) => (i === idx ? saved : x)) : [saved, ...prev];
+        });
+      } catch (err) {
+        console.error('Failed saving EABA character to cloud:', err);
+        showToast(err instanceof Error ? err.message : 'Saved locally, but Cloud sync failed.');
+      }
+    }
+  };
+
+  const handleDeleteEabaRecord = async (id: string, storage?: 'local' | 'cloud') => {
+    setLocalEabaChars(deleteLocalEabaChar(id));
+    if (storage === 'cloud' && user?.uid) {
+      try {
+        await deleteCloudCharacter(user.uid, id);
+        setCloudEabaChars((prev) => prev.filter((c) => c.id !== id));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not delete Cloud EABA character.');
+      }
+    }
+    showToast('Deleted converted EABA character.');
+  };
 
   // Real-time synced bookmarks & joined parties across Web & Desktop
   useEffect(() => {
@@ -4175,6 +4300,7 @@ function WorkbenchApp() {
             }}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
+            onSaveEabaCharacter={handleSaveEabaCharacter}
           />
         ) : workspaceMode === 'spacetime' ? (
           <SpaceTimeSheetView
@@ -4183,6 +4309,16 @@ function WorkbenchApp() {
             savedBuilds={allBuilds}
             corpsCharacter={character}
             savedCorpsCharacters={allChars}
+            isSignedIn={Boolean(user)}
+            cloudSavedRecords={cloudSpaceTimeChars}
+            cloudSaving={stCloudSaving}
+            cloudSaveStatus={stCloudSaveStatus}
+            onSaveToCloud={handleSaveSpaceTimeToCloud}
+            onDeleteCloudRecord={handleDeleteCloudSpaceTime}
+            onRequestSignIn={() => void handleSignIn()}
+            savedEabaRecords={allEabaRecords}
+            onSaveEabaCharacter={handleSaveEabaCharacter}
+            onDeleteEabaRecord={handleDeleteEabaRecord}
             onConvertToCorps={(corpsConv, report) => {
               const newTabId = makeSafeId('tab');
               setCharTabs((prev) => [

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
+  ArrowRightLeft,
   Backpack,
   Calculator,
   Check,
@@ -32,6 +33,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { SystemConverterModal } from './SystemConverterModal';
+import type { EabaCharacter } from '../engine/eabaConverter';
 import {
   AspPoolSource,
   BODY_LIMB_KEYS,
@@ -250,6 +253,7 @@ interface CharacterSheetViewProps {
   onOpenPartyInSidebar?: (partyCode?: string) => void;
   savingBusy: boolean;
   saveStatus: string;
+  onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
 }
 
 type CharSubTab =
@@ -500,6 +504,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onOpenPartyInSidebar,
   savingBusy,
   saveStatus,
+  onSaveEabaCharacter,
 }) => {
   const isSharedTab = activeTab.kind === 'shared';
   const isLocked = isSharedTab || activeTab.locked;
@@ -533,6 +538,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   // CORPS Basic pp. 28–29 Loans & Debt Manager state
   const [loansPanelOpen, setLoansPanelOpen] = useState(false);
   const [showLoanRules, setShowLoanRules] = useState(false);
+  const [converterModalOpen, setConverterModalOpen] = useState(false);
   const [newLoanName, setNewLoanName] = useState('');
   const [newLoanLender, setNewLoanLender] = useState('');
   const [newLoanType, setNewLoanType] = useState<CharLoanEntry['loanType']>('goods');
@@ -3248,6 +3254,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setConverterModalOpen(true)}
+            title="Convert this CORPS character to EABA using Conversions 1 (p. 1.1) with repeated-level tie-breaker"
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] text-[var(--accent-sec)] cursor-pointer hover:bg-[var(--accent-sec)] hover:text-white"
+          >
+            <ArrowRightLeft className="w-3.5 h-3.5" />
+            <span>Convert → EABA</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setDiscordOpen(true)}
             title="Export formatted CORPS Character Sheet for Discord or plain text"
             className="px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
@@ -3395,6 +3411,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           </div>
         );
       })()}
+
+      {/* ── SYSTEM CONVERTER MODAL (CORPS -> EABA, Conversions 1 p. 1.1) ── */}
+      <SystemConverterModal
+        open={converterModalOpen}
+        onClose={() => setConverterModalOpen(false)}
+        sourceSystem="corps"
+        corpsCharacter={character}
+        isSignedIn={Boolean(user)}
+        onSaveEabaCharacter={async (eabaChar, saveToCloud) => {
+          if (onSaveEabaCharacter) {
+            await onSaveEabaCharacter(eabaChar, saveToCloud);
+          }
+        }}
+        onNotify={(msg) => announce(msg)}
+      />
 
       {/* ── DISCORD EXPORT MODAL ── */}
       {discordOpen && (
@@ -8017,6 +8048,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       aria-label="Locked to top"
                                     />
                                   ) : null}
+                                  {isLocked ? (
+                                    <span className="font-semibold text-[var(--ink-main)] truncate">
+                                      {sk.name || '—'}
+                                    </span>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      placeholder="Primary skill..."
+                                      value={sk.name}
+                                      onChange={(e) => updSkill(sk.id, { name: e.target.value })}
+                                      className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
+                                    />
+                                  )}
+                                  {hasSecondary && primaryCollapsed && (
+                                    <span className="shrink-0 px-1 py-0 text-[9.5px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                      +{sk.secondaryComputed.length} 2°
+                                    </span>
+                                  )}
                                   {hasSecondary && (
                                     <button
                                       type="button"
@@ -8037,24 +8086,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         <ChevronDown className="w-3 h-3" />
                                       )}
                                     </button>
-                                  )}
-                                  {isLocked ? (
-                                    <span className="font-semibold text-[var(--ink-main)] truncate">
-                                      {sk.name || '—'}
-                                    </span>
-                                  ) : (
-                                    <input
-                                      type="text"
-                                      placeholder="Primary skill..."
-                                      value={sk.name}
-                                      onChange={(e) => updSkill(sk.id, { name: e.target.value })}
-                                      className="w-full min-w-0 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5 font-semibold text-[11px]"
-                                    />
-                                  )}
-                                  {hasSecondary && primaryCollapsed && (
-                                    <span className="shrink-0 px-1 py-0 text-[9.5px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
-                                      +{sk.secondaryComputed.length} 2°
-                                    </span>
                                   )}
                                   {isLocked ? (
                                     <>
@@ -8342,7 +8373,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       {!isLocked && (
                                         <GripVertical className="w-2.5 h-2.5 text-[var(--ink-muted)] shrink-0 cursor-grab" />
                                       )}
-                                      {hasTertiary ? (
+                                      <span className="text-[var(--ink-muted)] shrink-0">↳</span>
+                                      {isLocked ? (
+                                        <span className="text-[var(--ink-main)] truncate">{sec.name || '—'}</span>
+                                      ) : (
+                                        <input
+                                          type="text"
+                                          placeholder="Secondary skill..."
+                                          value={sec.name}
+                                          onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
+                                          className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
+                                        />
+                                      )}
+                                      {hasTertiary && secCollapsed && (
+                                        <span className="shrink-0 px-1 text-[9px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                          +{sec.tertiaryComputed.length} 3°
+                                        </span>
+                                      )}
+                                      {hasTertiary && (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -8360,24 +8408,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                             <ChevronDown className="w-3 h-3" />
                                           )}
                                         </button>
-                                      ) : (
-                                        <span className="text-[var(--ink-muted)] shrink-0">↳</span>
-                                      )}
-                                      {isLocked ? (
-                                        <span className="text-[var(--ink-main)] truncate">{sec.name || '—'}</span>
-                                      ) : (
-                                        <input
-                                          type="text"
-                                          placeholder="Secondary skill..."
-                                          value={sec.name}
-                                          onChange={(e) => updSecondarySkill(sk.id, sec.id, { name: e.target.value })}
-                                          className="w-full min-w-0 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[11px]"
-                                        />
-                                      )}
-                                      {hasTertiary && secCollapsed && (
-                                        <span className="shrink-0 px-1 text-[9px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
-                                          +{sec.tertiaryComputed.length} 3°
-                                        </span>
                                       )}
                                       <TraitCostModPopover
                                         value={sec.costMultMode}

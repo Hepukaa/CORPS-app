@@ -83,7 +83,7 @@ export const ST_ATTR_LABELS: Record<STAttrKey, string> = {
 
 export type STPoolType = 'A' | 'S';
 export type STDamageClass = 'I' | 'II' | 'III' | 'IV' | 'V';
-export type STSkillCostMode = 'spacetime_raw' | 'timelords_2e';
+export type STSkillCostMode = 'spacetime_raw' | 'timelords_2e' | 'house_half_umc';
 export type STSex = 'male' | 'female' | 'unspecified';
 export type STOrigin = 'earth' | 'mars' | 'moon' | 'uman';
 export type STWalletAccount = 'credit_card' | 'debit_card' | 'last';
@@ -474,11 +474,34 @@ export interface STArmorLocSummary {
 export interface STCyberspaceLoad {
   hasDeck: boolean;
   hasDatajack: boolean;
+  hasBrainImplant: boolean;
+  jackedIn: boolean;
+  deckName: string;
+  deckInt: number;
   deckNames: string[];
   computerSkillLevel: number;
+  effectiveCyberspaceInt: number;
+  unencumberedLoad: number;
+  maxLoad: number;
+  computationalLoad: number;
+  loadPct: number;
+  mentalSpeedBase: number;
+  mentalSpeedPenalty: number;
   mentalSpeed: number;
+  cyberspaceInitiative: number;
   mentalPhases: number[];
   mentalOffPhaseMod: number;
+  severeOverload: boolean;
+  overloaded: boolean;
+}
+
+export interface STPsychWilReminder {
+  traitId: string;
+  name: string;
+  penalty: number;
+  wilValue: number;
+  targetRoll: number;
+  ruleNote: string;
 }
 
 export interface STDerived {
@@ -553,6 +576,7 @@ export interface STDerived {
   remainingCreditsCr: number;
   armorByLocation: Record<STArmorLocKey, STArmorLocSummary>;
   cyberspaceLoad: STCyberspaceLoad;
+  psychWilReminders: STPsychWilReminder[];
 }
 
 // ── CORE RULEBOOK TABLES & MATH (SPACETIME 1988 / TIMELORDS 2E) ──────────────
@@ -984,6 +1008,7 @@ export function normalizeSpaceTimeCharacter(
   const normalizedSkills: STSkill[] = rawSkills.map((sk) => {
     const primaryAttr: STAttrKey = ST_ATTR_KEYS.includes(sk.attr) ? sk.attr : 'DEX';
     const attrsList = getSkillGovAttrs({ attr: primaryAttr, attrs: sk.attrs });
+    const isCatalog = Boolean(sk.isCatalog);
     return {
       ...sk,
       id: typeof sk.id === 'string' && sk.id.trim() ? sk.id : makeStId('sk'),
@@ -992,11 +1017,13 @@ export function normalizeSpaceTimeCharacter(
       attrs: attrsList,
       level: Math.max(0, Math.round(Number(sk.level) || 0)),
       skillDiff: Math.round(Number(sk.skillDiff) || 0),
+      // Catalog skills always compute Apt from governing attributes (never stale customApt)
+      customApt: isCatalog ? undefined : sk.customApt,
       bank: Math.max(0, Math.round(Number(sk.bank) || 0)),
       isFreeNative: Boolean(sk.isFreeNative),
       isSpecific: Boolean(sk.isSpecific),
       parentSkillId: sk.parentSkillId || null,
-      isCatalog: Boolean(sk.isCatalog),
+      isCatalog,
       requiresReading: Boolean(sk.requiresReading),
     };
   });
@@ -1119,14 +1146,15 @@ export function calcSpaceTimeSkillCost(
       ? effectiveAttrsOrVal
       : (effectiveAttrsOrVal[a] ?? 10);
 
-  // Highest Aptitude among governing attributes (SpaceTime p. 21)
+  // Highest Aptitude among governing attributes (SpaceTime p. 21).
+  // Catalog skills ALWAYS derive Aptitude strictly from governing attributes (ignore customApt).
   const baseApt = skill.isSpecific
     ? 0
     : Math.max(...govAttrs.map((a) => stAptitude(getAttrVal(a))));
   const apt =
     skill.isSpecific
       ? 0
-      : skill.customApt !== undefined && skill.customApt !== null
+      : !skill.isCatalog && skill.customApt !== undefined && skill.customApt !== null
         ? Math.max(0, Math.round(skill.customApt))
         : baseApt;
 
@@ -1187,12 +1215,14 @@ export function calcSpaceTimeSkillCost(
   }
 
   let spCost = 0;
-  if (mode === 'timelords_2e') {
+  if (mode === 'house_half_umc') {
     const mult = useOptionalDiff ? Math.max(0.1, 1 + totalDiff * 0.05) : 1;
     const raw = Math.floor((lvl * lvl) / 2);
     spCost = Math.ceil(raw * mult) + bank;
   } else {
-    // SpaceTime (1988) pp. 21 & 30 RAW: effLevel = max(0, level + skillDiff + sum(attrCostMod)); SP = max(0, effLevel^2 - Apt^2)
+    // Official SpaceTime (1988) pp. 21 & 30 & TimeLords 2E RAW:
+    // effLevel = max(0, level + skillDiff + sum(attrCostMod)); SP = max(0, effLevel^2 - Apt^2) + bank
+    // Skills cannot be bought below Apt; level <= Apt costs 0 (+ bank).
     if (lvl <= apt) {
       spCost = bank;
     } else {
@@ -1440,9 +1470,10 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   );
   const mentalSpeed = Math.max(1, effectiveAttrs.INT);
   const { phases: activePhases, offPhaseMod } = stActionsForSpeed(physicalSpeedEff);
+  // SpaceTime pp. 35, 70: Normal unencumbered human base running speed is 9 m/s (modified by encumbrance, exhaustion, and RUN impairments)
   const runningSpeedMs = Math.max(
     1,
-    Math.round(physicalSpeedBase / 2) - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
+    9 - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
   );
 
   // 7. Traits & Disadvantage 20 AP/SP Category Cap Tracking (SpaceTime pp. 22-23)
@@ -1471,6 +1502,23 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   for (const enh of ch.enhancements || []) {
     apSpentTraits += Math.round(Number(enh.apCost) || 0);
     spSpentTraits += Math.round(Number(enh.spCost) || 0);
+  }
+  const PSYCH_TRAIT_RE =
+    /impuls|overconfid|stubborn|phobia|fear|coward|fanatic|paranoi|compuls|honest|greed|venge|bloodlust|berserk|temper|arrogant|shy|guilt|delusion|addict|obsess|pacif|code of|oath|vow|jealous|bully|sadis|glutton|lecher|miser|klepto|pyro|agoraphob|claustrophob|acrophob/i;
+  const psychWilReminders: STPsychWilReminder[] = [];
+  for (const tr of ch.traits || []) {
+    const v = Math.round(Number(tr.value) || 0);
+    if (v < 0 && (tr.category === 'psych' || PSYCH_TRAIT_RE.test(tr.name || ''))) {
+      const penalty = Math.abs(v);
+      psychWilReminders.push({
+        traitId: tr.id,
+        name: tr.name,
+        penalty,
+        wilValue: effectiveAttrs.WIL,
+        targetRoll: Math.max(1, effectiveAttrs.WIL - penalty),
+        ruleNote: 'Roll 1d20 ≤ target (20 always fails, p. 22)',
+      });
+    }
   }
   const disadCapViolations: string[] = [];
   (['weight', 'attr_max', 'handicap', 'psych', 'enemy', 'other'] as STDisadCategory[]).forEach((cat) => {
@@ -1597,23 +1645,77 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const remainingCreditsCr =
     walletBalances.credit_card + walletBalances.debit_card + walletBalances.last;
 
-  // 12. Armor by Location & Cyberspace Load
+  // 12. Armor by Location & Cyberspace Load (Renegade Dreams pp. 28, 34)
   const armorByLocation = calcSpaceTimeArmorByLocation(ch.armors || []);
+  const cybState = ch.cyberspace || createDefaultCyberspaceState();
   const deckItems = (ch.equipment || []).filter(
-    (g) => g.equipped && /computer|deck|terminal|cyber/i.test(`${g.name} ${g.notes || ''}`)
+    (g) => getSTCarryState(g) !== 'stowed' && /computer|deck|terminal|cyber/i.test(`${g.name} ${g.notes || ''}`)
   );
-  const hasDatajack = (ch.enhancements || []).some((e) =>
-    /datajack|neural|cyber|chip|deck/i.test(`${e.name} ${e.type} ${e.notes || ''}`)
-  );
-  const mentalActions = stActionsForSpeed(mentalSpeed);
+  const hasDatajack =
+    Boolean(cybState.hasBrainImplant) ||
+    (ch.enhancements || []).some((e) =>
+      /datajack|neural|cyber|chip|deck|brain implant/i.test(`${e.name} ${e.type} ${e.notes || ''}`)
+    );
+  const jackedIn = Boolean(cybState.jackedIn);
+  const deckInt = Math.max(0, Math.round(Number(cybState.deckInt) || 0));
+  // Note: effectiveAttrs.INT already includes +2 if cybState.hasBrainImplant is true.
+  const effectiveCyberspaceInt = Math.max(1, effectiveAttrs.INT + (jackedIn ? deckInt : 0));
+  const maxLoad = effectiveCyberspaceInt * effectiveCyberspaceInt;
+  const unencumberedLoad = Math.round(0.2 * maxLoad * 10) / 10;
+  const activeProgs = (cybState.programs || []).filter((p) => p.active);
+  const computationalLoad = activeProgs.reduce((sum, p) => {
+    const lvl = Math.max(0, Math.round(Number(p.level) || 0));
+    return sum + lvl * lvl;
+  }, 0);
+  const loadPct = maxLoad > 0 ? Math.round((computationalLoad / maxLoad) * 1000) / 10 : 0;
+  const overloaded = jackedIn && loadPct > 100;
+  const severeOverload = jackedIn && !overloaded && loadPct >= 90;
+
+  const mentalSpeedBase = jackedIn ? effectiveCyberspaceInt : mentalSpeed;
+  let mentalSpeedPenalty = 0;
+  let effectiveCyberMentalSpeed = mentalSpeedBase;
+  if (jackedIn) {
+    if (overloaded) {
+      effectiveCyberMentalSpeed = 0;
+      mentalSpeedPenalty = mentalSpeedBase;
+    } else if (severeOverload) {
+      effectiveCyberMentalSpeed = Math.max(1, Math.round(mentalSpeedBase * 0.2));
+      mentalSpeedPenalty = mentalSpeedBase - effectiveCyberMentalSpeed;
+    } else if (computationalLoad > unencumberedLoad) {
+      const excessSteps = Math.ceil(Math.max(0, loadPct - 20) / 10);
+      mentalSpeedPenalty = excessSteps * 2;
+      effectiveCyberMentalSpeed = Math.max(1, mentalSpeedBase - mentalSpeedPenalty);
+    }
+  }
+
+  // Renegade Dreams p. 34: No Speed chart in cyberspace — full effectiveness on all 10 phases when jacked in
+  const meatMentalActions = stActionsForSpeed(mentalSpeed);
   const cyberspaceLoad: STCyberspaceLoad = {
-    hasDeck: deckItems.length > 0,
+    hasDeck: deckItems.length > 0 || deckInt > 0,
     hasDatajack,
+    hasBrainImplant: Boolean(cybState.hasBrainImplant),
+    jackedIn,
+    deckName: cybState.deckName || 'Cyberdeck',
+    deckInt,
     deckNames: deckItems.map((d) => d.name),
     computerSkillLevel,
-    mentalSpeed,
-    mentalPhases: mentalActions.phases,
-    mentalOffPhaseMod: mentalActions.offPhaseMod,
+    effectiveCyberspaceInt,
+    unencumberedLoad,
+    maxLoad,
+    computationalLoad,
+    loadPct,
+    mentalSpeedBase,
+    mentalSpeedPenalty,
+    mentalSpeed: effectiveCyberMentalSpeed,
+    cyberspaceInitiative: effectiveCyberMentalSpeed,
+    mentalPhases: jackedIn
+      ? overloaded
+        ? []
+        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      : meatMentalActions.phases,
+    mentalOffPhaseMod: jackedIn ? (overloaded ? -10 : 0) : meatMentalActions.offPhaseMod,
+    severeOverload,
+    overloaded,
   };
 
   return {
@@ -1687,6 +1789,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     remainingCreditsCr,
     armorByLocation,
     cyberspaceLoad,
+    psychWilReminders,
   };
 }
 
@@ -1792,6 +1895,7 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       },
       armorByLocation: d.armorByLocation,
       cyberspaceLoad: d.cyberspaceLoad,
+      psychWilReminders: d.psychWilReminders,
       skillBreakdown: d.skillBreakdown,
     },
   };
