@@ -19,13 +19,22 @@ import {
   resolveCharPowerEntry,
 } from '../engine/powerMath';
 
-export type DiscordFormatMode = 'code_full' | 'realistic_plain' | 'corps_only' | 'g3_only' | 'fancy_md' | 'compact';
+import {
+  ST_ATTR_KEYS,
+  ST_ATTR_LABELS,
+  SpaceTimeCharacter,
+  calcSpaceTimeCharacter,
+  stMeleeWeaponWithStr,
+} from '../engine/spacetimeMath';
+
+export type DiscordFormatMode = 'code_full' | 'realistic_plain' | 'corps_only' | 'g3_only' | 'timelords' | 'fancy_md' | 'compact';
 
 export const DISCORD_FORMAT_OPTS: { id: DiscordFormatMode; label: string }[] = [
   { id: 'code_full', label: 'Full Spec (Code Block)' },
   { id: 'realistic_plain', label: 'Realistic Specs (Plain Text)' },
   { id: 'fancy_md', label: 'Fancy Markdown (Headers)' },
   { id: 'corps_only', label: 'CORPS Stats Only' },
+  { id: 'timelords', label: 'TimeLords / SpaceTime (3G3)' },
   { id: 'g3_only', label: '3G3 / Technical Only' },
   { id: 'compact', label: 'Compact Summary Card' },
 ];
@@ -1112,16 +1121,22 @@ export function formatExportText(res: ExportableResult | null, mode: DiscordForm
     return lines.join('\n');
   }
 
-  if (mode === 'corps_only' || mode === 'g3_only') {
-    const filtered = filterRows(res.rows, mode);
-    const tag = mode === 'corps_only' ? 'CORPS Stats' : '3G3 / Technical Stats';
+  if (mode === 'corps_only' || mode === 'g3_only' || mode === 'timelords') {
+    const filterKey = mode === 'corps_only' ? 'corps_only' : 'g3_only';
+    const filtered = filterRows(res.rows, filterKey);
+    const tag =
+      mode === 'corps_only'
+        ? 'CORPS Stats'
+        : mode === 'timelords'
+          ? 'TimeLords / SpaceTime (3G3 Native)'
+          : '3G3 / Technical Stats';
     const lines: string[] = [`### ${res.title} — ${tag}`];
     if (res.hud) {
       const h = res.hud;
       if (mode === 'corps_only') {
         lines.push(`> **DV:** ${h.dvc} | **${h.rm}** | **Mass:** ${h.mass} | **ROF:** ${h.rof} | **Cost:** ${h.cost}`);
       } else {
-        lines.push(`> **3G3 DV:** ${h.dv3} | **RC:** ${h.rc} | **Mass:** ${h.mass} | **Init:** ${h.ini} | **Cost:** ${h.cost}`);
+        lines.push(`> **TL/3G3 DV:** ${h.dv3} | **RC:** ${h.rc} | **Mass:** ${h.mass} | **Init:** ${h.ini} | **ROF:** ${h.rof} | **Cost:** ${h.cost}`);
       }
     }
     lines.push('```');
@@ -2188,6 +2203,106 @@ export function formatPartyExport(opts: {
   }
 
   return sections.join('\n\n');
+}
+
+/** Export a SpaceTime / TimeLords character sheet in Markdown or Plain Text for Discord/sharing */
+export function formatSpaceTimeCharacterExport(
+  ch: SpaceTimeCharacter,
+  format: 'markdown' | 'plain' = 'markdown'
+): string {
+  const d = calcSpaceTimeCharacter(ch);
+  const phasesStr = Array.from({ length: 10 }, (_, i) => (d.activePhases.includes(i + 1) ? `${i + 1}` : '·')).join(' ');
+  const isMd = format === 'markdown';
+
+  const lines: string[] = [];
+  if (isMd) {
+    lines.push(`## ${ch.name || 'Unnamed Operative'} — *SpaceTime / TimeLords*`);
+    lines.push(
+      `> **Background:** ${ch.background || '—'} · **Age:** ${ch.age || '—'} · **Height:** ${d.heightCm} cm · **Weight:** ${d.weightKg} kg`
+    );
+    lines.push(
+      `> **Physical Speed:** ${d.physicalSpeedEff} (Base ${d.physicalSpeedBase}) · **Mental Speed:** ${d.mentalSpeed} · **BP:** ${d.currentBp}/${d.bodyPoints} · **BR:** ${d.currentBr}/${d.bruisePoints}`
+    );
+    lines.push(
+      `> **HTH:** Punch ${d.punchDv}${d.punchClass} / Kick ${d.kickDv}${d.kickClass} · **Lift:** ${d.maxLiftKg} kg · **Init:** ${d.quickInitValue} (${d.quickInitLabel}) · **Phases:** \`${phasesStr}\` (Off-phase ${d.offPhaseMod})`
+    );
+    lines.push(
+      `> **Points:** AP ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) · SP ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail) · **Credits:** ${d.remainingCreditsCr.toLocaleString()} Cr`
+    );
+  } else {
+    lines.push(`SPACETIME / TIMELORDS CHARACTER SHEET — ${ch.name || 'Unnamed Operative'}`);
+    lines.push(`Background: ${ch.background || '—'} | Age: ${ch.age || '—'} | Height: ${d.heightCm}cm | Weight: ${d.weightKg}kg`);
+    lines.push(`Physical Speed: ${d.physicalSpeedEff} | Mental Speed: ${d.mentalSpeed} | BP: ${d.currentBp}/${d.bodyPoints} | BR: ${d.currentBr}/${d.bruisePoints}`);
+    lines.push(`HTH: ${d.punchDv}${d.punchClass} | Kick: ${d.kickDv}${d.kickClass} | Lift: ${d.maxLiftKg}kg | Init: ${d.quickInitValue} ${d.quickInitLabel}`);
+    lines.push(`Actions (1-10): [${phasesStr}] Off-phase: ${d.offPhaseMod}`);
+    lines.push(`AP: ${d.apSpentTotal}/${ch.startingAp} (${d.apAvailable} avail) | SP: ${d.spSpentTotal}/${ch.startingSp} (${d.spAvailable} avail)`);
+  }
+
+  lines.push('');
+  lines.push(isMd ? '### Primary Attributes' : 'PRIMARY ATTRIBUTES');
+  lines.push(isMd ? '```' : '');
+  lines.push(`${'Attribute'.padEnd(14)} ${'Base'.padStart(4)} ${'Adj'.padStart(4)} ${'Eff'.padStart(4)} ${'Apt'.padStart(4)} ${'Bank'.padStart(4)}`);
+  for (const k of ST_ATTR_KEYS) {
+    const a = ch.attrs[k];
+    lines.push(
+      `${ST_ATTR_LABELS[k].padEnd(14)} ${String(a.base).padStart(4)} ${String(a.adj).padStart(4)} ${String(d.effectiveAttrs[k]).padStart(4)} ${String(d.aptitudes[k]).padStart(4)} ${String(a.bank).padStart(4)}`
+    );
+  }
+  if (isMd) lines.push('```');
+
+  if (ch.traits.length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Traits' : 'TRAITS');
+    for (const tr of ch.traits) {
+      lines.push(`- ${tr.name}: ${tr.value >= 0 ? `+${tr.value}` : tr.value} (${tr.pool})`);
+    }
+  }
+
+  if (ch.skills.length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Skills' : 'SKILLS');
+    lines.push(isMd ? '```' : '');
+    lines.push(`${'Skill'.padEnd(28)} ${'Lvl'.padStart(3)} ${'Apt'.padStart(3)} ${'Diff'.padStart(4)} ${'Bank'.padStart(4)} ${'SP'.padStart(4)}`);
+    for (const sk of ch.skills) {
+      const sb = d.skillBreakdown[sk.id];
+      lines.push(
+        `${sk.name.slice(0, 27).padEnd(28)} ${String(sk.level).padStart(3)} ${String(sb?.apt ?? 0).padStart(3)} ${String(sb?.totalDiff ?? 0).padStart(4)} ${String(sk.bank || 0).padStart(4)} ${String(sb?.spCost ?? 0).padStart(4)}`
+      );
+    }
+    if (isMd) lines.push('```');
+  }
+
+  if (ch.rangedWeapons.length > 0 || ch.hthWeapons.length > 0 || ch.armors.length > 0 || ch.equipment.length > 0) {
+    lines.push('');
+    lines.push(isMd ? '### Equipment & Weapons' : 'EQUIPMENT & WEAPONS');
+    for (const w of ch.rangedWeapons) {
+      lines.push(
+        `- [Ranged] ${w.name} (${w.caliber}) — DV ${w.dv}${w.dmgClass}, RC ${w.aimRc}/${w.dmgRc}, IA ${w.ia}, Init ${w.init}, ${w.loaded}/${w.shots} ${w.act}, ${w.massKg}kg, ${w.costCr} Cr`
+      );
+    }
+    for (const w of ch.hthWeapons) {
+      const withStr = stMeleeWeaponWithStr(w.dv, d.effectiveAttrs.STR, w.hands, w.useTwoHanded);
+      lines.push(
+        `- [HTH] ${w.name} — DV ${w.dv}${w.dmgClass} (w/STR ${withStr}${w.dmgClass}), IA ${w.ia}, Init ${w.init}, ${w.hands}, ${w.massKg}kg, ${w.costCr} Cr`
+      );
+    }
+    for (const a of ch.armors) {
+      lines.push(
+        `- [Armor] ${a.name} (${a.locations}) — AV ${a.avTotal}/${a.avBlunt}, BP ${a.bpPerLoc}, ${a.massKg}kg, ${a.costCr} Cr`
+      );
+    }
+    for (const g of ch.equipment) {
+      lines.push(`- [Gear] ${g.name} — ${g.massKg}kg, ${g.costCr} Cr${g.notes ? ` (${g.notes})` : ''}`);
+    }
+  }
+
+  if (ch.notes.trim()) {
+    lines.push('');
+    lines.push(isMd ? '### Notes' : 'NOTES');
+    lines.push(ch.notes.trim());
+  }
+
+  return lines.join('\n');
 }
 
 

@@ -68,6 +68,7 @@ interface LibraryViewProps {
   onSaveSharedCopy: (build: SavedBuild) => Promise<void>;
   onDeleteBuild: (build: SavedBuild) => Promise<void>;
   onSendToMap: (build: SavedBuild) => void;
+  onSendToSpaceTime?: (build: SavedBuild) => void;
   onExportJson: (subset: SavedBuild[]) => void;
   onImportJson: (file: File) => Promise<void>;
 }
@@ -235,6 +236,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSaveSharedCopy,
   onDeleteBuild,
   onSendToMap,
+  onSendToSpaceTime,
   onExportJson,
   onImportJson,
 }) => {
@@ -933,6 +935,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         >
                           <MapPin className="w-3.5 h-3.5 text-[var(--accent-sec)]" />
                         </button>
+                        {onSendToSpaceTime && b.category !== 'power' && (
+                          <button
+                            type="button"
+                            onClick={() => onSendToSpaceTime(b)}
+                            className="px-1.5 py-1 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                            title="Convert via 3G3 → TimeLords and add to SpaceTime Sheet"
+                          >
+                            → ST/TL
+                          </button>
+                        )}
                         {isSharedView ? (
                           <button
                             type="button"
@@ -1086,6 +1098,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     >
                       <MapPin className="w-3.5 h-3.5 text-[var(--accent-sec)]" /> Map
                     </button>
+                    {onSendToSpaceTime && b.category !== 'power' && (
+                      <button
+                        type="button"
+                        onClick={() => onSendToSpaceTime(b)}
+                        className="px-2 py-1.5 text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                        title="Convert via 3G3 → TimeLords and add to SpaceTime Sheet"
+                      >
+                        → ST/TL
+                      </button>
+                    )}
                     {isSharedView ? (
                       <button
                         type="button"

@@ -7,7 +7,7 @@ import { useAppUpdater } from '../hooks/useAppUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface StartWindowProps {
-  onSelectWorkspace: (mode: 'character' | 'forge' | 'powers' | 'campaign') => void;
+  onSelectWorkspace: (mode: 'character' | 'spacetime' | 'forge' | 'powers' | 'campaign') => void;
   onOpenLibrary: () => void;
   onLoadCharacter: (rec: SavedCharacterRecord) => void;
   onLoadBuild: (build: SavedBuild) => void;
@@ -285,12 +285,19 @@ export const StartWindow: React.FC<StartWindowProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectWorkspace('character')}
-                className="px-4 py-2 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90 transition-opacity"
+                className="px-3.5 py-2 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90 transition-opacity"
               >
-                Open Character Sheet
+                CORPS Sheet
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectWorkspace('spacetime')}
+                className="px-3.5 py-2 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors"
+              >
+                SpaceTime / TL Sheet
               </button>
               <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
-                {characters.length > 0 ? `${characters.length} saved` : 'Blank 150 AP ready'}
+                {characters.length > 0 ? `${characters.length} CORPS` : 'Ready'}
               </span>
             </div>
           </div>

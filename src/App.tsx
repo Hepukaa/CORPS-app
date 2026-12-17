@@ -327,6 +327,14 @@ import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
+import { SpaceTimeSheetView } from './components/SpaceTimeSheetView';
+import {
+  SpaceTimeCharacter,
+  convertForgeBuildToTimeLords,
+  convertSavedBuildToTimeLords,
+  createBlankSpaceTimeCharacter,
+  normalizeSpaceTimeCharacter,
+} from './engine/spacetimeMath';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
 import { CommsTab, DmPeerContact } from './components/DirectMessagesModal';
@@ -459,9 +467,32 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'forge' | 'powers' | 'hexmap' | 'campaign'>(() =>
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'spacetime' | 'forge' | 'powers' | 'hexmap' | 'campaign'>(() =>
     initialPartyCode || initialCharShareCode ? 'campaign' : initialShareCode ? 'forge' : 'start'
   );
+  const [spaceTimeChar, setSpaceTimeChar] = useState<SpaceTimeCharacter>(() => {
+    try {
+      const raw = localStorage.getItem('3g3_spacetime_active_char_v1');
+      if (raw) return normalizeSpaceTimeCharacter(JSON.parse(raw));
+    } catch {
+      // ignore storage errors
+    }
+    return createBlankSpaceTimeCharacter();
+  });
+  useEffect(() => {
+    try {
+      // Persist active SpaceTime draft cleanly (strip huge inline photos if needed; full photos save via IndexedDB Save button)
+      const lightCopy: SpaceTimeCharacter = {
+        ...spaceTimeChar,
+        photos: (spaceTimeChar.photos || []).map((ph) =>
+          ph.imageData.length > 180000 ? { ...ph, imageData: '' } : ph
+        ),
+      };
+      localStorage.setItem('3g3_spacetime_active_char_v1', JSON.stringify(lightCopy));
+    } catch {
+      // ignore storage quota errors on auto-draft
+    }
+  }, [spaceTimeChar]);
   const [tab, setTab] = useState<TabKey>(() => {
     if (initialShareCode) return 'library';
     try {
@@ -514,7 +545,7 @@ function WorkbenchApp() {
     }
   });
   const [showText, setShowText] = useState(false);
-  const [resultDetailMode, setResultDetailMode] = useState<'detailed' | 'basic'>('detailed');
+  const [resultDetailMode, setResultDetailMode] = useState<'detailed' | 'basic' | 'timelords'>('detailed');
   const [discordFormat, setDiscordFormat] = useState<DiscordFormatMode>('code_full');
   const [copied, setCopied] = useState(false);
   const [realCopied, setRealCopied] = useState(false);
@@ -3711,7 +3742,8 @@ function WorkbenchApp() {
               {(
                 [
                   ['start', 'Start'],
-                  ['character', 'Character Sheet'],
+                  ['character', 'CORPS Sheet'],
+                  ['spacetime', 'SpaceTime / TL'],
                   ['forge', 'Item & Vehicle Forge'],
                   ['powers', 'Powers Forge'],
                   ['hexmap', 'Hex Map'],
@@ -4105,6 +4137,44 @@ function WorkbenchApp() {
             }}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
+          />
+        ) : workspaceMode === 'spacetime' ? (
+          <SpaceTimeSheetView
+            character={spaceTimeChar}
+            onChangeCharacter={setSpaceTimeChar}
+            savedBuilds={allBuilds}
+            corpsCharacter={character}
+            savedCorpsCharacters={allChars}
+            onConvertToCorps={(corpsConv, report) => {
+              const newTabId = makeSafeId('tab');
+              setCharTabs((prev) => [
+                ...prev,
+                {
+                  tabId: newTabId,
+                  kind: 'own',
+                  character: corpsConv,
+                  recordId: null,
+                  storage: null,
+                  dirty: true,
+                  locked: false,
+                },
+              ]);
+              setActiveCharTabId(newTabId);
+              setWorkspaceMode('character');
+              showToast(`Converted "${corpsConv.name}" to CORPS (${report.length} conversion steps applied)!`);
+            }}
+            onSendItemToCorps={(item) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
+              setCharacter((prev) => ({
+                ...prev,
+                equipment: [item, ...prev.equipment],
+              }));
+              showToast(`Converted "${item.name}" to CORPS & added to ${character.name || 'active CORPS character'}!`);
+            }}
+            onNotify={showToast}
           />
         ) : workspaceMode === 'powers' ? (
           <PowersForgeView
@@ -4563,6 +4633,21 @@ function WorkbenchApp() {
               setPendingDropToken(buildToHexToken(b));
               setWorkspaceMode('hexmap');
             }}
+            onSendToSpaceTime={(b) => {
+              if (spaceTimeChar.locked) {
+                showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`);
+                return;
+              }
+              const conv = convertSavedBuildToTimeLords(b);
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                rangedWeapons: conv.ranged ? [conv.ranged, ...prev.rangedWeapons] : prev.rangedWeapons,
+                hthWeapons: conv.hth ? [conv.hth, ...prev.hthWeapons] : prev.hthWeapons,
+                armors: conv.armor ? [conv.armor, ...prev.armors] : prev.armors,
+                equipment: conv.gear ? [conv.gear, ...prev.equipment] : prev.equipment,
+              }));
+              showToast(`Converted "${b.name}" (${conv.systemLabel}) & added to SpaceTime sheet "${spaceTimeChar.name}"!`);
+            }}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
           />
@@ -4724,12 +4809,16 @@ function WorkbenchApp() {
               </div>
             )}
 
-            {/* Basic Info vs Detailed Info Segmented Switcher */}
+            {/* Basic Info vs Detailed Info vs TimeLords/SpaceTime Segmented Switcher */}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2 border border-[var(--border-line)] bg-[var(--bg-well)] px-3 py-1.5">
               <div className="text-xs font-semibold text-[var(--ink-main)]">
                 Specification Readout
                 <span className="ml-2 font-normal text-[11px] text-[var(--ink-muted)]">
-                  {resultDetailMode === 'basic' ? 'Plain-English player summary' : 'Full technical VDS / 3G3 sheet'}
+                  {resultDetailMode === 'basic'
+                    ? 'Plain-English player summary'
+                    : resultDetailMode === 'timelords'
+                      ? 'Native 3G3 → TimeLords / SpaceTime conversion'
+                      : 'Full technical VDS / 3G3 sheet'}
                 </span>
               </div>
               <div className="flex items-stretch border border-[var(--border-line)]">
@@ -4747,13 +4836,24 @@ function WorkbenchApp() {
                 <button
                   type="button"
                   onClick={() => setResultDetailMode('detailed')}
-                  className={`px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1 text-xs cursor-pointer border-r border-[var(--border-line)] transition-colors ${
                     resultDetailMode === 'detailed'
                       ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                       : 'bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
                   Detailed Info
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResultDetailMode('timelords')}
+                  className={`px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                    resultDetailMode === 'timelords'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                      : 'bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  TimeLords / ST
                 </button>
               </div>
             </div>
@@ -4767,6 +4867,75 @@ function WorkbenchApp() {
                 title={displayResult?.title || ''}
                 onSwitchToDetailed={() => setResultDetailMode('detailed')}
               />
+            ) : resultDetailMode === 'timelords' ? (
+              (() => {
+                const tlCard = convertForgeBuildToTimeLords({
+                  name: currentBuildMeta.title || displayResult?.title || 'Forge Item',
+                  category: currentBuildMeta.category,
+                  subTab: currentBuildMeta.subTab,
+                  tl: currentBuildMeta.tl,
+                  summary: currentBuildMeta.summary,
+                  weaponResult: tab !== 'vehicle' && tab !== 'systems' ? weaponResult : null,
+                  vehicleResult: tab === 'vehicle' ? vehicleResult : null,
+                  systemsResult: tab === 'systems' ? systemsResult : null,
+                });
+                return (
+                  <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+                    <div className="px-3 py-2 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[var(--ink-main)]">{tlCard.title}</div>
+                        <div className="text-[11px] text-[var(--accent)] font-mono-num">{tlCard.systemLabel}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(tlCard.copyText);
+                              showToast('Copied TimeLords / SpaceTime stat block!');
+                            } catch {
+                              showToast('Clipboard copy unavailable.');
+                            }
+                          }}
+                          className="px-2.5 py-1 text-xs font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          Copy TL Stats
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (spaceTimeChar.locked) {
+                              showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`);
+                              return;
+                            }
+                            setSpaceTimeChar((prev) => ({
+                              ...prev,
+                              rangedWeapons: tlCard.ranged ? [tlCard.ranged, ...prev.rangedWeapons] : prev.rangedWeapons,
+                              hthWeapons: tlCard.hth ? [tlCard.hth, ...prev.hthWeapons] : prev.hthWeapons,
+                              armors: tlCard.armor ? [tlCard.armor, ...prev.armors] : prev.armors,
+                              equipment: tlCard.gear ? [tlCard.gear, ...prev.equipment] : prev.equipment,
+                            }));
+                            showToast(`Sent "${tlCard.title}" directly to SpaceTime sheet "${spaceTimeChar.name}"!`);
+                          }}
+                          className="px-3 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                        >
+                          + Send to SpaceTime Sheet
+                        </button>
+                      </div>
+                    </div>
+                    <table className="w-full border-collapse text-sm">
+                      <tbody>
+                        {tlCard.stats.map(([label, val], idx) => (
+                          <tr key={idx} className="border-b border-[var(--border-line)] last:border-b-0">
+                            <td className="px-3 py-1.5 text-xs text-[var(--ink-muted)] w-[45%]">{label}</td>
+                            <td className="px-3 py-1.5 font-mono-num text-xs font-semibold text-[var(--ink-main)]">{val}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()
             ) : (
             <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-hidden">
               <table className="w-full border-collapse text-sm">

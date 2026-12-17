@@ -5776,6 +5776,82 @@ export function subscribeToPartyInvites(
   );
 }
 
+// ── SPACETIME / TIMELORDS CHARACTER PERSISTENCE (LOCAL + INDEXEDDB MEDIA) ────
+
+export interface SavedSpaceTimeRecord {
+  id: string;
+  name: string;
+  background: string;
+  age: string;
+  folder: string;
+  payloadJson: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+const LOCAL_ST_CHARS_KEY = '3g3_spacetime_saved_chars_v1';
+
+export function loadLocalSpaceTimeChars(): SavedSpaceTimeRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_ST_CHARS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && typeof x.payloadJson === 'string')
+      .map((x) => ({
+        id: String(x.id),
+        name: String(x.name || 'Unnamed Operative'),
+        background: String(x.background || ''),
+        age: String(x.age || ''),
+        folder: sanitizeCharFolder(x.folder),
+        payloadJson: String(x.payloadJson),
+        createdAtMs: Number(x.createdAtMs) || Date.now(),
+        updatedAtMs: Number(x.updatedAtMs) || Date.now(),
+      }))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export async function upsertLocalSpaceTimeCharAsync(
+  rec: SavedSpaceTimeRecord
+): Promise<SavedSpaceTimeRecord[]> {
+  const compactPayload = await dehydrateLocalCharacterPayload(`st_${rec.id}`, rec.payloadJson);
+  const cleanRec: SavedSpaceTimeRecord = {
+    ...rec,
+    folder: sanitizeCharFolder(rec.folder),
+    payloadJson: compactPayload,
+  };
+  const all = loadLocalSpaceTimeChars();
+  const idx = all.findIndex((c) => c.id === cleanRec.id);
+  let next = idx >= 0 ? all.map((c, i) => (i === idx ? cleanRec : c)) : [cleanRec, ...all];
+  try {
+    localStorage.setItem(LOCAL_ST_CHARS_KEY, JSON.stringify(next));
+  } catch {
+    next = await Promise.all(
+      next.map(async (c) => ({
+        ...c,
+        payloadJson: await dehydrateLocalCharacterPayload(`st_${c.id}`, c.payloadJson, 64_000),
+      }))
+    );
+    localStorage.setItem(LOCAL_ST_CHARS_KEY, JSON.stringify(next));
+  }
+  return next;
+}
+
+export function deleteLocalSpaceTimeChar(id: string): SavedSpaceTimeRecord[] {
+  const next = loadLocalSpaceTimeChars().filter((c) => c.id !== id);
+  localStorage.setItem(LOCAL_ST_CHARS_KEY, JSON.stringify(next));
+  void deleteLocalMediaByPrefix(`st_${id}`);
+  return next;
+}
+
+export async function hydrateSpaceTimePayload(payloadJson: string): Promise<string> {
+  return hydrateLocalCharacterPayload(payloadJson);
+}
+
 
 
 
