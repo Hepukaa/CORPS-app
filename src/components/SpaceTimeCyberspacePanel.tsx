@@ -19,6 +19,7 @@ import {
   makeStId,
 } from '../engine/spacetimeMath';
 import { calcCyberspaceState } from '../engine/spacetimeRulesEngine';
+import { CompactNumInput } from './FormFields';
 
 interface SpaceTimeCyberspacePanelProps {
   character: SpaceTimeCharacter;
@@ -212,12 +213,12 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
               Deck INT (adds when Jacked In)
             </span>
-            <input
-              type="number"
+            <CompactNumInput
               min={0}
               max={40}
+              showZero
               value={cyb.deckInt}
-              onChange={(e) => updateCyb((p) => ({ ...p, deckInt: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+              onChange={(n) => updateCyb((p) => ({ ...p, deckInt: Math.max(0, n) }))}
               className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
             />
           </label>
@@ -377,12 +378,12 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             <option value="program">Program (degrades -1d6)</option>
             <option value="skill">Cyberspace Skill</option>
           </select>
-          <input
-            type="number"
+          <CompactNumInput
             min={1}
             max={40}
+            showZero
             value={newLevel}
-            onChange={(e) => setNewLevel(Math.max(1, parseInt(e.target.value, 10) || 1))}
+            onChange={(n) => setNewLevel(Math.max(1, n))}
             className="sm:col-span-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 font-mono text-[var(--accent)]"
           />
           <button
@@ -445,17 +446,16 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                       </span>
                     </td>
                     <td className="py-1.5 px-1 text-center">
-                      <input
-                        type="number"
+                      <CompactNumInput
                         min={0}
                         max={40}
+                        showZero
                         value={prog.level}
-                        onChange={(e) => {
-                          const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                        onChange={(v) => {
                           updateCyb((prev) => ({
                             ...prev,
                             programs: prev.programs.map((p) =>
-                              p.id === prog.id ? { ...p, level: v } : p
+                              p.id === prog.id ? { ...p, level: Math.max(0, v) } : p
                             ),
                           }));
                         }}

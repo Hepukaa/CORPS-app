@@ -106,11 +106,28 @@ import { SpaceTimeDamageRecoveryPanel } from './SpaceTimeDamageRecoveryPanel';
 import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
 import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
 import { SystemConverterModal } from './SystemConverterModal';
+import { CompactNumInput } from './FormFields';
 import { EabaCharacter, isLanguageSkillName } from '../engine/eabaConverter';
+
+export interface SpaceTimeTabSession {
+  tabId: string;
+  character: SpaceTimeCharacter;
+  recordId: string | null;
+  storage: 'local' | 'cloud' | null;
+  dirty: boolean;
+}
 
 interface SpaceTimeSheetViewProps {
   character: SpaceTimeCharacter;
   onChangeCharacter: (updater: SpaceTimeCharacter | ((prev: SpaceTimeCharacter) => SpaceTimeCharacter)) => void;
+  stTabs?: SpaceTimeTabSession[];
+  activeStTabId?: string;
+  onSelectStTab?: (tabId: string) => void;
+  onNewStTab?: () => void;
+  onCloseStTab?: (tabId: string) => void;
+  onReorderStTabs?: (fromTabId: string, toTabId: string, position: 'before' | 'after') => void;
+  onOpenRecordInTab?: (char: SpaceTimeCharacter, recordId: string | null, storage: 'local' | 'cloud' | null) => void;
+  onMarkSaved?: (recordId: string, storage: 'local' | 'cloud') => void;
   savedBuilds: SavedBuild[];
   corpsCharacter: CorpsCharacter;
   savedCorpsCharacters: SavedCharacterRecord[];
@@ -149,9 +166,208 @@ const WALLET_ACCOUNT_LABELS: Record<STWalletAccount, string> = {
   last: 'Last (Cash)',
 };
 
+const NullableNumInput: React.FC<{
+  value: number | null;
+  onChange: (n: number | null) => void;
+  min?: number;
+  placeholder?: string;
+  disabled?: boolean;
+  className?: string;
+}> = ({ value, onChange, min = 1, placeholder = 'Auto from table', disabled, className = '' }) => {
+  const [text, setText] = useState<string>(value === null ? '' : String(value));
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setText(value === null ? '' : String(value));
+    }
+  }, [value]);
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      disabled={disabled}
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (raw !== '' && !/^\d+$/.test(raw)) return;
+        setText(raw);
+        if (raw === '') {
+          onChange(null);
+          return;
+        }
+        const parsed = parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed >= min) {
+          onChange(parsed);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const raw = text.trim();
+        if (!raw) {
+          setText('');
+          if (value !== null) onChange(null);
+          return;
+        }
+        const parsed = Math.max(min, parseInt(raw, 10) || min);
+        setText(String(parsed));
+        if (parsed !== value) onChange(parsed);
+      }}
+      className={className}
+    />
+  );
+};
+
+const SpaceTimeTabStrip: React.FC<{
+  tabs: SpaceTimeTabSession[];
+  activeTabId: string;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
+  onNewTab: () => void;
+  onReorderTabs?: (fromTabId: string, toTabId: string, position: 'before' | 'after') => void;
+}> = ({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTab, onReorderTabs }) => {
+  const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{ tabId: string; position: 'before' | 'after' } | null>(null);
+
+  useEffect(() => {
+    if (!confirmCloseId) return;
+    const t = window.setTimeout(() => setConfirmCloseId(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmCloseId]);
+
+  return (
+    <div
+      className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 flex items-center gap-1 overflow-x-auto"
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDropIndicator(null);
+        }
+      }}
+    >
+      {tabs.map((tab) => {
+        const isActive = tab.tabId === activeTabId;
+        const displayName = tab.character.name.trim() || 'Untitled Operative';
+        const isConfirming = confirmCloseId === tab.tabId;
+        const isDragging = dragTabId === tab.tabId;
+        const isDropBefore = dropIndicator?.tabId === tab.tabId && dropIndicator.position === 'before';
+        const isDropAfter = dropIndicator?.tabId === tab.tabId && dropIndicator.position === 'after';
+
+        return (
+          <div
+            key={tab.tabId}
+            draggable={Boolean(onReorderTabs && tabs.length > 1)}
+            onDragStart={(e) => {
+              if (!onReorderTabs || tabs.length <= 1) return;
+              setDragTabId(tab.tabId);
+              e.dataTransfer.effectAllowed = 'move';
+              try {
+                e.dataTransfer.setData('text/plain', tab.tabId);
+              } catch {
+                // ignore
+              }
+            }}
+            onDragOver={(e) => {
+              if (!onReorderTabs || !dragTabId || dragTabId === tab.tabId) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pos: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+              setDropIndicator((prev) =>
+                prev && prev.tabId === tab.tabId && prev.position === pos ? prev : { tabId: tab.tabId, position: pos }
+              );
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const fromId = dragTabId || e.dataTransfer.getData('text/plain');
+              if (onReorderTabs && fromId && fromId !== tab.tabId) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                onReorderTabs(fromId, tab.tabId, pos);
+              }
+              setDragTabId(null);
+              setDropIndicator(null);
+            }}
+            onDragEnd={() => {
+              setDragTabId(null);
+              setDropIndicator(null);
+            }}
+            className={`group relative flex items-center gap-1.5 px-2.5 py-1 text-xs border shrink-0 max-w-[260px] transition-colors ${
+              isActive
+                ? 'border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--ink-main)] font-semibold border-b-2'
+                : 'border-[var(--border-line)] bg-[var(--bg-canvas)]/70 text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-surface)]'
+            } ${isDragging ? 'opacity-45' : ''} ${onReorderTabs && tabs.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''} ${
+              isDropBefore ? 'border-l-[3px] border-l-[var(--accent)]' : ''
+            } ${isDropAfter ? 'border-r-[3px] border-r-[var(--accent)]' : ''}`}
+          >
+            <button
+              type="button"
+              onClick={() => onSelectTab(tab.tabId)}
+              className="flex items-center gap-1.5 min-w-0 cursor-pointer text-left"
+              title={`${displayName}${tab.dirty ? ' (Unsaved changes)' : ''} — Drag to reorder`}
+            >
+              {tab.character.locked && <Lock className="w-3 h-3 text-[var(--ink-muted)] shrink-0" />}
+              <span className="truncate">{displayName}</span>
+              {tab.dirty && (
+                <span className="text-[var(--accent)] font-bold shrink-0" title="Unsaved changes in this tab">
+                  *
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (tab.dirty && !isConfirming) {
+                  setConfirmCloseId(tab.tabId);
+                  return;
+                }
+                setConfirmCloseId(null);
+                onCloseTab(tab.tabId);
+              }}
+              aria-label={`Close tab ${displayName}`}
+              title={isConfirming ? 'Click again to discard unsaved changes and close tab' : 'Close tab'}
+              className={`ml-0.5 px-1 text-[10px] cursor-pointer shrink-0 transition-colors ${
+                isConfirming
+                  ? 'bg-[var(--danger)] text-white font-semibold'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--danger)]'
+              }`}
+            >
+              {isConfirming ? 'Close?' : '×'}
+            </button>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        onClick={onNewTab}
+        title="Open a new blank SpaceTime / TimeLords tab"
+        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+      >
+        <Plus className="w-3 h-3" />
+        <span>New</span>
+      </button>
+    </div>
+  );
+};
+
 export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   character,
   onChangeCharacter,
+  stTabs,
+  activeStTabId,
+  onSelectStTab,
+  onNewStTab,
+  onCloseStTab,
+  onReorderStTabs,
+  onOpenRecordInTab,
+  onMarkSaved,
   savedBuilds,
   corpsCharacter,
   savedCorpsCharacters,
@@ -174,6 +390,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     loadLocalSpaceTimeChars()
   );
   const [saving, setSaving] = useState(false);
+  const [photoFitMode, setPhotoFitMode] = useState<'cover' | 'contain'>('cover');
 
   // Skill catalog picker, folding, sorting & drag-to-reorder state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
@@ -263,6 +480,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       };
       const next = await upsertLocalSpaceTimeCharAsync(rec);
       setSavedRecords(next);
+      onMarkSaved?.(rec.id, 'local');
       onNotify(`Saved "${rec.name}" to SpaceTime roster.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not save SpaceTime character.');
@@ -271,11 +489,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
   };
 
-  const handleLoadRecord = async (rec: SavedSpaceTimeRecord) => {
+  const handleLoadRecord = async (rec: SavedSpaceTimeRecord & { storage?: 'cloud' | 'local' }) => {
     try {
       const hydrated = await hydrateSpaceTimePayload(rec.payloadJson);
       const parsed = normalizeSpaceTimeCharacter(JSON.parse(hydrated));
-      onChangeCharacter(parsed);
+      if (onOpenRecordInTab) {
+        onOpenRecordInTab(parsed, rec.id, rec.storage || 'local');
+      } else {
+        onChangeCharacter(parsed);
+      }
       setSubTab('sheet');
       onNotify(`Loaded "${parsed.name}".`);
     } catch {
@@ -1011,6 +1233,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* Multi-Character Sheet Tab Strip */}
+      {stTabs && activeStTabId && onSelectStTab && onNewStTab && onCloseStTab && (
+        <SpaceTimeTabStrip
+          tabs={stTabs}
+          activeTabId={activeStTabId}
+          onSelectTab={onSelectStTab}
+          onCloseTab={onCloseStTab}
+          onNewTab={onNewStTab}
+          onReorderTabs={onReorderStTabs}
+        />
+      )}
+
       {/* Top SpaceTime Sheet Action & Sub-Tab Bar */}
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -1243,7 +1477,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {subTab === 'sheet' && (
         <div className="space-y-4">
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(400px,1.08fr)_minmax(310px,0.88fr)_minmax(500px,1.48fr)] gap-4 items-stretch">
+        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(430px,1.14fr)_minmax(310px,0.88fr)_minmax(490px,1.44fr)] gap-4 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
             {/* Title Bar */}
@@ -1375,15 +1609,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       </button>
                     )}
                     <span className="text-[10px] font-bold text-[var(--ink-muted)]">Mod</span>
-                    <input
-                      type="number"
-                      aria-label="Height roll modifier (1 AP or SP per ±1)"
+                    <CompactNumInput
+                      ariaLabel="Height roll modifier (1 AP or SP per ±1)"
                       value={character.heightMod}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, heightMod: Number(e.target.value) || 0, customHeightCm: null }))
+                      disabled={locked}
+                      showZero
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, heightMod: n, customHeightCm: null }))
                       }
-                      className="w-10 px-1 py-0.5 text-right bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none"
+                      className="w-10 px-1 py-0.5 text-right font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none"
                     />
                     <select
                       aria-label="Height point pool"
@@ -1574,15 +1808,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   >
                     −
                   </button>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={0}
-                    aria-label="Stamina exertion loss"
+                    showZero
+                    ariaLabel="Stamina exertion loss"
                     value={character.staminaLoss || 0}
-                    onChange={(e) =>
-                      updateChar((p) => ({ ...p, staminaLoss: Math.max(0, Number(e.target.value) || 0) }), true)
+                    onChange={(n) =>
+                      updateChar((p) => ({ ...p, staminaLoss: Math.max(0, n) }), true)
                     }
-                    className="w-10 px-1 py-0.5 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                    className="w-10 px-1 py-0.5 text-center font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                   <button
                     type="button"
@@ -1647,19 +1881,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             </button>
                           </td>
                           <td className="p-0 border-l border-[var(--border-line)]">
-                            <input
-                              type="number"
+                            <CompactNumInput
                               min={0}
                               max={99}
-                              aria-label={`${ST_ATTR_LABELS[k]} Base`}
+                              showZero
+                              ariaLabel={`${ST_ATTR_LABELS[k]} Base`}
                               value={entry.base}
-                              readOnly={locked}
-                              onChange={(e) =>
+                              disabled={locked}
+                              onChange={(n) =>
                                 updateChar((p) => ({
                                   ...p,
                                   attrs: {
                                     ...p.attrs,
-                                    [k]: { ...p.attrs[k], base: Math.max(0, Number(e.target.value) || 0) },
+                                    [k]: { ...p.attrs[k], base: Math.max(0, n) },
                                   },
                                 }))
                               }
@@ -1669,17 +1903,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             />
                           </td>
                           <td className="p-0 border-l border-[var(--border-line)]">
-                            <input
-                              type="number"
-                              aria-label={`${ST_ATTR_LABELS[k]} Adj`}
+                            <CompactNumInput
+                              showZero
+                              ariaLabel={`${ST_ATTR_LABELS[k]} Adj`}
                               value={entry.adj}
-                              readOnly={locked}
-                              onChange={(e) =>
+                              disabled={locked}
+                              onChange={(n) =>
                                 updateChar((p) => ({
                                   ...p,
                                   attrs: {
                                     ...p.attrs,
-                                    [k]: { ...p.attrs[k], adj: Number(e.target.value) || 0 },
+                                    [k]: { ...p.attrs[k], adj: n },
                                   },
                                 }))
                               }
@@ -1688,19 +1922,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           </td>
                           {/* Attribute Bank stays interactive during In-Play lock */}
                           <td className="p-0 border-l border-[var(--border-line)]">
-                            <input
-                              type="number"
+                            <CompactNumInput
                               min={0}
-                              aria-label={`${ST_ATTR_LABELS[k]} Bank`}
-                              value={entry.bank || ''}
+                              ariaLabel={`${ST_ATTR_LABELS[k]} Bank`}
+                              value={entry.bank || 0}
                               placeholder="0"
-                              onChange={(e) =>
+                              onChange={(n) =>
                                 updateChar(
                                   (p) => ({
                                     ...p,
                                     attrs: {
                                       ...p.attrs,
-                                      [k]: { ...p.attrs[k], bank: Math.max(0, Number(e.target.value) || 0) },
+                                      [k]: { ...p.attrs[k], bank: Math.max(0, n) },
                                     },
                                   }),
                                   true
@@ -1741,19 +1974,33 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       {derived.kickDv}{derived.kickClass}
                     </span>
                   </div>
-                  {/* In-Play toggle for Boots/Shoes/Knucks (Class IV -> Class III) */}
+                  {/* In-Play toggle + Auto-equipment indicator for Boots/Shoes/Gauntlets/Knucks (Class IV -> Class III) */}
                   <label
                     className="flex items-center gap-1 pt-0.5 text-[9.5px] text-[var(--ink-muted)] cursor-pointer select-none"
-                    title="Wearing heavy boots, shoes, gauntlets, or knucks shifts unarmed Punch/Kick from Class IV to Class III"
+                    title={
+                      derived.autoFootwearActive || derived.autoGauntletActive
+                        ? `Auto Class III active (${[
+                            derived.autoFootwearActive ? 'Boots/Footwear -> Kick III' : '',
+                            derived.autoGauntletActive ? 'Gauntlets/Knucks -> Punch III' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}). Check manually to upgrade both.`
+                        : 'Wearing heavy boots, shoes, gauntlets, or knucks shifts unarmed Punch/Kick from Class IV to Class III'
+                    }
                   >
                     <input
                       type="checkbox"
-                      checked={Boolean(character.hthFootwearOrGauntlets)}
+                      checked={Boolean(character.hthFootwearOrGauntlets) || Boolean(derived.autoFootwearActive && derived.autoGauntletActive)}
                       onChange={(e) =>
                         updateChar((p) => ({ ...p, hthFootwearOrGauntlets: e.target.checked }), true)
                       }
                     />
-                    <span className="truncate">Boots (III)</span>
+                    <span className="truncate">
+                      Boots (III)
+                      {!character.hthFootwearOrGauntlets && (derived.autoFootwearActive || derived.autoGauntletActive) && (
+                        <span className="ml-0.5 text-[var(--accent)] font-semibold">(Auto)</span>
+                      )}
+                    </span>
                   </label>
                   <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[var(--border-line)]">
                     <span className="font-bold text-[var(--ink-main)]">Lift</span>
@@ -1844,14 +2091,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   ))}
                 </div>
               )}
-              <table className="w-full border-collapse text-[11px]">
+              <table className="w-full table-fixed border-collapse text-[11px]">
                 <thead>
                   <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10px] text-[var(--ink-muted)]">
                     <th className="text-left px-1.5 py-0.5 font-semibold">Trait / Disadvantage</th>
-                    <th className="text-center px-1 py-0.5 font-semibold w-16">Cat</th>
-                    <th className="text-right px-1 py-0.5 font-semibold w-10">Val</th>
-                    <th className="text-center px-0.5 py-0.5 font-semibold w-8">Pool</th>
-                    {!locked && <th className="w-5" />}
+                    <th className="text-center px-1 py-0.5 font-semibold w-20">Cat</th>
+                    <th className="text-right px-1.5 py-0.5 font-semibold w-14">Val</th>
+                    <th className="text-center px-1 py-0.5 font-semibold w-10">Pool</th>
+                    {!locked && <th className="w-6" />}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-line)]">
@@ -1917,12 +2164,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             </select>
                           </td>
                           <td className="p-0 border-l border-[var(--border-line)]">
-                            <input
-                              type="number"
+                            <CompactNumInput
+                              showZero
                               value={tr.value}
-                              readOnly={locked}
-                              onChange={(e) => {
-                                const nextVal = Number(e.target.value) || 0;
+                              disabled={locked}
+                              ariaLabel={`Trait value for ${tr.name || 'trait'}`}
+                              onChange={(nextVal) => {
                                 updateChar((p) => {
                                   const nextTraits = p.traits.map((x) =>
                                     x.id === tr.id ? { ...x, value: nextVal } : x
@@ -1943,7 +2190,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   return { ...p, traits: nextTraits };
                                 });
                               }}
-                              className="w-full px-1 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                              className="w-full px-1.5 py-1 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
                             />
                           </td>
                           <td className="p-0 border-l border-[var(--border-line)]">
@@ -1997,6 +2244,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <span>Pictures ({validPhotos.length})</span>
                 </span>
                 <div className="flex items-center gap-1">
+                  {validPhotos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoFitMode((m) => (m === 'cover' ? 'contain' : 'cover'))}
+                      title={photoFitMode === 'cover' ? 'Filling frame automatically — click to Fit full image inside frame' : 'Fitting full image — click to Fill frame'}
+                      className="px-1.5 py-0.5 text-[10.5px] font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      {photoFitMode === 'cover' ? 'Fill' : 'Fit'}
+                    </button>
+                  )}
                   {validPhotos.length > 1 && (
                     <button
                       type="button"
@@ -2104,7 +2361,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               alt={ph.caption || `Picture ${idx + 1}`}
                               draggable={false}
                               onDragStart={(e) => e.preventDefault()}
-                              className="w-full h-full object-contain select-none"
+                              className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
                             />
                           ) : (
                             <span className="text-[11px] text-[var(--ink-muted)]">Image</span>
@@ -2163,7 +2420,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           alt={activePhoto.caption || character.name || 'Character portrait'}
                           draggable={false}
                           onDragStart={(e) => e.preventDefault()}
-                          className="w-full h-full object-contain select-none"
+                          className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
                         />
                       ) : (
                         <span className="text-xs text-[var(--ink-muted)]">No preview</span>
@@ -2791,15 +3048,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                             {/* Level Cell */}
                             <td className="p-0 border-l border-[var(--border-line)] align-middle">
-                              <input
-                                type="number"
+                              <CompactNumInput
                                 min={0}
                                 max={sk.isSpecific ? maxSpecLevel : 99}
+                                showZero
                                 value={sk.level}
-                                readOnly={locked}
-                                onChange={(e) => {
-                                  const raw = Math.max(0, Number(e.target.value) || 0);
-                                  const clamped = sk.isSpecific && parent ? Math.min(raw, maxSpecLevel) : raw;
+                                disabled={locked}
+                                ariaLabel={`Skill level for ${sk.name}`}
+                                onChange={(raw) => {
+                                  const nonNeg = Math.max(0, raw);
+                                  const clamped = sk.isSpecific && parent ? Math.min(nonNeg, maxSpecLevel) : nonNeg;
                                   updateChar((p) => ({
                                     ...p,
                                     skills: p.skills.map((x) =>
@@ -2835,15 +3093,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               }
                             >
                               {!isCatalogLocked && !sk.isSpecific && !locked ? (
-                                <input
-                                  type="number"
-                                  aria-label={`Skill difficulty for ${sk.name}`}
+                                <CompactNumInput
+                                  showZero
+                                  ariaLabel={`Skill difficulty for ${sk.name}`}
                                   value={sk.skillDiff}
-                                  onChange={(e) =>
+                                  onChange={(n) =>
                                     updateChar((p) => ({
                                       ...p,
                                       skills: p.skills.map((x) =>
-                                        x.id === sk.id ? { ...x, skillDiff: Number(e.target.value) || 0 } : x
+                                        x.id === sk.id ? { ...x, skillDiff: n } : x
                                       ),
                                     }))
                                   }
@@ -2858,16 +3116,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                             {/* Skill Bank */}
                             <td className="p-0 border-l border-[var(--border-line)] align-middle">
-                              <input
-                                type="number"
+                              <CompactNumInput
                                 min={0}
                                 value={sk.bank}
-                                onChange={(e) =>
+                                placeholder="0"
+                                ariaLabel={`Skill bank for ${sk.name}`}
+                                onChange={(n) =>
                                   updateChar(
                                     (p) => ({
                                       ...p,
                                       skills: p.skills.map((x) =>
-                                        x.id === sk.id ? { ...x, bank: Math.max(0, Number(e.target.value) || 0) } : x
+                                        x.id === sk.id ? { ...x, bank: Math.max(0, n) } : x
                                       ),
                                     }),
                                     true
@@ -3169,12 +3428,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               const bruise = character.bruiseImpairments?.[loc.key]?.[st] || 0;
                               return (
                                 <td key={st} className="p-0 border-l border-[var(--border-line)]">
-                                  <input
-                                    type="number"
+                                  <CompactNumInput
+                                    max={0}
+                                    showZero
                                     value={combined}
                                     title={`Combined ${combined} (Lethal ${character.lethalImpairments?.[loc.key]?.[st] || 0} / Bruise ${bruise})`}
-                                    onChange={(e) => {
-                                      const nextCombined = Math.min(0, Number(e.target.value) || 0);
+                                    onChange={(n) => {
+                                      const nextCombined = Math.min(0, n);
                                       const nextLethalVal = Math.min(0, nextCombined - bruise);
                                       updateChar(
                                         (p) => {
@@ -3277,15 +3537,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           <option value="active">Active</option>
                           <option value="passive">Passive</option>
                         </select>
-                        <input
-                          type="number"
+                        <CompactNumInput
+                          showZero
                           value={ps.level}
-                          readOnly={locked}
-                          onChange={(e) =>
+                          disabled={locked}
+                          ariaLabel={`Psionic level for ${ps.name}`}
+                          onChange={(n) =>
                             updateChar((p) => ({
                               ...p,
                               psionics: p.psionics.map((x) =>
-                                x.id === ps.id ? { ...x, level: Number(e.target.value) || 0 } : x
+                                x.id === ps.id ? { ...x, level: n } : x
                               ),
                             }))
                           }
@@ -3378,23 +3639,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </button>
               <label className="flex items-center gap-1 text-[11px] text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent AP traded in (creation only)">
                 Trade AP:
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={character.apTradedForCr}
-                  readOnly={locked}
-                  onChange={(e) => updateChar((p) => ({ ...p, apTradedForCr: Math.max(0, Number(e.target.value) || 0) }))}
+                  disabled={locked}
+                  onChange={(n) => updateChar((p) => ({ ...p, apTradedForCr: Math.max(0, n) }))}
                   className="w-14 px-1.5 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </label>
               <label className="flex items-center gap-1 text-[11px] text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent SP traded in (creation only)">
                 Trade SP:
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={character.spTradedForCr}
-                  readOnly={locked}
-                  onChange={(e) => updateChar((p) => ({ ...p, spTradedForCr: Math.max(0, Number(e.target.value) || 0) }))}
+                  disabled={locked}
+                  onChange={(n) => updateChar((p) => ({ ...p, spTradedForCr: Math.max(0, n) }))}
                   className="w-14 px-1.5 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </label>
@@ -3494,11 +3755,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                 <label className="flex flex-col gap-0.5 w-28">
                   <span className="text-[10px] text-[var(--ink-muted)]">Amount (Cr)</span>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
+                    showZero
                     value={walletAmount}
-                    onChange={(e) => setWalletAmount(Math.max(0, Number(e.target.value) || 0))}
+                    onChange={(n) => setWalletAmount(Math.max(0, n))}
                     className="px-2 py-1 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </label>
@@ -3909,10 +4170,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   {(customKind === 'ranged' || customKind === 'hth') && (
                     <label className="flex flex-col gap-0.5 w-20">
                       <span className="text-[10.5px] text-[var(--ink-muted)]">TL DV</span>
-                      <input
-                        type="number"
+                      <CompactNumInput
+                        showZero
                         value={customDv}
-                        onChange={(e) => setCustomDv(Number(e.target.value) || 0)}
+                        onChange={(n) => setCustomDv(n)}
                         className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                       />
                     </label>
@@ -3920,30 +4181,33 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   {customKind === 'armor' && (
                     <label className="flex flex-col gap-0.5 w-20">
                       <span className="text-[10.5px] text-[var(--ink-muted)]">TL AV</span>
-                      <input
-                        type="number"
+                      <CompactNumInput
+                        showZero
                         value={customAv}
-                        onChange={(e) => setCustomAv(Number(e.target.value) || 0)}
+                        onChange={(n) => setCustomAv(n)}
                         className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                       />
                     </label>
                   )}
                   <label className="flex flex-col gap-0.5 w-20">
                     <span className="text-[10.5px] text-[var(--ink-muted)]">Mass (kg)</span>
-                    <input
-                      type="number"
-                      step="0.1"
+                    <CompactNumInput
+                      allowFloat
+                      step={0.1}
+                      min={0}
+                      showZero
                       value={customMass}
-                      onChange={(e) => setCustomMass(Number(e.target.value) || 0)}
+                      onChange={(n) => setCustomMass(Math.max(0, n))}
                       className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="flex flex-col gap-0.5 w-24">
                     <span className="text-[10.5px] text-[var(--ink-muted)]">Cost (Cr)</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
+                      min={0}
+                      showZero
                       value={customCost}
-                      onChange={(e) => setCustomCost(Number(e.target.value) || 0)}
+                      onChange={(n) => setCustomCost(Math.max(0, n))}
                       className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
@@ -4049,13 +4313,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               >
                                 −
                               </button>
-                              <input
-                                type="number"
+                              <CompactNumInput
                                 min={0}
                                 max={Math.max(1, w.shots)}
+                                showZero
                                 value={w.loaded}
-                                onChange={(e) => {
-                                  const next = Math.max(0, Math.min(Math.max(1, w.shots), Number(e.target.value) || 0));
+                                onChange={(n) => {
+                                  const next = Math.max(0, Math.min(Math.max(1, w.shots), n));
                                   updateChar(
                                     (p) => ({
                                       ...p,
@@ -4066,7 +4330,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     true
                                   );
                                 }}
-                                aria-label={`Loaded rounds for ${w.name}`}
+                                ariaLabel={`Loaded rounds for ${w.name}`}
                                 className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
                               />
                               <span className="text-[var(--ink-muted)]">/{w.shots}</span>
@@ -4627,7 +4891,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onChangeCharacter(createBlankSpaceTimeCharacter());
+                  if (onNewStTab) {
+                    onNewStTab();
+                  } else {
+                    onChangeCharacter(createBlankSpaceTimeCharacter());
+                  }
                   setSubTab('sheet');
                   onNotify('Created fresh SpaceTime character.');
                 }}
@@ -4978,39 +5246,39 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Starting Attribute Points</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
+                      showZero
                       value={character.startingAp}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, startingAp: Math.max(0, Number(e.target.value) || 0) }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, startingAp: Math.max(0, n) }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Starting Skill Points</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
+                      showZero
                       value={character.startingSp}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, startingSp: Math.max(0, Number(e.target.value) || 0) }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, startingSp: Math.max(0, n) }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Base Starting Credits (Cr)</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
                       min={0}
+                      showZero
                       value={character.baseCreditsCr}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, baseCreditsCr: Math.max(0, Number(e.target.value) || 0) }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, baseCreditsCr: Math.max(0, n) }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
@@ -5065,36 +5333,36 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Initiative Mod</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
+                      showZero
                       value={character.initiativeMod}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, initiativeMod: Number(e.target.value) || 0 }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, initiativeMod: n }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Body Points Mod (BP)</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
+                      showZero
                       value={character.bpMod}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, bpMod: Number(e.target.value) || 0 }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, bpMod: n }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[var(--ink-muted)]">Bruise Points Mod (BR)</span>
-                    <input
-                      type="number"
+                    <CompactNumInput
+                      showZero
                       value={character.brMod}
-                      readOnly={locked}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, brMod: Number(e.target.value) || 0 }))
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, brMod: n }))
                       }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
@@ -5121,19 +5389,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <span className="text-[11px] text-[var(--ink-muted)]">
                       Custom Height (cm) — blank uses table ({derived.heightCm} cm)
                     </span>
-                    <input
-                      type="number"
+                    <NullableNumInput
                       min={1}
                       placeholder="Auto from table"
-                      value={character.customHeightCm ?? ''}
-                      readOnly={locked}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        updateChar((p) => ({
-                          ...p,
-                          customHeightCm: raw === '' ? null : Math.max(1, Number(raw) || 0),
-                        }));
-                      }}
+                      value={character.customHeightCm ?? null}
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, customHeightCm: n }))
+                      }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>
@@ -5141,19 +5404,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <span className="text-[11px] text-[var(--ink-muted)]">
                       Custom Weight (kg) — blank uses table ({derived.weightKg} kg)
                     </span>
-                    <input
-                      type="number"
+                    <NullableNumInput
                       min={1}
                       placeholder="Auto from table"
-                      value={character.customWeightKg ?? ''}
-                      readOnly={locked}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        updateChar((p) => ({
-                          ...p,
-                          customWeightKg: raw === '' ? null : Math.max(1, Number(raw) || 0),
-                        }));
-                      }}
+                      value={character.customWeightKg ?? null}
+                      disabled={locked}
+                      onChange={(n) =>
+                        updateChar((p) => ({ ...p, customWeightKg: n }))
+                      }
                       className="px-2 py-1.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                     />
                   </label>

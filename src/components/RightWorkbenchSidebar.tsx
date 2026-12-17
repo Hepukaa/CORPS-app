@@ -224,7 +224,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       aria-label="Workbench Comms and Party Sidebar"
     >
       {/* Slim Non-Overlapping Vertical Edge Pull-Tabs */}
-      <div className="flex flex-col justify-start pt-3 gap-1 pointer-events-auto">
+      <div className="flex flex-col justify-start pt-2 gap-1 pointer-events-auto">
         {pullTabs
           .filter((t) => t.show)
           .map((tab) => {
@@ -241,21 +241,21 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                   }
                 }}
                 title={isActive ? `Collapse ${tab.label}` : `Open ${tab.label}`}
-                className={`relative w-8 py-2.5 px-1 border border-r-0 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors shadow-sm ${
+                className={`relative w-6 py-2 px-0.5 border border-r-0 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors shadow-sm ${
                   isActive
                     ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
                     : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-well)]'
                 }`}
               >
-                {tab.icon}
+                <span className="scale-90">{tab.icon}</span>
                 <span
-                  className="text-[9.5px] font-semibold uppercase tracking-wider leading-none"
+                  className="text-[8.5px] font-semibold uppercase tracking-wider leading-none"
                   style={{ writingMode: 'vertical-rl' }}
                 >
                   {tab.label}
                 </span>
                 {tab.badge > 0 && (
-                  <span className="absolute -top-1.5 -left-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--danger)] text-white text-[9.5px] font-mono-num font-bold flex items-center justify-center shadow">
+                  <span className="absolute -top-1.5 -left-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-mono-num font-bold flex items-center justify-center shadow">
                     {tab.badge > 99 ? '99+' : tab.badge}
                   </span>
                 )}

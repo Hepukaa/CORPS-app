@@ -338,7 +338,8 @@ import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
-import { SpaceTimeSheetView } from './components/SpaceTimeSheetView';
+import { SpaceTimeSheetView, SpaceTimeTabSession } from './components/SpaceTimeSheetView';
+import { ConversionsView } from './components/ConversionsView';
 import type { EabaCharacter } from './engine/eabaConverter';
 import {
   SpaceTimeCharacter,
@@ -486,32 +487,192 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'spacetime' | 'forge' | 'powers' | 'hexmap' | 'campaign'>(() =>
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'spacetime' | 'forge' | 'powers' | 'conversions' | 'hexmap' | 'campaign'>(() =>
     initialPartyCode || initialCharShareCode ? 'campaign' : initialShareCode ? 'forge' : 'start'
   );
-  const [spaceTimeChar, setSpaceTimeChar] = useState<SpaceTimeCharacter>(() => {
+  const [stCharTabs, setStCharTabs] = useState<SpaceTimeTabSession[]>(() => {
     try {
-      const raw = localStorage.getItem('3g3_spacetime_active_char_v1');
-      if (raw) return normalizeSpaceTimeCharacter(JSON.parse(raw));
+      const rawTabs = localStorage.getItem('3g3_spacetime_tabs_v1');
+      if (rawTabs) {
+        const parsed = JSON.parse(rawTabs);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((t: any) => ({
+            tabId: typeof t?.tabId === 'string' && t.tabId ? t.tabId : makeSafeId('sttab'),
+            character: normalizeSpaceTimeCharacter(t?.character || {}),
+            recordId: typeof t?.recordId === 'string' ? t.recordId : null,
+            storage: t?.storage === 'local' || t?.storage === 'cloud' ? t.storage : null,
+            dirty: Boolean(t?.dirty),
+          }));
+        }
+      }
+      const legacyRaw = localStorage.getItem('3g3_spacetime_active_char_v1');
+      if (legacyRaw) {
+        const ch = normalizeSpaceTimeCharacter(JSON.parse(legacyRaw));
+        return [
+          {
+            tabId: makeSafeId('sttab'),
+            character: ch,
+            recordId: ch.id || null,
+            storage: null,
+            dirty: false,
+          },
+        ];
+      }
     } catch {
       // ignore storage errors
     }
-    return createBlankSpaceTimeCharacter();
+    return [
+      {
+        tabId: makeSafeId('sttab'),
+        character: createBlankSpaceTimeCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+      },
+    ];
   });
+  const [activeStTabId, setActiveStTabId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('3g3_spacetime_active_tab_v1');
+      if (saved && stCharTabs.some((t) => t.tabId === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return stCharTabs[0]?.tabId || '';
+  });
+  const activeStTab = useMemo(
+    () => stCharTabs.find((t) => t.tabId === activeStTabId) || stCharTabs[0],
+    [stCharTabs, activeStTabId]
+  );
+  const spaceTimeChar = activeStTab.character;
+  const setSpaceTimeChar: React.Dispatch<React.SetStateAction<SpaceTimeCharacter>> = (updater) => {
+    const targetId = activeStTab.tabId;
+    setStCharTabs((prevTabs) =>
+      prevTabs.map((t) => {
+        if (t.tabId !== targetId) return t;
+        const nextChar =
+          typeof updater === 'function'
+            ? (updater as (prev: SpaceTimeCharacter) => SpaceTimeCharacter)(t.character)
+            : updater;
+        if (nextChar === t.character) return t;
+        const onlyPhotoViewChanged =
+          (nextChar.photoViewMode !== t.character.photoViewMode ||
+            nextChar.activePhotoIdx !== t.character.activePhotoIdx) &&
+          JSON.stringify({
+            ...nextChar,
+            photoViewMode: t.character.photoViewMode,
+            activePhotoIdx: t.character.activePhotoIdx,
+          }) === JSON.stringify(t.character);
+        return {
+          ...t,
+          character: nextChar,
+          dirty: onlyPhotoViewChanged ? t.dirty : true,
+        };
+      })
+    );
+  };
+  const openSpaceTimeInTab = (
+    ch: SpaceTimeCharacter,
+    recordId: string | null = null,
+    storage: 'local' | 'cloud' | null = null,
+    markDirty = false
+  ) => {
+    const norm = normalizeSpaceTimeCharacter(ch);
+    if (recordId) {
+      const existing = stCharTabs.find((t) => t.recordId === recordId && t.storage === storage);
+      if (existing) {
+        setActiveStTabId(existing.tabId);
+        return;
+      }
+    }
+    const isSinglePristineBlank =
+      stCharTabs.length === 1 &&
+      !stCharTabs[0].dirty &&
+      !stCharTabs[0].recordId &&
+      stCharTabs[0].character.skills.length === 0 &&
+      stCharTabs[0].character.traits.length === 0 &&
+      (!stCharTabs[0].character.name.trim() || stCharTabs[0].character.name === 'New Operative');
+    if (isSinglePristineBlank) {
+      const tid = stCharTabs[0].tabId;
+      setStCharTabs([{ tabId: tid, character: norm, recordId, storage, dirty: markDirty }]);
+      setActiveStTabId(tid);
+      return;
+    }
+    const newTabId = makeSafeId('sttab');
+    setStCharTabs((prev) => [...prev, { tabId: newTabId, character: norm, recordId, storage, dirty: markDirty }]);
+    setActiveStTabId(newTabId);
+  };
+  const handleNewStTab = () => {
+    const newTabId = makeSafeId('sttab');
+    setStCharTabs((prev) => [
+      ...prev,
+      {
+        tabId: newTabId,
+        character: createBlankSpaceTimeCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+      },
+    ]);
+    setActiveStTabId(newTabId);
+    setStCloudSaveStatus('');
+  };
+  const handleCloseStTab = (tabId: string) => {
+    setStCharTabs((prev) => {
+      if (prev.length <= 1) {
+        const freshId = makeSafeId('sttab');
+        setActiveStTabId(freshId);
+        return [
+          {
+            tabId: freshId,
+            character: createBlankSpaceTimeCharacter(),
+            recordId: null,
+            storage: null,
+            dirty: false,
+          },
+        ];
+      }
+      const idx = prev.findIndex((t) => t.tabId === tabId);
+      const next = prev.filter((t) => t.tabId !== tabId);
+      if (tabId === activeStTab.tabId && next.length > 0) {
+        const fallback = next[Math.max(0, idx - 1)] || next[0];
+        setActiveStTabId(fallback.tabId);
+      }
+      return next;
+    });
+  };
+  const handleReorderStTabs = (fromTabId: string, toTabId: string, position: 'before' | 'after') => {
+    setStCharTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.tabId === fromTabId);
+      const toIdx = prev.findIndex((t) => t.tabId === toTabId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      const newTargetIdx = next.findIndex((t) => t.tabId === toTabId);
+      if (newTargetIdx < 0) return prev;
+      const insertAt = position === 'after' ? newTargetIdx + 1 : newTargetIdx;
+      next.splice(insertAt, 0, moved);
+      return next;
+    });
+  };
   useEffect(() => {
     try {
-      // Persist active SpaceTime draft cleanly (strip huge inline photos if needed; full photos save via IndexedDB Save button)
-      const lightCopy: SpaceTimeCharacter = {
-        ...spaceTimeChar,
-        photos: (spaceTimeChar.photos || []).map((ph) =>
-          ph.imageData.length > 180000 ? { ...ph, imageData: '' } : ph
-        ),
-      };
-      localStorage.setItem('3g3_spacetime_active_char_v1', JSON.stringify(lightCopy));
+      const lightTabs = stCharTabs.map((t) => ({
+        ...t,
+        character: {
+          ...t.character,
+          photos: (t.character.photos || []).map((ph) =>
+            ph.imageData.length > 180000 ? { ...ph, imageData: '' } : ph
+          ),
+        },
+      }));
+      localStorage.setItem('3g3_spacetime_tabs_v1', JSON.stringify(lightTabs));
+      localStorage.setItem('3g3_spacetime_active_tab_v1', activeStTab.tabId);
+      localStorage.setItem('3g3_spacetime_active_char_v1', JSON.stringify(lightTabs.find((t) => t.tabId === activeStTab.tabId)?.character || lightTabs[0].character));
     } catch {
       // ignore storage quota errors on auto-draft
     }
-  }, [spaceTimeChar]);
+  }, [stCharTabs, activeStTab.tabId]);
   const [tab, setTab] = useState<TabKey>(() => {
     if (initialShareCode) return 'library';
     try {
@@ -1085,6 +1246,13 @@ function WorkbenchApp() {
         const idx = prev.findIndex((x) => x.id === saved.id);
         return idx >= 0 ? prev.map((x, i) => (i === idx ? saved : x)) : [saved, ...prev];
       });
+      setStCharTabs((prev) =>
+        prev.map((t) =>
+          t.tabId === activeStTab.tabId
+            ? { ...t, recordId: saved.id, storage: 'cloud', dirty: false }
+            : t
+        )
+      );
       const hhmm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setStCloudSaveStatus(`Saved to Cloud ${hhmm}`);
       showToast(`Saved "${saved.name}" to Firebase Cloud!`);
@@ -3900,7 +4068,7 @@ function WorkbenchApp() {
               3G3 &amp; CORPS Workbench
             </button>
 
-            {/* 6-Way Top-Level Workspace Switcher */}
+            {/* 8-Way Top-Level Workspace Switcher */}
             <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
@@ -3909,6 +4077,7 @@ function WorkbenchApp() {
                   ['spacetime', 'SpaceTime / TL'],
                   ['forge', 'Item & Vehicle Forge'],
                   ['powers', 'Powers Forge'],
+                  ['conversions', 'Conversions'],
                   ['hexmap', 'Hex Map'],
                   ['campaign', 'Campaign / GM'],
                 ] as const
@@ -4157,8 +4326,8 @@ function WorkbenchApp() {
         )}
       </header>
 
-      {/* Main Workspace */}
-      <main className={`w-full max-w-[2560px] mx-auto px-3 sm:px-5 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
+      {/* Main Workspace (right gutter pr-8 sm:pr-9 ensures RightWorkbenchSidebar pull-tabs never overlap sheet content) */}
+      <main className={`w-full max-w-[2560px] mx-auto pl-3 sm:pl-5 pr-8 sm:pr-9 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
         {workspaceMode === 'start' ? (
           <StartWindow
             onSelectWorkspace={(mode) => setWorkspaceMode(mode)}
@@ -4306,6 +4475,25 @@ function WorkbenchApp() {
           <SpaceTimeSheetView
             character={spaceTimeChar}
             onChangeCharacter={setSpaceTimeChar}
+            stTabs={stCharTabs}
+            activeStTabId={activeStTab.tabId}
+            onSelectStTab={(tabId) => {
+              setActiveStTabId(tabId);
+              setStCloudSaveStatus('');
+            }}
+            onNewStTab={handleNewStTab}
+            onCloseStTab={handleCloseStTab}
+            onReorderStTabs={handleReorderStTabs}
+            onOpenRecordInTab={(ch, recId, storage) => openSpaceTimeInTab(ch, recId, storage, false)}
+            onMarkSaved={(recId, storage) => {
+              setStCharTabs((prev) =>
+                prev.map((t) =>
+                  t.tabId === activeStTab.tabId
+                    ? { ...t, recordId: recId, storage, dirty: false }
+                    : t
+                )
+              );
+            }}
             savedBuilds={allBuilds}
             corpsCharacter={character}
             savedCorpsCharacters={allChars}
@@ -4348,6 +4536,38 @@ function WorkbenchApp() {
               }));
               showToast(`Converted "${item.name}" to CORPS & added to ${character.name || 'active CORPS character'}!`);
             }}
+            onNotify={showToast}
+          />
+        ) : workspaceMode === 'conversions' ? (
+          <ConversionsView
+            activeCorpsChar={character}
+            activeSpaceTimeChar={spaceTimeChar}
+            savedCorpsCharacters={allChars}
+            cloudSpaceTimeRecords={cloudSpaceTimeChars}
+            savedEabaRecords={allEabaRecords}
+            isSignedIn={Boolean(user)}
+            onOpenSpaceTimeSheet={(convSt) => {
+              openSpaceTimeInTab(convSt, null, null, true);
+              setWorkspaceMode('spacetime');
+            }}
+            onOpenCorpsSheet={(convCorps) => {
+              const newTabId = makeSafeId('tab');
+              setCharTabs((prev) => [
+                ...prev,
+                {
+                  tabId: newTabId,
+                  kind: 'own',
+                  character: convCorps,
+                  recordId: null,
+                  storage: null,
+                  dirty: true,
+                  locked: false,
+                },
+              ]);
+              setActiveCharTabId(newTabId);
+              setWorkspaceMode('character');
+            }}
+            onSaveEabaCharacter={handleSaveEabaCharacter}
             onNotify={showToast}
           />
         ) : workspaceMode === 'powers' ? (

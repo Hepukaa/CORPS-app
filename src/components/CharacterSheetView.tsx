@@ -357,11 +357,7 @@ const BufferedNumInput: React.FC<{
     const pattern = allowFloat ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
     if (!pattern.test(cleaned)) return;
     setRaw(cleaned);
-    if (cleaned === '') {
-      onChange(clampVal(fallback));
-      return;
-    }
-    if (cleaned === '-' || cleaned === '.' || cleaned === '-.') return;
+    if (cleaned === '' || cleaned === '-' || cleaned === '.' || cleaned === '-.') return;
     const parsed = Number(cleaned);
     if (Number.isFinite(parsed)) {
       onChange(clampVal(parsed));
@@ -404,6 +400,11 @@ const BufferedNumInput: React.FC<{
       }}
       onChange={handleChange}
       onBlur={handleBlur}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        }
+      }}
       className={`placeholder:text-[var(--ink-muted)] placeholder:opacity-50 ${className}`}
     />
   );
@@ -531,6 +532,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
   const [showMediaUploader, setShowMediaUploader] = useState(false);
+  const [photoFitMode, setPhotoFitMode] = useState<'cover' | 'contain'>('cover');
   const [videoMuted, setVideoMuted] = useState(true);
   const [partyPickerOpen, setPartyPickerOpen] = useState(false);
   const internalGalleryDragRef = useRef(false);
@@ -5671,30 +5673,44 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </button>
                     )}
                     {character.photos.length > 0 && (
-                      <div className="flex border border-[var(--border-line)] text-[11px]">
+                      <>
                         <button
                           type="button"
-                          onClick={() => upd('photoViewMode', 'single')}
-                          className={`px-1.5 py-0.5 cursor-pointer ${
-                            character.photoViewMode === 'single'
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                              : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                          onClick={() => setPhotoFitMode((m) => (m === 'cover' ? 'contain' : 'cover'))}
+                          title={photoFitMode === 'cover' ? 'Fill frame (auto-crop) — click for Fit entire image' : 'Fit entire image — click to Fill frame'}
+                          className={`px-1.5 py-0.5 text-[11px] border cursor-pointer ${
+                            photoFitMode === 'cover'
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                              : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
                           }`}
                         >
-                          Single
+                          {photoFitMode === 'cover' ? 'Fill' : 'Fit'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => upd('photoViewMode', 'grid')}
-                          className={`px-1.5 py-0.5 cursor-pointer border-l border-[var(--border-line)] ${
-                            character.photoViewMode === 'grid'
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                              : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
-                          }`}
-                        >
-                          Multi-Grid
-                        </button>
-                      </div>
+                        <div className="flex border border-[var(--border-line)] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => upd('photoViewMode', 'single')}
+                            className={`px-1.5 py-0.5 cursor-pointer ${
+                              character.photoViewMode === 'single'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            Single
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => upd('photoViewMode', 'grid')}
+                            className={`px-1.5 py-0.5 cursor-pointer border-l border-[var(--border-line)] ${
+                              character.photoViewMode === 'grid'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            Multi-Grid
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -5767,7 +5783,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 e.preventDefault();
                                 e.stopPropagation();
                               }}
-                              className="w-full h-80 sm:h-96 object-contain select-none"
+                              className={`w-full h-80 sm:h-96 ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
                             />
                           )}
                           {character.photos.length > 1 && (
@@ -5980,7 +5996,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   e.preventDefault();
                                   e.stopPropagation();
                                 }}
-                                className="w-full h-36 sm:h-40 object-contain select-none"
+                                className={`w-full h-36 sm:h-40 ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
                               />
                             )}
                             <span className="absolute top-0.5 left-0.5 px-1 text-[10px] font-mono-num bg-[var(--bg-surface)]/85 border border-[var(--border-line)] text-[var(--ink-muted)]">

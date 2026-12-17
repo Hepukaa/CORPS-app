@@ -33,6 +33,7 @@ import {
 import { STDamageClass } from '../engine/spacetimeMath';
 import { STSheetItemTarget } from '../data/stForgeCatalog';
 import { CharEquipmentItem } from '../engine/characterMath';
+import { CompactNumInput } from './FormFields';
 
 interface G3WeaponForgePanelProps {
   spaceTimeCharName: string;
@@ -393,12 +394,11 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Tech Level (5–16)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={5}
                     max={16}
                     value={conv.tl}
-                    onChange={(e) => setConv({ ...conv, tl: Number(e.target.value) || 10 })}
+                    onChange={(v) => setConv({ ...conv, tl: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -417,34 +417,34 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Bore Diameter (mm)</label>
-                  <input
-                    type="number"
-                    step="0.1"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.1}
                     min={2}
                     value={conv.diamMm}
-                    onChange={(e) => setConv({ ...conv, diamMm: Number(e.target.value) || 9 })}
+                    onChange={(v) => setConv({ ...conv, diamMm: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Projectile Mass (g)</label>
-                  <input
-                    type="number"
-                    step="0.5"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.5}
                     min={0.5}
                     value={conv.projMassG}
-                    onChange={(e) => setConv({ ...conv, projMassG: Number(e.target.value) || 8 })}
+                    onChange={(v) => setConv({ ...conv, projMassG: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Propellant Mass (g)</label>
-                  <input
-                    type="number"
-                    step="0.1"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.1}
                     min={0.05}
                     value={conv.powderMassG}
-                    onChange={(e) => setConv({ ...conv, powderMassG: Number(e.target.value) || 0.4 })}
+                    onChange={(v) => setConv({ ...conv, powderMassG: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -452,12 +452,12 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">
                     Barrel Length (cm, 0=Auto)
                   </label>
-                  <input
-                    type="number"
-                    step="1"
+                  <CompactNumInput
+                    step={1}
                     min={0}
+                    showZero
                     value={conv.barrelLenCm}
-                    onChange={(e) => setConv({ ...conv, barrelLenCm: Number(e.target.value) || 0 })}
+                    onChange={(v) => setConv({ ...conv, barrelLenCm: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -477,11 +477,10 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Magazine Rounds</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     value={conv.rounds}
-                    onChange={(e) => setConv({ ...conv, rounds: Number(e.target.value) || 1 })}
+                    onChange={(v) => setConv({ ...conv, rounds: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -573,23 +572,21 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Tech Level (8–16)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={8}
                     max={16}
                     value={energy.tl}
-                    onChange={(e) => setEnergy({ ...energy, tl: Number(e.target.value) || 13 })}
+                    onChange={(v) => setEnergy({ ...energy, tl: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Beam Energy (Joules)</label>
-                  <input
-                    type="number"
-                    step="100"
+                  <CompactNumInput
+                    step={100}
                     min={50}
                     value={energy.beamEnergyJ}
-                    onChange={(e) => setEnergy({ ...energy, beamEnergyJ: Number(e.target.value) || 1000 })}
+                    onChange={(v) => setEnergy({ ...energy, beamEnergyJ: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -597,12 +594,13 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">
                     Aperture (mm, 0=Auto Min)
                   </label>
-                  <input
-                    type="number"
-                    step="0.5"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.5}
                     min={0}
+                    showZero
                     value={energy.apertureMm}
-                    onChange={(e) => setEnergy({ ...energy, apertureMm: Number(e.target.value) || 0 })}
+                    onChange={(v) => setEnergy({ ...energy, apertureMm: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -620,22 +618,21 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Shots / Cell</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     value={energy.shots}
-                    onChange={(e) => setEnergy({ ...energy, shots: Number(e.target.value) || 10 })}
+                    onChange={(v) => setEnergy({ ...energy, shots: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Optical Folds (0–3, ×1.1)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={0}
                     max={3}
+                    showZero
                     value={energy.folds}
-                    onChange={(e) => setEnergy({ ...energy, folds: Number(e.target.value) || 0 })}
+                    onChange={(v) => setEnergy({ ...energy, folds: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -716,12 +713,11 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Tech Level (9–16)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={9}
                     max={16}
                     value={rail.tl}
-                    onChange={(e) => setRail({ ...rail, tl: Number(e.target.value) || 13 })}
+                    onChange={(v) => setRail({ ...rail, tl: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -738,12 +734,11 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Muzzle Energy (Joules)</label>
-                  <input
-                    type="number"
-                    step="500"
+                  <CompactNumInput
+                    step={500}
                     min={200}
                     value={rail.muzzleEnergyJ}
-                    onChange={(e) => setRail({ ...rail, muzzleEnergyJ: Number(e.target.value) || 4000 })}
+                    onChange={(v) => setRail({ ...rail, muzzleEnergyJ: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -751,33 +746,33 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">
                     Bore Diameter (mm, 0=Auto Min)
                   </label>
-                  <input
-                    type="number"
-                    step="0.5"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.5}
                     min={0}
+                    showZero
                     value={rail.diamMm}
-                    onChange={(e) => setRail({ ...rail, diamMm: Number(e.target.value) || 0 })}
+                    onChange={(v) => setRail({ ...rail, diamMm: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Dart Mass (g)</label>
-                  <input
-                    type="number"
-                    step="0.5"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.5}
                     min={0.5}
                     value={rail.projMassG}
-                    onChange={(e) => setRail({ ...rail, projMassG: Number(e.target.value) || 6 })}
+                    onChange={(v) => setRail({ ...rail, projMassG: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Magazine Shots</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     value={rail.shots}
-                    onChange={(e) => setRail({ ...rail, shots: Number(e.target.value) || 15 })}
+                    onChange={(v) => setRail({ ...rail, shots: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -854,33 +849,31 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Length (cm)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={10}
                     value={melee.lenCm}
-                    onChange={(e) => setMelee({ ...melee, lenCm: Number(e.target.value) || 85 })}
+                    onChange={(v) => setMelee({ ...melee, lenCm: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Mass (kg)</label>
-                  <input
-                    type="number"
-                    step="0.1"
+                  <CompactNumInput
+                    allowFloat
+                    step={0.1}
                     min={0.1}
                     value={melee.massKg}
-                    onChange={(e) => setMelee({ ...melee, massKg: Number(e.target.value) || 1.0 })}
+                    onChange={(v) => setMelee({ ...melee, massKg: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Tech Level (1–15)</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={15}
                     value={melee.tl}
-                    onChange={(e) => setMelee({ ...melee, tl: Number(e.target.value) || 5 })}
+                    onChange={(v) => setMelee({ ...melee, tl: v })}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>

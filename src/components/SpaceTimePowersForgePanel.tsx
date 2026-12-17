@@ -28,6 +28,7 @@ import {
   tlPowerDefToSheetItem,
 } from '../engine/stPowersEngine';
 import { STPsionicAbility } from '../engine/spacetimeMath';
+import { CompactNumInput } from './FormFields';
 
 interface SpaceTimePowersForgePanelProps {
   mode: 'spacetime' | 'timelords';
@@ -208,73 +209,73 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
             <div className="lg:col-span-5 grid grid-cols-2 gap-2.5 text-xs">
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Base Willpower (WIL)</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
+                  showZero
                   value={tlWil}
-                  onChange={(e) => setTlWil(Number(e.target.value) || 1)}
+                  onChange={(n) => setTlWil(Math.max(1, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Concentration (INT)(+0)</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={tlConc}
-                  onChange={(e) => setTlConc(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setTlConc(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Total Power (POW)</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={tlTotalPow}
-                  onChange={(e) => setTlTotalPow(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setTlTotalPow(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Available Power Pool</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={tlAvailPow}
-                  onChange={(e) => setTlAvailPow(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setTlAvailPow(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Power Used</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
+                  showZero
                   value={tlPowerUsed}
-                  onChange={(e) => setTlPowerUsed(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(n) => setTlPowerUsed(Math.max(1, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Target Power (POW)</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={tlTargetPow}
-                  onChange={(e) => setTlTargetPow(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setTlTargetPow(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div className="col-span-2 flex items-end gap-2">
                 <div className="flex-1">
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">1d20 Willpower Roll</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={20}
+                    showZero
                     value={tlWilRoll}
-                    onChange={(e) => setTlWilRoll(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+                    onChange={(n) => setTlWilRoll(Math.max(1, Math.min(20, n)))}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -554,31 +555,31 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Current WIL</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
+                  showZero
                   value={stWil}
-                  onChange={(e) => setStWil(Number(e.target.value) || 1)}
+                  onChange={(n) => setStWil(Math.max(1, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Current POW</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={stPow}
-                  onChange={(e) => setStPow(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setStPow(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Current STA</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
+                  showZero
                   value={stSta}
-                  onChange={(e) => setStSta(Number(e.target.value) || 1)}
+                  onChange={(n) => setStSta(Math.max(1, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
@@ -602,11 +603,11 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
               {distraction === 'using_skill' && (
                 <div>
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Simultaneous Skill Lv</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
+                    showZero
                     value={simSkillLevel}
-                    onChange={(e) => setSimSkillLevel(Number(e.target.value) || 1)}
+                    onChange={(n) => setSimSkillLevel(Math.max(1, n))}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>
@@ -616,31 +617,31 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Power Spent</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
+                  showZero
                   value={powerSpent}
-                  onChange={(e) => setPowerSpent(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(n) => setPowerSpent(Math.max(1, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Target POW</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={stTargetPow}
-                  onChange={(e) => setStTargetPow(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setStTargetPow(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">Range (m · RC4)</label>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={rangeMeters}
-                  onChange={(e) => setRangeMeters(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(n) => setRangeMeters(Math.max(0, n))}
                   className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </div>
@@ -662,12 +663,12 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
               <div className="flex items-end gap-1.5">
                 <div className="flex-1">
                   <label className="block text-[11px] text-[var(--ink-muted)] mb-0.5">1d20 WIL Roll</label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={20}
+                    showZero
                     value={stWilRoll}
-                    onChange={(e) => setStWilRoll(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+                    onChange={(n) => setStWilRoll(Math.max(1, Math.min(20, n)))}
                     className="w-full px-2 py-1.5 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>

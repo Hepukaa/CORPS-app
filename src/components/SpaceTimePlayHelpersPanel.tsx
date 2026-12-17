@@ -23,6 +23,7 @@ import {
   getSTCarryState,
   getSkillGovAttrs,
 } from '../engine/spacetimeMath';
+import { CompactNumInput } from './FormFields';
 import {
   STCombatSector,
   STEnvironmentInput,
@@ -1143,15 +1144,14 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                           <td className="py-1 text-center font-mono text-[var(--ink-main)]">{entry.base}</td>
                           <td className="py-1 text-center font-mono text-[var(--warn)]">{nextCost} AP</td>
                           <td className="py-1 text-center">
-                            <input
-                              type="number"
+                            <CompactNumInput
                               min={0}
+                              showZero
                               value={entry.bank || 0}
-                              onChange={(e) => {
-                                const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                              onChange={(v) => {
                                 onUpdateInPlay((p) => ({
                                   ...p,
-                                  attrs: { ...p.attrs, [k]: { ...p.attrs[k], bank: v } },
+                                  attrs: { ...p.attrs, [k]: { ...p.attrs[k], bank: Math.max(0, v) } },
                                 }));
                               }}
                               className="w-14 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1 py-0.5 text-center font-mono text-[var(--ok)]"
@@ -1210,15 +1210,14 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                             <td className="py-1 text-center font-mono text-[var(--ink-main)]">{sk.level}</td>
                             <td className="py-1 text-center font-mono text-[var(--warn)]">{nextCost}</td>
                             <td className="py-1 text-center">
-                              <input
-                                type="number"
+                              <CompactNumInput
                                 min={0}
+                                showZero
                                 value={sk.bank || 0}
-                                onChange={(e) => {
-                                  const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                onChange={(v) => {
                                   onUpdateInPlay((p) => ({
                                     ...p,
-                                    skills: p.skills.map((s) => (s.id === sk.id ? { ...s, bank: v } : s)),
+                                    skills: p.skills.map((s) => (s.id === sk.id ? { ...s, bank: Math.max(0, v) } : s)),
                                   }));
                                 }}
                                 className="w-14 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1 py-0.5 text-center font-mono text-[var(--ok)]"

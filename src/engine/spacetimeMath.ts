@@ -548,6 +548,8 @@ export interface STDerived {
   punchClass: STDamageClass;
   kickDv: number;
   kickClass: STDamageClass;
+  autoFootwearActive: boolean;
+  autoGauntletActive: boolean;
   footwearOrGauntletsActive: boolean;
   quickInitValue: number;
   quickInitLabel: string;
@@ -933,10 +935,11 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
 
 /** Normalize loaded JSON safely so older or partial SpaceTime records never crash (and strip deprecated bpDamage/brDamage) */
 export function normalizeSpaceTimeCharacter(
-  raw: (Partial<SpaceTimeCharacter> & Record<string, unknown>) | null | undefined
+  raw: (Partial<SpaceTimeCharacter> & Record<string, unknown>) | Partial<SpaceTimeCharacter> | null | undefined
 ): SpaceTimeCharacter {
   const blank = createBlankSpaceTimeCharacter();
   if (!raw || typeof raw !== 'object') return blank;
+  const rawRec = raw as Record<string, unknown>;
   const attrs = { ...blank.attrs };
   if (raw.attrs && typeof raw.attrs === 'object') {
     for (const k of ST_ATTR_KEYS) {
@@ -1054,7 +1057,7 @@ export function normalizeSpaceTimeCharacter(
     : [];
 
   // Strip any deprecated bpDamage / brDamage fields so saved JSON stays clean
-  const rest: Record<string, unknown> = { ...raw };
+  const rest: Record<string, unknown> = { ...rawRec };
   delete rest.bpDamage;
   delete rest.brDamage;
 
@@ -1603,16 +1606,36 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
 
   // 9. Unarmed HTH (SpaceTime pp. 24, 33)
   // Martial Arts adds +2 effective STR per level for unarmed Punch/Kick DV.
-  // Shoes/gauntlets/knucks switch Damage Class from IV to III.
+  // Boots/shoes upgrade Kick to Class III; gauntlets/knucks upgrade Punch to Class III.
   const effStrForHth = effectiveAttrs.STR + martialArtsLevel * 2;
   const punchDv = Math.max(1, Math.floor(effStrForHth / 2));
   const kickDv = Math.max(1, effStrForHth);
-  const hasEquippedKnucks = (ch.hthWeapons || []).some(
-    (w) => w.equipped && /knuck|gauntlet|hard glove|cestus|boot/i.test(w.name)
-  );
-  const footwearOrGauntletsActive = Boolean(ch.hthFootwearOrGauntlets || hasEquippedKnucks);
-  const punchClass: STDamageClass = footwearOrGauntletsActive ? 'III' : 'IV';
-  const kickClass: STDamageClass = footwearOrGauntletsActive ? 'III' : 'IV';
+  const footwearRe = /boot|shoe|greave|sabaton|footwear|cleat/i;
+  const gauntletRe = /knuck|gauntlet|hard glove|cestus|brass|armored glove|vambrace/i;
+  const autoFootwearActive =
+    (ch.armors || []).some(
+      (a) => getSTCarryState(a) === 'equipped' && footwearRe.test(`${a.name} ${a.locations || ''} ${a.notes || ''}`)
+    ) ||
+    (ch.equipment || []).some(
+      (g) => getSTCarryState(g) === 'equipped' && footwearRe.test(`${g.name} ${g.notes || ''}`)
+    ) ||
+    (ch.hthWeapons || []).some(
+      (w) => getSTCarryState(w) !== 'stowed' && footwearRe.test(`${w.name} ${w.notes || ''}`)
+    );
+  const autoGauntletActive =
+    (ch.armors || []).some(
+      (a) => getSTCarryState(a) === 'equipped' && gauntletRe.test(`${a.name} ${a.locations || ''} ${a.notes || ''}`)
+    ) ||
+    (ch.equipment || []).some(
+      (g) => getSTCarryState(g) === 'equipped' && gauntletRe.test(`${g.name} ${g.notes || ''}`)
+    ) ||
+    (ch.hthWeapons || []).some(
+      (w) => getSTCarryState(w) !== 'stowed' && gauntletRe.test(`${w.name} ${w.notes || ''}`)
+    );
+  const manualGearClass3 = Boolean(ch.hthFootwearOrGauntlets);
+  const footwearOrGauntletsActive = Boolean(manualGearClass3 || autoFootwearActive || autoGauntletActive);
+  const punchClass: STDamageClass = manualGearClass3 || autoGauntletActive ? 'III' : 'IV';
+  const kickClass: STDamageClass = manualGearClass3 || autoFootwearActive ? 'III' : 'IV';
 
   // 10. Point Totals
   const apTraded = Math.max(0, Math.round(ch.apTradedForCr || 0));
@@ -1761,6 +1784,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     punchClass,
     kickDv,
     kickClass,
+    autoFootwearActive,
+    autoGauntletActive,
     footwearOrGauntletsActive,
     quickInitValue,
     quickInitLabel,
@@ -2892,34 +2917,81 @@ export function convertCorpsToSpaceTime(corps: CorpsCharacter): {
     `Attributes: STR ${eff.STR}→${str}, AGL ${eff.AGL}→DEX ${dex}, AWR ${eff.AWR}→INT/PER ${intVal}, WIL ${eff.WIL}→WIL/BRV ${wil}, HLT ${eff.HLT}→CON/STA ${con}${pow > 0 ? `, POW ${eff.POW}→${pow}` : ''}.`
   );
 
-  // Skills: level * 2 (and secondary skills imported as distinct SpaceTime skills!)
+  // Skills: level * 2; CORPS Secondary & Tertiary sub-skills convert as nested SpaceTime Specific Skills
   const skills: STSkill[] = [];
+  let specificCount = 0;
   for (const sk of corps.skills || []) {
     if (!sk.name.trim()) continue;
     const stAttr = corpsAttrToStAttr(sk.attr);
-    const diff = sk.costShift > 0 ? sk.costShift * 4 : sk.costShift < 0 ? sk.costShift * 4 : 0;
+    const diff = sk.costShift !== 0 ? sk.costShift * 4 : 0;
+    const parentId = makeStId('sk');
+    const parentLevel = Math.max(1, Math.round(sk.level * 2));
     skills.push({
-      id: makeStId('sk'),
+      id: parentId,
       name: `${sk.name} (${stAttr})(${diff >= 0 ? `+${diff}` : diff})`,
       attr: stAttr,
-      level: Math.max(1, Math.round(sk.level * 2)),
+      attrs: [stAttr],
+      level: parentLevel,
       skillDiff: diff,
       bank: Math.max(0, Math.round((sk.exp || 0) * 2)),
       isFreeNative: Boolean(sk.isFree),
     });
+    const maxChildSpec = Math.max(0, Math.min(parentLevel, 40 - parentLevel));
     for (const sub of sk.secondary || []) {
       if (!sub.name.trim()) continue;
+      const subLevel = sub.level > 0 ? Math.max(1, Math.min(maxChildSpec, Math.round(sub.level * 2))) : 0;
       skills.push({
-        id: makeStId('sk'),
-        name: `${sub.name} (${stAttr})(${diff >= 0 ? `+${diff}` : diff})`,
+        id: makeStId('sksp'),
+        name: sub.name,
         attr: stAttr,
-        level: Math.max(1, Math.round(sub.level * 2)),
-        skillDiff: diff,
-        bank: 0,
+        attrs: [stAttr],
+        level: subLevel,
+        skillDiff: 0,
+        bank: Math.max(0, Math.round((sub.exp || 0) * 2)),
+        isSpecific: true,
+        parentSkillId: parentId,
+        isCatalog: false,
       });
+      specificCount++;
+      for (const ter of sub.tertiary || []) {
+        if (!ter.name.trim()) continue;
+        const terRaw = Math.round(((Number(sub.level) || 0) + (Number(ter.level) || 0)) * 2);
+        const terLevel = terRaw > 0 ? Math.max(1, Math.min(maxChildSpec, terRaw)) : 0;
+        skills.push({
+          id: makeStId('sksp'),
+          name: `${sub.name}: ${ter.name}`,
+          attr: stAttr,
+          attrs: [stAttr],
+          level: terLevel,
+          skillDiff: 0,
+          bank: Math.max(0, Math.round((ter.exp || 0) * 2)),
+          isSpecific: true,
+          parentSkillId: parentId,
+          isCatalog: false,
+        });
+        specificCount++;
+      }
     }
   }
-  report.push(`Converted ${skills.length} skills (CORPS level × 2).`);
+  report.push(
+    `Converted ${skills.length - specificCount} primary skills and ${specificCount} nested Specific Skills (secondary/tertiary, CORPS × 2).`
+  );
+
+  // Height & Weight: derive weight from converted SpaceTime STR when CORPS weight tracks STR; preserve customWeightKg if detached
+  const targetHeight = Math.max(50, Math.round(corps.heightCm || 175));
+  let bestRoll = 5;
+  let bestDiff = Infinity;
+  for (let i = 0; i < ST_HEIGHT_BY_ROLL.length; i++) {
+    const dH = Math.abs(ST_HEIGHT_BY_ROLL[i] - targetHeight);
+    if (dH < bestDiff) {
+      bestDiff = dH;
+      bestRoll = i + 1;
+    }
+  }
+  const hasDetachedWeight = Boolean(corps.weightDetachedFromStr);
+  const customHeightCm = bestDiff > 2 ? targetHeight : null;
+  const customWeightKg =
+    hasDetachedWeight && corps.weightKg > 0 ? Math.round(corps.weightKg) : null;
 
   // Equipment
   const rangedWeapons: STRangedWeapon[] = [];
@@ -2944,8 +3016,11 @@ export function convertCorpsToSpaceTime(corps: CorpsCharacter): {
     background: corps.occupation || corps.background || '',
     age: String(corps.age || 24),
     folder: corps.folder || 'General',
-    customHeightCm: corps.heightCm || null,
-    customWeightKg: corps.weightKg || null,
+    sex: 'unspecified',
+    origin: 'earth',
+    heightRoll: bestRoll,
+    customHeightCm,
+    customWeightKg,
     attrs: {
       STR: { base: str, adj: 0, bank: 0 },
       DEX: { base: dex, adj: 0, bank: 0 },
@@ -2965,21 +3040,27 @@ export function convertCorpsToSpaceTime(corps: CorpsCharacter): {
     armors,
     equipment,
     baseCreditsCr: Math.max(1000, Math.round(corps.extraSavingsCr || 1000)),
-    notes: [
-      corps.notes?.trim() || '',
-      `--- Converted from CORPS (${corps.name}) ---`,
-      ...report,
-    ]
-      .filter(Boolean)
-      .join('\n'),
+    notes: '',
     photos: (corps.photos || []).map((p) => ({ ...p })),
     activePhotoIdx: corps.activePhotoIdx || 0,
     photoViewMode: corps.photoViewMode || 'single',
   });
 
   const calc = calcSpaceTimeCharacter(draft);
+  report.push(
+    hasDetachedWeight && customWeightKg
+      ? `Weight preserved at custom ${calc.weightKg} kg (${calc.bodyPoints} BP/BR).`
+      : `Weight derived from ${calc.heightCm} cm & SpaceTime STR ${str} → ${calc.weightKg} kg (${calc.bodyPoints} BP/BR).`
+  );
   draft.startingAp = Math.max(300, Math.ceil(calc.apSpentTotal / 50) * 50);
   draft.startingSp = Math.max(600, Math.ceil(calc.spSpentTotal / 50) * 50);
+  draft.notes = [
+    corps.notes?.trim() || '',
+    `--- Converted from CORPS (${corps.name}) ---`,
+    ...report,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return { character: draft, report };
 }

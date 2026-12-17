@@ -27,6 +27,7 @@ import {
 } from '../data/stForgeCatalog';
 import { CharEquipmentItem } from '../engine/characterMath';
 import { makeStId } from '../engine/spacetimeMath';
+import { CompactNumInput } from './FormFields';
 
 interface STForgeCatalogPanelProps {
   spaceTimeCharName: string;
@@ -298,21 +299,19 @@ export const STForgeCatalogPanel: React.FC<STForgeCatalogPanelProps> = ({
               </div>
               <div className="md:col-span-3 flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                 <span className="shrink-0">TL:</span>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
                   max={15}
                   value={minTl}
-                  onChange={(e) => setMinTl(Math.max(1, Math.min(15, Number(e.target.value) || 1)))}
+                  onChange={(v) => setMinTl(Math.max(1, Math.min(15, v)))}
                   className="w-14 px-1.5 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
                 <span>–</span>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={1}
                   max={15}
                   value={maxTl}
-                  onChange={(e) => setMaxTl(Math.max(1, Math.min(15, Number(e.target.value) || 15)))}
+                  onChange={(v) => setMaxTl(Math.max(1, Math.min(15, v)))}
                   className="w-14 px-1.5 py-1 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
                 <span className="ml-auto font-mono-num text-[11px] font-semibold text-[var(--ink-main)]">
@@ -620,12 +619,11 @@ export const STForgeCatalogPanel: React.FC<STForgeCatalogPanelProps> = ({
                   <label className="block text-xs font-medium text-[var(--ink-muted)] mb-1">
                     Attribute / Sense Delta (+Δ)
                   </label>
-                  <input
-                    type="number"
+                  <CompactNumInput
                     min={1}
                     max={15}
                     value={cyberDelta}
-                    onChange={(e) => setCyberDelta(Math.max(1, Math.min(15, Number(e.target.value) || 1)))}
+                    onChange={(v) => setCyberDelta(Math.max(1, Math.min(15, v)))}
                     className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </div>

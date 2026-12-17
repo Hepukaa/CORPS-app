@@ -145,9 +145,7 @@ function useNumericDraft(
     textRef.current = raw;
     setText(raw);
     if (raw === '' || raw === '-' || raw === '.' || raw === '-.') {
-      const fb = minRef.current !== undefined && minRef.current > 0 ? minRef.current : 0;
-      lastEmitted.current = fb;
-      onChangeRef.current(fb);
+      // Keep the field cleanly empty while the user is erasing/typing; commit on blur/Enter.
       return;
     }
     const n = parseFloat(raw);
@@ -212,6 +210,8 @@ function useNumericDraft(
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       stepBy(-1);
+    } else if (e.key === 'Enter') {
+      e.currentTarget.blur();
     }
   };
 

@@ -28,6 +28,7 @@ import {
   createEmptyImpairments,
   makeStId,
 } from '../engine/spacetimeMath';
+import { CompactNumInput } from './FormFields';
 import {
   STActivityLevel,
   STCareCondition,
@@ -563,11 +564,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                 Raw Damage (DV pts)
               </span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
+                showZero
                 value={rawDamage}
-                onChange={(e) => setRawDamage(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                onChange={(n) => setRawDamage(Math.max(0, n))}
                 className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs font-mono text-[var(--danger)]"
               />
             </label>
@@ -678,38 +679,38 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] text-[var(--ink-muted)]">Lethal 1d10 Roll</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={10}
+                showZero
                 disabled={quickResults}
                 value={quickResults ? 5 : rollBp}
-                onChange={(e) => setRollBp(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                onChange={(n) => setRollBp(Math.max(1, Math.min(10, n)))}
                 className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] text-[var(--ink-muted)]">Bruise 1d10 Roll</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={10}
+                showZero
                 disabled={quickResults}
                 value={quickResults ? 5 : rollBr}
-                onChange={(e) => setRollBr(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                onChange={(n) => setRollBr(Math.max(1, Math.min(10, n)))}
                 className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] text-[var(--ink-muted)]">Extra Col Shift</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={-10}
                 max={10}
+                showZero
                 value={manualColShift}
-                onChange={(e) => setManualColShift(parseInt(e.target.value, 10) || 0)}
+                onChange={(n) => setManualColShift(n)}
                 className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
               />
             </label>
@@ -729,21 +730,21 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 rounded p-2 text-xs">
               <label className="flex items-center justify-between gap-2">
                 <span className="text-[var(--ink-muted)]">Manual AV (x):</span>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={manualAvTotal}
-                  onChange={(e) => setManualAvTotal(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  onChange={(n) => setManualAvTotal(Math.max(0, n))}
                   className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
                 <span className="text-[var(--ink-muted)]">BluntStop (y):</span>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
+                  showZero
                   value={manualAvBlunt}
-                  onChange={(e) => setManualAvBlunt(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  onChange={(n) => setManualAvBlunt(Math.max(0, n))}
                   className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
                 />
               </label>
@@ -891,23 +892,24 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </span>
             <label className="flex items-center gap-1 text-[var(--ink-muted)]">
               Med Margin:
-              <input
-                type="number"
+              <CompactNumInput
                 min={0}
                 max={20}
+                showZero
                 value={stabMargin}
-                onChange={(e) => setStabMargin(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                onChange={(n) => setStabMargin(Math.max(0, n))}
                 className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--ok)]"
               />
             </label>
             <label className="flex items-center gap-1 text-[var(--ink-muted)]">
               MedTech TL:
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={20}
+                fallback={10}
+                showZero
                 value={permMedTL}
-                onChange={(e) => setPermMedTL(Math.max(1, parseInt(e.target.value, 10) || 10))}
+                onChange={(n) => setPermMedTL(Math.max(1, n))}
                 className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--accent)]"
               />
             </label>
@@ -1186,12 +1188,12 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         const curVal = matrixMode === 'lethal' ? lVal : bVal;
                         return (
                           <td key={st} className="py-1 px-1 text-center">
-                            <input
-                              type="number"
+                            <CompactNumInput
                               max={0}
+                              showZero
                               value={curVal}
-                              onChange={(e) =>
-                                handleEditMatrixCell(matrixMode, loc.key, st, parseInt(e.target.value, 10) || 0)
+                              onChange={(n) =>
+                                handleEditMatrixCell(matrixMode, loc.key, st, n)
                               }
                               className={`w-12 bg-[var(--bg-well)] border rounded px-1 py-0.5 text-center font-mono text-xs ${
                                 matrixMode === 'lethal'
@@ -1355,12 +1357,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] text-[var(--ink-muted)]">Medical Tech Level (TL-10)</span>
-              <input
-                type="number"
+              <CompactNumInput
                 min={1}
                 max={20}
+                fallback={10}
+                showZero
                 value={recoveryTL}
-                onChange={(e) => setRecoveryTL(Math.max(1, parseInt(e.target.value, 10) || 10))}
+                onChange={(n) => setRecoveryTL(Math.max(1, n))}
                 className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
               />
             </label>
@@ -1368,12 +1371,12 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             {careCondition === 'trained' ? (
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] text-[var(--ink-muted)]">Caregiver Med/FA Skill</span>
-                <input
-                  type="number"
+                <CompactNumInput
                   min={0}
                   max={30}
+                  showZero
                   value={trainedSkill}
-                  onChange={(e) => setTrainedSkill(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  onChange={(n) => setTrainedSkill(Math.max(0, n))}
                   className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--ok)]"
                 />
               </label>
