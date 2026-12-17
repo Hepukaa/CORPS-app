@@ -24,16 +24,27 @@ import {
   isLanguageSkillName,
 } from './eabaConverter';
 import {
+  STArmorItem,
   STAttrKey,
+  STDamageClass,
+  STHthWeapon,
+  STRangedWeapon,
   STSkill,
   STTrait,
   SpaceTimeCharacter,
   calcSpaceTimeCharacter,
+  convertCorpsEquipToSpaceTime,
   convertCorpsToSpaceTime,
   convertSpaceTimeToCorps,
   createBlankSpaceTimeCharacter,
   makeStId,
+  parseFirstNum,
 } from './spacetimeMath';
+import {
+  CORPS_CORE_ITEMS,
+  CorpsCoreItem,
+  coreItemToEquipment,
+} from '../data/corpsCoreItems';
 
 // ── TYPES ─────────────────────────────────────────────────────────────────────
 
@@ -67,6 +78,26 @@ export interface ManualConversionTraitInput {
   note?: string;
 }
 
+export type Pf1AttackDamageType =
+  | 'nonlethal_blunt'
+  | 'slashing'
+  | 'piercing'
+  | 'energy'
+  | 'area_blast';
+
+export type Pf1DvScaleMode = 'standard_sqrt' | 'anchor_2_5';
+
+export interface Pf1ConvertedGearEntry {
+  id: string;
+  mode: 'standard' | 'formula';
+  corpsItem: CharEquipmentItem;
+  stKind: 'ranged' | 'hth' | 'armor';
+  stRanged?: STRangedWeapon;
+  stHth?: STHthWeapon;
+  stArmor?: STArmorItem;
+  eabaSummary: { name: string; notes: string; massKg?: number; costCr?: number };
+}
+
 export interface D20ManualInput {
   name: string;
   level: number;
@@ -86,6 +117,7 @@ export interface D20ManualInput {
   magicWeaponBonus: number;
   skills: D20SkillInput[];
   traits: ManualConversionTraitInput[];
+  convertedGear?: Pf1ConvertedGearEntry[];
   notes: string;
 }
 
@@ -592,6 +624,7 @@ export function createDefaultD20ManualInput(): D20ManualInput {
     traits: [
       { id: 'd20tr_1', name: 'Toughness / Hardy', value: 3, note: '3:1 level/dice trait' },
     ],
+    convertedGear: [],
     notes: '',
   };
 }
@@ -839,6 +872,9 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
       name: `Magic Weapon (+${b})`,
       notes: `+${eabaDmg}d/+${eabaDmg} EABA damage (ceil(${b}/2)) & +${b} Hits bonus`,
     });
+  }
+  for (const g of input.convertedGear || []) {
+    equipmentSummary.push(g.eabaSummary);
   }
 
   const specialBadges: string[] = [
@@ -1261,11 +1297,601 @@ export const GURPS_EABA_DAMAGE_ARMOR_TABLE = [
 ];
 
 export const D20_DAMAGE_ARMOR_TABLE = [
-  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d4–1d6 weapon', eabaMetric: '1d+0 to 1d+1', corpsMetric: '3 DV', spacetimeMetric: '4–6 DV' },
-  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d8–2d6 weapon', eabaMetric: '2d+0 to 2d+2', corpsMetric: '5–6 DV', spacetimeMetric: '9–12 DV' },
-  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Weapon +N', eabaMetric: '+ceil(N/2) dmg & +N Hits', corpsMetric: '+ceil(N/2) DV', spacetimeMetric: '+N DV' },
-  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Armor +N', eabaMetric: '+N Armor & +N Hits', corpsMetric: '+N AV', spacetimeMetric: '+N×2 AV' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d4–1d6 weapon', eabaMetric: '1d+0 to 1d+1', corpsMetric: '2–3 DV (sqrt)', spacetimeMetric: '6–9 DV (×3)' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d8+3 to 2d6+7', eabaMetric: '2d+0 to 2d+2', corpsMetric: '3–4 DV (sqrt)', spacetimeMetric: '9–12 DV (×3)' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '6d10 to 40d6 spell/breath', eabaMetric: '3d+1 to 5d+0', corpsMetric: '6–12 DV (sqrt)', spacetimeMetric: '18–36 DV (×3)' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Weapon +N', eabaMetric: '+ceil(N/2) dmg & +N Hits', corpsMetric: '+ceil(N/2) DV', spacetimeMetric: '+ceil(N/2)×3 DV' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Armor +N', eabaMetric: '+N Armor & +N Hits', corpsMetric: '+N AV (Soak)', spacetimeMetric: '+N×1.5–2 AV' },
 ];
+
+// ── PF1E DAMAGE & ATTACKS CONVERTER (CONVERSIONS 2 + CORPS P.45-46/70) ────────
+
+export interface Pf1DamageTypeInfo {
+  id: Pf1AttackDamageType;
+  label: string;
+  examples: string;
+  corpsCategory: string;
+  corpsDamageTypeStr: string;
+  armorRule: string;
+  spacetimeClass: STDamageClass;
+  spacetimeClassNote: string;
+}
+
+export const PF1_DAMAGE_TYPE_META: Record<Pf1AttackDamageType, Pf1DamageTypeInfo> = {
+  nonlethal_blunt: {
+    id: 'nonlethal_blunt',
+    label: 'Non-lethal / Bludgeoning',
+    examples: 'Unarmed strike, Club, Sap, Slam, Crushing',
+    corpsCategory: 'Non-lethal / Combination (blunt)',
+    corpsDamageTypeStr: 'Non-Lethal (b)',
+    armorRule:
+      'Resisted by armor Soak (AV first number) + Blunt Protection (BT); excess blunt applies Stun/Non-lethal damage (CORPS v1.0 p. 45).',
+    spacetimeClass: 'IV',
+    spacetimeClassNote: 'Class IV (3/4 BR, 1/4 BP) blunt or Class V (All BR) pure non-lethal',
+  },
+  slashing: {
+    id: 'slashing',
+    label: 'Slashing (Claws / Blades)',
+    examples: 'Claws, Longsword, Greatsword, Axe',
+    corpsCategory: 'Lethal (cutting)',
+    corpsDamageTypeStr: 'Lethal (c)',
+    armorRule:
+      'Lethal cutting attack: full armor Soak (AV) resists normally (CORPS v1.0 p. 45).',
+    spacetimeClass: 'II',
+    spacetimeClassNote: 'Class II (1/4 BR, 3/4 BP) heavy cutting trauma',
+  },
+  piercing: {
+    id: 'piercing',
+    label: 'Piercing (Bite / Thrust / Arrows)',
+    examples: 'Bite, Spear, Rapier, Arrow, Horn',
+    corpsCategory: 'Lethal (puncturing · AP vs fabric)',
+    corpsDamageTypeStr: 'Lethal (p)',
+    armorRule:
+      'Puncturing attack: counts as Armor-Piercing (halve AV, round down) against soft/fabric armor (CORPS v1.0 p. 46).',
+    spacetimeClass: 'I',
+    spacetimeClassNote: 'Class I (All BP) thrusting/puncturing trauma',
+  },
+  energy: {
+    id: 'energy',
+    label: 'Energy / Elemental (Fire, Acid, Cold, Elec)',
+    examples: 'Scorching Ray, Acid Arrow, Shocking Grasp',
+    corpsCategory: 'Energy Attack (Full AV = Soak + BT)',
+    corpsDamageTypeStr: 'Energy (Lethal)',
+    armorRule:
+      'Energy attack: armor applies FULL AV (Soak + Blunt Protection added together, CORPS v1.0 p. 46).',
+    spacetimeClass: 'II',
+    spacetimeClassNote: 'Class II (1/4 BR, 3/4 BP) thermal/energy burn',
+  },
+  area_blast: {
+    id: 'area_blast',
+    label: 'Area / Breath / Explosion',
+    examples: 'Fireball, Dragon Fire Breath, Cone of Cold',
+    corpsCategory: 'Whole-Body Blast (E)',
+    corpsDamageTypeStr: 'Blast / Whole-Body (E)',
+    armorRule:
+      'Whole-body blast (CORPS v1.0 p. 70): hits all body locations at once; torso-only armor gets 1/4 Soak (round down), full-body armor gets 1/2 Soak, and blast DV halves per range step from ground zero.',
+    spacetimeClass: 'III',
+    spacetimeClassNote: 'Class III (1/2 BR, 1/2 BP) explosive/area blast',
+  },
+};
+
+export interface ParsedPf1DiceExpression {
+  raw: string;
+  valid: boolean;
+  normalized: string;
+  terms: { count: number; sides: number; sign: 1 | -1 }[];
+  flatBonus: number;
+  avgDamage: number;
+  minDamage: number;
+  maxDamage: number;
+}
+
+export function parsePf1DiceExpression(expr: string): ParsedPf1DiceExpression {
+  const raw = String(expr || '').trim();
+  const compact = raw.replace(/\s+/g, '').replace(/−/g, '-');
+  if (!compact) {
+    return { raw, valid: false, normalized: '', terms: [], flatBonus: 0, avgDamage: 0, minDamage: 0, maxDamage: 0 };
+  }
+
+  // Tokenize signed terms (+ or - prefixed)
+  const tokenRegex = /([+-]?)([^+-]+)/g;
+  const terms: { count: number; sides: number; sign: 1 | -1 }[] = [];
+  let flatBonus = 0;
+  let consumed = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = tokenRegex.exec(compact)) !== null) {
+    const [full, signStr, body] = m;
+    consumed += full.length;
+    const sign: 1 | -1 = signStr === '-' ? -1 : 1;
+    const diceMatch = body.match(/^(\d*)[dD](%|\d+)$/);
+    if (diceMatch) {
+      const count = diceMatch[1] ? Math.max(1, parseInt(diceMatch[1], 10)) : 1;
+      const sides = diceMatch[2] === '%' ? 100 : Math.max(1, parseInt(diceMatch[2], 10));
+      terms.push({ count, sides, sign });
+    } else if (/^\d+(?:\.\d+)?$/.test(body)) {
+      flatBonus += sign * parseFloat(body);
+    } else {
+      return { raw, valid: false, normalized: '', terms: [], flatBonus: 0, avgDamage: 0, minDamage: 0, maxDamage: 0 };
+    }
+  }
+
+  if (consumed !== compact.length || (terms.length === 0 && flatBonus === 0)) {
+    return { raw, valid: false, normalized: '', terms: [], flatBonus: 0, avgDamage: 0, minDamage: 0, maxDamage: 0 };
+  }
+
+  let avg = flatBonus;
+  let min = flatBonus;
+  let max = flatBonus;
+  const normParts: string[] = [];
+
+  terms.forEach((t, idx) => {
+    const termAvg = t.count * ((t.sides + 1) / 2);
+    const termMin = t.count * 1;
+    const termMax = t.count * t.sides;
+    avg += t.sign * termAvg;
+    min += t.sign * (t.sign === 1 ? termMin : termMax);
+    max += t.sign * (t.sign === 1 ? termMax : termMin);
+    const prefix = idx === 0 ? (t.sign === -1 ? '-' : '') : t.sign === -1 ? ' - ' : ' + ';
+    normParts.push(`${prefix}${t.count}d${t.sides}`);
+  });
+
+  if (flatBonus !== 0) {
+    const absB = Math.round(Math.abs(flatBonus) * 100) / 100;
+    if (normParts.length === 0) normParts.push(String(Math.round(flatBonus * 100) / 100));
+    else normParts.push(flatBonus > 0 ? ` + ${absB}` : ` - ${absB}`);
+  }
+
+  return {
+    raw,
+    valid: true,
+    normalized: normParts.join(''),
+    terms,
+    flatBonus: Math.round(flatBonus * 100) / 100,
+    avgDamage: Math.round(Math.max(0, avg) * 100) / 100,
+    minDamage: Math.round(Math.max(0, min) * 100) / 100,
+    maxDamage: Math.round(Math.max(0, max) * 100) / 100,
+  };
+}
+
+export interface Pf1FormulaConversionResult {
+  name: string;
+  inputMode: 'dice' | 'average';
+  parsedDice: ParsedPf1DiceExpression | null;
+  avgDamage: number;
+  scaleMode: Pf1DvScaleMode;
+  damageType: Pf1AttackDamageType;
+  typeMeta: Pf1DamageTypeInfo;
+  enhancementBonus: number;
+  baseCorpsDv: number;
+  magicDvBonus: number;
+  corpsDv: number;
+  corpsDvLabel: string;
+  spacetimeDv: number;
+  spacetimeClass: STDamageClass;
+  eabaApproxLabel: string;
+  formulaSummary: string;
+  entry: Pf1ConvertedGearEntry;
+}
+
+export function corpsDvToApproxEabaDice(dv: number): string {
+  const n = Math.max(0, Math.round(dv));
+  if (n <= 0) return '0d';
+  if (n === 1) return '1d-1';
+  if (n === 2) return '1d+0';
+  if (n === 3) return '1d+2';
+  if (n === 4) return '2d+0';
+  if (n === 5) return '2d+1';
+  if (n === 6) return '2d+2';
+  if (n <= 8) return '3d+0';
+  if (n <= 10) return '3d+2';
+  if (n <= 13) return '4d+1';
+  if (n <= 18) return '5d+0';
+  return `${Math.round(3 + Math.sqrt(n))}d+0`;
+}
+
+export function convertPf1DamageFormula(params: {
+  name?: string;
+  inputMode: 'dice' | 'average';
+  diceExpression: string;
+  manualAverage: number;
+  scaleMode: Pf1DvScaleMode;
+  damageType: Pf1AttackDamageType;
+  enhancementBonus?: number;
+  rangeMeters?: number;
+}): Pf1FormulaConversionResult {
+  const name = (params.name || '').trim() || (params.inputMode === 'dice' ? `PF1 Attack (${params.diceExpression || 'Custom'})` : 'PF1 Attack');
+  const parsedDice = params.inputMode === 'dice' ? parsePf1DiceExpression(params.diceExpression) : null;
+  const avgDamage =
+    params.inputMode === 'dice'
+      ? parsedDice?.valid
+        ? parsedDice.avgDamage
+        : 0
+      : Math.max(0, Math.round((Number(params.manualAverage) || 0) * 100) / 100);
+
+  const bonus = Math.max(0, Math.round(Number(params.enhancementBonus) || 0));
+  const baseCorpsDv =
+    avgDamage <= 0
+      ? 0
+      : params.scaleMode === 'anchor_2_5'
+        ? Math.max(1, Math.round(Math.sqrt(avgDamage / 2.5)))
+        : Math.max(1, Math.round(Math.sqrt(avgDamage)));
+  const magicDvBonus = bonus > 0 ? Math.ceil(bonus / 2) : 0;
+  const corpsDv = baseCorpsDv + magicDvBonus;
+  const typeMeta = PF1_DAMAGE_TYPE_META[params.damageType];
+  const spacetimeDv = corpsDv * 3;
+  const corpsDvLabel =
+    params.damageType === 'area_blast'
+      ? `${corpsDv}E (whole-body)`
+      : params.damageType === 'nonlethal_blunt'
+        ? `${corpsDv} NL/b`
+        : `${corpsDv}`;
+
+  const rangeM = Math.max(0, Number(params.rangeMeters) || 0);
+  const rmVal = rangeM > 0 ? Math.max(0, Math.round(Math.sqrt(rangeM) - 8)) : undefined;
+  const isRangedOrArea = params.damageType === 'area_blast' || params.damageType === 'energy' || rangeM > 0;
+  const aimRc = rangeM > 0 ? (rangeM <= 10 ? 1 : rangeM <= 30 ? 2 : rangeM <= 90 ? 3 : 4) : params.damageType === 'area_blast' ? 3 : 2;
+  const scaleDesc =
+    params.scaleMode === 'anchor_2_5'
+      ? `round(sqrt(${avgDamage} / 2.5)) = ${baseCorpsDv}`
+      : `round(sqrt(${avgDamage})) = ${baseCorpsDv}`;
+  const formulaSummary =
+    bonus > 0
+      ? `${scaleDesc} + ceil(${bonus}/2) magic (+${magicDvBonus}) = ${corpsDv} CORPS DV → ${spacetimeDv} ST/TL DV (×3)`
+      : `${scaleDesc} = ${corpsDv} CORPS DV → ${spacetimeDv} ST/TL DV (×3)`;
+
+  const itemId = makeStId('pf1atk');
+  const corpsItem: CharEquipmentItem = {
+    id: itemId,
+    sourceCategory: params.damageType === 'energy' || params.damageType === 'area_blast' ? 'special' : 'melee',
+    name: bonus > 0 && !name.includes(`+${bonus}`) ? `${name} (+${bonus})` : name,
+    tl: 3,
+    summaryText: `DV ${corpsDvLabel} · ${typeMeta.corpsCategory} · ${parsedDice?.valid ? parsedDice.normalized : `Avg ${avgDamage}`} (ST DV ${spacetimeDv}${typeMeta.spacetimeClass})`,
+    size: 1,
+    massKg: 0,
+    costCr: 0,
+    equipped: true,
+    slot: 'weapon_hand',
+    av: 0,
+    weaponAv: bonus,
+    avPer10mm: 0,
+    avPer1mm: 0,
+    armorMm: 0,
+    volMult: 1,
+    dvSummary: params.damageType === 'area_blast' ? `DV ${corpsDv}E` : `DV ${corpsDv}`,
+    rm: rmVal,
+    rmM: rangeM,
+    rof: '1',
+    clip: params.damageType === 'area_blast' || params.damageType === 'energy' ? 'Spell/Ability' : '',
+    initMod: 0,
+    damageType: typeMeta.corpsDamageTypeStr,
+    imageData: '',
+    notes: `PF1e Formula Convert (${parsedDice?.valid ? parsedDice.normalized : `Avg ${avgDamage}`}, ${scaleDesc}). ${typeMeta.armorRule}`,
+  };
+
+  const stKind: 'ranged' | 'hth' = isRangedOrArea ? 'ranged' : 'hth';
+  const stRanged: STRangedWeapon | undefined =
+    stKind === 'ranged'
+      ? {
+          id: makeStId('rng'),
+          name: corpsItem.name,
+          caliber: params.damageType === 'area_blast' ? 'Area/Blast' : 'Spell/Energy',
+          aimRc,
+          dmgRc: aimRc,
+          dv: spacetimeDv,
+          dmgClass: typeMeta.spacetimeClass,
+          ia: 0,
+          init: 0,
+          skill: params.damageType === 'area_blast' || params.damageType === 'energy' ? 'Powers / Magic' : 'Ranged',
+          massKg: 0,
+          size: 'VS',
+          tl: 3,
+          costCr: 0,
+          shots: 1,
+          loaded: 1,
+          act: 'SA',
+          maxShots: '1',
+          hands: '1H',
+          clipMassKg: 0,
+          av: 1,
+          bp: 1,
+          equipped: true,
+          notes: `${formulaSummary}. ${typeMeta.armorRule}`,
+        }
+      : undefined;
+
+  const stHth: STHthWeapon | undefined =
+    stKind === 'hth'
+      ? {
+          id: makeStId('hth'),
+          name: corpsItem.name,
+          dv: spacetimeDv,
+          dmgClass: typeMeta.spacetimeClass,
+          ia: 0,
+          init: 0,
+          skill: 'Natural / Melee',
+          massKg: 0,
+          size: 'VS',
+          lengthM: 0.4,
+          tl: 3,
+          costCr: 0,
+          hands: '1H',
+          av: 1 + bonus,
+          bp: 2,
+          equipped: true,
+          notes: `${formulaSummary}. ${typeMeta.armorRule}`,
+        }
+      : undefined;
+
+  return {
+    name: corpsItem.name,
+    inputMode: params.inputMode,
+    parsedDice,
+    avgDamage,
+    scaleMode: params.scaleMode,
+    damageType: params.damageType,
+    typeMeta,
+    enhancementBonus: bonus,
+    baseCorpsDv,
+    magicDvBonus,
+    corpsDv,
+    corpsDvLabel,
+    spacetimeDv,
+    spacetimeClass: typeMeta.spacetimeClass,
+    eabaApproxLabel: corpsDvToApproxEabaDice(corpsDv),
+    formulaSummary,
+    entry: {
+      id: itemId,
+      mode: 'formula',
+      corpsItem,
+      stKind,
+      stRanged,
+      stHth,
+      eabaSummary: {
+        name: corpsItem.name,
+        notes: `${corpsDvToApproxEabaDice(corpsDv)} EABA · CORPS DV ${corpsDvLabel} · ST DV ${spacetimeDv}${typeMeta.spacetimeClass}`,
+      },
+    },
+  };
+}
+
+export interface Pf1EquipmentPreset {
+  id: string;
+  pf1Name: string;
+  kind: 'weapon' | 'armor' | 'shield';
+  coreItemId: string;
+  pf1DamageNote: string;
+}
+
+export const PF1_STANDARD_EQUIPMENT_PRESETS: Pf1EquipmentPreset[] = [
+  // Weapons
+  { id: 'pf_dagger', pf1Name: 'Dagger / Punching Dagger', kind: 'weapon', coreItemId: 'cr_ml_01', pf1DamageNote: '1d4 (19–20/×2) P/S' },
+  { id: 'pf_knife', pf1Name: 'Kukri / Heavy Hunting Knife', kind: 'weapon', coreItemId: 'cr_ml_02', pf1DamageNote: '1d4 (18–20/×2) S' },
+  { id: 'pf_shortsword', pf1Name: 'Shortsword', kind: 'weapon', coreItemId: 'cr_ml_03', pf1DamageNote: '1d6 (19–20/×2) P' },
+  { id: 'pf_longsword', pf1Name: 'Longsword / Scimitar', kind: 'weapon', coreItemId: 'cr_ml_04', pf1DamageNote: '1d8 (19–20/×2) S' },
+  { id: 'pf_katana', pf1Name: 'Katana / Bastard Sword', kind: 'weapon', coreItemId: 'cr_ml_05', pf1DamageNote: '1d8–1d10 (18–20/×2) S' },
+  { id: 'pf_greatsword', pf1Name: 'Greatsword / Falchion', kind: 'weapon', coreItemId: 'cr_ml_06', pf1DamageNote: '2d6 (19–20/×2) S' },
+  { id: 'pf_rapier', pf1Name: 'Rapier', kind: 'weapon', coreItemId: 'cr_ml_07', pf1DamageNote: '1d6 (18–20/×2) P' },
+  { id: 'pf_handaxe', pf1Name: 'Handaxe / Throwing Axe', kind: 'weapon', coreItemId: 'cr_ml_08', pf1DamageNote: '1d6 (×3) S' },
+  { id: 'pf_battleaxe', pf1Name: 'Battleaxe / Greataxe', kind: 'weapon', coreItemId: 'cr_ml_09', pf1DamageNote: '1d8–1d12 (×3) S' },
+  { id: 'pf_mace', pf1Name: 'Heavy Mace / Morningstar', kind: 'weapon', coreItemId: 'cr_ml_10', pf1DamageNote: '1d8 (×2) B / B&P' },
+  { id: 'pf_warhammer', pf1Name: 'Warhammer', kind: 'weapon', coreItemId: 'cr_ml_11', pf1DamageNote: '1d8 (×3) B' },
+  { id: 'pf_club', pf1Name: 'Club / Light Mace / Quarterstaff', kind: 'weapon', coreItemId: 'cr_ml_12', pf1DamageNote: '1d6 (×2) B' },
+  { id: 'pf_sap', pf1Name: 'Sap (Non-Lethal)', kind: 'weapon', coreItemId: 'cr_ml_15', pf1DamageNote: '1d6 NL (×2) B' },
+  { id: 'pf_shortbow', pf1Name: 'Shortbow (STR 4)', kind: 'weapon', coreItemId: 'cr_ar_01', pf1DamageNote: '1d6 (×3) P' },
+  { id: 'pf_longbow', pf1Name: 'Longbow (STR 5)', kind: 'weapon', coreItemId: 'cr_ar_02', pf1DamageNote: '1d8 (×3) P' },
+  { id: 'pf_complongbow', pf1Name: 'Composite Longbow (STR 6+)', kind: 'weapon', coreItemId: 'cr_ar_03', pf1DamageNote: '1d8+STR (×3) P' },
+  { id: 'pf_ltxbow', pf1Name: 'Light Crossbow', kind: 'weapon', coreItemId: 'cr_ar_04', pf1DamageNote: '1d8 (19–20/×2) P' },
+  { id: 'pf_hvxbow', pf1Name: 'Heavy Crossbow (TL10 Comp.)', kind: 'weapon', coreItemId: 'cr_ar_05', pf1DamageNote: '1d10 (19–20/×2) P' },
+  // Armor & Shields
+  { id: 'pf_padded', pf1Name: 'Padded Armor', kind: 'armor', coreItemId: 'cr_ar_002', pf1DamageNote: 'AC +1 Light' },
+  { id: 'pf_leather', pf1Name: 'Leather / Studded Leather', kind: 'armor', coreItemId: 'cr_ar_003', pf1DamageNote: 'AC +2 to +3 Light' },
+  { id: 'pf_chainshirt', pf1Name: 'Chain Shirt (Torso)', kind: 'armor', coreItemId: 'cr_ar_004t', pf1DamageNote: 'AC +4 Light' },
+  { id: 'pf_chainmail', pf1Name: 'Chainmail / Scale Mail (Full)', kind: 'armor', coreItemId: 'cr_ar_004', pf1DamageNote: 'AC +5 to +6 Medium' },
+  { id: 'pf_breastplate', pf1Name: 'Breastplate (Torso Plate)', kind: 'armor', coreItemId: 'cr_ar_005t', pf1DamageNote: 'AC +6 Medium' },
+  { id: 'pf_plate', pf1Name: 'Full Plate / Half-Plate', kind: 'armor', coreItemId: 'cr_ar_005', pf1DamageNote: 'AC +8 to +9 Heavy' },
+  { id: 'pf_buckler', pf1Name: 'Buckler / Light Shield', kind: 'shield', coreItemId: 'cr_sh_01', pf1DamageNote: 'Shield AC +1' },
+  { id: 'pf_heavyshield', pf1Name: 'Heavy Wooden / Steel Shield', kind: 'shield', coreItemId: 'cr_sh_02', pf1DamageNote: 'Shield AC +2' },
+  { id: 'pf_towershield', pf1Name: 'Tower Shield', kind: 'shield', coreItemId: 'cr_sh_03', pf1DamageNote: 'Shield AC +4' },
+];
+
+export interface Pf1StandardEquipResult {
+  preset?: Pf1EquipmentPreset;
+  coreItem: CorpsCoreItem;
+  enhancementBonus: number;
+  dvMagicBonus: number;
+  corpsItem: CharEquipmentItem;
+  stKind: 'ranged' | 'hth' | 'armor';
+  stRanged?: STRangedWeapon;
+  stHth?: STHthWeapon;
+  stArmor?: STArmorItem;
+  corpsDvDisplay: string;
+  spacetimeDvDisplay: string;
+  corpsAvDisplay: string;
+  spacetimeAvDisplay: string;
+  entry: Pf1ConvertedGearEntry;
+}
+
+function addBonusToDvString(dvStr: string, bonus: number): string {
+  if (!bonus) return dvStr;
+  return dvStr.replace(/([+-]?\d+)/g, (match) => {
+    const n = parseInt(match, 10);
+    const next = n + bonus;
+    if (dvStr.includes('+') || dvStr.includes('-')) {
+      return next >= 0 ? `+${next}` : `${next}`;
+    }
+    return String(next);
+  });
+}
+
+export function convertPf1StandardEquipment(params: {
+  presetId?: string;
+  coreItemId?: string;
+  enhancementBonus: number;
+  customName?: string;
+}): Pf1StandardEquipResult {
+  const preset = params.presetId
+    ? PF1_STANDARD_EQUIPMENT_PRESETS.find((p) => p.id === params.presetId)
+    : undefined;
+  const resolvedCoreId = params.coreItemId || preset?.coreItemId || 'cr_ml_04';
+  const coreItem =
+    CORPS_CORE_ITEMS.find((c) => c.id === resolvedCoreId) ||
+    CORPS_CORE_ITEMS.find((c) => c.id === 'cr_ml_04')!;
+
+  const bonus = Math.max(0, Math.round(Number(params.enhancementBonus) || 0));
+  const dvMagicBonus = bonus > 0 ? Math.ceil(bonus / 2) : 0;
+  const baseItem = coreItemToEquipment(coreItem, true);
+
+  const isArmorOrShield = coreItem.category === 'armor';
+  const isShield = coreItem.id.startsWith('cr_sh_');
+  const displayName =
+    (params.customName || '').trim() ||
+    (bonus > 0 ? `${coreItem.name} +${bonus}` : coreItem.name);
+
+  const corpsItem: CharEquipmentItem = {
+    ...baseItem,
+    id: makeStId('pf1eq'),
+    name: displayName,
+  };
+
+  if (isArmorOrShield) {
+    const newSoak = (baseItem.soak ?? 0) + bonus;
+    const bt = baseItem.bt ?? 0;
+    corpsItem.soak = newSoak;
+    corpsItem.av = newSoak + bt;
+    if (corpsItem.locArmor) {
+      const nextLoc: CharEquipmentItem['locArmor'] = {};
+      for (const [k, v] of Object.entries(corpsItem.locArmor)) {
+        if (v) {
+          nextLoc[k as keyof typeof nextLoc] = { soak: v.soak + bonus, bt: v.bt };
+        }
+      }
+      corpsItem.locArmor = nextLoc;
+    }
+    if (bonus > 0) {
+      corpsItem.summaryText = `AV ${newSoak}/${bt}${corpsItem.hardened ? 'H' : ''} (+${bonus} Magic AV) · ${baseItem.summaryText}`;
+      corpsItem.notes = `PF1 +${bonus} enhancement: +${bonus} AV${isShield ? ` (Shield)` : ''} & +${bonus} Hits. ${baseItem.notes}`;
+    }
+  } else {
+    const rawDv = coreItem.dv || '+0';
+    const nextDv = dvMagicBonus > 0 ? addBonusToDvString(rawDv, dvMagicBonus) : rawDv;
+    corpsItem.dvSummary = `DV ${nextDv}`;
+    corpsItem.weaponAv = (baseItem.weaponAv ?? 0) + bonus;
+    if (bonus > 0) {
+      corpsItem.summaryText = `DV ${nextDv} (+${dvMagicBonus} from +${bonus} magic) · Item AV ${corpsItem.weaponAv} · ${baseItem.summaryText}`;
+      corpsItem.notes = `PF1 +${bonus} magic weapon: +ceil(${bonus}/2) = +${dvMagicBonus} CORPS DV & +${bonus} Item AV/Hits. ${baseItem.notes}`;
+    }
+  }
+
+  // Convert to SpaceTime / TimeLords using existing CORPS -> SpaceTime mapping
+  const stConv = convertCorpsEquipToSpaceTime({
+    ...corpsItem,
+    isShield,
+  });
+
+  // For melee weapons, also expose explicit effective DV note; for armor add clear AV readout
+  let stKind: 'ranged' | 'hth' | 'armor' = 'hth';
+  let stRanged = stConv.ranged;
+  let stHth = stConv.hth;
+  let stArmor = stConv.armor;
+
+  if (stConv.kind === 'armor' && stArmor && !isShield) {
+    stKind = 'armor';
+  } else if (stConv.kind === 'ranged' && stRanged) {
+    stKind = 'ranged';
+  } else {
+    stKind = 'hth';
+    const shieldDef = coreItem.id === 'cr_sh_01' ? 1 : coreItem.id === 'cr_sh_02' ? 2 : coreItem.id === 'cr_sh_03' ? 3 : 0;
+    if (!stHth) {
+      const baseNum = parseFirstNum(corpsItem.dvSummary, isShield ? 1 : 0);
+      stHth = {
+        id: makeStId('hth'),
+        name: corpsItem.name,
+        dv: Math.max(1, (baseNum + 1) * 4),
+        dmgClass: isShield ? 'IV' : 'II',
+        ia: isShield ? shieldDef * 2 : Math.round((corpsItem.meleeSkillMod || 0) * 2),
+        init: Math.round((corpsItem.initMod || 0) * 2),
+        skill: isShield ? 'Shield' : 'Melee Weapon',
+        massKg: corpsItem.massKg,
+        size: 'S',
+        lengthM: Math.max(0.2, Math.round((corpsItem.meleeLength || 1) * 0.45 * 10) / 10),
+        tl: Number(coreItem.tl) || 3,
+        costCr: corpsItem.costCr,
+        hands: corpsItem.meleeHands || '1H',
+        av: isShield
+          ? Math.max(1, Math.round((corpsItem.soak ?? 3) * 1.5))
+          : Math.max(1, Math.round((corpsItem.weaponAv || 4) * 1.5)),
+        bp: Math.max(1, Math.round(Math.sqrt(Math.max(0.1, corpsItem.massKg)) * 6)),
+        equipped: true,
+        notes: corpsItem.notes,
+      };
+    } else if (isShield) {
+      stHth = {
+        ...stHth,
+        ia: shieldDef * 2,
+        av: Math.max(1, Math.round((corpsItem.soak ?? 3) * 1.5)),
+      };
+    }
+  }
+
+  const corpsDvDisplay = isArmorOrShield
+    ? '—'
+    : corpsItem.dvSummary || 'STR+0';
+  const spacetimeDvDisplay =
+    stKind === 'armor'
+      ? '—'
+      : stKind === 'ranged' && stRanged
+        ? `${stRanged.dv} (Class ${stRanged.dmgClass}, ×3)`
+        : stHth
+          ? isShield
+            ? `Bash ${stHth.dv} (Class IV, IA +${stHth.ia})`
+            : `${stHth.dv} base + (STR-10)×2 (Class ${stHth.dmgClass})`
+          : '—';
+  const corpsAvDisplay = isArmorOrShield
+    ? `${corpsItem.soak ?? 0}/${corpsItem.bt ?? 0}${corpsItem.hardened ? 'H' : ''} (Total ${(corpsItem.soak ?? 0) + (corpsItem.bt ?? 0)})`
+    : `Item AV ${corpsItem.weaponAv ?? 0}`;
+  const spacetimeAvDisplay =
+    stKind === 'armor' && stArmor
+      ? `${stArmor.avTotal}/${stArmor.avBlunt} (${stArmor.locations})`
+      : stRanged
+        ? `Item AV ${stRanged.av}`
+        : stHth
+          ? `Item AV ${stHth.av}`
+          : '—';
+
+  return {
+    preset,
+    coreItem,
+    enhancementBonus: bonus,
+    dvMagicBonus,
+    corpsItem,
+    stKind,
+    stRanged,
+    stHth,
+    stArmor,
+    corpsDvDisplay,
+    spacetimeDvDisplay,
+    corpsAvDisplay,
+    spacetimeAvDisplay,
+    entry: {
+      id: corpsItem.id,
+      mode: 'standard',
+      corpsItem,
+      stKind,
+      stRanged,
+      stHth,
+      stArmor,
+      eabaSummary: {
+        name: corpsItem.name,
+        notes: isArmorOrShield
+          ? `CORPS AV ${corpsAvDisplay} · ST ${spacetimeAvDisplay}`
+          : `CORPS ${corpsDvDisplay} · ST ${spacetimeDvDisplay}`,
+        massKg: corpsItem.massKg,
+        costCr: corpsItem.costCr,
+      },
+    },
+  };
+}
 
 // ── CHAINED MULTI-SYSTEM RUNNER ───────────────────────────────────────────────
 
@@ -1464,10 +2090,22 @@ export function runChainedConversion(
       summary: 'Conversions 2 (pp. 1.1–1.2) Pathfinder 1e (PF1 / d20) → EABA',
       notes: eabaPreview.specialBadges,
     });
+    const attachedGear = source.manual.convertedGear || [];
     if (targetSystem === 'corps' || targetSystem === 'spacetime' || targetSystem === 'timelords') {
       const keepPow = source.manual.hasSpellcasting || eabaPreview.eabaCharacter.attributes.FATE > 3;
       const toCorps = convertEabaToCorps(eabaPreview.eabaCharacter, { keepFateAsPow: keepPow });
       corpsCharacter = toCorps.character;
+      if (attachedGear.length > 0) {
+        corpsCharacter = {
+          ...corpsCharacter,
+          equipment: [
+            ...attachedGear.map((g) => ({ ...g.corpsItem })),
+            ...corpsCharacter.equipment.filter(
+              (eq) => !attachedGear.some((g) => g.corpsItem.name === eq.name)
+            ),
+          ],
+        };
+      }
       chainPath.push('CORPS');
       hops.push({
         from: 'EABA',
@@ -1477,6 +2115,19 @@ export function runChainedConversion(
       });
       if (targetSystem === 'spacetime' || targetSystem === 'timelords') {
         const toSt = convertCorpsToSpaceTime(corpsCharacter);
+        let stBuilt = toSt.character;
+        if (attachedGear.length > 0) {
+          const attachedNames = new Set(attachedGear.map((g) => g.corpsItem.name));
+          const rng = stBuilt.rangedWeapons.filter((w) => !attachedNames.has(w.name));
+          const hth = stBuilt.hthWeapons.filter((w) => !attachedNames.has(w.name));
+          const arm = stBuilt.armors.filter((a) => !attachedNames.has(a.name));
+          for (const g of attachedGear) {
+            if (g.stKind === 'ranged' && g.stRanged) rng.push({ ...g.stRanged });
+            else if (g.stKind === 'hth' && g.stHth) hth.push({ ...g.stHth });
+            else if (g.stKind === 'armor' && g.stArmor) arm.push({ ...g.stArmor });
+          }
+          stBuilt = { ...stBuilt, rangedWeapons: rng, hthWeapons: hth, armors: arm };
+        }
         chainPath.push(targetSystem === 'timelords' ? 'TimeLords 2E' : 'SpaceTime (1988)');
         hops.push({
           from: 'CORPS',
@@ -1484,7 +2135,7 @@ export function runChainedConversion(
           summary: 'Chained CORPS → SpaceTime/TimeLords (×2)',
           notes: toSt.report,
         });
-        finalizeSpaceTime(toSt.character, 'SpaceTime (1988)');
+        finalizeSpaceTime(stBuilt, 'SpaceTime (1988)');
       }
     }
   } else if (source.kind === 'gurps3') {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
@@ -555,7 +555,53 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [partyPickerOpen, setPartyPickerOpen] = useState(false);
   const [viewerPopoverOpen, setViewerPopoverOpen] = useState(false);
   const viewerPopoverRef = useRef<HTMLDivElement | null>(null);
+  const viewerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [viewerPopoverPos, setViewerPopoverPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxBodyPx: number;
+  } | null>(null);
   const internalGalleryDragRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!viewerPopoverOpen) {
+      setViewerPopoverPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const btn = viewerTriggerRef.current;
+      if (!btn || typeof window === 'undefined') return;
+      const rect = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 8;
+      const width = Math.min(288, Math.max(200, vw - margin * 2));
+      const preferLeftAlign = rect.left + rect.width / 2 < vw / 2;
+      const rawLeft = preferLeftAlign ? rect.left : rect.right - width;
+      const left = Math.max(margin, Math.min(rawLeft, vw - width - margin));
+
+      const spaceBelow = vh - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      if (spaceBelow >= 200 || spaceBelow >= spaceAbove) {
+        const top = Math.max(margin, rect.bottom + 6);
+        const maxBodyPx = Math.max(120, Math.min(320, vh - top - margin - 42));
+        setViewerPopoverPos({ top, left, width, maxBodyPx });
+      } else {
+        const bottom = Math.max(margin, vh - rect.top + 6);
+        const maxBodyPx = Math.max(120, Math.min(320, vh - bottom - margin - 42));
+        setViewerPopoverPos({ bottom, left, width, maxBodyPx });
+      }
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [viewerPopoverOpen, dossierViewers?.totalOtherViewers]);
 
   useEffect(() => {
     if (!viewerPopoverOpen) return;
@@ -564,8 +610,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         setViewerPopoverOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setViewerPopoverOpen(false);
+    };
     document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [viewerPopoverOpen]);
 
   // CORPS Basic pp. 28–29 Loans & Debt Manager state
@@ -3195,6 +3248,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           {dossierViewers && dossierViewers.totalOtherViewers > 0 && (
             <div ref={viewerPopoverRef} className="relative">
               <button
+                ref={viewerTriggerRef}
                 type="button"
                 onClick={() => setViewerPopoverOpen((v) => !v)}
                 title={`${dossierViewers.totalOtherViewers} other ${
@@ -3246,7 +3300,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </button>
 
               {viewerPopoverOpen && (
-                <div className="absolute right-0 top-full mt-1.5 z-50 w-72 border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl text-xs">
+                <div
+                  style={
+                    viewerPopoverPos
+                      ? {
+                          position: 'fixed',
+                          left: viewerPopoverPos.left,
+                          width: viewerPopoverPos.width,
+                          ...(viewerPopoverPos.top !== undefined
+                            ? { top: viewerPopoverPos.top }
+                            : { bottom: viewerPopoverPos.bottom }),
+                        }
+                      : undefined
+                  }
+                  className="fixed z-50 w-[min(18rem,calc(100vw-16px))] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl text-xs"
+                >
                   <div className="px-3 py-2 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-bold">
                       <Eye className="w-3.5 h-3.5 text-emerald-500" />
@@ -3262,7 +3330,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-2.5 space-y-2.5 max-h-80 overflow-y-auto">
+                  <div
+                    style={viewerPopoverPos ? { maxHeight: viewerPopoverPos.maxBodyPx } : undefined}
+                    className="p-2.5 space-y-2.5 max-h-80 overflow-y-auto"
+                  >
                     <div className="space-y-1.5">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                         Signed-In Accounts ({dossierViewers.accounts.length})

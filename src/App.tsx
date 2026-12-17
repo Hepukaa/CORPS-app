@@ -968,6 +968,8 @@ function WorkbenchApp() {
   const headerRef = useRef<HTMLElement | null>(null);
   const [sidebarTopPx, setSidebarTopPx] = useState<number>(52);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarSticky, setSidebarSticky] = useState(false);
+  const [sidebarWide, setSidebarWide] = useState(false);
 
   useLayoutEffect(() => {
     const updateTop = () => {
@@ -4678,8 +4680,21 @@ function WorkbenchApp() {
         )}
       </header>
 
-      {/* Main Workspace (right gutter pr-8 sm:pr-9 ensures RightWorkbenchSidebar pull-tabs never overlap sheet content) */}
-      <main className={`w-full max-w-[2560px] mx-auto pl-3 sm:pl-5 pr-8 sm:pr-9 pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}>
+      {/* Main Workspace (adjusts horizontal space cleanly when RightWorkbenchSidebar is Sticky + adapts between Compact & Wide) */}
+      <div
+        className={`w-full transition-[padding] duration-150 ${
+          sidebarOpen && sidebarSticky
+            ? sidebarWide
+              ? 'sm:pr-[calc(min(700px,58vw)+2rem)] lg:pr-[calc(min(780px,58vw)+2rem)]'
+              : 'sm:pr-[calc(min(400px,52vw)+2rem)]'
+            : ''
+        }`}
+      >
+        <main
+          className={`w-full max-w-[2560px] mx-auto pl-3 sm:pl-5 ${
+            sidebarOpen && sidebarSticky ? 'pr-8 sm:pr-5' : 'pr-8 sm:pr-9'
+          } pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}
+        >
         {workspaceMode === 'start' ? (
           <StartWindow
             onSelectWorkspace={(mode) => setWorkspaceMode(mode)}
@@ -4921,6 +4936,45 @@ function WorkbenchApp() {
               setWorkspaceMode('character');
             }}
             onSaveEabaCharacter={handleSaveEabaCharacter}
+            onAddItemToActiveCorps={(item) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
+              setCharacter((prev) => ({
+                ...prev,
+                equipment: [item, ...prev.equipment],
+              }));
+              showToast(`Added "${item.name}" to CORPS sheet "${character.name || 'Operative'}"!`);
+            }}
+            onAddItemToActiveSpaceTime={(payload) => {
+              if (spaceTimeChar.locked) {
+                showToast(
+                  `"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`
+                );
+                return;
+              }
+              const itemName =
+                payload.ranged?.name || payload.hth?.name || payload.armor?.name || 'Converted Item';
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                rangedWeapons:
+                  payload.kind === 'ranged' && payload.ranged
+                    ? [...prev.rangedWeapons, payload.ranged]
+                    : prev.rangedWeapons,
+                hthWeapons:
+                  payload.kind === 'hth' && payload.hth
+                    ? [...prev.hthWeapons, payload.hth]
+                    : prev.hthWeapons,
+                armors:
+                  payload.kind === 'armor' && payload.armor
+                    ? [...prev.armors, payload.armor]
+                    : prev.armors,
+              }));
+              showToast(
+                `Added "${itemName}" to SpaceTime / TL sheet "${spaceTimeChar.name || 'SpaceTime Sheet'}"!`
+              );
+            }}
             onNotify={showToast}
           />
         ) : workspaceMode === 'powers' ? (
@@ -5773,6 +5827,7 @@ function WorkbenchApp() {
         </>
         )}
       </main>
+      </div>
 
       {/* Optional Starter Templates Picker Modal */}
       <TemplatePickerModal
@@ -5846,6 +5901,10 @@ function WorkbenchApp() {
       {/* Collapsible Right Workbench Sidebar (Full Campaign/Party Panel + E2E DMs + Party Chat + Requests) */}
       <RightWorkbenchSidebar
         open={sidebarOpen}
+        sticky={sidebarSticky}
+        onStickyChange={setSidebarSticky}
+        wideDrawer={sidebarWide}
+        onWideDrawerChange={setSidebarWide}
         topOffsetPx={sidebarTopPx}
         activePanel={sidebarPanel}
         showPartyQuickTab={workspaceMode !== 'campaign'}

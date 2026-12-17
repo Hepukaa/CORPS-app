@@ -37,6 +37,10 @@ export type SidebarPanelId = 'party' | 'dm' | 'party_chat' | 'requests';
 
 interface RightWorkbenchSidebarProps {
   open: boolean;
+  sticky?: boolean;
+  onStickyChange?: (sticky: boolean) => void;
+  wideDrawer?: boolean;
+  onWideDrawerChange?: (wide: boolean) => void;
   topOffsetPx?: number;
   activePanel: SidebarPanelId;
   showPartyQuickTab: boolean;
@@ -74,6 +78,10 @@ interface RightWorkbenchSidebarProps {
 
 export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   open,
+  sticky: controlledSticky,
+  onStickyChange,
+  wideDrawer: controlledWideDrawer,
+  onWideDrawerChange,
   topOffsetPx = 0,
   activePanel,
   showPartyQuickTab,
@@ -108,8 +116,20 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   onNotify,
   onSignIn,
 }) => {
-  const [wideDrawer, setWideDrawer] = useState(false);
-  const [sticky, setSticky] = useState(false);
+  const [internalWideDrawer, setInternalWideDrawer] = useState(false);
+  const [internalSticky, setInternalSticky] = useState(false);
+  const wideDrawer = controlledWideDrawer !== undefined ? controlledWideDrawer : internalWideDrawer;
+  const sticky = controlledSticky !== undefined ? controlledSticky : internalSticky;
+  const setWideDrawer = (updater: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof updater === 'function' ? updater(wideDrawer) : updater;
+    if (controlledWideDrawer === undefined) setInternalWideDrawer(next);
+    onWideDrawerChange?.(next);
+  };
+  const setSticky = (updater: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof updater === 'function' ? updater(sticky) : updater;
+    if (controlledSticky === undefined) setInternalSticky(next);
+    onStickyChange?.(next);
+  };
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -269,8 +289,12 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
         <aside
           className={`${
             wideDrawer
-              ? 'w-[calc(100vw-2rem)] sm:w-[700px] lg:w-[780px] max-w-[calc(100vw-2rem)]'
-              : 'w-[340px] sm:w-[400px] max-w-[calc(100vw-2rem)]'
+              ? sticky
+                ? 'w-[calc(100vw-2rem)] sm:w-[min(700px,58vw)] lg:w-[min(780px,58vw)] max-w-[calc(100vw-2rem)]'
+                : 'w-[calc(100vw-2rem)] sm:w-[700px] lg:w-[780px] max-w-[calc(100vw-2rem)]'
+              : sticky
+                ? 'w-[340px] sm:w-[min(400px,52vw)] max-w-[calc(100vw-2rem)]'
+                : 'w-[340px] sm:w-[400px] max-w-[calc(100vw-2rem)]'
           } h-full min-w-0 overflow-x-hidden overscroll-contain border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col pointer-events-auto transition-[width] duration-150`}
         >
           {effectivePanel === 'party' ? (

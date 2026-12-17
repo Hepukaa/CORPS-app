@@ -5,11 +5,14 @@ import {
   Copy,
   Download,
   FilePlus2,
+  Flame,
   Plus,
   RefreshCw,
+  Shield,
+  Swords,
   Trash2,
 } from 'lucide-react';
-import { CorpsCharacter } from '../engine/characterMath';
+import { CharEquipmentItem, CorpsCharacter } from '../engine/characterMath';
 import {
   EABA_ATTR_KEYS,
   EABA_ATTR_LABELS,
@@ -25,16 +28,26 @@ import {
   EabaManualInput,
   GurpsAttrKey,
   GurpsManualInput,
+  PF1_DAMAGE_TYPE_META,
+  PF1_STANDARD_EQUIPMENT_PRESETS,
+  Pf1AttackDamageType,
+  Pf1DvScaleMode,
+  convertPf1DamageFormula,
+  convertPf1StandardEquipment,
   createDefaultD20ManualInput,
   createDefaultGurpsManualInput,
   d20RanksToEabaDice,
   runChainedConversion,
 } from '../engine/conversionsEngine';
 import {
+  STArmorItem,
+  STHthWeapon,
+  STRangedWeapon,
   SpaceTimeCharacter,
   makeStId,
   normalizeSpaceTimeCharacter,
 } from '../engine/spacetimeMath';
+import { CORPS_CORE_ITEMS } from '../data/corpsCoreItems';
 import {
   SavedCharacterRecord,
   SavedEabaRecord,
@@ -52,6 +65,13 @@ interface ConversionsViewProps {
   onOpenSpaceTimeSheet: (char: SpaceTimeCharacter) => void;
   onOpenCorpsSheet: (char: CorpsCharacter) => void;
   onSaveEabaCharacter: (char: EabaCharacter, saveToCloud: boolean) => Promise<void>;
+  onAddItemToActiveCorps?: (item: CharEquipmentItem) => void;
+  onAddItemToActiveSpaceTime?: (payload: {
+    kind: 'ranged' | 'hth' | 'armor';
+    ranged?: STRangedWeapon;
+    hth?: STHthWeapon;
+    armor?: STArmorItem;
+  }) => void;
   isSignedIn: boolean;
   onNotify: (msg: string) => void;
 }
@@ -97,12 +117,30 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
   onOpenSpaceTimeSheet,
   onOpenCorpsSheet,
   onSaveEabaCharacter,
+  onAddItemToActiveCorps,
+  onAddItemToActiveSpaceTime,
   isSignedIn,
   onNotify,
 }) => {
   const [sourceMode, setSourceMode] = useState<'manual' | 'saved'>('manual');
   const [sourceSystem, setSourceSystem] = useState<ConversionSourceSystem>('d20');
   const [targetSystem, setTargetSystem] = useState<ConversionTargetSystem>('spacetime');
+
+  // PF1e Damage & Attacks Converter UI state
+  const [pf1DmgMode, setPf1DmgMode] = useState<'standard' | 'formula'>('standard');
+  const [pf1LookupFilter, setPf1LookupFilter] = useState<string>('');
+  const [pf1PresetId, setPf1PresetId] = useState<string>('pf_longsword');
+  const [pf1CoreItemId, setPf1CoreItemId] = useState<string>('');
+  const [pf1CustomEquipName, setPf1CustomEquipName] = useState<string>('');
+  const [pf1EquipEnhancement, setPf1EquipEnhancement] = useState<number>(1);
+  const [pf1FormulaName, setPf1FormulaName] = useState<string>('Fireball');
+  const [pf1FormulaInputMode, setPf1FormulaInputMode] = useState<'dice' | 'average'>('dice');
+  const [pf1DiceExpr, setPf1DiceExpr] = useState<string>('6d10');
+  const [pf1ManualAvg, setPf1ManualAvg] = useState<number>(14);
+  const [pf1ScaleMode, setPf1ScaleMode] = useState<Pf1DvScaleMode>('standard_sqrt');
+  const [pf1DamageType, setPf1DamageType] = useState<Pf1AttackDamageType>('area_blast');
+  const [pf1FormulaEnhancement, setPf1FormulaEnhancement] = useState<number>(0);
+  const [pf1FormulaRangeM, setPf1FormulaRangeM] = useState<number>(0);
 
   // Saved character selection
   const savedCharOptions = useMemo(() => {
@@ -247,6 +285,106 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
   const setActiveGurpsInput = (updater: (prev: GurpsManualInput) => GurpsManualInput) => {
     if (sourceSystem === 'gurps4') setGurps4Input(updater);
     else setGurps3Input(updater);
+  };
+
+  // Filtered CORPS Core Items for optional direct equipment lookup
+  const corpsCoreEquipOptions = useMemo(() => {
+    const q = pf1LookupFilter.trim().toLowerCase();
+    return CORPS_CORE_ITEMS.filter(
+      (it) =>
+        it.category === 'melee' ||
+        it.category === 'archaic' ||
+        it.category === 'armor' ||
+        it.category === 'pistol' ||
+        it.category === 'rifle'
+    ).filter(
+      (it) =>
+        !q ||
+        it.name.toLowerCase().includes(q) ||
+        (it.notes || '').toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q)
+    );
+  }, [pf1LookupFilter]);
+
+  const pf1StandardResult = useMemo(
+    () =>
+      convertPf1StandardEquipment({
+        presetId: pf1CoreItemId ? undefined : pf1PresetId,
+        coreItemId: pf1CoreItemId || undefined,
+        enhancementBonus: pf1EquipEnhancement,
+        customName: pf1CustomEquipName,
+      }),
+    [pf1PresetId, pf1CoreItemId, pf1EquipEnhancement, pf1CustomEquipName]
+  );
+
+  const pf1FormulaResult = useMemo(
+    () =>
+      convertPf1DamageFormula({
+        name: pf1FormulaName,
+        inputMode: pf1FormulaInputMode,
+        diceExpression: pf1DiceExpr,
+        manualAverage: pf1ManualAvg,
+        scaleMode: pf1ScaleMode,
+        damageType: pf1DamageType,
+        enhancementBonus: pf1FormulaEnhancement,
+        rangeMeters: pf1FormulaRangeM,
+      }),
+    [
+      pf1FormulaName,
+      pf1FormulaInputMode,
+      pf1DiceExpr,
+      pf1ManualAvg,
+      pf1ScaleMode,
+      pf1DamageType,
+      pf1FormulaEnhancement,
+      pf1FormulaRangeM,
+    ]
+  );
+
+  const handleAttachPf1GearToConverted = () => {
+    const entry = pf1DmgMode === 'standard' ? pf1StandardResult.entry : pf1FormulaResult.entry;
+    if (pf1DmgMode === 'formula' && pf1FormulaResult.avgDamage <= 0) {
+      onNotify('Enter a valid dice formula or positive average damage first.');
+      return;
+    }
+    const freshEntry = {
+      ...entry,
+      id: makeStId('pf1g'),
+      corpsItem: { ...entry.corpsItem, id: makeStId('pf1eq') },
+      stRanged: entry.stRanged ? { ...entry.stRanged, id: makeStId('rng') } : undefined,
+      stHth: entry.stHth ? { ...entry.stHth, id: makeStId('hth') } : undefined,
+      stArmor: entry.stArmor ? { ...entry.stArmor, id: makeStId('arm') } : undefined,
+    };
+    setD20Input((p) => ({
+      ...p,
+      convertedGear: [...(p.convertedGear || []), freshEntry],
+    }));
+    onNotify(`Added "${freshEntry.corpsItem.name}" to converted PF1e character loadout!`);
+  };
+
+  const handleSendPf1GearToActiveCorps = () => {
+    if (!onAddItemToActiveCorps) return;
+    const entry = pf1DmgMode === 'standard' ? pf1StandardResult.entry : pf1FormulaResult.entry;
+    if (pf1DmgMode === 'formula' && pf1FormulaResult.avgDamage <= 0) {
+      onNotify('Enter a valid dice formula or positive average damage first.');
+      return;
+    }
+    onAddItemToActiveCorps({ ...entry.corpsItem, id: makeStId('eq') });
+  };
+
+  const handleSendPf1GearToActiveSpaceTime = () => {
+    if (!onAddItemToActiveSpaceTime) return;
+    const entry = pf1DmgMode === 'standard' ? pf1StandardResult.entry : pf1FormulaResult.entry;
+    if (pf1DmgMode === 'formula' && pf1FormulaResult.avgDamage <= 0) {
+      onNotify('Enter a valid dice formula or positive average damage first.');
+      return;
+    }
+    onAddItemToActiveSpaceTime({
+      kind: entry.stKind,
+      ranged: entry.stRanged ? { ...entry.stRanged, id: makeStId('rng') } : undefined,
+      hth: entry.stHth ? { ...entry.stHth, id: makeStId('hth') } : undefined,
+      armor: entry.stArmor ? { ...entry.stArmor, id: makeStId('arm') } : undefined,
+    });
   };
 
   const handleOpenConverted = async () => {
@@ -945,6 +1083,501 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
                   ))}
                 </div>
               </div>
+
+              {/* PF1e Damage & Attacks Converter (Conversions 2, p. 1.2 + CORPS pp. 45-46, 70) */}
+              <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-well)] p-2.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Swords className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span className="text-xs font-bold text-[var(--ink-main)]">
+                      PF1e Damage &amp; Attacks Converter
+                    </span>
+                  </div>
+                  <div className="flex border border-[var(--border-line)] text-[11px] bg-[var(--bg-canvas)]">
+                    <button
+                      type="button"
+                      onClick={() => setPf1DmgMode('standard')}
+                      className={`px-2 py-0.5 cursor-pointer flex items-center gap-1 ${
+                        pf1DmgMode === 'standard'
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                      }`}
+                    >
+                      <Shield className="w-3 h-3" />
+                      <span>Standard Equipment</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPf1DmgMode('formula')}
+                      className={`px-2 py-0.5 cursor-pointer flex items-center gap-1 ${
+                        pf1DmgMode === 'formula'
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                      }`}
+                    >
+                      <Flame className="w-3 h-3" />
+                      <span>Spell / Monster / Dice Formula</span>
+                    </button>
+                  </div>
+                </div>
+
+                {pf1DmgMode === 'standard' ? (
+                  <div className="space-y-2 text-xs">
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      <strong>Conversions 2 (p. 1.2):</strong> Mundane weapons &amp; armor map directly to the CORPS equipment table (instead of converting d20 dice directly). Magic bonus <strong>+N</strong> adds <strong>+N AV</strong> (&amp; Hits) on armor, and <strong>+⌈N/2⌉ DV</strong> (&amp; +N Item AV) on weapons.
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                      <label className="sm:col-span-7 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          PF1e Standard Weapon / Armor / Shield Preset
+                        </span>
+                        <select
+                          value={pf1CoreItemId ? '' : pf1PresetId}
+                          onChange={(e) => {
+                            setPf1CoreItemId('');
+                            setPf1PresetId(e.target.value);
+                          }}
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] text-xs"
+                        >
+                          <optgroup label="Weapons (Melee & Bows/Crossbows)">
+                            {PF1_STANDARD_EQUIPMENT_PRESETS.filter((p) => p.kind === 'weapon').map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.pf1Name} [{p.pf1DamageNote}]
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Armor & Shields">
+                            {PF1_STANDARD_EQUIPMENT_PRESETS.filter((p) => p.kind !== 'weapon').map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.pf1Name} [{p.pf1DamageNote}]
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                      </label>
+                      <label className="sm:col-span-5 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Enhancement Bonus (+0 to +5+)
+                        </span>
+                        <div className="mt-0.5 flex items-center gap-1">
+                          {[0, 1, 2, 3, 4, 5].map((b) => (
+                            <button
+                              key={b}
+                              type="button"
+                              onClick={() => setPf1EquipEnhancement(b)}
+                              className={`px-1.5 py-1 text-[10.5px] font-mono-num border cursor-pointer ${
+                                pf1EquipEnhancement === b
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                              }`}
+                            >
+                              +{b}
+                            </button>
+                          ))}
+                          <CompactNumInput
+                            value={pf1EquipEnhancement}
+                            min={0}
+                            max={10}
+                            onChange={(v) => setPf1EquipEnhancement(v)}
+                            className="w-10 px-1 py-1 text-right font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          />
+                        </div>
+                      </label>
+                    </div>
+
+                    {/* Optional direct CORPS item search override */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                      <label className="sm:col-span-4 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Filter All CORPS Gear
+                        </span>
+                        <input
+                          type="text"
+                          value={pf1LookupFilter}
+                          onChange={(e) => setPf1LookupFilter(e.target.value)}
+                          placeholder="Search sword, mail, bow…"
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        />
+                      </label>
+                      <label className="sm:col-span-5 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Or Pick Specific CORPS Core Item
+                        </span>
+                        <select
+                          value={pf1CoreItemId}
+                          onChange={(e) => setPf1CoreItemId(e.target.value)}
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] text-xs"
+                        >
+                          <option value="">— Use PF1e Preset Above —</option>
+                          {corpsCoreEquipOptions.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.dv ? `DV ${c.dv}` : `AV ${c.soak ?? 0}/${c.bt ?? 0}`})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="sm:col-span-3 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Custom Label
+                        </span>
+                        <input
+                          type="text"
+                          value={pf1CustomEquipName}
+                          onChange={(e) => setPf1CustomEquipName(e.target.value)}
+                          placeholder="Optional…"
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Standard Lookup Result Card */}
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-[var(--ink-main)]">
+                            {pf1StandardResult.corpsItem.name}
+                          </span>
+                          <span className="ml-2 text-[10.5px] text-[var(--ink-muted)]">
+                            Mapped from <em>{pf1StandardResult.coreItem.name}</em> (TL {pf1StandardResult.coreItem.tl} · {pf1StandardResult.coreItem.massKg} kg)
+                          </span>
+                        </div>
+                        {pf1EquipEnhancement > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono-num bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--accent)] font-semibold">
+                            {pf1StandardResult.coreItem.category === 'armor'
+                              ? `+${pf1EquipEnhancement} AV & Hits`
+                              : `+${pf1StandardResult.dvMagicBonus} DV (⌈${pf1EquipEnhancement}/2⌉) & +${pf1EquipEnhancement} AV`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                        <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                          <div className="text-[9.5px] text-[var(--ink-muted)]">CORPS DV</div>
+                          <div className="font-mono-num font-bold text-[var(--accent)]">
+                            {pf1StandardResult.corpsDvDisplay}
+                          </div>
+                        </div>
+                        <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                          <div className="text-[9.5px] text-[var(--ink-muted)]">CORPS AV / Protection</div>
+                          <div className="font-mono-num font-bold text-[var(--ink-main)]">
+                            {pf1StandardResult.corpsAvDisplay}
+                          </div>
+                        </div>
+                        <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                          <div className="text-[9.5px] text-[var(--ink-muted)]">SpaceTime / TL DV</div>
+                          <div className="font-mono-num font-bold text-[var(--accent)]">
+                            {pf1StandardResult.spacetimeDvDisplay}
+                          </div>
+                        </div>
+                        <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                          <div className="text-[9.5px] text-[var(--ink-muted)]">SpaceTime / TL AV</div>
+                          <div className="font-mono-num font-bold text-[var(--ink-main)]">
+                            {pf1StandardResult.spacetimeAvDisplay}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-[10.5px] text-[var(--ink-muted)]">
+                        {pf1StandardResult.corpsItem.notes}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      <strong>Quadratic Energy Rule (CORPS p. 70):</strong> Because CORPS DV is quadratic in energy (4× energy = 2× DV), linear PF1e average damage converts via <strong>√avg</strong> (or optional <strong>2.5 avg = 1 DV</strong> anchor) and chains to SpaceTime/TL via <strong>CORPS DV × 3</strong>.
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                      <label className="sm:col-span-5 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Spell / Monster Attack Name
+                        </span>
+                        <input
+                          type="text"
+                          value={pf1FormulaName}
+                          onChange={(e) => setPf1FormulaName(e.target.value)}
+                          placeholder="Fireball, Dragon Bite, Lightning Bolt…"
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        />
+                      </label>
+                      <div className="sm:col-span-3">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Damage Input
+                        </span>
+                        <div className="mt-0.5 flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                          <button
+                            type="button"
+                            onClick={() => setPf1FormulaInputMode('dice')}
+                            className={`flex-1 py-1 text-[10.5px] cursor-pointer ${
+                              pf1FormulaInputMode === 'dice'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                : 'text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            Dice
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPf1FormulaInputMode('average')}
+                            className={`flex-1 py-1 text-[10.5px] cursor-pointer ${
+                              pf1FormulaInputMode === 'average'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                : 'text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            Avg
+                          </button>
+                        </div>
+                      </div>
+                      <label className="sm:col-span-4 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          {pf1FormulaInputMode === 'dice' ? 'PF1e Dice Formula' : 'Numeric Avg Damage'}
+                        </span>
+                        {pf1FormulaInputMode === 'dice' ? (
+                          <input
+                            type="text"
+                            value={pf1DiceExpr}
+                            onChange={(e) => setPf1DiceExpr(e.target.value)}
+                            placeholder="e.g. 2d6+7 or 6d10"
+                            className="w-full mt-0.5 px-1.5 py-1 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          />
+                        ) : (
+                          <CompactNumInput
+                            value={pf1ManualAvg}
+                            min={0}
+                            max={10000}
+                            step={0.5}
+                            onChange={(v) => setPf1ManualAvg(v)}
+                            className="w-full mt-0.5 px-1.5 py-1 text-right font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          />
+                        )}
+                      </label>
+                    </div>
+
+                    {/* Quick formula chips */}
+                    <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                      <span className="text-[var(--ink-muted)] font-semibold mr-1">Examples:</span>
+                      {[
+                        { expr: '1d3', label: '1d3', name: 'Unarmed / Light Strike', type: 'nonlethal_blunt' as Pf1AttackDamageType },
+                        { expr: '1d4', label: '1d4', name: 'Dagger / Claw', type: 'slashing' as Pf1AttackDamageType },
+                        { expr: '1d8+3', label: '1d8+3', name: 'Monster Claw / Jaw', type: 'slashing' as Pf1AttackDamageType },
+                        { expr: '2d6+7', label: '2d6+7', name: 'T. Rex / Great Bite', type: 'piercing' as Pf1AttackDamageType },
+                        { expr: '6d10', label: '6d10', name: 'Dragon Breath (6d10)', type: 'area_blast' as Pf1AttackDamageType },
+                        { expr: '10d6', label: '10d6', name: 'Fireball (10d6)', type: 'area_blast' as Pf1AttackDamageType },
+                        { expr: '40d6', label: '40d6', name: 'Meteor Swarm (40d6)', type: 'area_blast' as Pf1AttackDamageType },
+                      ].map((ex) => (
+                        <button
+                          key={ex.expr}
+                          type="button"
+                          onClick={() => {
+                            setPf1FormulaInputMode('dice');
+                            setPf1DiceExpr(ex.expr);
+                            setPf1FormulaName(ex.name);
+                            setPf1DamageType(ex.type);
+                          }}
+                          className={`px-1.5 py-0.5 font-mono-num border cursor-pointer ${
+                            pf1FormulaInputMode === 'dice' && pf1DiceExpr.replace(/\s+/g, '') === ex.expr
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                              : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          {ex.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Scaling formula + Damage Type + Magic Bonus + Range */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                      <label className="sm:col-span-4 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          DV Scaling Mode
+                        </span>
+                        <select
+                          value={pf1ScaleMode}
+                          onChange={(e) => setPf1ScaleMode(e.target.value as Pf1DvScaleMode)}
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        >
+                          <option value="standard_sqrt">Standard √avg (1d4→2, 2d6+7→4, 6d10→6)</option>
+                          <option value="anchor_2_5">2.5 avg = 1 DV Anchor √(avg/2.5)</option>
+                        </select>
+                      </label>
+                      <label className="sm:col-span-4 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          PF1e Attack / Damage Type
+                        </span>
+                        <select
+                          value={pf1DamageType}
+                          onChange={(e) => setPf1DamageType(e.target.value as Pf1AttackDamageType)}
+                          className="w-full mt-0.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        >
+                          {(Object.keys(PF1_DAMAGE_TYPE_META) as Pf1AttackDamageType[]).map((k) => (
+                            <option key={k} value={k}>
+                              {PF1_DAMAGE_TYPE_META[k].label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="sm:col-span-2 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Magic +N
+                        </span>
+                        <CompactNumInput
+                          value={pf1FormulaEnhancement}
+                          min={0}
+                          max={10}
+                          onChange={(v) => setPf1FormulaEnhancement(v)}
+                          className="w-full mt-0.5 px-1.5 py-1 text-right font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        />
+                      </label>
+                      <label className="sm:col-span-2 block">
+                        <span className="block text-[9.5px] font-semibold text-[var(--ink-muted)]">
+                          Range (m)
+                        </span>
+                        <CompactNumInput
+                          value={pf1FormulaRangeM}
+                          min={0}
+                          max={2000}
+                          onChange={(v) => setPf1FormulaRangeM(v)}
+                          className="w-full mt-0.5 px-1.5 py-1 text-right font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Formula Conversion Output Card */}
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+                      {pf1FormulaInputMode === 'dice' && pf1FormulaResult.parsedDice && !pf1FormulaResult.parsedDice.valid ? (
+                        <div className="text-[11px] text-[var(--danger)] font-semibold">
+                          Could not parse dice formula "{pf1DiceExpr}". Use notation like 1d8+3, 2d6+1d4+7, 6d10, or 40d6.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                              <div className="text-[9.5px] text-[var(--ink-muted)]">PF1e Avg Damage</div>
+                              <div className="font-mono-num font-bold text-[var(--ink-main)]">
+                                {pf1FormulaResult.avgDamage}
+                                {pf1FormulaResult.parsedDice?.valid && (
+                                  <span className="ml-1 text-[9.5px] font-normal text-[var(--ink-muted)]">
+                                    ({pf1FormulaResult.parsedDice.normalized})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                              <div className="text-[9.5px] text-[var(--ink-muted)]">CORPS DV</div>
+                              <div className="font-mono-num font-bold text-[var(--accent)]">
+                                {pf1FormulaResult.corpsDvLabel}
+                              </div>
+                            </div>
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                              <div className="text-[9.5px] text-[var(--ink-muted)]">SpaceTime / TL DV</div>
+                              <div className="font-mono-num font-bold text-[var(--accent)]">
+                                {pf1FormulaResult.spacetimeDv} (Class {pf1FormulaResult.spacetimeClass})
+                              </div>
+                            </div>
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
+                              <div className="text-[9.5px] text-[var(--ink-muted)]">EABA Approx</div>
+                              <div className="font-mono-num font-bold text-[var(--ink-main)]">
+                                {pf1FormulaResult.eabaApproxLabel}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                            Math: {pf1FormulaResult.formulaSummary}
+                          </div>
+                          <div className="border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)] px-2 py-1 text-[10.5px] text-[var(--ink-main)]">
+                            <strong>{pf1FormulaResult.typeMeta.corpsCategory}:</strong> {pf1FormulaResult.typeMeta.armorRule}{' '}
+                            <span className="text-[var(--ink-muted)]">({pf1FormulaResult.typeMeta.spacetimeClassNote}.)</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Add to Sheet Action Buttons */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={handleAttachPf1GearToConverted}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add to Converted Character</span>
+                  </button>
+                  {onAddItemToActiveCorps && (
+                    <button
+                      type="button"
+                      onClick={handleSendPf1GearToActiveCorps}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      <ArrowRight className="w-3 h-3 text-[var(--accent)]" />
+                      <span>Add to Active CORPS ({activeCorpsChar.name || 'Operative'})</span>
+                    </button>
+                  )}
+                  {onAddItemToActiveSpaceTime && (
+                    <button
+                      type="button"
+                      onClick={handleSendPf1GearToActiveSpaceTime}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      <ArrowRight className="w-3 h-3 text-[var(--accent)]" />
+                      <span>Add to Active SpaceTime ({activeSpaceTimeChar.name || 'Sheet'})</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Attached Converted Gear Loadout List */}
+                {(d20Input.convertedGear || []).length > 0 && (
+                  <div className="border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                    <div className="px-2 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex items-center justify-between text-[10.5px] font-bold text-[var(--ink-main)]">
+                      <span>Attached PF1e Attacks &amp; Gear ({(d20Input.convertedGear || []).length})</span>
+                      <button
+                        type="button"
+                        onClick={() => setD20Input((p) => ({ ...p, convertedGear: [] }))}
+                        className="text-[10px] font-normal text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                    <div className="divide-y divide-[var(--border-line)]">
+                      {(d20Input.convertedGear || []).map((g) => (
+                        <div key={g.id} className="px-2 py-1 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--ink-main)] truncate">
+                              {g.corpsItem.name}
+                            </div>
+                            <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                              {g.eabaSummary.notes}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setD20Input((p) => ({
+                                ...p,
+                                convertedGear: (p.convertedGear || []).filter((x) => x.id !== g.id),
+                              }))
+                            }
+                            className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                            title="Remove converted item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Calibration Reference Strip */}
+                <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px] text-[var(--ink-muted)]">
+                  <span className="font-bold text-[var(--ink-main)] mr-1">CORPS Calibration Reference:</span>
+                  <span className="font-mono-num">
+                    Human Punch: 1 DV | Broadsword (STR 5): 4 DV | Western Dragon Bite: 5 DV / Fire Breath: 3 DV whole-body | T. Rex Bite: 6 DV | 9mm Pistol: 6 DV | .25 kg TNT: 5 DV whole-body | 1 kg TNT: 10 DV whole-body | 5.56mm Rifle: 16 DV
+                  </span>
+                </div>
+              </div>
             </div>
           ) : sourceSystem === 'gurps3' || sourceSystem === 'gurps4' ? (
             /* ── GURPS 3E & 4E MANUAL INPUT ── */
@@ -1590,6 +2223,46 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
                       </td>
                       <td className="px-2.5 py-1 text-right font-mono-num font-bold text-[var(--ink-main)] border-l border-[var(--border-line)]">
                         {tr.targetVal}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Converted PF1e Weapons, Armor & Attacks Preview */}
+          {sourceSystem === 'd20' && sourceMode === 'manual' && (d20Input.convertedGear || []).length > 0 && (
+            <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-x-auto">
+              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] text-xs font-bold text-[var(--ink-main)]">
+                Converted Attacks, Spells &amp; Gear ({(d20Input.convertedGear || []).length})
+              </div>
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px] text-[var(--ink-muted)]">
+                    <th className="text-left px-2.5 py-1">Name</th>
+                    <th className="text-left px-2.5 py-1 border-l border-[var(--border-line)]">CORPS Stats</th>
+                    <th className="text-left px-2.5 py-1 border-l border-[var(--border-line)]">SpaceTime / TL</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-line)]">
+                  {(d20Input.convertedGear || []).map((g) => (
+                    <tr key={g.id} className="hover:bg-[var(--bg-hover)]">
+                      <td className="px-2.5 py-1 font-medium text-[var(--ink-main)]">
+                        {g.corpsItem.name}
+                        <div className="text-[10px] text-[var(--ink-muted)]">{g.corpsItem.damageType || g.mode}</div>
+                      </td>
+                      <td className="px-2.5 py-1 font-mono-num text-[var(--ink-main)] border-l border-[var(--border-line)]">
+                        {g.corpsItem.dvSummary || (g.corpsItem.av ? `AV ${g.corpsItem.soak ?? 0}/${g.corpsItem.bt ?? 0}` : g.corpsItem.summaryText)}
+                      </td>
+                      <td className="px-2.5 py-1 font-mono-num text-[var(--accent)] border-l border-[var(--border-line)]">
+                        {g.stKind === 'ranged' && g.stRanged
+                          ? `DV ${g.stRanged.dv} (Class ${g.stRanged.dmgClass})`
+                          : g.stKind === 'hth' && g.stHth
+                            ? `DV ${g.stHth.dv} (Class ${g.stHth.dmgClass})`
+                            : g.stKind === 'armor' && g.stArmor
+                              ? `AV ${g.stArmor.avTotal}/${g.stArmor.avBlunt}`
+                              : '—'}
                       </td>
                     </tr>
                   ))}
