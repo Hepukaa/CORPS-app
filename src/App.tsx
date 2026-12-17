@@ -344,6 +344,9 @@ import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { AccountProfileModal } from './components/AccountProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { STForgeCatalogPanel } from './components/STForgeCatalogPanel';
+import { G3WeaponForgePanel } from './components/G3WeaponForgePanel';
+import type { STSheetItemTarget } from './data/stForgeCatalog';
 
 type TabKey =
   | 'conventional'
@@ -353,6 +356,8 @@ type TabKey =
   | 'vehicle'
   | 'systems'
   | 'reverse'
+  | 'st_catalog'
+  | 'g3_forge'
   | 'library';
 
 const TABS: { key: TabKey; label: string; shortLabel?: string }[] = [
@@ -363,6 +368,8 @@ const TABS: { key: TabKey; label: string; shortLabel?: string }[] = [
   { key: 'vehicle', label: 'Vehicle VDS', shortLabel: 'Vehicle' },
   { key: 'systems', label: 'Systems & Tools', shortLabel: 'Systems' },
   { key: 'reverse', label: 'Reverse' },
+  { key: 'st_catalog', label: 'ST / TL Catalog', shortLabel: 'Catalog' },
+  { key: 'g3_forge', label: '3G3 Weapon Forge', shortLabel: '3G3' },
   { key: 'library', label: 'Library' },
 ];
 
@@ -1027,12 +1034,15 @@ function WorkbenchApp() {
   }, [authReady, user?.uid]);
 
   // Track last calculator tab so Save/Map always know active build
+  const isFullWidthForgeTab =
+    tab === 'library' || tab === 'st_catalog' || tab === 'g3_forge';
+
   useEffect(() => {
-    if (tab !== 'library') {
+    if (!isFullWidthForgeTab) {
       setLastCalcTab(tab);
       mobileScrollRef.current = { params: 0, results: 0 };
     }
-  }, [tab]);
+  }, [tab, isFullWidthForgeTab]);
 
   // Mobile pane scroll memory (prevents jumping to bottom then animating up!)
   const switchMobilePane = (next: 'params' | 'results') => {
@@ -1054,7 +1064,7 @@ function WorkbenchApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        if (workspaceMode === 'forge' && !wizardOpen && tab !== 'library') {
+        if (workspaceMode === 'forge' && !wizardOpen && !isFullWidthForgeTab) {
           e.preventDefault();
           setEditingBuild(null);
           setSaveModalOpen(true);
@@ -1063,7 +1073,7 @@ function WorkbenchApp() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [workspaceMode, wizardOpen, tab]);
+  }, [workspaceMode, wizardOpen, isFullWidthForgeTab]);
 
   const allBuilds = useMemo(() => [...cloudBuilds, ...localBuilds], [cloudBuilds, localBuilds]);
   const allMaps = useMemo(() => [...cloudMaps, ...localMaps], [cloudMaps, localMaps]);
@@ -2222,7 +2232,35 @@ function WorkbenchApp() {
     joinedPartyCodes,
   ]);
 
-  const activeCalcCategory: BuildCategory = tab === 'library' ? lastCalcTab : tab;
+  const activeCalcCategory: BuildCategory = isFullWidthForgeTab ? lastCalcTab : tab;
+
+  const handleAddForgeItemToSpaceTime = (target: STSheetItemTarget, label: string) => {
+    if (spaceTimeChar.locked) {
+      showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`);
+      return;
+    }
+    setSpaceTimeChar((prev) => ({
+      ...prev,
+      rangedWeapons: target.kind === 'ranged' ? [target.item, ...prev.rangedWeapons] : prev.rangedWeapons,
+      hthWeapons: target.kind === 'hth' ? [target.item, ...prev.hthWeapons] : prev.hthWeapons,
+      armors: target.kind === 'armor' ? [target.item, ...prev.armors] : prev.armors,
+      enhancements: target.kind === 'enhancement' ? [target.item, ...(prev.enhancements || [])] : prev.enhancements,
+      equipment: target.kind === 'gear' ? [target.item, ...prev.equipment] : prev.equipment,
+    }));
+    showToast(`Added "${label}" to SpaceTime / TL sheet "${spaceTimeChar.name || 'SpaceTime Sheet'}"!`);
+  };
+
+  const handleAddForgeItemToCorps = (item: CharEquipmentItem) => {
+    if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+      warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+      return;
+    }
+    setCharacter((prev) => ({
+      ...prev,
+      equipment: [item, ...(prev.equipment || [])],
+    }));
+    showToast(`Converted "${item.name}" to CORPS & added to "${character.name || 'active CORPS character'}"!`);
+  };
 
   const weaponResult = useMemo(() => {
     if (activeCalcCategory === 'conventional') return calcConventional(conv);
@@ -4203,6 +4241,25 @@ function WorkbenchApp() {
                 `Added "${entry.name}" as a local copy to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
               );
             }}
+            spaceTimeCharName={spaceTimeChar.name || 'SpaceTime Sheet'}
+            spaceTimeLocked={Boolean(spaceTimeChar.locked)}
+            spaceTimeWil={(spaceTimeChar.attrs.WIL?.base ?? 10) + (spaceTimeChar.attrs.WIL?.adj ?? 0)}
+            spaceTimePow={(spaceTimeChar.attrs.POW?.base ?? 0) + (spaceTimeChar.attrs.POW?.adj ?? 0)}
+            spaceTimeSta={(spaceTimeChar.attrs.STA?.base ?? 10) + (spaceTimeChar.attrs.STA?.adj ?? 0)}
+            spaceTimeConcentration={
+              spaceTimeChar.skills.find((s) => s.name.toLowerCase().includes('concentration'))?.level ?? 0
+            }
+            onAddSpaceTimePsionic={(psiItem) => {
+              if (spaceTimeChar.locked) {
+                showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`);
+                return;
+              }
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                psionics: [...(prev.psionics || []), psiItem],
+              }));
+              showToast(`Added "${psiItem.name}" to SpaceTime / TL sheet "${spaceTimeChar.name || 'SpaceTime Sheet'}"!`);
+            }}
             onNotify={showToast}
           />
         ) : workspaceMode === 'campaign' ? (
@@ -4481,7 +4538,7 @@ function WorkbenchApp() {
               <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
               Powers Forge
             </button>
-            {tab !== 'library' && (
+            {!isFullWidthForgeTab && (
               <>
                 <button
                   type="button"
@@ -4559,7 +4616,7 @@ function WorkbenchApp() {
         </div>
 
         {/* Collapsible Discord Plain Text Export */}
-        {showText && tab !== 'library' && (
+        {showText && !isFullWidthForgeTab && (
           <div className="mb-4 border border-[var(--border-line)] bg-[var(--bg-well)] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] mb-1.5">
               <span>
@@ -4653,8 +4710,34 @@ function WorkbenchApp() {
           />
         )}
 
+        {/* SpaceTime / TimeLords / Renegade Dreams Complete Forge Catalog */}
+        {tab === 'st_catalog' && (
+          <STForgeCatalogPanel
+            spaceTimeCharName={spaceTimeChar.name || 'SpaceTime Sheet'}
+            spaceTimeLocked={Boolean(spaceTimeChar.locked)}
+            corpsCharName={character.name || 'CORPS Sheet'}
+            corpsLocked={activeCharTab.kind === 'shared' || activeCharTab.locked}
+            onAddToSpaceTime={handleAddForgeItemToSpaceTime}
+            onAddToCorps={handleAddForgeItemToCorps}
+            onNotify={showToast}
+          />
+        )}
+
+        {/* 3G3 v1.1 Custom Weapon Builder (SpaceTime / TimeLords Output) */}
+        {tab === 'g3_forge' && (
+          <G3WeaponForgePanel
+            spaceTimeCharName={spaceTimeChar.name || 'SpaceTime Sheet'}
+            spaceTimeLocked={Boolean(spaceTimeChar.locked)}
+            corpsCharName={character.name || 'CORPS Sheet'}
+            corpsLocked={activeCharTab.kind === 'shared' || activeCharTab.locked}
+            onAddToSpaceTime={handleAddForgeItemToSpaceTime}
+            onAddToCorps={handleAddForgeItemToCorps}
+            onNotify={showToast}
+          />
+        )}
+
         {/* Loaded Build Editing Banner */}
-        {tab !== 'library' && matchingLoadedBuild && (
+        {!isFullWidthForgeTab && matchingLoadedBuild && (
           <div className="mb-3 px-3 py-2 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-[var(--ink-muted)] shrink-0">Editing loaded build:</span>
@@ -4688,7 +4771,7 @@ function WorkbenchApp() {
         )}
 
         {/* Asymmetric 2-Column Split Console (desktop side-by-side; mobile pane-switched) */}
-        {tab !== 'library' && (
+        {!isFullWidthForgeTab && (
         <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-5 items-start">
           {/* Left Parameter Controls */}
           <section
@@ -5366,7 +5449,7 @@ function WorkbenchApp() {
       )}
 
       {/* Mobile / Tablet Thumb-Zone Pane Switcher (hidden outside Forge Calculator) */}
-      {workspaceMode === 'forge' && !wizardOpen && tab !== 'library' && (
+      {workspaceMode === 'forge' && !wizardOpen && !isFullWidthForgeTab && (
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-sm pb-safe">
         <div className="grid grid-cols-[1fr_1fr_auto] items-stretch h-13">
           <button

@@ -20,7 +20,9 @@ import {
 import { CharAttrKey, CharPowerEntry } from '../engine/characterMath';
 import { SavedBuild, makeSafeId } from '../lib/storage';
 import { User } from '../lib/firebase';
+import { STPsionicAbility } from '../engine/spacetimeMath';
 import { PowerBuilderPanel } from './PowerBuilderPanel';
+import { SpaceTimePowersForgePanel } from './SpaceTimePowersForgePanel';
 
 const POWERS_FORGE_DRAFT_KEY = 'corps_powers_forge_draft_v1';
 const POWERS_FORGE_FOLDER_KEY = 'corps_powers_forge_folder_v1';
@@ -39,8 +41,17 @@ interface PowersForgeViewProps {
   onSavePowerBuild: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   onDeletePowerBuild: (build: SavedBuild) => Promise<void>;
   onAddPowerToActiveCharacter: (entry: CharPowerEntry) => void;
+  spaceTimeCharName?: string;
+  spaceTimeLocked?: boolean;
+  spaceTimeWil?: number;
+  spaceTimePow?: number;
+  spaceTimeSta?: number;
+  spaceTimeConcentration?: number;
+  onAddSpaceTimePsionic?: (item: STPsionicAbility) => void;
   onNotify: (msg: string) => void;
 }
+
+type PowersSystemMode = 'corps' | 'spacetime' | 'timelords';
 
 export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   powerBuilds,
@@ -56,8 +67,16 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   onSavePowerBuild,
   onDeletePowerBuild,
   onAddPowerToActiveCharacter,
+  spaceTimeCharName = 'SpaceTime Sheet',
+  spaceTimeLocked = false,
+  spaceTimeWil = 14,
+  spaceTimePow = 24,
+  spaceTimeSta = 12,
+  spaceTimeConcentration = 0,
+  onAddSpaceTimePsionic,
   onNotify,
 }) => {
+  const [systemMode, setSystemMode] = useState<PowersSystemMode>('corps');
   const [folderName, setFolderName] = useState<string>(() => {
     if (loadedPowerBuild?.folder) return loadedPowerBuild.folder;
     try {
@@ -224,56 +243,107 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Powers Forge Folder & Status Header */}
+      {/* System Mode Switcher: CORPS 2e | SpaceTime Psionics | TimeLords Psionics & Magic */}
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
           <div className="min-w-0">
             <div className="text-sm font-bold text-[var(--ink-main)]">
-              Powers Forge &amp; Powers Library
+              Powers Forge &amp; Psionics / Magic Engine
             </div>
             <div className="text-[11px] text-[var(--ink-muted)]">
-              Build CORPS 2nd Edition powers (Core pp. 95–98), save reusable powers to your Library, and add local variants onto any character sheet.
+              {systemMode === 'corps'
+                ? 'Build CORPS 2nd Edition powers (Core pp. 95–98), save reusable powers to your Library, and add local variants onto any character sheet.'
+                : systemMode === 'spacetime'
+                  ? 'SpaceTime (1988) Psionics (pp. 96–98): Power Level scaling, 1d% random abilities, Active Power Use calculator, and all 12 Active & 5 Passive abilities.'
+                  : 'TimeLords 2nd Ed. Psionics & Magic (pp. 99–101): Concentration bonus, Power Aptitude free turns, Power burn recovery, and all 15 TimeLords powers.'}
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label className="inline-flex items-center gap-1.5">
-            <span className="text-[11px] text-[var(--ink-muted)]">Save Folder:</span>
-            <input
-              type="text"
-              list="powers-forge-folders"
-              value={folderName}
-              onChange={(e) => handleFolderChange(e.target.value)}
-              placeholder="Powers"
-              className="w-36 px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-            />
-            <datalist id="powers-forge-folders">
-              {folders.map((f) => (
-                <option key={f} value={f} />
-              ))}
-            </datalist>
-          </label>
-          <button
-            type="button"
-            onClick={handleNewBlankPower}
-            className="px-2.5 py-1 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--bg-well)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
-            title="Start a clean blank power detached from any loaded library power or character sheet"
-          >
-            <Plus className="w-3.5 h-3.5" /> New Blank Power
-          </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: 'corps', label: 'CORPS 2e Powers' },
+              { key: 'spacetime', label: 'SpaceTime Psionics' },
+              { key: 'timelords', label: 'TimeLords Magic / Psi' },
+            ] as { key: PowersSystemMode; label: string }[]
+          ).map((tabOpt) => {
+            const active = systemMode === tabOpt.key;
+            return (
+              <button
+                key={tabOpt.key}
+                type="button"
+                onClick={() => setSystemMode(tabOpt.key)}
+                className={`px-3 py-1.5 text-xs font-medium border cursor-pointer transition-colors ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                {tabOpt.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {!canAddToActiveCharacter && (activeCharacterLocked || activeCharacterShared) && (
-        <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-3 py-2 text-xs text-[var(--ink-muted)] flex flex-wrap items-center justify-between gap-2">
-          <span>
-            {activeCharacterShared
-              ? `Active sheet "${activeCharacterName || 'Shared Character'}" is read-only — save a personal copy to add powers to it.`
-              : `Active sheet "${activeCharacterName || 'Character'}" is locked — unlock it on the Character Sheet tab to add powers directly.`}
-          </span>
-        </div>
-      )}
+      {systemMode !== 'corps' ? (
+        <SpaceTimePowersForgePanel
+          mode={systemMode}
+          characterName={spaceTimeCharName}
+          characterLocked={spaceTimeLocked}
+          defaultWil={spaceTimeWil}
+          defaultPow={spaceTimePow}
+          defaultSta={spaceTimeSta}
+          defaultConcentration={spaceTimeConcentration}
+          onAddPsionic={(item) => {
+            if (onAddSpaceTimePsionic) {
+              onAddSpaceTimePsionic(item);
+            } else {
+              onNotify('No SpaceTime sheet callback available.');
+            }
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+          {/* CORPS Powers Forge Save Folder Controls */}
+          <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-3.5 py-2 flex flex-wrap items-center justify-end gap-2 text-xs">
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-[var(--ink-muted)]">Save Folder:</span>
+              <input
+                type="text"
+                list="powers-forge-folders"
+                value={folderName}
+                onChange={(e) => handleFolderChange(e.target.value)}
+                placeholder="Powers"
+                className="w-36 px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+              />
+              <datalist id="powers-forge-folders">
+                {folders.map((f) => (
+                  <option key={f} value={f} />
+                ))}
+              </datalist>
+            </label>
+            <button
+              type="button"
+              onClick={handleNewBlankPower}
+              className="px-2.5 py-1 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--bg-well)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
+              title="Start a clean blank power detached from any loaded library power or character sheet"
+            >
+              <Plus className="w-3.5 h-3.5" /> New Blank Power
+            </button>
+          </div>
+
+          {!canAddToActiveCharacter && (activeCharacterLocked || activeCharacterShared) && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-3 py-2 text-xs text-[var(--ink-muted)] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {activeCharacterShared
+                  ? `Active sheet "${activeCharacterName || 'Shared Character'}" is read-only — save a personal copy to add powers to it.`
+                  : `Active sheet "${activeCharacterName || 'Character'}" is locked — unlock it on the Character Sheet tab to add powers directly.`}
+              </span>
+            </div>
+          )}
 
       {/* Main Power Builder */}
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5">
@@ -470,6 +540,8 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };
