@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Backpack,
@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
+import { useStickyPortraitFitMode } from '../utils/portraitFit';
+import { PortraitLightboxModal } from './PortraitLightboxModal';
 import {
   CHAR_ATTR_KEYS,
   CorpsCharacter,
@@ -188,6 +190,9 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
   const ch = useMemo(() => (snapshot ? parseSharedCharacterPayload(snapshot) : null), [snapshot]);
   const derived = useMemo(() => (ch ? calcCharacter(ch) : null), [ch]);
 
+  const [photoFitMode] = useStickyPortraitFitMode();
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
   if (!snapshot || !ch || !derived) return null;
 
   const portrait = getCharacterPortraitSrc(ch);
@@ -214,13 +219,27 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
         {/* Header */}
         <div className="px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (portrait) setLightboxOpen(true);
+              }}
+              disabled={!portrait}
+              title={portrait ? 'Click to view fullscreen gallery' : undefined}
+              className={`w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center ${
+                portrait ? 'cursor-zoom-in hover:border-[var(--accent)]' : ''
+              }`}
+            >
               {portrait ? (
-                <img src={portrait} alt={ch.name} className="w-full h-full object-contain bg-[var(--bg-well)]" />
+                <img
+                  src={portrait}
+                  alt={ch.name}
+                  className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} bg-[var(--bg-well)]`}
+                />
               ) : (
                 <UserIcon className="w-5 h-5 text-[var(--ink-muted)]" />
               )}
-            </div>
+            </button>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-[var(--ink-main)] truncate">
@@ -554,6 +573,14 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
           </div>
         </div>
       </div>
+
+      <PortraitLightboxModal
+        open={lightboxOpen}
+        photos={ch.photos && ch.photos.length > 0 ? ch.photos : portrait ? [{ id: 'portrait', imageData: portrait, caption: ch.name }] : []}
+        initialIndex={Math.max(0, Math.min(ch.activePhotoIdx || 0, Math.max(0, (ch.photos?.length || 1) - 1)))}
+        characterName={ch.name || 'Operative'}
+        onClose={() => setLightboxOpen(false)}
+      />
     </div>
   );
 };

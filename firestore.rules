@@ -415,6 +415,38 @@ service cloud.firestore {
       (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidPartySharedItem(data, partyCode, itemId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'ownerName', 'folder', 'kind', 'sourceBuildId',
+        'name', 'category', 'subTab', 'tl', 'summaryJson', 'notes', 'payloadJson',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'ownerName', 'folder', 'kind', 'sourceBuildId',
+        'name', 'category', 'subTab', 'tl', 'summaryJson', 'notes', 'payloadJson',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == itemId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.folder is string && data.folder.size() <= 48 &&
+      data.kind is string && data.kind in ['power', 'item'] &&
+      isValidDocId(data.sourceBuildId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.category is string &&
+      data.category in ['conventional', 'energy', 'melee', 'special', 'vehicle', 'reverse', 'systems', 'power'] &&
+      data.subTab is string && data.subTab.size() <= 40 &&
+      data.tl is number && data.tl >= 0 && data.tl <= 20 &&
+      data.summaryJson is string && data.summaryJson.size() >= 2 && data.summaryJson.size() <= 16000 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 140000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidPartyMember(data, partyCode, charId) {
       return data.keys().hasAll([
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
@@ -2227,6 +2259,55 @@ service cloud.firestore {
           && isValidDocId(logId)
           && (
             existing().actorUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Folders of powers and gear shared directly into a Party
+      match /shared_items/{itemId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && isValidPartySharedItem(incoming(), partyCode, itemId)
+          && incoming().ownerId == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && isValidPartySharedItem(incoming(), partyCode, itemId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().sourceBuildId == existing().sourceBuildId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Owner or Party GM refreshes or updates shared folder item
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'folder', 'kind', 'name', 'category', 'subTab',
+              'tl', 'summaryJson', 'notes', 'payloadJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(itemId)
+          && (
+            existing().ownerId == request.auth.uid ||
             (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
           );
       }

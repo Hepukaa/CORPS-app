@@ -23,6 +23,7 @@ import {
   Search,
   Share2,
   Shield,
+  Sparkles,
   Split,
   StickyNote,
   Trash2,
@@ -37,11 +38,18 @@ import {
   CharAttrKey,
   CharEquipmentItem,
   CharJournalEntry,
+  CharPowerEntry,
   CorpsCharacter,
   calcCharacter,
   corpsRollTarget,
   savedBuildToEquipment,
 } from '../engine/characterMath';
+import {
+  PowerBuilderInput,
+  calcCorpsPower,
+  normalizePowerInput,
+  powerToCharEntry,
+} from '../engine/powerMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CharShareCollection,
@@ -51,6 +59,7 @@ import {
   PartyCharacterNote,
   PartyCollection,
   PartyParticipant,
+  PartySharedItem,
   PartySplitPurchase,
   PartyStashItem,
   SavedBuild,
@@ -65,6 +74,8 @@ import {
   cleanupPartyCarriesForUser,
   createParty,
   deleteParty,
+  deletePartySharedFolder,
+  deletePartySharedItem,
   deletePartyStashItem,
   getUserProfile,
   leavePartyParticipant,
@@ -72,6 +83,7 @@ import {
   makeSafeId,
   normalizeCharShareCode,
   normalizePartyCode,
+  partySharedItemToBuild,
   resolveMemberBlockedUids,
   resolveMemberCarryPolicy,
   resolveMemberMedicalPolicy,
@@ -81,6 +93,7 @@ import {
   subscribeToPartyCarries,
   subscribeToPartyNotes,
   subscribeToPartyParticipants,
+  subscribeToPartySharedItems,
   subscribeToPartySplitPurchases,
   unlinkCharacterFromParty,
   updatePartyCredits,
@@ -140,6 +153,10 @@ interface PartyAndSharesPanelProps {
   onPartyCreated: (party: PartyCollection) => void;
   onPartyDeleted: (partyCode: string) => void;
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
+  onAddPowerToActiveCharacter?: (entry: CharPowerEntry) => void;
+  onAddBuildToSpaceTime?: (build: SavedBuild) => void;
+  onSaveSharedBuildCopy?: (build: SavedBuild) => Promise<void>;
+  onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
@@ -153,6 +170,9 @@ interface PartyAndSharesPanelProps {
     code: string,
     snap: SharedCharacterSnapshot,
     presence: LivePresenceEntry[]
+  ) => void;
+  onViewingSnapshotChange?: (
+    target: { charId: string; ownerId: string; sourceType: 'party' | 'char_share' } | null
   ) => void;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -421,6 +441,10 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onPartyCreated,
   onPartyDeleted,
   onClaimItemToActiveCharacter,
+  onAddPowerToActiveCharacter,
+  onAddBuildToSpaceTime,
+  onSaveSharedBuildCopy,
+  onShareFolderToParty,
   onDepositItemFromActiveCharacter,
   onApplyJournalEntry,
   onCopyBorrowedItemsPermanently,
@@ -430,6 +454,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onOpenOwnCharacter,
   onOpenShareCharacterModal,
   onOpenInLiveTab,
+  onViewingSnapshotChange,
   onSignIn,
   onNotify,
   compactSidebar = false,
@@ -459,19 +484,38 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyParticipants, setPartyParticipants] = useState<PartyParticipant[]>([]);
   const [partyMembers, setPartyMembers] = useState<SharedCharacterSnapshot[]>([]);
   const [partyStash, setPartyStash] = useState<PartyStashItem[]>([]);
+  const [partySharedItems, setPartySharedItems] = useState<PartySharedItem[]>([]);
   const [partyPresence, setPartyPresence] = useState<LivePresenceEntry[]>([]);
   const [partyCarries, setPartyCarries] = useState<PartyCarryRecord[]>([]);
   const [partySplitPurchases, setPartySplitPurchases] = useState<PartySplitPurchase[]>([]);
   const [partyNotes, setPartyNotes] = useState<PartyCharacterNote[]>([]);
   const [partyActionRequests, setPartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
-  const [partyTab, setPartyTab] = useState<'roster' | 'equipment' | 'finder' | 'stash' | 'split'>('roster');
+  const [partyTab, setPartyTab] = useState<
+    'roster' | 'equipment' | 'finder' | 'folders' | 'stash' | 'split'
+  >('roster');
+  const [folderFilterKind, setFolderFilterKind] = useState<'all' | 'power' | 'item'>('all');
+  const [folderSearch, setFolderSearch] = useState('');
+  const [selectedShareFolder, setSelectedShareFolder] = useState<string>('');
+  const [sharingFolderBusy, setSharingFolderBusy] = useState(false);
   const [userProfilesByUid, setUserProfilesByUid] = useState<Record<string, UserProfileRecord | null>>({});
   const [brokenAvatarUids, setBrokenAvatarUids] = useState<Record<string, boolean>>({});
   const equipBuilds = useMemo(
     () => allBuilds.filter((b) => b.category !== 'power'),
     [allBuilds]
   );
+  const myFoldersWithCounts = useMemo(() => {
+    const map = new Map<string, { folder: string; powers: number; items: number; builds: SavedBuild[] }>();
+    for (const b of allBuilds) {
+      const f = (b.folder || 'General').trim() || 'General';
+      const entry = map.get(f) || { folder: f, powers: 0, items: 0, builds: [] };
+      if (b.category === 'power') entry.powers += 1;
+      else entry.items += 1;
+      entry.builds.push(b);
+      map.set(f, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => a.folder.localeCompare(b.folder));
+  }, [allBuilds]);
 
   // Expanded simplified sheet previews, notes, & permissions toggles on roster cards
   const [expandedSheetIds, setExpandedSheetIds] = useState<Record<string, boolean>>({});
@@ -533,13 +577,14 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Subscribe to Active Party (meta, participants, members, stash, presence, carries, split purchases, notes, requests)
+  // Subscribe to Active Party (meta, participants, members, stash, shared folders, presence, carries, split purchases, notes, requests)
   useEffect(() => {
     if (!activePartyCode) {
       setPartyMeta(null);
       setPartyParticipants([]);
       setPartyMembers([]);
       setPartyStash([]);
+      setPartySharedItems([]);
       setPartyPresence([]);
       setPartyCarries([]);
       setPartySplitPurchases([]);
@@ -560,6 +605,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     const unsubParticipants = subscribeToPartyParticipants(activePartyCode, (p) =>
       setPartyParticipants(p)
     );
+    const unsubSharedItems = subscribeToPartySharedItems(activePartyCode, (items) =>
+      setPartySharedItems(items)
+    );
     const unsubCarries = subscribeToPartyCarries(activePartyCode, (c) => setPartyCarries(c));
     const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (s) =>
       setPartySplitPurchases(s)
@@ -573,6 +621,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return () => {
       unsubMain();
       unsubParticipants();
+      unsubSharedItems();
       unsubCarries();
       unsubSplits();
       unsubNotes();
@@ -738,6 +787,22 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     const pool = viewingSource === 'party' ? partyMembers : charShareItems;
     return pool.find((c) => c.id === viewingCharId) || null;
   }, [viewingCharId, viewingSource, partyMembers, charShareItems]);
+
+  useEffect(() => {
+    if (!onViewingSnapshotChange) return;
+    if (!viewingSnapshot) {
+      onViewingSnapshotChange(null);
+      return;
+    }
+    onViewingSnapshotChange({
+      charId: viewingSnapshot.id,
+      ownerId: viewingSnapshot.ownerId,
+      sourceType: viewingSource === 'party' ? 'party' : 'char_share',
+    });
+    return () => {
+      onViewingSnapshotChange(null);
+    };
+  }, [viewingSnapshot, viewingSource, onViewingSnapshotChange]);
 
   const parsedPartyMembers = useMemo<ParsedPartyMember[]>(
     () => partyMembers.map((m) => ({ snap: m, ch: parseSharedCharacterPayload(m) })),
@@ -1589,6 +1654,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                       ['roster', `Roster (${partyMembers.length})`, Users],
                       ['equipment', 'Party Gear', Backpack],
                       ['finder', 'Skill Finder', Award],
+                      ['folders', `Folders (${partySharedItems.length})`, FolderOpen],
                       ['stash', `Stash (${partyStash.length}) & Cr`, Package],
                       ['split', `Split Buy (${partySplitPurchases.length})`, Split],
                     ] as const
@@ -2325,7 +2391,362 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
                 )}
 
-                {/* TAB 3: PARTY STASH & CREDITS POOL */}
+                {/* TAB 4: SHARED POWERS & ITEMS FOLDERS */}
+                {partyTab === 'folders' && (() => {
+                  const q = folderSearch.trim().toLowerCase();
+                  const filteredShared = partySharedItems.filter((it) => {
+                    if (folderFilterKind !== 'all' && it.kind !== folderFilterKind) return false;
+                    if (!q) return true;
+                    return (
+                      it.name.toLowerCase().includes(q) ||
+                      it.folder.toLowerCase().includes(q) ||
+                      it.ownerName.toLowerCase().includes(q) ||
+                      (it.notes || '').toLowerCase().includes(q)
+                    );
+                  });
+
+                  const groupsMap = new Map<
+                    string,
+                    { key: string; folder: string; ownerId: string; ownerName: string; items: PartySharedItem[] }
+                  >();
+                  for (const it of filteredShared) {
+                    const gKey = `${it.ownerId}::${it.folder}`;
+                    const g = groupsMap.get(gKey) || {
+                      key: gKey,
+                      folder: it.folder,
+                      ownerId: it.ownerId,
+                      ownerName: it.ownerName,
+                      items: [],
+                    };
+                    g.items.push(it);
+                    groupsMap.set(gKey, g);
+                  }
+                  const folderGroups = Array.from(groupsMap.values()).sort((a, b) =>
+                    a.folder.localeCompare(b.folder)
+                  );
+                  const activePublishFolder = selectedShareFolder || myFoldersWithCounts[0]?.folder || '';
+                  const activeFolderEntry =
+                    myFoldersWithCounts.find((f) => f.folder === activePublishFolder) || null;
+
+                  return (
+                    <div className="space-y-3">
+                      {/* Publish one of your own Forge/Powers folders directly to this Party */}
+                      {user && onShareFolderToParty && (
+                        <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Share My Powers / Items Folder to Party</span>
+                          </div>
+                          {myFoldersWithCounts.length === 0 ? (
+                            <p className="text-[11px] text-[var(--ink-muted)]">
+                              Save Powers or Equipment builds in the Forge / Powers Forge first, then publish any folder here so every player can add them with one click.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={activePublishFolder}
+                                onChange={(e) => setSelectedShareFolder(e.target.value)}
+                                className="flex-1 min-w-[180px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                              >
+                                {myFoldersWithCounts.map((f) => (
+                                  <option key={f.folder} value={f.folder}>
+                                    {f.folder} ({f.powers} powers, {f.items} items)
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={sharingFolderBusy || !activeFolderEntry}
+                                onClick={async () => {
+                                  if (!activeFolderEntry) return;
+                                  setSharingFolderBusy(true);
+                                  try {
+                                    await onShareFolderToParty(
+                                      partyMeta.id,
+                                      activeFolderEntry.folder,
+                                      activeFolderEntry.builds
+                                    );
+                                  } finally {
+                                    setSharingFolderBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                                <span>{sharingFolderBusy ? 'Sharing…' : 'Share Folder'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Search & Kind Filters */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              ['all', `All (${partySharedItems.length})`],
+                              ['power', `Powers (${partySharedItems.filter((i) => i.kind === 'power').length})`],
+                              ['item', `Items (${partySharedItems.filter((i) => i.kind === 'item').length})`],
+                            ] as const
+                          ).map(([k, lbl]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => setFolderFilterKind(k)}
+                              className={`px-2 py-1 text-[11px] font-medium border cursor-pointer ${
+                                folderFilterKind === k
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="relative flex-1 min-w-[160px] max-w-xs">
+                          <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={folderSearch}
+                            onChange={(e) => setFolderSearch(e.target.value)}
+                            placeholder="Filter shared powers & items…"
+                            className="w-full pl-7 pr-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                          />
+                        </div>
+                      </div>
+
+                      {folderGroups.length === 0 ? (
+                        <div className="text-center text-[var(--ink-muted)] py-6 px-3 border border-dashed border-[var(--border-line)] space-y-1">
+                          <p className="font-semibold text-[var(--ink-main)]">
+                            {partySharedItems.length === 0
+                              ? 'No Powers or Items folders shared with this Party yet.'
+                              : 'No shared entries match your current filter.'}
+                          </p>
+                          <p className="text-[11px]">
+                            Players or GMs can share any Powers or Armory folder above (or directly from Powers Forge &amp; Saved Library) so teammates can inspect &amp; add powers/items straight onto their character sheets.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {folderGroups.map((group) => {
+                            const canManageGroup = Boolean(
+                              user && (user.uid === group.ownerId || user.uid === partyMeta.ownerId)
+                            );
+                            return (
+                              <div
+                                key={group.key}
+                                className="border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                              >
+                                <div className="px-2.5 py-2 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                                    <span className="font-bold text-xs text-[var(--ink-main)] truncate">
+                                      {group.folder}
+                                    </span>
+                                    <span className="text-[10.5px] text-[var(--ink-muted)] shrink-0">
+                                      by {group.ownerName} · {group.items.length} entr{group.items.length === 1 ? 'y' : 'ies'}
+                                    </span>
+                                  </div>
+                                  {canManageGroup && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void deletePartySharedFolder(partyMeta.id, group.items).then(() =>
+                                          onNotify(`Removed shared folder "${group.folder}" from Party.`)
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" /> Unshare Folder
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="p-2 grid grid-cols-1 gap-2">
+                                  {group.items.map((it) => {
+                                    const canRemoveItem = Boolean(
+                                      user && (user.uid === it.ownerId || user.uid === partyMeta.ownerId)
+                                    );
+                                    const build = partySharedItemToBuild(it);
+
+                                    if (it.kind === 'power') {
+                                      const pwrInput = normalizePowerInput(
+                                        build.payload as Partial<PowerBuilderInput>
+                                      );
+                                      const calc = calcCorpsPower(pwrInput);
+                                      const entry = powerToCharEntry(pwrInput, calc);
+                                      const hasArmorOrBuff =
+                                        pwrInput.powerType === 'armor' ||
+                                        pwrInput.powerType === 'add' ||
+                                        (entry.statModifiers && entry.statModifiers.length > 0);
+                                      const modSummary =
+                                        entry.statModifiers && entry.statModifiers.length > 0
+                                          ? entry.statModifiers
+                                              .map((m) =>
+                                                `${m.target.toUpperCase()} ${m.delta >= 0 ? `+${m.delta}` : m.delta}`
+                                              )
+                                              .join(', ')
+                                          : '';
+
+                                      return (
+                                        <div
+                                          key={it.id}
+                                          className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2.5 flex flex-wrap items-start justify-between gap-2"
+                                        >
+                                          <div className="min-w-0 flex-1 space-y-1">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                                              <span className="font-bold text-xs text-[var(--ink-main)]">
+                                                {it.name}
+                                              </span>
+                                              <span className="text-[10px] font-mono-num px-1.5 py-0.25 border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                {calc.typeDef?.label || 'Power'}
+                                              </span>
+                                              <span className="text-[10px] font-mono-num px-1.5 py-0.25 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]">
+                                                {entry.spCost} SP{entry.apCost > 0 ? ` · ${entry.apCost} AP` : ''}
+                                              </span>
+                                              {hasArmorOrBuff && (
+                                                <span className="text-[10px] font-mono-num px-1.5 py-0.25 border border-emerald-600/50 bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                                  {modSummary || 'Sheet Buff / Armor'}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                                              {it.summary.primaryStat || calc.effectSummary || calc.categoryBreakdown}
+                                              {it.summary.secondaryStat ? ` · ${it.summary.secondaryStat}` : ''}
+                                            </div>
+                                            {it.notes && (
+                                              <p className="text-[11px] text-[var(--ink-muted)]">{it.notes}</p>
+                                            )}
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (onAddPowerToActiveCharacter) {
+                                                  onAddPowerToActiveCharacter({
+                                                    ...entry,
+                                                    id: makeSafeId('pwr'),
+                                                  });
+                                                } else {
+                                                  onNotify('Open a CORPS character sheet to add this power.');
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
+                                            >
+                                              <Plus className="w-3 h-3" />
+                                              <span>Add to {activeCharacter.name || 'Sheet'}</span>
+                                            </button>
+                                            {onSaveSharedBuildCopy && (
+                                              <button
+                                                type="button"
+                                                onClick={() => void onSaveSharedBuildCopy(build)}
+                                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                                              >
+                                                <Download className="w-3 h-3" /> Save Copy
+                                              </button>
+                                            )}
+                                            {canRemoveItem && (
+                                              <button
+                                                type="button"
+                                                onClick={() => void deletePartySharedItem(partyMeta.id, it.id)}
+                                                title="Remove from party shared folder"
+                                                className="p-1 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
+                                      <div
+                                        key={it.id}
+                                        className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2.5 flex flex-wrap items-start justify-between gap-2"
+                                      >
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <Package className="w-3.5 h-3.5 text-[var(--accent-sec)] shrink-0" />
+                                            <span className="font-bold text-xs text-[var(--ink-main)]">
+                                              {it.name}
+                                            </span>
+                                            <span className="text-[10px] font-mono-num uppercase px-1.5 py-0.25 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]">
+                                              {it.category} · TL {it.tl}
+                                            </span>
+                                            <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                              {it.summary.massKg} kg · {it.summary.costCr.toLocaleString()} Cr
+                                            </span>
+                                          </div>
+                                          {(it.summary.primaryStat || it.summary.dvSummary || it.summary.avSummary) && (
+                                            <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                                              {[it.summary.primaryStat, it.summary.dvSummary, it.summary.avSummary]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                            </div>
+                                          )}
+                                          {it.notes && (
+                                            <p className="text-[11px] text-[var(--ink-muted)]">{it.notes}</p>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const equip = savedBuildToEquipment(build, false);
+                                              equip.chargeTo = 'free';
+                                              onClaimItemToActiveCharacter(equip);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
+                                          >
+                                            <Plus className="w-3 h-3" />
+                                            <span>Add to {activeCharacter.name || 'CORPS'}</span>
+                                          </button>
+                                          {onAddBuildToSpaceTime && (
+                                            <button
+                                              type="button"
+                                              onClick={() => onAddBuildToSpaceTime(build)}
+                                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer whitespace-nowrap"
+                                            >
+                                              + SpaceTime
+                                            </button>
+                                          )}
+                                          {onSaveSharedBuildCopy && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void onSaveSharedBuildCopy(build)}
+                                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                                            >
+                                              <Download className="w-3 h-3" /> Save Copy
+                                            </button>
+                                          )}
+                                          {canRemoveItem && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void deletePartySharedItem(partyMeta.id, it.id)}
+                                              title="Remove from party shared folder"
+                                              className="p-1 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* TAB 5: PARTY STASH & CREDITS POOL */}
                 {partyTab === 'stash' && (
                   <div className="space-y-3">
                     {/* Shared Credits Pool */}

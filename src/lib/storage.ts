@@ -5328,6 +5328,225 @@ export function subscribeToPartySkillTrees(
   );
 }
 
+// ── PARTY SHARED FOLDERS (POWERS & ITEMS) ───────────────────────────────────
+
+export interface PartySharedItem {
+  id: string;
+  partyId: string;
+  ownerId: string;
+  ownerName: string;
+  folder: string;
+  kind: 'power' | 'item';
+  sourceBuildId: string;
+  name: string;
+  category: BuildCategory;
+  subTab: string;
+  tl: number;
+  summary: SavedBuild['summary'];
+  notes: string;
+  payloadJson: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function makePartySharedItemId(uid: string, sourceBuildId: string): string {
+  const cleanUid = uid.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14) || 'usr';
+  const cleanBuild = sourceBuildId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 42) || makeSafeId('itm');
+  return `psi_${cleanUid}_${cleanBuild}`.slice(0, 64);
+}
+
+export function partySharedItemToBuild(item: PartySharedItem): SavedBuild {
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(item.payloadJson || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch {
+    payload = {};
+  }
+  return {
+    id: item.sourceBuildId || item.id,
+    ownerId: item.ownerId,
+    name: item.name,
+    category: item.category,
+    subTab: item.subTab,
+    folder: item.folder,
+    notes: item.notes,
+    tl: item.tl,
+    summary: item.summary,
+    payload,
+    imageData: '',
+    storage: 'cloud',
+    createdAtMs: item.createdAtMs,
+    updatedAtMs: item.updatedAtMs,
+  };
+}
+
+export async function upsertPartySharedFolder(params: {
+  partyCode: string;
+  uid: string;
+  ownerName: string;
+  folderName: string;
+  builds: SavedBuild[];
+}): Promise<number> {
+  if (!auth.currentUser || auth.currentUser.uid !== params.uid) {
+    throw new Error('Sign in with Google first to share a folder into a Party.');
+  }
+  const code = normalizePartyCode(params.partyCode);
+  const cleanFolder = sanitizeCharFolder(params.folderName || 'General');
+  const cleanOwner = clampStr(params.ownerName || 'Player', 64) || 'Player';
+  const subset = params.builds.slice(0, 40);
+  if (subset.length === 0) return 0;
+
+  let written = 0;
+  for (const b of subset) {
+    const docId = makePartySharedItemId(params.uid, b.id);
+    const path = `parties/${code}/shared_items/${docId}`;
+    const payloadStr = JSON.stringify(b.payload || {});
+    if (payloadStr.length > 140000) {
+      throw new Error(`"${b.name}" exceeds 140 KB party item size limit.`);
+    }
+    const kind: 'power' | 'item' = b.category === 'power' ? 'power' : 'item';
+    const ref = doc(db, 'parties', code, 'shared_items', docId);
+    let exists = false;
+    try {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+      if (exists) {
+        await updateDoc(ref, {
+          ownerName: cleanOwner,
+          folder: cleanFolder,
+          kind,
+          name: clampStr(b.name || 'Unnamed Build', 100) || 'Unnamed Build',
+          category: b.category,
+          subTab: clampStr(b.subTab || '', 40),
+          tl: Number.isFinite(Number(b.tl)) ? Number(b.tl) : 1,
+          summaryJson: JSON.stringify(b.summary || {}),
+          notes: clampStr(b.notes || '', 500),
+          payloadJson: payloadStr,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id: docId,
+          partyId: code,
+          ownerId: params.uid,
+          ownerName: cleanOwner,
+          folder: cleanFolder,
+          kind,
+          sourceBuildId: clampStr(b.id, 64),
+          name: clampStr(b.name || 'Unnamed Build', 100) || 'Unnamed Build',
+          category: b.category,
+          subTab: clampStr(b.subTab || '', 40),
+          tl: Number.isFinite(Number(b.tl)) ? Number(b.tl) : 1,
+          summaryJson: JSON.stringify(b.summary || {}),
+          notes: clampStr(b.notes || '', 500),
+          payloadJson: payloadStr,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      written += 1;
+    } catch (error) {
+      handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+    }
+  }
+  return written;
+}
+
+export async function deletePartySharedItem(partyCode: string, itemId: string): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const path = `parties/${code}/shared_items/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', code, 'shared_items', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deletePartySharedFolder(
+  partyCode: string,
+  itemsToRemove: PartySharedItem[]
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  for (const it of itemsToRemove) {
+    await deletePartySharedItem(code, it.id);
+  }
+}
+
+export function subscribeToPartySharedItems(
+  rawCode: string,
+  onItems: (items: PartySharedItem[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onItems([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'shared_items'),
+    where('partyId', '==', partyCode),
+    limit(150)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartySharedItem[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          let summary: SavedBuild['summary'] = {
+            primaryStat: '',
+            secondaryStat: '',
+            massKg: 0,
+            costCr: 0,
+            rangeM: 0,
+            blastM: 0,
+            lengthM: 0,
+            widthM: 0,
+            speedMs: 0,
+            sizeMod: 0,
+            avSummary: '',
+            dvSummary: '',
+            speedSummary: '',
+          };
+          try {
+            const parsedSum = JSON.parse(String(data.summaryJson || '{}'));
+            if (parsedSum && typeof parsedSum === 'object') {
+              summary = { ...summary, ...parsedSum };
+            }
+          } catch {
+            // keep default summary
+          }
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            ownerId: String(data.ownerId || ''),
+            ownerName: String(data.ownerName || 'Player'),
+            folder: sanitizeCharFolder(data.folder),
+            kind: data.kind === 'power' ? ('power' as const) : ('item' as const),
+            sourceBuildId: String(data.sourceBuildId || d.id),
+            name: String(data.name || 'Unnamed Build'),
+            category: (String(data.category || 'systems') as BuildCategory),
+            subTab: String(data.subTab || ''),
+            tl: Number(data.tl || 1),
+            summary,
+            notes: String(data.notes || ''),
+            payloadJson: String(data.payloadJson || '{}'),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onItems(list);
+    },
+    (err) => {
+      console.warn('Party shared folders snapshot error:', err);
+      onItems([]);
+    }
+  );
+}
+
 // ── USER PROFILES, FRIENDS, BLOCKING & DIRECT PARTY INVITES ──────────────────
 
 export interface UserProfileRecord {

@@ -69,6 +69,9 @@ interface LibraryViewProps {
   onDeleteBuild: (build: SavedBuild) => Promise<void>;
   onSendToMap: (build: SavedBuild) => void;
   onSendToSpaceTime?: (build: SavedBuild) => void;
+  availableParties?: { code: string; name: string }[];
+  activePartyCode?: string | null;
+  onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onExportJson: (subset: SavedBuild[]) => void;
   onImportJson: (file: File) => Promise<void>;
 }
@@ -237,6 +240,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDeleteBuild,
   onSendToMap,
   onSendToSpaceTime,
+  availableParties = [],
+  activePartyCode = null,
+  onShareFolderToParty,
   onExportJson,
   onImportJson,
 }) => {
@@ -246,6 +252,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [storageFilter, setStorageFilter] = useState<'all' | 'cloud' | 'local'>('all');
   const [sortBy, setSortBy] = useState<SortKey>(() => loadSavedSortKey());
   const [viewMode, setViewMode] = useState<'table' | 'cards'>(() => loadSavedViewMode());
+  const [partyShareTarget, setPartyShareTarget] = useState<string>(
+    () => activePartyCode || availableParties[0]?.code || ''
+  );
+  const [partyFolderPicker, setPartyFolderPicker] = useState<string>('General');
+  const [sharingToPartyBusy, setSharingToPartyBusy] = useState(false);
 
   const handleChangeViewMode = (mode: 'table' | 'cards') => {
     setViewMode(mode);
@@ -537,6 +548,70 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <span className="font-mono-num text-[10px] opacity-90">({myShares.filter((s) => s.active).length})</span>
                 )}
               </button>
+
+              {onShareFolderToParty && availableParties.length > 0 && builds.length > 0 && (() => {
+                const uniqueFolders = Array.from(new Set(builds.map((b) => b.folder || 'General'))).sort();
+                const effectiveFolder =
+                  folderFilter !== 'all'
+                    ? folderFilter
+                    : uniqueFolders.includes(partyFolderPicker)
+                      ? partyFolderPicker
+                      : uniqueFolders[0] || 'General';
+                const effectiveParty =
+                  partyShareTarget && availableParties.some((p) => p.code === partyShareTarget)
+                    ? partyShareTarget
+                    : activePartyCode || availableParties[0]?.code || '';
+                const folderCount = builds.filter((b) => (b.folder || 'General') === effectiveFolder).length;
+                return (
+                  <div className="inline-flex flex-wrap items-center gap-1 border border-[var(--accent-sec)] bg-[var(--accent-sec-soft)] px-2 py-1">
+                    {folderFilter === 'all' && (
+                      <select
+                        aria-label="Pick folder to share with Party"
+                        value={effectiveFolder}
+                        onChange={(e) => setPartyFolderPicker(e.target.value)}
+                        className="px-1.5 py-0.5 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] max-w-[130px]"
+                      >
+                        {uniqueFolders.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <select
+                      aria-label="Select Party to share folder into"
+                      value={effectiveParty}
+                      onChange={(e) => setPartyShareTarget(e.target.value)}
+                      className="px-1.5 py-0.5 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] max-w-[140px]"
+                    >
+                      {availableParties.map((p) => (
+                        <option key={p.code} value={p.code}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={sharingToPartyBusy || !effectiveParty || folderCount === 0}
+                      onClick={async () => {
+                        const targetBuilds = builds.filter((b) => (b.folder || 'General') === effectiveFolder);
+                        if (!effectiveParty || targetBuilds.length === 0) return;
+                        setSharingToPartyBusy(true);
+                        try {
+                          await onShareFolderToParty(effectiveParty, effectiveFolder, targetBuilds);
+                        } finally {
+                          setSharingToPartyBusy(false);
+                        }
+                      }}
+                      title={`Publish all ${folderCount} item(s)/power(s) in "${effectiveFolder}" into this Party`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold bg-[var(--accent-sec)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
+                    >
+                      <Share2 className="w-3 h-3" />
+                      <span>{sharingToPartyBusy ? 'Sharing...' : `Share "${effectiveFolder}" (${folderCount}) → Party`}</span>
+                    </button>
+                  </div>
+                );
+              })()}
 
               {user ? (
                 <>

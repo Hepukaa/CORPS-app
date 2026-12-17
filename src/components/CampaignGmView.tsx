@@ -24,6 +24,7 @@ import {
   CharAttrKey,
   CharEquipmentItem,
   CharJournalEntry,
+  CharPowerEntry,
   CorpsCharacter,
 } from '../engine/characterMath';
 import {
@@ -101,6 +102,10 @@ interface CampaignGmViewProps {
   onPartyDeleted: (partyCode: string) => void;
   onToggleCampaignActive: (nextActive: boolean) => Promise<void>;
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
+  onAddPowerToActiveCharacter?: (entry: CharPowerEntry) => void;
+  onAddBuildToSpaceTime?: (build: SavedBuild) => void;
+  onSaveSharedBuildCopy?: (build: SavedBuild) => Promise<void>;
+  onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
   onApplyJournalEntry: (entry: CharJournalEntry) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
@@ -114,6 +119,9 @@ interface CampaignGmViewProps {
     code: string,
     snap: SharedCharacterSnapshot,
     presence: LivePresenceEntry[]
+  ) => void;
+  onViewingSnapshotChange?: (
+    target: { charId: string; ownerId: string; sourceType: 'party' | 'char_share' } | null
   ) => void;
   onSaveNpcEncounter: (group: NpcEncounterGroup, mode: 'local' | 'cloud') => Promise<void>;
   onDeleteNpcEncounter: (group: NpcEncounterGroup) => Promise<void>;
@@ -185,6 +193,10 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onPartyDeleted,
   onToggleCampaignActive,
   onClaimItemToActiveCharacter,
+  onAddPowerToActiveCharacter,
+  onAddBuildToSpaceTime,
+  onSaveSharedBuildCopy,
+  onShareFolderToParty,
   onDepositItemFromActiveCharacter,
   onApplyJournalEntry,
   onCopyBorrowedItemsPermanently,
@@ -194,6 +206,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onOpenOwnCharacter,
   onOpenShareCharacterModal,
   onOpenInLiveTab,
+  onViewingSnapshotChange,
   onSaveNpcEncounter,
   onDeleteNpcEncounter,
   onSendTokenToHexMap,
@@ -568,9 +581,19 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             onClaimItemToActiveCharacter(item);
             onLogActivity?.(
               'stash',
-              `${activeCharacter.name || 'Operative'} claimed "${item.name}" from Party Stash`
+              `${activeCharacter.name || 'Operative'} claimed "${item.name}" to sheet`
             );
           }}
+          onAddPowerToActiveCharacter={(entry) => {
+            onAddPowerToActiveCharacter?.(entry);
+            onLogActivity?.(
+              'stash',
+              `${activeCharacter.name || 'Operative'} added shared power "${entry.name}"`
+            );
+          }}
+          onAddBuildToSpaceTime={onAddBuildToSpaceTime}
+          onSaveSharedBuildCopy={onSaveSharedBuildCopy}
+          onShareFolderToParty={onShareFolderToParty}
           onDepositItemFromActiveCharacter={(equipId, qty) => {
             const found = activeCharacter.equipment.find((e) => e.id === equipId);
             onDepositItemFromActiveCharacter(equipId, qty);
@@ -595,6 +618,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
           onUndoActionRequest={onUndoActionRequest}
           onOpenOwnCharacter={onOpenOwnCharacter}
           onOpenInLiveTab={onOpenInLiveTab}
+          onViewingSnapshotChange={onViewingSnapshotChange}
           onSignIn={onSignIn}
           onNotify={onNotify}
         />

@@ -13,12 +13,14 @@ import {
   Copy,
   Dices,
   Download,
+  Eye,
   Film,
   FolderPlus,
   GripVertical,
   Hand,
   Link2,
   Lock,
+  Maximize2,
   Pencil,
   Plus,
   Share2,
@@ -31,6 +33,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { SystemConverterModal } from './SystemConverterModal';
@@ -144,6 +147,8 @@ import {
   formatCharacterDiscord,
   splitDiscordMessages,
 } from '../utils/formatters';
+import { useStickyPortraitFitMode } from '../utils/portraitFit';
+import { PortraitLightboxModal } from './PortraitLightboxModal';
 import { stripLeadingZeros } from './FormFields';
 import { CoreItemsCatalogPanel } from './CoreItemsCatalogPanel';
 import {
@@ -254,6 +259,17 @@ interface CharacterSheetViewProps {
   savingBusy: boolean;
   saveStatus: string;
   onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
+  dossierViewers?: {
+    accounts: Array<{
+      uid: string;
+      displayName: string;
+      avatarUrl?: string;
+      state?: string;
+      sourceType?: string;
+    }>;
+    guestCount: number;
+    totalOtherViewers: number;
+  } | null;
 }
 
 type CharSubTab =
@@ -506,6 +522,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   savingBusy,
   saveStatus,
   onSaveEabaCharacter,
+  dossierViewers = null,
 }) => {
   const isSharedTab = activeTab.kind === 'shared';
   const isLocked = isSharedTab || activeTab.locked;
@@ -532,10 +549,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
   const [showMediaUploader, setShowMediaUploader] = useState(false);
-  const [photoFitMode, setPhotoFitMode] = useState<'cover' | 'contain'>('cover');
+  const [photoFitMode, setPhotoFitMode] = useStickyPortraitFitMode();
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [videoMuted, setVideoMuted] = useState(true);
   const [partyPickerOpen, setPartyPickerOpen] = useState(false);
+  const [viewerPopoverOpen, setViewerPopoverOpen] = useState(false);
+  const viewerPopoverRef = useRef<HTMLDivElement | null>(null);
   const internalGalleryDragRef = useRef(false);
+
+  useEffect(() => {
+    if (!viewerPopoverOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (viewerPopoverRef.current && !viewerPopoverRef.current.contains(e.target as Node)) {
+        setViewerPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [viewerPopoverOpen]);
 
   // CORPS Basic pp. 28–29 Loans & Debt Manager state
   const [loansPanelOpen, setLoansPanelOpen] = useState(false);
@@ -3161,6 +3192,160 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {dossierViewers && dossierViewers.totalOtherViewers > 0 && (
+            <div ref={viewerPopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setViewerPopoverOpen((v) => !v)}
+                title={`${dossierViewers.totalOtherViewers} other ${
+                  dossierViewers.totalOtherViewers === 1 ? 'person is' : 'people are'
+                } viewing this sheet right now — click for details`}
+                className="inline-flex items-center gap-1.5 px-2 py-1 min-h-[32px] text-xs font-semibold border border-emerald-500/60 bg-emerald-500/10 text-[var(--ink-main)] hover:border-emerald-500 cursor-pointer whitespace-nowrap"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                {dossierViewers.accounts.length > 0 && (
+                  <span className="hidden sm:inline-flex items-center -space-x-1.5">
+                    {dossierViewers.accounts.slice(0, 3).map((acc) => {
+                      const initials =
+                        acc.displayName
+                          .trim()
+                          .split(/\s+/)
+                          .map((w) => w[0])
+                          .join('')
+                          .slice(0, 2)
+                          .toUpperCase() || '?';
+                      return (
+                        <span
+                          key={acc.uid}
+                          className="w-4 h-4 rounded-full border border-[var(--bg-surface)] bg-[var(--accent)] text-[var(--accent-fg)] text-[8px] font-bold flex items-center justify-center overflow-hidden shrink-0"
+                        >
+                          {acc.avatarUrl ? (
+                            <img
+                              src={acc.avatarUrl}
+                              alt={acc.displayName}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            initials
+                          )}
+                        </span>
+                      );
+                    })}
+                    {dossierViewers.totalOtherViewers > 3 && (
+                      <span className="w-4 h-4 rounded-full border border-[var(--bg-surface)] bg-[var(--bg-well)] text-[var(--ink-main)] text-[8px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                        +
+                      </span>
+                    )}
+                  </span>
+                )}
+                <span className="font-mono-num text-[11px]">
+                  {dossierViewers.totalOtherViewers}
+                </span>
+              </button>
+
+              {viewerPopoverOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-50 w-72 border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl text-xs">
+                  <div className="px-3 py-2 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <Eye className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Viewing Sheet ({dossierViewers.totalOtherViewers})</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewerPopoverOpen(false)}
+                      aria-label="Close viewers list"
+                      className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 space-y-2.5 max-h-80 overflow-y-auto">
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                        Signed-In Accounts ({dossierViewers.accounts.length})
+                      </div>
+                      {dossierViewers.accounts.length === 0 ? (
+                        <div className="text-[11px] text-[var(--ink-muted)] italic px-1">
+                          No other signed-in accounts currently viewing.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {dossierViewers.accounts.map((acc) => {
+                            const initials =
+                              acc.displayName
+                                .trim()
+                                .split(/\s+/)
+                                .map((w) => w[0])
+                                .join('')
+                                .slice(0, 2)
+                                .toUpperCase() || '?';
+                            const sourceLabel =
+                              acc.sourceType === 'party'
+                                ? 'Party'
+                                : acc.sourceType === 'char_share'
+                                  ? 'Live Share'
+                                  : 'Viewer';
+                            return (
+                              <div
+                                key={acc.uid}
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className="w-6 h-6 rounded-full border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center overflow-hidden shrink-0 text-[10px] font-bold">
+                                    {acc.avatarUrl ? (
+                                      <img
+                                        src={acc.avatarUrl}
+                                        alt={acc.displayName}
+                                        className="w-full h-full object-cover"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      initials
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">{acc.displayName}</div>
+                                    <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                                      {sourceLabel}
+                                    </div>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-mono-num px-1.5 py-0.5 border shrink-0 ${
+                                    acc.state === 'editing'
+                                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                                      : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {acc.state === 'editing' ? 'Editing' : 'Viewing'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-line)] flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-semibold">Guests Watching (No Account)</div>
+                        <div className="text-[10px] text-[var(--ink-muted)]">
+                          Signed-in account holders excluded
+                        </div>
+                      </div>
+                      <span className="font-mono-num text-xs font-bold px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)]">
+                        {dossierViewers.guestCount}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {(saveStatus || liveNotice) && (
             <span
               aria-live="polite"
@@ -5779,11 +5964,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               src={active.imageData}
                               alt={active.caption || 'Character portrait'}
                               draggable={false}
+                              onClick={() => setLightboxIdx(idx)}
+                              title="Click to view fullscreen gallery"
                               onDragStart={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
                               }}
-                              className={`w-full h-80 sm:h-96 ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
+                              className={`w-full h-80 sm:h-96 ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
                             />
                           )}
                           {character.photos.length > 1 && (
@@ -5817,6 +6004,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             <div className="flex items-center gap-1 shrink-0">
                               {canRender && (
                                 <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setLightboxIdx(idx)}
+                                    title="Open fullscreen gallery"
+                                    aria-label="Open fullscreen gallery"
+                                    className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer inline-flex items-center gap-0.5"
+                                  >
+                                    <Maximize2 className="w-3 h-3" />
+                                    <span className="hidden sm:inline text-[10px]">Full</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => handleCopyPhoto(active, idx)}
@@ -5959,9 +6156,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         return (
                           <div
                             key={ph.id}
-                            onClick={() => upd('activePhotoIdx', i)}
-                            title="Click to select as active portrait"
-                            className={`relative bg-[var(--bg-well)] cursor-pointer transition-colors ${
+                            onClick={() => {
+                              upd('activePhotoIdx', i);
+                              setLightboxIdx(i);
+                            }}
+                            title="Click to view fullscreen gallery"
+                            className={`relative bg-[var(--bg-well)] cursor-zoom-in transition-colors ${
                               isActive
                                 ? 'border-2 border-[var(--accent)]'
                                 : 'border border-[var(--border-line)] hover:border-[var(--accent)]/60'
@@ -6022,6 +6222,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </span>
                               {ready && (
                                 <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setLightboxIdx(i);
+                                    }}
+                                    title="Open fullscreen gallery"
+                                    aria-label={`Fullscreen ${ph.caption || `Media ${i + 1}`}`}
+                                    className="p-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    <Maximize2 className="w-3 h-3" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -10842,6 +11054,25 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           />
         );
       })()}
+
+      {/* ── FULLSCREEN DISCORD-STYLE PORTRAIT GALLERY LIGHTBOX ── */}
+      <PortraitLightboxModal
+        open={lightboxIdx !== null}
+        photos={character.photos}
+        initialIndex={lightboxIdx ?? 0}
+        characterName={character.name || 'Operative'}
+        onClose={() => setLightboxIdx(null)}
+        onSelectAsActive={
+          !isLocked
+            ? (idx) => {
+                upd('activePhotoIdx', idx);
+              }
+            : undefined
+        }
+        onCopyPhoto={(ph, idx) => handleCopyPhoto(ph, idx)}
+        onDownloadPhoto={(ph, idx) => handleDownloadPhoto(ph, idx)}
+        onSharePhoto={(ph, idx) => handleSharePhoto(ph, idx)}
+      />
     </div>
   );
 };

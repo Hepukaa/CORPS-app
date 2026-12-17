@@ -2701,4 +2701,55 @@ export function formatSpaceTimeCharacterExport(
   return lines.join('\n');
 }
 
+export type SpaceTimeDiscordMode = 'full_pretty' | 'compact_combat' | 'plain';
+
+export const SPACETIME_DISCORD_MODES: { id: SpaceTimeDiscordMode; label: string; desc: string }[] = [
+  { id: 'full_pretty', label: 'Full Sheet (Markdown)', desc: 'Complete stats, skills, weapons, armor, cybernetics & impairments' },
+  { id: 'compact_combat', label: 'Compact Combat Card', desc: 'Speed, Init, Actions, HTH, armor & equipped weapons only' },
+  { id: 'plain', label: 'Plain Text', desc: 'Clean unformatted text for notes or character sheet apps' },
+];
+
+export function formatSpaceTimeDiscord(
+  ch: SpaceTimeCharacter,
+  mode: SpaceTimeDiscordMode = 'full_pretty'
+): string {
+  if (mode === 'plain') {
+    return formatSpaceTimeCharacterExport(ch, 'plain');
+  }
+  if (mode === 'full_pretty') {
+    return formatSpaceTimeCharacterExport(ch, 'markdown');
+  }
+  const d = calcSpaceTimeCharacter(ch);
+  const phasesStr = Array.from({ length: 10 }, (_, i) => (d.activePhases.includes(i + 1) ? `${i + 1}` : '·')).join(' ');
+  const attrsShort = ST_ATTR_KEYS.map((k) => `${k}:${d.effectiveAttrs[k]}(${d.aptitudes[k]})`).join(' ');
+  const lines: string[] = [
+    `## ${ch.name || 'Unnamed Operative'} — *${ch.skillCostMode === 'timelords_2e' ? 'TimeLords 2E' : 'SpaceTime'} Combat Card*`,
+    `> **PSpd** ${d.physicalSpeedEff} · **MSpd** ${d.mentalSpeed} · **BP** ${d.bodyPoints} · **BR** ${d.bruisePoints} · **Init** ${d.quickInitValue} (${d.quickInitLabel}) · **Phases** \`${phasesStr}\` (${d.offPhaseMod})`,
+    `> **Punch** ${d.punchDv}${d.punchClass} · **Kick** ${d.kickDv}${d.kickClass} · **Run** ${d.runningSpeedMs} m/s · **Lift** ${d.maxLiftKg} kg · **Free** ${d.freeCarryKg} kg`,
+    `\`${attrsShort}\``,
+  ];
+  const equippedRanged = ch.rangedWeapons.filter((w) => w.equipped);
+  const equippedHth = ch.hthWeapons.filter((w) => w.equipped);
+  const wornArmors = ch.armors.filter((a) => a.equipped);
+  if (equippedRanged.length > 0 || equippedHth.length > 0) {
+    lines.push('**Weapons:**');
+    for (const w of equippedRanged.slice(0, 6)) {
+      lines.push(`• ${w.name}: DV ${w.dv}${w.dmgClass}, RC ${w.aimRc}/${w.dmgRc}, IA ${w.ia}, Init ${w.init}, ${w.loaded}/${w.shots} (${w.act})`);
+    }
+    for (const w of equippedHth.slice(0, 4)) {
+      const withStr = stMeleeWeaponWithStr(w.dv, d.effectiveAttrs.STR, w.hands, w.useTwoHanded);
+      lines.push(`• ${w.name}: DV ${withStr}${w.dmgClass} w/STR, IA ${w.ia}, Init ${w.init}`);
+    }
+  }
+  if (wornArmors.length > 0) {
+    lines.push(`**Armor:** ${wornArmors.map((a) => `${a.name} (${a.locations} AV ${a.avTotal}/${a.avBlunt})`).join(' · ')}`);
+  }
+  const impairNonZero = Object.entries(d.impairmentTotals).filter(([, v]) => v !== 0);
+  if (impairNonZero.length > 0) {
+    lines.push(`**Impairments:** ${impairNonZero.map(([k, v]) => `${k} ${v}`).join(' · ')}`);
+  }
+  return lines.join('\n');
+}
+
+
 

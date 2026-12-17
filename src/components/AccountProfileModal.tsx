@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   Ban,
   Bot,
@@ -41,8 +40,10 @@ import {
   sendPartyInvite,
   unblockUser,
 } from '../lib/storage';
-import { CorpsCharacter, calcCharacter } from '../engine/characterMath';
-import { formatCharacterDiscord } from '../utils/formatters';
+import { CorpsCharacter } from '../engine/characterMath';
+import { SpaceTimeCharacter } from '../engine/spacetimeMath';
+import { SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
+import { buildSyncedDiscordCharactersPayload } from '../lib/discordFoundation';
 
 interface DiscordStatusResponse {
   connected: boolean;
@@ -71,42 +72,12 @@ interface AccountProfileModalProps {
   activePartyMembers?: SharedCharacterSnapshot[];
   savedCharacters: SavedCharacterRecord[];
   activeCharacter?: CorpsCharacter;
+  savedSpaceTimeCharacters?: SavedSpaceTimeRecord[];
+  activeSpaceTimeCharacter?: SpaceTimeCharacter;
   onOpenDmWithUser: (uid: string, displayName: string) => void;
   onAcceptPartyInvite: (partyCode: string, partyName: string) => Promise<void>;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
-}
-
-function safeParseChar(json: string): CorpsCharacter | null {
-  try {
-    const parsed = JSON.parse(json || '{}') as CorpsCharacter;
-    if (parsed && parsed.attrs) return parsed;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function getCharFirstImage(ch: CorpsCharacter): string {
-  const photos = Array.isArray(ch.photos) ? ch.photos : [];
-  if (!photos.length) return '';
-  const idx = Math.max(0, Math.min(ch.activePhotoIdx || 0, photos.length - 1));
-  const pick = photos[idx] || photos[0];
-  if (
-    pick &&
-    isRenderableMediaUrl(pick.imageData) &&
-    pick.mediaType !== 'video' &&
-    !pick.imageData.startsWith('data:video/')
-  ) {
-    return pick.imageData;
-  }
-  const imgFallback = photos.find(
-    (p) =>
-      isRenderableMediaUrl(p.imageData) &&
-      p.mediaType !== 'video' &&
-      !p.imageData.startsWith('data:video/')
-  );
-  return imgFallback?.imageData || '';
 }
 
 export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
@@ -123,6 +94,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   activePartyMembers = [],
   savedCharacters,
   activeCharacter,
+  savedSpaceTimeCharacters = [],
+  activeSpaceTimeCharacter,
   onOpenDmWithUser,
   onAcceptPartyInvite,
   onSignIn,
@@ -553,44 +526,25 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     }
   }
 
-  function buildDiscordCharacterPayloads() {
-    const out: Array<{
-      id: string;
-      name: string;
-      concept: string;
-      discordText: string;
-      photoDataUrl: string;
-    }> = [];
-    for (const rec of savedCharacters) {
-      const ch = safeParseChar(rec.payloadJson);
-      if (!ch) continue;
-      const derived = calcCharacter(ch);
-      out.push({
-        id: rec.id,
-        name: ch.name || rec.name || 'Operative',
-        concept: ch.occupation || rec.occupation || '',
-        discordText: formatCharacterDiscord(ch, derived, 'full_pretty'),
-        photoDataUrl: getCharFirstImage(ch),
-      });
-    }
-    if (activeCharacter && out.length === 0) {
-      const derived = calcCharacter(activeCharacter);
-      out.push({
-        id: 'active',
-        name: activeCharacter.name || 'Operative',
-        concept: activeCharacter.occupation || '',
-        discordText: formatCharacterDiscord(activeCharacter, derived, 'full_pretty'),
-        photoDataUrl: getCharFirstImage(activeCharacter),
-      });
-    }
-    return out;
+  async function buildDiscordCharacterPayloads() {
+    const localSt = loadLocalSpaceTimeChars();
+    const stMap = new Map<string, SavedSpaceTimeRecord>();
+    for (const c of savedSpaceTimeCharacters) stMap.set(c.id, c);
+    for (const l of localSt) if (!stMap.has(l.id)) stMap.set(l.id, l);
+    return buildSyncedDiscordCharactersPayload({
+      userUid: user?.uid,
+      corpsRecords: savedCharacters,
+      activeCorpsChar: activeCharacter,
+      spaceTimeRecords: Array.from(stMap.values()),
+      activeSpaceTimeChar: activeSpaceTimeCharacter,
+    });
   }
 
   async function handleSyncCharactersToDiscord(silent = false) {
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
-      const chars = buildDiscordCharacterPayloads();
+      const chars = await buildDiscordCharacterPayloads();
       const resp = await fetch('/api/discord/sync-characters', {
         method: 'POST',
         credentials: 'include',
@@ -1570,8 +1524,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         Sync Roster for /randomchar
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Synced characters: <strong>{discordStatus?.syncedCount ?? 0}</strong> · Roster ready:{' '}
-                        <strong>{savedCharacters.length || (activeCharacter ? 1 : 0)}</strong>. Includes exact Discord sheet formatting and active portrait image.
+                        Synced characters: <strong>{discordStatus?.syncedCount ?? 0}</strong> · CORPS + SpaceTime ready:{' '}
+                        <strong>
+                          {(savedCharacters.length || (activeCharacter ? 1 : 0)) +
+                            (savedSpaceTimeCharacters.length || (activeSpaceTimeCharacter ? 1 : 0))}
+                        </strong>
+                        . Includes structured Discord embeds, stats, and active portraits.
                       </p>
                       <button
                         type="button"
@@ -1629,14 +1587,16 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          const list = buildDiscordCharacterPayloads();
+                        onClick={async () => {
+                          const list = await buildDiscordCharacterPayloads();
                           if (!list.length) {
-                            setDiscordPreviewText('Save a character first to preview /randomchar output.');
+                            setDiscordPreviewText('Save a CORPS or SpaceTime character first to preview /randomchar output.');
                             return;
                           }
                           const pick = list[Math.floor(Math.random() * list.length)];
-                          setDiscordPreviewText(pick.discordText);
+                          setDiscordPreviewText(
+                            `[${pick.system}] ${pick.embed.title}\n${pick.embed.description || ''}\n\n${pick.discordText}`
+                          );
                         }}
                         className="px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >

@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Share2,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -48,6 +49,9 @@ interface PowersForgeViewProps {
   spaceTimeSta?: number;
   spaceTimeConcentration?: number;
   onAddSpaceTimePsionic?: (item: STPsionicAbility) => void;
+  availableParties?: { code: string; name: string }[];
+  activePartyCode?: string | null;
+  onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -74,6 +78,9 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   spaceTimeSta = 12,
   spaceTimeConcentration = 0,
   onAddSpaceTimePsionic,
+  availableParties = [],
+  activePartyCode = null,
+  onShareFolderToParty,
   onNotify,
 }) => {
   const [systemMode, setSystemMode] = useState<PowersSystemMode>('corps');
@@ -91,6 +98,10 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loadSeq, setLoadSeq] = useState(0);
   const [blankResetSeq, setBlankResetSeq] = useState(0);
+  const [sharePartyCode, setSharePartyCode] = useState<string>(
+    () => activePartyCode || availableParties[0]?.code || ''
+  );
+  const [sharingFolderToParty, setSharingFolderToParty] = useState(false);
 
   const handleFolderChange = (nextFolder: string) => {
     setFolderName(nextFolder);
@@ -413,6 +424,57 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
               <option value="cloud">Cloud Only</option>
               <option value="local">Local Only</option>
             </select>
+            {onShareFolderToParty && availableParties.length > 0 && powerBuilds.length > 0 && (
+              <div className="flex items-center gap-1 pl-1 border-l border-[var(--border-line)]">
+                <select
+                  aria-label="Select Party to share powers folder"
+                  value={
+                    sharePartyCode && availableParties.some((p) => p.code === sharePartyCode)
+                      ? sharePartyCode
+                      : activePartyCode || availableParties[0]?.code || ''
+                  }
+                  onChange={(e) => setSharePartyCode(e.target.value)}
+                  className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] max-w-[150px]"
+                >
+                  {availableParties.map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.name} ({p.code})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={sharingFolderToParty}
+                  onClick={async () => {
+                    const targetFolder = folderFilter !== 'ALL' ? folderFilter : folders[0] || 'Powers';
+                    const targetBuilds = powerBuilds.filter((b) => (b.folder || 'Powers') === targetFolder);
+                    const targetParty =
+                      (sharePartyCode && availableParties.some((p) => p.code === sharePartyCode)
+                        ? sharePartyCode
+                        : activePartyCode || availableParties[0]?.code) || '';
+                    if (!targetParty || targetBuilds.length === 0) {
+                      onNotify(`No powers inside folder "${targetFolder}" to share.`);
+                      return;
+                    }
+                    setSharingFolderToParty(true);
+                    try {
+                      await onShareFolderToParty(targetParty, targetFolder, targetBuilds);
+                    } finally {
+                      setSharingFolderToParty(false);
+                    }
+                  }}
+                  title="Share every power in this folder directly to the selected Party"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[var(--accent-sec)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Share2 className="w-3 h-3" />
+                  <span>
+                    {sharingFolderToParty
+                      ? 'Sharing...'
+                      : `Share "${folderFilter !== 'ALL' ? folderFilter : folders[0] || 'Powers'}" → Party`}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

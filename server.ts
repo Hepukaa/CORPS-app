@@ -12,6 +12,12 @@ import {
   injectCharShareOgMeta,
 } from './server/shareEmbedHelpers.ts';
 import {
+  registerAccountClient,
+  removeSheetPresence,
+  summarizeSheetPresence,
+  upsertSheetPresence,
+} from './server/presenceHelpers.ts';
+import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   buildDiscordMultipartBody,
@@ -49,26 +55,75 @@ function getDiscordConfig() {
   };
 }
 
+function cleanDiscordSlice(raw: string, maxLen: number): string {
+  const s = (raw || '').trim();
+  if (s.length <= maxLen) return s;
+  let cut = s.slice(0, Math.max(0, maxLen - 20));
+  const lastNewline = cut.lastIndexOf('\n');
+  if (lastNewline > maxLen * 0.55) {
+    cut = cut.slice(0, lastNewline);
+  }
+  const fenceCount = (cut.match(/```/g) || []).length;
+  if (fenceCount % 2 === 1) {
+    cut = `${cut}\n\`\`\``;
+  }
+  return `${cut}\n…`;
+}
+
 function buildDiscordMessageData(
   char: SyncedDiscordCharacter,
   attachment: { filename: string } | null,
 ) {
   const fullText = (char.discordText || '').trim();
-  // Discord content limit is 2000 chars; embed description is up to 4096 chars.
-  // Keep the exact formatCharacterDiscord printout intact!
-  const useContent = fullText.length <= 1980;
-  const content = useContent ? fullText : '';
-  const embed: Record<string, unknown> = {
-    title: char.name || 'Unnamed Character',
-    color: 0xf59e0b,
-    footer: { text: '3G3 & CORPS Workbench • /randomchar' },
-  };
-  if (!useContent) {
-    embed.description = fullText.slice(0, 4090);
-  } else if (char.photoCaption) {
-    embed.description = char.photoCaption.slice(0, 200);
-  } else if (char.concept) {
-    embed.description = char.concept.slice(0, 200);
+  const sysTag = char.system || 'CORPS';
+  const providedEmbed =
+    char.embed && typeof char.embed === 'object' ? { ...char.embed } : null;
+
+  let embed: Record<string, unknown>;
+  let content = '';
+
+  if (providedEmbed && typeof providedEmbed.title === 'string') {
+    embed = {
+      title: String(providedEmbed.title).slice(0, 250),
+      description:
+        typeof providedEmbed.description === 'string'
+          ? providedEmbed.description.slice(0, 4000)
+          : undefined,
+      color: typeof providedEmbed.color === 'number' ? providedEmbed.color : sysTag === 'CORPS' ? 0x0284c7 : 0xf59e0b,
+      fields: Array.isArray(providedEmbed.fields) ? providedEmbed.fields.slice(0, 15) : undefined,
+      footer:
+        providedEmbed.footer && typeof providedEmbed.footer === 'object'
+          ? providedEmbed.footer
+          : { text: `3G3 & CORPS Workbench · ${sysTag} · /randomchar` },
+      timestamp: typeof providedEmbed.timestamp === 'string' ? providedEmbed.timestamp : undefined,
+    };
+    if (char.photoCaption) {
+      embed.description = [
+        embed.description || '',
+        `*Portrait: ${char.photoCaption.slice(0, 160)}*`,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+        .slice(0, 4096);
+    }
+    if (fullText.length > 0 && fullText.length <= 1980) {
+      content = fullText;
+    }
+  } else {
+    const useContent = fullText.length <= 1980;
+    content = useContent ? fullText : '';
+    embed = {
+      title: char.name || 'Unnamed Character',
+      color: sysTag === 'CORPS' ? 0x0284c7 : 0xf59e0b,
+      footer: { text: `3G3 & CORPS Workbench · ${sysTag} · /randomchar` },
+    };
+    if (!useContent) {
+      embed.description = cleanDiscordSlice(fullText, 4090);
+    } else if (char.photoCaption) {
+      embed.description = char.photoCaption.slice(0, 200);
+    } else if (char.concept) {
+      embed.description = char.concept.slice(0, 200);
+    }
   }
 
   const attachments: Array<Record<string, unknown>> = [];
@@ -317,8 +372,10 @@ async function startServer() {
       if (!item || typeof item !== 'object') continue;
       const id = String(item.id || '').slice(0, 80).trim();
       const name = String(item.name || 'Unnamed Character').slice(0, 120).trim();
+      const system =
+        item.system === 'SpaceTime' || item.system === 'TimeLords' ? item.system : 'CORPS';
       const concept = String(item.concept || '').slice(0, 200).trim();
-      const discordText = String(item.discordText || '').slice(0, 4096);
+      const discordText = String(item.discordText || '').slice(0, 8192);
       const photoDataUrl =
         typeof item.photoDataUrl === 'string' &&
         item.photoDataUrl.startsWith('data:image/') &&
@@ -333,12 +390,49 @@ async function startServer() {
           : undefined;
       const photoCaption =
         typeof item.photoCaption === 'string' ? item.photoCaption.slice(0, 200) : undefined;
+
+      let sanitizedEmbed: Record<string, unknown> | undefined;
+      if (item.embed && typeof item.embed === 'object' && !Array.isArray(item.embed)) {
+        const rawEmbed = item.embed as Record<string, unknown>;
+        const rawFields = Array.isArray(rawEmbed.fields) ? rawEmbed.fields : [];
+        const cleanFields = rawFields
+          .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+          .slice(0, 20)
+          .map((f) => ({
+            name: String(f.name || 'Info').slice(0, 250) || 'Info',
+            value: String(f.value || '—').slice(0, 1000) || '—',
+            inline: Boolean(f.inline),
+          }));
+        sanitizedEmbed = {
+          title: String(rawEmbed.title || name).slice(0, 250),
+          description:
+            typeof rawEmbed.description === 'string'
+              ? rawEmbed.description.slice(0, 4000)
+              : undefined,
+          color:
+            typeof rawEmbed.color === 'number' && Number.isFinite(rawEmbed.color)
+              ? rawEmbed.color
+              : 0x0284c7,
+          fields: cleanFields,
+          footer:
+            rawEmbed.footer && typeof rawEmbed.footer === 'object'
+              ? { text: String((rawEmbed.footer as { text?: unknown }).text || '').slice(0, 200) }
+              : undefined,
+          timestamp:
+            typeof rawEmbed.timestamp === 'string'
+              ? rawEmbed.timestamp.slice(0, 40)
+              : undefined,
+        };
+      }
+
       if (!id || !discordText) continue;
       sanitized.push({
         id,
         name,
+        system,
         concept,
         discordText,
+        embed: sanitizedEmbed,
         photoDataUrl,
         photoUrl,
         photoCaption,
@@ -542,6 +636,10 @@ async function startServer() {
     }
     const embed = await fetchCharShareEmbed(rawCode);
     if (!embed?.portrait) {
+      if (embed?.externalPortraitUrl && /^https:\/\//i.test(embed.externalPortraitUrl)) {
+        res.redirect(302, embed.externalPortraitUrl);
+        return;
+      }
       res.status(404).send('Portrait not found');
       return;
     }
@@ -550,6 +648,67 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'inline');
     res.status(200).send(embed.portrait.buffer);
+  });
+
+  // ── Live Character Dossier Viewer Presence (Accounts + Guest Counter) ──────
+  app.post('/api/sheet-presence/identify', (req, res) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin' });
+      return;
+    }
+    const { clientId, uid } = (req.body || {}) as Record<string, unknown>;
+    registerAccountClient(clientId, uid);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/sheet-presence/heartbeat', (req, res) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const saved = upsertSheetPresence(body);
+    if (!saved) {
+      res.status(400).json({ error: 'Missing sessionId or targetCharId' });
+      return;
+    }
+    res.json({ ok: true, updatedAtMs: saved.updatedAtMs });
+  });
+
+  app.post(
+    '/api/sheet-presence/leave',
+    express.text({ type: 'text/plain', limit: '32kb' }),
+    (req, res) => {
+      if (!isTrustedOrigin(req)) {
+        res.status(403).json({ error: 'Untrusted origin' });
+        return;
+      }
+      let body: Record<string, unknown> = {};
+      if (typeof req.body === 'string') {
+        try {
+          body = JSON.parse(req.body) as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+      } else if (req.body && typeof req.body === 'object') {
+        body = req.body as Record<string, unknown>;
+      }
+      removeSheetPresence(body.sessionId, body.targetCharId);
+      res.json({ ok: true });
+    }
+  );
+
+  app.get('/api/sheet-presence/summary', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const charId = typeof req.query.charId === 'string' ? req.query.charId : '';
+    const viewerUid = typeof req.query.viewerUid === 'string' ? req.query.viewerUid : '';
+    const viewerClientId =
+      typeof req.query.viewerClientId === 'string' ? req.query.viewerClientId : '';
+    const summary = summarizeSheetPresence(charId, viewerUid, viewerClientId);
+    res.json(summary);
   });
 
   const httpServer = http.createServer(app);

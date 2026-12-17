@@ -1734,6 +1734,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "partyId", "ownerId", "charId", "imageData", "mediaType", "createdAt", "updatedAt"]
+    },
+    "PartySharedItem": {
+      "title": "PartySharedItem",
+      "description": "A power or equipment/vehicle build shared directly from a player or GM's folder into a Party for 1-click inspection and addition to character sheets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "folder": { "type": "string", "maxLength": 48 },
+        "kind": { "type": "string", "enum": ["power", "item"] },
+        "sourceBuildId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["conventional", "energy", "melee", "special", "vehicle", "reverse", "systems", "power"] },
+        "subTab": { "type": "string", "maxLength": 40 },
+        "tl": { "type": "number" },
+        "summaryJson": { "type": "string", "minLength": 2, "maxLength": 16000 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "payloadJson": { "type": "string", "minLength": 2, "maxLength": 140000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "partyId", "ownerId", "ownerName", "folder", "kind", "sourceBuildId",
+        "name", "category", "subTab", "tl", "summaryJson", "notes", "payloadJson",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1848,6 +1876,10 @@
     "/parties/{partyCode}/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/PartyActivityLog" },
       "description": "Live campaign session dice rolls and player activity log entries (gated by Campaign Start)."
+    },
+    "/parties/{partyCode}/shared_items/{itemId}": {
+      "schema": { "$ref": "#/entities/PartySharedItem" },
+      "description": "Folders of powers and items shared directly into a Party so members can inspect and add them to their character sheets."
     },
     "/e2e_keys/{uid}": {
       "schema": { "$ref": "#/entities/UserPublicKey" },

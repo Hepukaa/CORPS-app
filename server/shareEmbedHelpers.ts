@@ -8,6 +8,7 @@ const __dirname = path.dirname(__filename);
 export const SHARE_CODE_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
+const CLOUD_MEDIA_PREFIX = 'cloudmedia://';
 const MAX_PORTRAIT_BYTES = 4 * 1024 * 1024; // 4 MB guard
 const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 100;
@@ -23,6 +24,7 @@ export interface CharShareEmbedData {
   description: string;
   charName: string;
   portrait: DecodedPortrait | null;
+  externalPortraitUrl?: string | null;
   fetchedAt: number;
 }
 
@@ -99,7 +101,41 @@ function decodeSafeRasterDataUrl(rawUrl: unknown): DecodedPortrait | null {
   }
 }
 
-function extractPortraitFromCharPayload(charObj: Record<string, unknown>): DecodedPortrait | null {
+async function fetchExternalImageAsPortrait(
+  rawUrl: string,
+  signal?: AbortSignal,
+): Promise<DecodedPortrait | null> {
+  if (!/^https:\/\//i.test(rawUrl)) return null;
+  try {
+    const resp = await fetch(rawUrl, {
+      signal,
+      headers: {
+        'User-Agent': '3G3-Corps-Workbench/1.0 (+https://discord.com)',
+        Accept: 'image/png,image/jpeg,image/webp,image/gif,image/*,*/*;q=0.8',
+      },
+    });
+    if (!resp.ok) return null;
+    const rawCt = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const urlExtMatch = /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.exec(rawUrl);
+    const mimeType =
+      rawCt.startsWith('image/')
+        ? rawCt === 'image/jpg'
+          ? 'image/jpeg'
+          : rawCt
+        : urlExtMatch
+          ? `image/${urlExtMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : urlExtMatch[1].toLowerCase()}`
+          : '';
+    if (!mimeType.startsWith('image/')) return null;
+    const arr = new Uint8Array(await resp.arrayBuffer());
+    if (arr.byteLength === 0 || arr.byteLength > MAX_PORTRAIT_BYTES) return null;
+    return { buffer: Buffer.from(arr), mimeType };
+  } catch {
+    return null;
+  }
+}
+
+function collectOrderedPhotoCandidates(charObj: Record<string, unknown>): string[] {
+  const candidates: string[] = [];
   const photos = Array.isArray(charObj.photos) ? charObj.photos : [];
   const activeIdx = typeof charObj.activePhotoIdx === 'number' ? Math.floor(charObj.activePhotoIdx) : 0;
   const ordered =
@@ -110,26 +146,115 @@ function extractPortraitFromCharPayload(charObj: Record<string, unknown>): Decod
   for (const entry of ordered) {
     if (entry && typeof entry === 'object') {
       const rec = entry as Record<string, unknown>;
-      const decoded =
-        decodeSafeRasterDataUrl(rec.imageData) ||
-        decodeSafeRasterDataUrl(rec.dataUrl) ||
-        decodeSafeRasterDataUrl(rec.url);
-      if (decoded) return decoded;
+      if (rec.mediaType === 'video') continue;
+      for (const field of [rec.imageData, rec.dataUrl, rec.url]) {
+        if (typeof field === 'string' && field.trim() && !field.trim().startsWith('data:video/')) {
+          candidates.push(field.trim());
+        }
+      }
     }
   }
-
-  return (
-    decodeSafeRasterDataUrl(charObj.portraitDataUrl) ||
-    decodeSafeRasterDataUrl(charObj.photoDataUrl) ||
-    decodeSafeRasterDataUrl(charObj.avatarDataUrl) ||
-    null
-  );
+  for (const field of [charObj.portraitDataUrl, charObj.photoDataUrl, charObj.avatarDataUrl]) {
+    if (typeof field === 'string' && field.trim()) candidates.push(field.trim());
+  }
+  return candidates;
 }
 
-function summarizeCharacterPayload(
+async function resolvePortraitForItem(
+  charObj: Record<string, unknown>,
+  docsBase: string,
+  code: string,
+  itemDocId: string,
+  signal: AbortSignal,
+): Promise<{ portrait: DecodedPortrait | null; externalPortraitUrl: string | null }> {
+  const candidates = collectOrderedPhotoCandidates(charObj);
+
+  for (const src of candidates) {
+    const inline = decodeSafeRasterDataUrl(src);
+    if (inline) {
+      return { portrait: inline, externalPortraitUrl: null };
+    }
+    if (src.startsWith(CLOUD_MEDIA_PREFIX) && itemDocId && DOC_ID_RE.test(itemDocId)) {
+      const mediaId = src.slice(CLOUD_MEDIA_PREFIX.length).trim();
+      if (DOC_ID_RE.test(mediaId)) {
+        try {
+          const mediaResp = await fetch(
+            `${docsBase}/char_shares/${encodeURIComponent(code)}/items/${encodeURIComponent(itemDocId)}/media/${encodeURIComponent(mediaId)}`,
+            { signal, headers: { Accept: 'application/json' } },
+          );
+          if (mediaResp.ok) {
+            const mediaDoc = (await mediaResp.json()) as { fields?: Record<string, unknown> };
+            const resolvedData = readFsString(mediaDoc.fields, 'imageData');
+            const decoded = decodeSafeRasterDataUrl(resolvedData);
+            if (decoded) return { portrait: decoded, externalPortraitUrl: null };
+            if (/^https:\/\//i.test(resolvedData)) {
+              const downloaded = await fetchExternalImageAsPortrait(resolvedData, signal);
+              return { portrait: downloaded, externalPortraitUrl: resolvedData };
+            }
+          }
+        } catch {
+          // continue checking remaining photos
+        }
+      }
+    }
+    if (/^https:\/\//i.test(src)) {
+      const downloaded = await fetchExternalImageAsPortrait(src, signal);
+      return { portrait: downloaded, externalPortraitUrl: src };
+    }
+  }
+  return { portrait: null, externalPortraitUrl: null };
+}
+
+function formatAttrSummary(parsed: Record<string, unknown>): { system: 'CORPS' | 'SpaceTime'; attrLine: string } {
+  const isSpaceTime = parsed.system === 'spacetime' || Boolean(parsed.skillCostMode);
+  const a = parsed.attrs && typeof parsed.attrs === 'object' ? (parsed.attrs as Record<string, unknown>) : null;
+  if (!a) return { system: isSpaceTime ? 'SpaceTime' : 'CORPS', attrLine: '' };
+
+  // Detect SpaceTime object attributes { base, adj, bank } vs CORPS numeric attributes
+  const stKeys = ['STR', 'DEX', 'CON', 'INT', 'WIL', 'BRV', 'PER', 'APP', 'STA', 'PWR'] as const;
+  const stPairs: string[] = [];
+  for (const k of stKeys) {
+    const val = a[k];
+    if (val && typeof val === 'object') {
+      const obj = val as { base?: unknown; adj?: unknown };
+      const tot = (Number(obj.base) || 0) + (Number(obj.adj) || 0);
+      if (tot > 0 || k !== 'PWR') stPairs.push(`${k} ${tot}`);
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      stPairs.push(`${k} ${val}`);
+    }
+  }
+  if (isSpaceTime || (a.DEX !== undefined || a.BRV !== undefined)) {
+    return {
+      system: 'SpaceTime',
+      attrLine: stPairs.join(' · '),
+    };
+  }
+
+  const corpsKeys = ['STR', 'AGL', 'AWR', 'WIL', 'HLT', 'POW'] as const;
+  const corpsPairs = corpsKeys
+    .map((k) => (typeof a[k] === 'number' && Number.isFinite(a[k]) ? `${k} ${a[k]}` : ''))
+    .filter(Boolean);
+  return {
+    system: 'CORPS',
+    attrLine: corpsPairs.join(' · '),
+  };
+}
+
+async function summarizeCharacterPayload(
+  itemDocId: string,
   docFields: Record<string, unknown>,
   ownerName: string,
-): { charName: string; occupation: string; descLine: string; portrait: DecodedPortrait | null } {
+  docsBase: string,
+  code: string,
+  signal: AbortSignal,
+): Promise<{
+  charName: string;
+  occupation: string;
+  system: 'CORPS' | 'SpaceTime';
+  descLine: string;
+  portrait: DecodedPortrait | null;
+  externalPortraitUrl: string | null;
+}> {
   const docName = readFsString(docFields, 'name').trim();
   const docOcc = readFsString(docFields, 'occupation').trim();
   const docAge = readFsInt(docFields, 'age');
@@ -145,52 +270,68 @@ function summarizeCharacterPayload(
     }
   }
 
+  const { system, attrLine } = formatAttrSummary(parsed);
   const charName =
     (typeof parsed.name === 'string' && parsed.name.trim()) ||
     docName ||
     'Unnamed Operative';
   const occupation =
     (typeof parsed.occupation === 'string' && parsed.occupation.trim()) ||
+    (typeof parsed.background === 'string' && parsed.background.trim()) ||
     docOcc;
-  const age = typeof parsed.age === 'number' && parsed.age > 0 ? Math.round(parsed.age) : docAge;
+  const rawAge = parsed.age;
+  const ageStr =
+    typeof rawAge === 'number' && rawAge > 0
+      ? `Age ${Math.round(rawAge)}`
+      : typeof rawAge === 'string' && rawAge.trim()
+        ? rawAge.trim()
+        : docAge > 0
+          ? `Age ${docAge}`
+          : '';
 
   const parts: string[] = [];
-  if (parsed.attrs && typeof parsed.attrs === 'object') {
-    const a = parsed.attrs as Record<string, unknown>;
-    const attrKeys = ['STR', 'AGL', 'AWR', 'WIL', 'HLT', 'POW'] as const;
-    const attrPairs = attrKeys
-      .map((k) => (typeof a[k] === 'number' && Number.isFinite(a[k]) ? `${k} ${a[k]}` : ''))
-      .filter(Boolean);
-    if (attrPairs.length > 0) {
-      parts.push(attrPairs.join(' · '));
-    }
-  }
+  if (attrLine) parts.push(attrLine);
 
   const metaBits: string[] = [];
+  if (system === 'SpaceTime') {
+    metaBits.push(parsed.skillCostMode === 'timelords_2e' ? 'TimeLords 2E' : 'SpaceTime');
+  }
   if (occupation) metaBits.push(occupation);
-  if (age > 0) metaBits.push(`Age ${age}`);
+  if (ageStr) metaBits.push(ageStr);
   const skillsCount = Array.isArray(parsed.skills) ? parsed.skills.length : 0;
-  const powersCount = Array.isArray(parsed.powers) ? parsed.powers.length : 0;
+  const powersCount = Array.isArray(parsed.powers)
+    ? parsed.powers.length
+    : Array.isArray(parsed.psionics)
+      ? parsed.psionics.length
+      : 0;
   if (skillsCount > 0) metaBits.push(`${skillsCount} Skills`);
-  if (powersCount > 0) metaBits.push(`${powersCount} Powers`);
+  if (powersCount > 0) metaBits.push(`${powersCount} ${system === 'SpaceTime' ? 'Psionics' : 'Powers'}`);
   if (metaBits.length > 0) parts.push(metaBits.join(' • '));
 
   const bgRaw =
     (typeof parsed.background === 'string' && parsed.background.trim()) ||
     (typeof parsed.notes === 'string' && parsed.notes.trim()) ||
     '';
-  if (bgRaw) {
-    const cleaned = bgRaw.replace(/\s+/g, ' ').slice(0, 120);
-    parts.push(bgRaw.length > 120 ? `${cleaned}…` : cleaned);
+  if (bgRaw && bgRaw !== occupation) {
+    const cleaned = bgRaw.replace(/\s+/g, ' ').slice(0, 110);
+    parts.push(bgRaw.length > 110 ? `${cleaned}…` : cleaned);
   }
   if (ownerName) parts.push(`Shared by ${ownerName}`);
 
-  const portrait = extractPortraitFromCharPayload(parsed);
+  const { portrait, externalPortraitUrl } = await resolvePortraitForItem(
+    parsed,
+    docsBase,
+    code,
+    itemDocId,
+    signal,
+  );
   return {
     charName,
     occupation,
+    system,
     descLine: parts.join('\n').slice(0, 320),
     portrait,
+    externalPortraitUrl,
   };
 }
 
@@ -225,7 +366,7 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const timer = setTimeout(() => controller.abort(), 5500);
     try {
       const shareResp = await fetch(`${docsBase}/char_shares/${encodeURIComponent(code)}`, {
         signal: controller.signal,
@@ -248,7 +389,7 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
       const scope = readFsString(fields, 'scope').trim();
       const targetCharId = readFsString(fields, 'targetCharId').trim();
 
-      let itemFieldList: Array<Record<string, unknown>> = [];
+      let itemDocs: Array<{ id: string; fields: Record<string, unknown> }> = [];
 
       if (scope === 'single' && targetCharId && DOC_ID_RE.test(targetCharId)) {
         const itemResp = await fetch(
@@ -259,12 +400,14 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
           },
         );
         if (itemResp.ok) {
-          const itemDoc = (await itemResp.json()) as { fields?: Record<string, unknown> };
-          if (itemDoc.fields) itemFieldList = [itemDoc.fields];
+          const itemDoc = (await itemResp.json()) as { name?: string; fields?: Record<string, unknown> };
+          if (itemDoc.fields) {
+            itemDocs = [{ id: targetCharId, fields: itemDoc.fields }];
+          }
         }
       }
 
-      if (itemFieldList.length === 0) {
+      if (itemDocs.length === 0) {
         const queryResp = await fetch(`${docsBase}/char_shares/${encodeURIComponent(code)}:runQuery`, {
           method: 'POST',
           signal: controller.signal,
@@ -288,34 +431,61 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
         });
         if (queryResp.ok) {
           const rows = (await queryResp.json()) as Array<{
-            document?: { fields?: Record<string, unknown> };
+            document?: { name?: string; fields?: Record<string, unknown> };
           }>;
           if (Array.isArray(rows)) {
-            itemFieldList = rows
-              .map((r) => r.document?.fields)
-              .filter((f): f is Record<string, unknown> => Boolean(f));
+            itemDocs = rows
+              .filter((r): r is { document: { name?: string; fields: Record<string, unknown> } } =>
+                Boolean(r.document?.fields),
+              )
+              .map((r) => ({
+                id: r.document.name ? r.document.name.split('/').pop() || '' : '',
+                fields: r.document.fields,
+              }));
           }
         }
       }
 
       let result: CharShareEmbedData;
 
-      if (itemFieldList.length === 1) {
-        const summary = summarizeCharacterPayload(itemFieldList[0], ownerName);
+      if (itemDocs.length === 1) {
+        const summary = await summarizeCharacterPayload(
+          itemDocs[0].id,
+          itemDocs[0].fields,
+          ownerName,
+          docsBase,
+          code,
+          controller.signal,
+        );
         const title = `${summary.charName}${summary.occupation ? ` — ${summary.occupation}` : ''}`;
         result = {
           code,
           title,
-          description: summary.descLine || shareDesc || 'CORPS 2nd Edition Character Dossier',
+          description:
+            summary.descLine ||
+            shareDesc ||
+            (summary.system === 'SpaceTime' ? 'SpaceTime / TimeLords Character Dossier' : 'CORPS 2nd Edition Character Dossier'),
           charName: summary.charName,
           portrait: summary.portrait,
+          externalPortraitUrl: summary.externalPortraitUrl,
           fetchedAt: Date.now(),
         };
-      } else if (itemFieldList.length > 1) {
-        const summaries = itemFieldList.map((f) => summarizeCharacterPayload(f, ownerName));
+      } else if (itemDocs.length > 1) {
+        const summaries = await Promise.all(
+          itemDocs.map((item) =>
+            summarizeCharacterPayload(
+              item.id,
+              item.fields,
+              ownerName,
+              docsBase,
+              code,
+              controller.signal,
+            ),
+          ),
+        );
         const names = summaries.map((s) => s.charName).slice(0, 6);
-        const firstPortrait = summaries.find((s) => s.portrait)?.portrait || null;
-        const title = shareTitle || `Shared CORPS Characters (${summaries.length})`;
+        const withPortrait = summaries.find((s) => s.portrait || s.externalPortraitUrl) || null;
+        const title = shareTitle || `Shared Character Dossiers (${summaries.length})`;
         const descParts = [
           `Characters: ${names.join(', ')}${summaries.length > 6 ? '…' : ''}`,
           shareDesc,
@@ -326,11 +496,12 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
           title,
           description: descParts.join(' · ').slice(0, 320),
           charName: title,
-          portrait: firstPortrait,
+          portrait: withPortrait?.portrait || null,
+          externalPortraitUrl: withPortrait?.externalPortraitUrl || null,
           fetchedAt: Date.now(),
         };
       } else {
-        const title = shareTitle || 'Shared CORPS Character Dossier';
+        const title = shareTitle || 'Shared Character Dossier';
         const desc = [shareDesc || 'Open in 3G3 & CORPS Workbench to view live character sheet.', ownerName ? `Shared by ${ownerName}` : '']
           .filter(Boolean)
           .join(' · ');
@@ -340,6 +511,7 @@ export async function fetchCharShareEmbed(rawCode: string): Promise<CharShareEmb
           description: desc.slice(0, 320),
           charName: title,
           portrait: null,
+          externalPortraitUrl: null,
           fetchedAt: Date.now(),
         };
       }
@@ -366,7 +538,9 @@ export function injectCharShareOgMeta(
   const safeUrl = escapeHtml(shareUrl);
   const imageUrl = embed.portrait
     ? `${baseUrl.replace(/\/+$/, '')}/api/share-embed/portrait/${encodeURIComponent(embed.code)}`
-    : null;
+    : embed.externalPortraitUrl
+      ? embed.externalPortraitUrl
+      : null;
 
   const extraTags = [
     `<meta property="og:site_name" content="3G3 &amp; CORPS Workbench" />`,
@@ -374,7 +548,9 @@ export function injectCharShareOgMeta(
     ...(imageUrl
       ? [
           `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
-          `<meta property="og:image:type" content="${escapeHtml(embed.portrait!.mimeType)}" />`,
+          ...(embed.portrait?.mimeType
+            ? [`<meta property="og:image:type" content="${escapeHtml(embed.portrait.mimeType)}" />`]
+            : []),
           `<meta property="og:image:alt" content="${escapeHtml(embed.charName)}" />`,
           `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
         ]

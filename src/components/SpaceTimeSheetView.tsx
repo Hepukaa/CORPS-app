@@ -18,6 +18,7 @@ import {
   GripVertical,
   Image as ImageIcon,
   Lock,
+  Maximize2,
   Plus,
   Save,
   Settings,
@@ -101,7 +102,15 @@ import {
   upsertLocalSpaceTimeCharAsync,
 } from '../lib/storage';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
-import { formatSpaceTimeCharacterExport } from '../utils/formatters';
+import {
+  SPACETIME_DISCORD_MODES,
+  SpaceTimeDiscordMode,
+  formatSpaceTimeCharacterExport,
+  formatSpaceTimeDiscord,
+  splitDiscordMessages,
+} from '../utils/formatters';
+import { useStickyPortraitFitMode } from '../utils/portraitFit';
+import { PortraitLightboxModal } from './PortraitLightboxModal';
 import { SpaceTimeDamageRecoveryPanel } from './SpaceTimeDamageRecoveryPanel';
 import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
 import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
@@ -390,7 +399,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     loadLocalSpaceTimeChars()
   );
   const [saving, setSaving] = useState(false);
-  const [photoFitMode, setPhotoFitMode] = useState<'cover' | 'contain'>('cover');
+  const [photoFitMode, setPhotoFitMode] = useStickyPortraitFitMode();
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
   // Skill catalog picker, folding, sorting & drag-to-reorder state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
@@ -431,6 +441,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [pendingDeletePhotoIdx, setPendingDeletePhotoIdx] = useState<number | null>(null);
   const [pendingDeleteRecordId, setPendingDeleteRecordId] = useState<string | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string>('');
+  const [discordModalOpen, setDiscordModalOpen] = useState(false);
+  const [discordMode, setDiscordMode] = useState<SpaceTimeDiscordMode>('full_pretty');
 
   // Quick Sheet Roll log state
   const [rollLogs, setRollLogs] = useState<RollLogEntry[]>([]);
@@ -1409,6 +1421,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setDiscordModalOpen(true)}
+            title="Open formatted Discord export (Full Sheet, Combat Card, or Plain Text)"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Copy Discord</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCopySheet('markdown')}
             className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
           >
@@ -2350,10 +2372,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         }`}
                       >
                         <div
-                          onClick={() =>
-                            updateChar((p) => ({ ...p, activePhotoIdx: idx, photoViewMode: 'single' }), true)
-                          }
-                          className="h-36 bg-[var(--bg-well)] flex items-center justify-center overflow-hidden cursor-pointer"
+                          onClick={() => setLightboxIdx(idx)}
+                          title="Click to view fullscreen gallery"
+                          className="h-36 bg-[var(--bg-well)] flex items-center justify-center overflow-hidden cursor-zoom-in"
                         >
                           {isRenderableMediaUrl(ph.imageData) ? (
                             <img
@@ -2372,6 +2393,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             {ph.caption || `#${idx + 1}`}
                           </span>
                           <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              title="Open fullscreen gallery"
+                              onClick={() => setLightboxIdx(idx)}
+                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              <Maximize2 className="w-3 h-3" />
+                            </button>
                             <button
                               type="button"
                               title="Copy picture"
@@ -2419,8 +2448,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           src={activePhoto.imageData}
                           alt={activePhoto.caption || character.name || 'Character portrait'}
                           draggable={false}
+                          onClick={() => setLightboxIdx(activePhotoIdx)}
+                          title="Click to view fullscreen gallery"
                           onDragStart={(e) => e.preventDefault()}
-                          className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
+                          className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
                         />
                       ) : (
                         <span className="text-xs text-[var(--ink-muted)]">No preview</span>
@@ -2477,6 +2508,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           className="flex-1 min-w-[100px] px-1.5 py-0.5 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
                         />
                         <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Open fullscreen gallery"
+                            onClick={() => setLightboxIdx(activePhotoIdx)}
+                            className="p-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
                           <button
                             type="button"
                             title="Copy picture"
@@ -5606,6 +5645,129 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           }
         }}
         onNotify={onNotify}
+      />
+
+      {/* Formatted Discord Export Modal for SpaceTime / TimeLords */}
+      {discordModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SpaceTime Discord Export"
+          onClick={() => setDiscordModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl bg-[var(--bg-surface)] border-2 border-[var(--border-strong)] shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
+              <div className="font-bold text-sm text-[var(--ink-main)]">
+                Copy {character.skillCostMode === 'timelords_2e' ? 'TimeLords' : 'SpaceTime'} Sheet for Discord
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiscordModalOpen(false)}
+                className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SPACETIME_DISCORD_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setDiscordMode(m.id)}
+                  title={m.desc}
+                  className={`px-2.5 py-1 text-xs border cursor-pointer ${
+                    discordMode === m.id
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-semibold'
+                      : 'bg-[var(--bg-well)] text-[var(--ink-main)] border-[var(--border-line)]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {(() => {
+              const formatted = formatSpaceTimeDiscord(character, discordMode);
+              const chunks = splitDiscordMessages(formatted);
+              return (
+                <>
+                  <textarea
+                    readOnly
+                    value={formatted}
+                    className="w-full h-64 p-2.5 font-mono-num text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {chunks.map((chunk, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(chunk);
+                            onNotify(chunks.length > 1 ? `Copied Part ${i + 1}/${chunks.length} for Discord!` : 'Copied for Discord!');
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                        >
+                          {chunks.length > 1 ? `Copy Part ${i + 1}/${chunks.length}` : 'Copy for Discord'}
+                        </button>
+                      ))}
+                      {chunks.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(formatted);
+                            onNotify('Copied full sheet text!');
+                          }}
+                          className="px-2.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer"
+                        >
+                          Copy All (Combined)
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDiscordModalOpen(false)}
+                      className="px-3 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Discord-style Portrait Gallery Lightbox */}
+      <PortraitLightboxModal
+        open={lightboxIdx !== null}
+        photos={validPhotos}
+        initialIndex={lightboxIdx ?? 0}
+        characterName={character.name || 'SpaceTime Operative'}
+        onClose={() => setLightboxIdx(null)}
+        onSelectAsActive={
+          !locked
+            ? (idx) => {
+                updateChar((p) => ({ ...p, activePhotoIdx: idx }), true);
+              }
+            : undefined
+        }
+        onCopyPhoto={(ph) => {
+          const match = validPhotos.find((x) => x.id === ph.id);
+          if (match) void handleCopyPhoto(match);
+        }}
+        onDownloadPhoto={(ph, idx) => {
+          const match = validPhotos.find((x) => x.id === ph.id);
+          if (match) void handleDownloadPhoto(match, idx);
+        }}
+        onSharePhoto={(ph, idx) => {
+          const match = validPhotos.find((x) => x.id === ph.id);
+          if (match) void handleSharePhoto(match, idx);
+        }}
       />
     </div>
   );

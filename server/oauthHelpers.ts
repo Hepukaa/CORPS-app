@@ -23,8 +23,10 @@ export interface OAuthSessionEntry {
 export interface SyncedDiscordCharacter {
   id: string;
   name: string;
+  system?: 'CORPS' | 'SpaceTime' | 'TimeLords';
   concept: string;
   discordText: string;
+  embed?: Record<string, unknown>;
   photoDataUrl?: string;
   photoUrl?: string;
   photoCaption?: string;
@@ -232,27 +234,45 @@ export async function resolveCharacterAttachment(
   if (char.photoUrl && /^https:\/\//i.test(char.photoUrl)) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3500);
-      const resp = await fetch(char.photoUrl, { signal: controller.signal });
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      const resp = await fetch(char.photoUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': '3G3-Corps-Workbench/1.0 (+https://discord.com)',
+          Accept: 'image/png,image/jpeg,image/webp,image/gif,image/*,*/*;q=0.8',
+        },
+      });
       clearTimeout(timeout);
       if (resp.ok) {
-        const ct = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (ct.startsWith('image/')) {
+        const rawCt = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const urlExtMatch = /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.exec(char.photoUrl);
+        const inferredCt =
+          rawCt.startsWith('image/')
+            ? rawCt
+            : urlExtMatch
+              ? `image/${urlExtMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : urlExtMatch[1].toLowerCase()}`
+              : '';
+        if (inferredCt && inferredCt.startsWith('image/')) {
           const arr = new Uint8Array(await resp.arrayBuffer());
           if (arr.byteLength > 0 && arr.byteLength <= 6 * 1024 * 1024) {
             const extMap: Record<string, string> = {
               'image/png': 'png',
               'image/jpeg': 'jpg',
+              'image/jpg': 'jpg',
               'image/webp': 'webp',
               'image/gif': 'gif',
             };
-            const ext = extMap[ct] || 'png';
-            return { buffer: Buffer.from(arr), filename: `portrait.${ext}`, contentType: ct };
+            const ext = extMap[inferredCt] || 'png';
+            return {
+              buffer: Buffer.from(arr),
+              filename: `portrait.${ext}`,
+              contentType: inferredCt === 'image/jpg' ? 'image/jpeg' : inferredCt,
+            };
           }
         }
       }
     } catch {
-      // Fallback gracefully if remote fetch fails
+      // Fallback gracefully to embed.image.url
     }
   }
   return null;

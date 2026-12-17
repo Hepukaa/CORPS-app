@@ -105,6 +105,7 @@ import {
 } from './engine/vehicleMath';
 import {
   CharEquipmentItem,
+  CharPowerEntry,
   CorpsCharacter,
   calcCharacter,
   makeDefaultCharacter,
@@ -264,6 +265,7 @@ import {
   loadLocalBuilds,
   loadLocalCharacters,
   loadLocalEabaChars,
+  loadLocalSpaceTimeChars,
   loadLocalMaps,
   loadLocalNpcEncounters,
   loadLocalSkillTrees,
@@ -322,6 +324,7 @@ import {
   upsertPartyCarry,
   upsertPartyParticipant,
   upsertPartyPresence,
+  upsertPartySharedFolder,
   upsertPartySkillTree,
 } from './lib/storage';
 import {
@@ -349,6 +352,7 @@ import {
   normalizeSpaceTimeCharacter,
 } from './engine/spacetimeMath';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
+import { buildSyncedDiscordCharactersPayload } from './lib/discordFoundation';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
 import { CommsTab, DmPeerContact } from './components/DirectMessagesModal';
 import { CampaignGmView } from './components/CampaignGmView';
@@ -895,6 +899,54 @@ function WorkbenchApp() {
   const suppressEditMarkRef = useRef<boolean>(true);
   const lastPresenceStateRef = useRef<PresenceActivityState | null>(null);
   const lastPresenceBeatAtRef = useRef<number>(0);
+  const presenceClientIdRef = useRef<string>(
+    (() => {
+      try {
+        const key = 'corps_presence_client_id_v1';
+        let id = localStorage.getItem(key);
+        if (!id) {
+          id = `cid_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+          localStorage.setItem(key, id);
+        }
+        return id;
+      } catch {
+        return `cid_${Math.random().toString(36).slice(2, 10)}`;
+      }
+    })()
+  );
+  const presenceSessionIdRef = useRef<string>(
+    (() => {
+      try {
+        const key = 'corps_presence_session_id_v1';
+        let id = sessionStorage.getItem(key);
+        if (!id) {
+          id = `sid_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+          sessionStorage.setItem(key, id);
+        }
+        return id;
+      } catch {
+        return `sid_${Math.random().toString(36).slice(2, 10)}`;
+      }
+    })()
+  );
+  const [inspectedSharedChar, setInspectedSharedChar] = useState<{
+    charId: string;
+    ownerId: string;
+    sourceType: 'party' | 'char_share';
+  } | null>(null);
+  const [dossierServerSummary, setDossierServerSummary] = useState<{
+    targetCharId: string;
+    accounts: Array<{
+      uid: string;
+      displayName: string;
+      avatarUrl?: string;
+      state?: string;
+      sourceType?: string;
+      updatedAtMs?: number;
+    }>;
+    guestCount: number;
+    totalOtherViewers: number;
+  } | null>(null);
 
   // Global Invisible Mode (hides Online / Viewing / Editing status across the whole app)
   const [globalInvisible, setGlobalInvisible] = useState<boolean>(() => {
@@ -1435,9 +1487,12 @@ function WorkbenchApp() {
     };
   }, [user?.uid]);
 
-  // Auto-sync saved characters to Discord Bot (/randomchar) whenever Discord is connected
+  // Auto-sync saved CORPS + SpaceTime characters (hydrated portraits + embeds) to connected Discord Bot when connected
   useEffect(() => {
-    if (!allChars.length) return;
+    const localSt = loadLocalSpaceTimeChars();
+    if (!allChars.length && !cloudSpaceTimeChars.length && !localSt.length && !character && !spaceTimeChar) {
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
@@ -1445,34 +1500,21 @@ function WorkbenchApp() {
         if (!stRes.ok || cancelled) return;
         const st = (await stRes.json()) as { connected?: boolean };
         if (!st.connected || cancelled) return;
-        const payloadChars = allChars.slice(0, 60).map((rec) => {
-          let ch: CorpsCharacter;
-          try {
-            ch = JSON.parse(rec.payloadJson) as CorpsCharacter;
-          } catch {
-            ch = makeDefaultCharacter();
-          }
-          const res = calcCharacter(ch);
-          const photo =
-            ch.photos?.find(
-              (p) =>
-                p.mediaType !== 'video' &&
-                isRenderableMediaUrl(p.imageData) &&
-                p.imageData.startsWith('data:image/')
-            ) ||
-            ch.photos?.find((p) => isRenderableMediaUrl(p.imageData));
-          return {
-            id: rec.id,
-            name: ch.name || rec.name || 'Unnamed Operative',
-            concept: ch.occupation || '',
-            discordText: formatCharacterDiscord(ch, res),
-            photoDataUrl:
-              photo?.mediaType !== 'video' && photo?.imageData?.startsWith('data:image/')
-                ? photo.imageData
-                : undefined,
-            photoCaption: photo?.caption || '',
-          };
+
+        const stMap = new Map(cloudSpaceTimeChars.map((c) => [c.id, c]));
+        for (const l of localSt) if (!stMap.has(l.id)) stMap.set(l.id, { ...l, storage: 'cloud' });
+
+        const payloadChars = await buildSyncedDiscordCharactersPayload({
+          userUid: user?.uid,
+          corpsRecords: allChars,
+          activeCorpsChar: character,
+          activeCorpsRecordId: activeCharRecordId,
+          spaceTimeRecords: Array.from(stMap.values()),
+          activeSpaceTimeChar: spaceTimeChar,
+          activeSpaceTimeRecordId: activeStTab?.recordId || null,
         });
+        if (cancelled || payloadChars.length === 0) return;
+
         await fetch('/api/discord/sync-characters', {
           method: 'POST',
           credentials: 'include',
@@ -1487,7 +1529,7 @@ function WorkbenchApp() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [allChars]);
+  }, [allChars, cloudSpaceTimeChars, character, activeCharRecordId, spaceTimeChar, activeStTab?.recordId, user?.uid]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -2411,7 +2453,9 @@ function WorkbenchApp() {
         charIdForPresence = activeCharRecordId;
       } else {
         state = 'viewing';
-        charIdForPresence = isActiveSharedTab ? '' : activeCharRecordId || '';
+        charIdForPresence = isActiveSharedTab
+          ? activeCharTab.shareSource?.charId || ''
+          : activeCharRecordId || '';
       }
       lastPresenceStateRef.current = state;
       lastPresenceBeatAtRef.current = Date.now();
@@ -2523,6 +2567,241 @@ function WorkbenchApp() {
     cloudChars,
     activePartyCode,
     joinedPartyCodes,
+  ]);
+
+  // Register account browser clientId so account holders are discounted from guest viewer counts
+  useEffect(() => {
+    if (!user?.uid) return;
+    void fetch('/api/sheet-presence/identify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: presenceClientIdRef.current,
+        uid: user.uid,
+      }),
+    }).catch(() => {});
+  }, [user?.uid]);
+
+  // Track live sheet-viewing heartbeat (both shared live tabs and LiveCharacterViewerModal inspections, incl. guests)
+  useEffect(() => {
+    const sharedTabTarget =
+      workspaceMode === 'character' &&
+      activeCharTab.kind === 'shared' &&
+      activeCharTab.shareSource?.charId
+        ? {
+            charId: activeCharTab.shareSource.charId,
+            ownerId: activeCharTab.shareSource.ownerId || '',
+            sourceType: activeCharTab.shareSource.sourceType,
+          }
+        : null;
+    const target = sharedTabTarget || inspectedSharedChar;
+    if (!target || !target.charId) return;
+    if (globalInvisible) return;
+    if (user?.uid && target.ownerId && target.ownerId === user.uid) return;
+
+    const sessionId = presenceSessionIdRef.current;
+    const clientId = presenceClientIdRef.current;
+    const accountName =
+      myProfile?.displayName?.trim() ||
+      user?.displayName?.trim() ||
+      user?.email?.split('@')[0] ||
+      'Operative';
+    const rawAvatar =
+      (myProfile?.avatarData && !myProfile.avatarData.startsWith('data:')
+        ? myProfile.avatarData
+        : '') ||
+      user?.photoURL ||
+      '';
+
+    const beat = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void fetch('/api/sheet-presence/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          clientId,
+          targetCharId: target.charId,
+          targetOwnerId: target.ownerId,
+          sourceType: target.sourceType,
+          uid: user?.uid || null,
+          displayName: user?.uid ? accountName : 'Guest',
+          avatarUrl: user?.uid ? rawAvatar.slice(0, 512) : '',
+          state: 'viewing',
+        }),
+      }).catch(() => {});
+    };
+
+    const leaveBeacon = () => {
+      const payload = JSON.stringify({ sessionId, targetCharId: target.charId });
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          navigator.sendBeacon(
+            '/api/sheet-presence/leave',
+            new Blob([payload], { type: 'text/plain' })
+          );
+          return;
+        } catch {
+          // fallback to keepalive fetch
+        }
+      }
+      void fetch('/api/sheet-presence/leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    };
+
+    beat();
+    const intervalId = window.setInterval(beat, 18_000);
+    const onVis = () => {
+      if (!document.hidden) beat();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', leaveBeacon);
+    window.addEventListener('beforeunload', leaveBeacon);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', leaveBeacon);
+      window.removeEventListener('beforeunload', leaveBeacon);
+      leaveBeacon();
+    };
+  }, [
+    workspaceMode,
+    activeCharTab.kind,
+    activeCharTab.shareSource?.charId,
+    activeCharTab.shareSource?.ownerId,
+    activeCharTab.shareSource?.sourceType,
+    inspectedSharedChar,
+    globalInvisible,
+    user?.uid,
+    user?.displayName,
+    user?.email,
+    user?.photoURL,
+    myProfile?.displayName,
+    myProfile?.avatarData,
+  ]);
+
+  // Poll live viewer summary for the currently open own CORPS dossier
+  useEffect(() => {
+    if (workspaceMode !== 'character' || activeCharTab.kind !== 'own' || !activeCharRecordId) {
+      setDossierServerSummary(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const params = new URLSearchParams({
+          charId: activeCharRecordId,
+          viewerUid: user?.uid || '',
+          viewerClientId: presenceClientIdRef.current,
+        });
+        const res = await fetch(`/api/sheet-presence/summary?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          targetCharId?: string;
+          accounts?: Array<{
+            uid: string;
+            displayName: string;
+            avatarUrl?: string;
+            state?: string;
+            sourceType?: string;
+            updatedAtMs?: number;
+          }>;
+          guestCount?: number;
+          totalOtherViewers?: number;
+        };
+        if (cancelled) return;
+        setDossierServerSummary({
+          targetCharId: String(data.targetCharId || activeCharRecordId),
+          accounts: Array.isArray(data.accounts) ? data.accounts : [],
+          guestCount: Number(data.guestCount || 0),
+          totalOtherViewers: Number(data.totalOtherViewers || 0),
+        });
+      } catch {
+        // ignore transient polling error
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 7_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [workspaceMode, activeCharTab.kind, activeCharRecordId, user?.uid]);
+
+  const dossierViewers = useMemo(() => {
+    if (workspaceMode !== 'character' || activeCharTab.kind !== 'own' || !activeCharRecordId) {
+      return null;
+    }
+    const nowMs = Date.now();
+    const accMap = new Map<
+      string,
+      {
+        uid: string;
+        displayName: string;
+        avatarUrl?: string;
+        state?: string;
+        sourceType?: string;
+        updatedAtMs: number;
+      }
+    >();
+    if (dossierServerSummary && dossierServerSummary.targetCharId === activeCharRecordId) {
+      for (const acc of dossierServerSummary.accounts) {
+        if (!acc.uid || acc.uid === user?.uid) continue;
+        accMap.set(acc.uid, {
+          uid: acc.uid,
+          displayName: acc.displayName || 'Operative',
+          avatarUrl: acc.avatarUrl || '',
+          state: acc.state || 'viewing',
+          sourceType: acc.sourceType || 'char_share',
+          updatedAtMs: Number(acc.updatedAtMs || nowMs),
+        });
+      }
+    }
+    for (const p of activePartyPresence) {
+      if (!p.uid || p.uid === user?.uid) continue;
+      if (p.charId !== activeCharRecordId) continue;
+      if (p.state !== 'viewing' && p.state !== 'editing') continue;
+      if (nowMs - Number(p.updatedAtMs || 0) > 65_000) continue;
+      const prev = accMap.get(p.uid);
+      if (!prev || Number(p.updatedAtMs || 0) >= prev.updatedAtMs) {
+        accMap.set(p.uid, {
+          uid: p.uid,
+          displayName: p.displayName || prev?.displayName || 'Party Member',
+          avatarUrl: prev?.avatarUrl || '',
+          state: p.state,
+          sourceType: 'party',
+          updatedAtMs: Number(p.updatedAtMs || nowMs),
+        });
+      }
+    }
+    const accounts = Array.from(accMap.values())
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      .map(({ updatedAtMs: _ts, ...rest }) => rest);
+    const guestCount =
+      dossierServerSummary && dossierServerSummary.targetCharId === activeCharRecordId
+        ? Math.max(0, dossierServerSummary.guestCount)
+        : 0;
+    return {
+      accounts,
+      guestCount,
+      totalOtherViewers: accounts.length + guestCount,
+    };
+  }, [
+    workspaceMode,
+    activeCharTab.kind,
+    activeCharRecordId,
+    dossierServerSummary,
+    activePartyPresence,
+    user?.uid,
   ]);
 
   const activeCalcCategory: BuildCategory = isFullWidthForgeTab ? lastCalcTab : tab;
@@ -2954,6 +3233,79 @@ function WorkbenchApp() {
       updatedAtMs: Date.now(),
     };
     await handleSaveBuild(copy, user ? 'cloud' : 'local', false);
+  };
+
+  const handleShareFolderToParty = async (
+    partyCode: string,
+    folderName: string,
+    buildsInFolder: SavedBuild[]
+  ) => {
+    if (!user) {
+      showToast('Sign in with Google first to share folders into a Party.');
+      return;
+    }
+    const ownerName =
+      myProfile?.displayName?.trim() ||
+      user.displayName?.trim() ||
+      user.email?.split('@')[0] ||
+      'Player';
+    const count = await upsertPartySharedFolder({
+      partyCode,
+      uid: user.uid,
+      ownerName,
+      folderName,
+      builds: buildsInFolder,
+    });
+    const targetParty = availableParties.find((p) => p.code === partyCode);
+    if (count > 0) {
+      void emitCampaignLog(
+        'stash',
+        `${ownerName} shared folder "${folderName}" (${count} powers/items) to Party`,
+        buildsInFolder
+          .slice(0, 8)
+          .map((b) => b.name)
+          .join(', ')
+      );
+      showToast(
+        `Shared "${folderName}" (${count} items/powers) to ${targetParty?.name || partyCode}!`
+      );
+    } else {
+      showToast(`Folder "${folderName}" had no builds to share.`);
+    }
+  };
+
+  const handleAddPowerToActiveCharacter = (entry: CharPowerEntry) => {
+    if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+      warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+      return;
+    }
+    setCharacter((prev) => ({
+      ...prev,
+      powers: [...(prev.powers || []), entry],
+    }));
+    showToast(
+      `Added "${entry.name}" to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
+    );
+  };
+
+  const handleAddBuildToSpaceTime = (b: SavedBuild) => {
+    if (spaceTimeChar.locked) {
+      showToast(
+        `"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`
+      );
+      return;
+    }
+    const conv = convertSavedBuildToTimeLords(b);
+    setSpaceTimeChar((prev) => ({
+      ...prev,
+      rangedWeapons: conv.ranged ? [conv.ranged, ...prev.rangedWeapons] : prev.rangedWeapons,
+      hthWeapons: conv.hth ? [conv.hth, ...prev.hthWeapons] : prev.hthWeapons,
+      armors: conv.armor ? [conv.armor, ...prev.armors] : prev.armors,
+      equipment: conv.gear ? [conv.gear, ...prev.equipment] : prev.equipment,
+    }));
+    showToast(
+      `Converted "${b.name}" (${conv.systemLabel}) & added to SpaceTime sheet "${spaceTimeChar.name}"!`
+    );
   };
 
   const handleCreateShare = async (opts: {
@@ -4470,6 +4822,7 @@ function WorkbenchApp() {
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
             onSaveEabaCharacter={handleSaveEabaCharacter}
+            dossierViewers={dossierViewers}
           />
         ) : workspaceMode === 'spacetime' ? (
           <SpaceTimeSheetView
@@ -4584,19 +4937,7 @@ function WorkbenchApp() {
             activeCharacterShared={activeCharTab.kind === 'shared'}
             onSavePowerBuild={handleSaveBuild}
             onDeletePowerBuild={handleDeleteBuild}
-            onAddPowerToActiveCharacter={(entry) => {
-              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
-                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
-                return;
-              }
-              setCharacter((prev) => ({
-                ...prev,
-                powers: [...(prev.powers || []), entry],
-              }));
-              showToast(
-                `Added "${entry.name}" as a local copy to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
-              );
-            }}
+            onAddPowerToActiveCharacter={handleAddPowerToActiveCharacter}
             spaceTimeCharName={spaceTimeChar.name || 'SpaceTime Sheet'}
             spaceTimeLocked={Boolean(spaceTimeChar.locked)}
             spaceTimeWil={(spaceTimeChar.attrs.WIL?.base ?? 10) + (spaceTimeChar.attrs.WIL?.adj ?? 0)}
@@ -4616,6 +4957,9 @@ function WorkbenchApp() {
               }));
               showToast(`Added "${psiItem.name}" to SpaceTime / TL sheet "${spaceTimeChar.name || 'SpaceTime Sheet'}"!`);
             }}
+            availableParties={availableParties}
+            activePartyCode={activePartyCode}
+            onShareFolderToParty={handleShareFolderToParty}
             onNotify={showToast}
           />
         ) : workspaceMode === 'campaign' ? (
@@ -4666,6 +5010,10 @@ function WorkbenchApp() {
               }));
               showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
             }}
+            onAddPowerToActiveCharacter={handleAddPowerToActiveCharacter}
+            onAddBuildToSpaceTime={handleAddBuildToSpaceTime}
+            onSaveSharedBuildCopy={handleSaveSharedCopy}
+            onShareFolderToParty={handleShareFolderToParty}
             onDepositItemFromActiveCharacter={(equipId) => {
               if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
                 warnSheetLocked(activeCharTab.kind === 'shared', character.name);
@@ -4704,6 +5052,7 @@ function WorkbenchApp() {
               handleOpenSharedCharTab(sourceType, code, snap, presence);
               setWorkspaceMode('character');
             }}
+            onViewingSnapshotChange={setInspectedSharedChar}
             onSaveNpcEncounter={handleSaveNpcEncounter}
             onDeleteNpcEncounter={handleDeleteNpcEncounter}
             onSendTokenToHexMap={(tok) => {
@@ -5046,21 +5395,10 @@ function WorkbenchApp() {
               setPendingDropToken(buildToHexToken(b));
               setWorkspaceMode('hexmap');
             }}
-            onSendToSpaceTime={(b) => {
-              if (spaceTimeChar.locked) {
-                showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it in the SpaceTime / TL tab first.`);
-                return;
-              }
-              const conv = convertSavedBuildToTimeLords(b);
-              setSpaceTimeChar((prev) => ({
-                ...prev,
-                rangedWeapons: conv.ranged ? [conv.ranged, ...prev.rangedWeapons] : prev.rangedWeapons,
-                hthWeapons: conv.hth ? [conv.hth, ...prev.hthWeapons] : prev.hthWeapons,
-                armors: conv.armor ? [conv.armor, ...prev.armors] : prev.armors,
-                equipment: conv.gear ? [conv.gear, ...prev.equipment] : prev.equipment,
-              }));
-              showToast(`Converted "${b.name}" (${conv.systemLabel}) & added to SpaceTime sheet "${spaceTimeChar.name}"!`);
-            }}
+            onSendToSpaceTime={handleAddBuildToSpaceTime}
+            availableParties={availableParties}
+            activePartyCode={activePartyCode}
+            onShareFolderToParty={handleShareFolderToParty}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
           />
@@ -5590,6 +5928,10 @@ function WorkbenchApp() {
                 }));
                 showToast(`Claimed "${item.name}" onto ${character.name || 'active character'}!`);
               }}
+              onAddPowerToActiveCharacter={handleAddPowerToActiveCharacter}
+              onAddBuildToSpaceTime={handleAddBuildToSpaceTime}
+              onSaveSharedBuildCopy={handleSaveSharedCopy}
+              onShareFolderToParty={handleShareFolderToParty}
               onDepositItemFromActiveCharacter={(equipId) => {
                 if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
                   warnSheetLocked(activeCharTab.kind === 'shared', character.name);
@@ -5628,6 +5970,7 @@ function WorkbenchApp() {
                 handleOpenSharedCharTab(sourceType, code, snap, presence);
                 setWorkspaceMode('character');
               }}
+              onViewingSnapshotChange={setInspectedSharedChar}
               onSaveNpcEncounter={handleSaveNpcEncounter}
               onDeleteNpcEncounter={handleDeleteNpcEncounter}
               onSendTokenToHexMap={(tok) => {
@@ -5712,6 +6055,8 @@ function WorkbenchApp() {
         activePartyMembers={activePartyMembers}
         savedCharacters={allChars}
         activeCharacter={character}
+        savedSpaceTimeCharacters={cloudSpaceTimeChars}
+        activeSpaceTimeCharacter={spaceTimeChar}
         onOpenDmWithUser={(uid, displayName) => {
           setProfileModalOpen(false);
           handleOpenDmWithUser(uid, displayName);
