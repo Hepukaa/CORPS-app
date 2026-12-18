@@ -56,6 +56,12 @@ interface DiscordStatusResponse {
     avatarUrl: string | null;
   };
   syncedCount?: number;
+  gateway?: {
+    started: boolean;
+    connected: boolean;
+    botTag: string | null;
+    lastError: string | null;
+  };
 }
 
 interface AccountProfileModalProps {
@@ -143,6 +149,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [discordChannelId, setDiscordChannelId] = useState('');
   const [discordPreviewText, setDiscordPreviewText] = useState('');
   const [discordMsg, setDiscordMsg] = useState('');
+  const [discordCmdInput, setDiscordCmdInput] = useState('!corps roll 5');
+  const [discordCmdOutput, setDiscordCmdOutput] = useState('');
+  const [discordCmdBusy, setDiscordCmdBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -614,6 +623,62 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       setDiscordMsg(err instanceof Error ? err.message : 'Could not send message.');
     } finally {
       setDiscordBusy(false);
+    }
+  }
+
+  async function handleRunDiscordTestCommand(customCmd?: string) {
+    const cmd = (customCmd ?? discordCmdInput).trim();
+    if (!cmd) return;
+    setDiscordCmdBusy(true);
+    try {
+      const resp = await fetch('/api/discord/test-command', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          command: cmd,
+          channelId: discordChannelId.trim() || undefined,
+        }),
+      });
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        matched?: boolean;
+        error?: string;
+        reply?: {
+          content?: string | null;
+          embeds?: Array<{
+            title?: string;
+            description?: string;
+            fields?: Array<{ name?: string; value?: string }>;
+          }>;
+          hasPortraitAttachment?: boolean;
+        } | null;
+      } | null;
+      if (!resp.ok) {
+        setDiscordCmdOutput(data?.error || `Command failed (HTTP ${resp.status}).`);
+        return;
+      }
+      if (!data?.matched || !data.reply) {
+        setDiscordCmdOutput('(No bot reply — start with !corps or !co, or reply with a number when prompted.)');
+        return;
+      }
+      const parts: string[] = [];
+      if (data.reply.content) parts.push(data.reply.content);
+      for (const emb of data.reply.embeds || []) {
+        if (emb.title) parts.push(`[Embed] ${emb.title}`);
+        if (emb.description) parts.push(emb.description);
+        for (const f of emb.fields || []) {
+          if (f.name || f.value) parts.push(`• ${f.name || ''}: ${f.value || ''}`);
+        }
+      }
+      if (data.reply.hasPortraitAttachment) {
+        parts.push('[Portrait image attached]');
+      }
+      setDiscordCmdOutput(parts.join('\n'));
+    } catch (err) {
+      setDiscordCmdOutput(err instanceof Error ? err.message : 'Command failed.');
+    } finally {
+      setDiscordCmdBusy(false);
     }
   }
 
@@ -1606,6 +1671,64 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     {discordPreviewText && (
                       <pre className="p-2.5 bg-neutral-950 text-neutral-100 border border-[var(--border-line)] text-[11px] font-mono overflow-x-auto max-h-44 whitespace-pre-wrap">
                         {discordPreviewText}
+                      </pre>
+                    )}
+                  </div>
+
+                  {/* !corps / !co Prefix Commands Reference & Live Tester */}
+                  <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-[var(--ink-main)]">
+                        Chat Commands (!corps / !co)
+                      </div>
+                      {discordStatus?.gateway?.lastError && (
+                        <span className="text-[11px] text-[var(--warn)]">
+                          {discordStatus.gateway.lastError}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)] space-y-1 font-mono-num">
+                      <div>
+                        <strong className="text-[var(--ink-main)]">!corps "Name"</strong> — List case-sensitive partial/full character matches
+                      </div>
+                      <div>
+                        <strong className="text-[var(--ink-main)]">!corps "Name" select</strong> (<code>sel</code>) — Set default character in channel (numbered list if &gt;1 match)
+                      </div>
+                      <div>
+                        <strong className="text-[var(--ink-main)]">!corps ["Name"] sheet</strong> (<code>sh</code>) — Post character sheet embed + portrait
+                      </div>
+                      <div>
+                        <strong className="text-[var(--ink-main)]">!corps roll X</strong> (<code>r X</code>) — Raw 1d10 roll vs target X (≤ X succeeds)
+                      </div>
+                      <div>
+                        <strong className="text-[var(--ink-main)]">!corps ["Name"] roll X "Y"</strong> — CORPS 2e test of Attribute/Skill Y vs Difficulty X
+                      </div>
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleRunDiscordTestCommand();
+                      }}
+                      className="flex flex-wrap gap-1.5 pt-1"
+                    >
+                      <input
+                        type="text"
+                        value={discordCmdInput}
+                        onChange={(e) => setDiscordCmdInput(e.target.value)}
+                        placeholder='Try !corps "Mandy" select  or  !co r 5 "Punch"  or  1'
+                        className="flex-1 min-w-[200px] px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-mono-num"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!discordStatus?.connected || discordCmdBusy}
+                        className="px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-45"
+                      >
+                        {discordCmdBusy ? 'Running…' : 'Test Command'}
+                      </button>
+                    </form>
+                    {discordCmdOutput && (
+                      <pre className="p-2.5 bg-neutral-950 text-neutral-100 border border-[var(--border-line)] text-[11px] font-mono overflow-x-auto max-h-52 whitespace-pre-wrap">
+                        {discordCmdOutput}
                       </pre>
                     )}
                   </div>

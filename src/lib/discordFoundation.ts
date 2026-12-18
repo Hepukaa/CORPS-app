@@ -342,6 +342,18 @@ export function buildSpaceTimeDiscordEmbed(
   };
 }
 
+export interface SyncedDiscordRollable {
+  key: string;
+  name: string;
+  shortName: string;
+  aliases: string[];
+  kind: 'attr' | 'aspect' | 'skill' | 'subskill';
+  level: number;
+  aptitude?: number;
+  attrKey?: string;
+  diffPenalty?: number;
+}
+
 export interface SyncedDiscordPayloadItem {
   id: string;
   name: string;
@@ -349,9 +361,146 @@ export interface SyncedDiscordPayloadItem {
   concept: string;
   discordText: string;
   embed: DiscordEmbedPayload;
+  rollables: SyncedDiscordRollable[];
   photoDataUrl?: string;
   photoUrl?: string;
   photoCaption?: string;
+}
+
+const CORPS_ATTR_FULL_NAMES: Record<'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW', string> = {
+  STR: 'Strength',
+  AGL: 'Agility',
+  AWR: 'Awareness',
+  WIL: 'Willpower',
+  HLT: 'Health',
+  POW: 'Power',
+};
+
+const ST_ATTR_FULL_NAMES: Record<string, string> = {
+  STR: 'Strength',
+  DEX: 'Dexterity',
+  CON: 'Constitution',
+  INT: 'Intelligence',
+  WIL: 'Willpower',
+  BRV: 'Bravery',
+  PER: 'Perception',
+  APP: 'Appearance',
+  STA: 'Stamina',
+  PWR: 'Power',
+};
+
+function buildCorpsRollables(
+  ch: CorpsCharacter,
+  derived: ReturnType<typeof calcCharacter>
+): SyncedDiscordRollable[] {
+  const out: SyncedDiscordRollable[] = [];
+  for (const k of ['STR', 'AGL', 'AWR', 'WIL', 'HLT', 'POW'] as const) {
+    const fullName = CORPS_ATTR_FULL_NAMES[k];
+    const eff = derived.effectiveAttrs[k] ?? ch.attrs[k];
+    const apt = derived.attrApt[k];
+    out.push({
+      key: `attr:${k}`,
+      name: `${k} (${fullName})`,
+      shortName: k,
+      aliases: [k, fullName],
+      kind: 'attr',
+      level: eff,
+      aptitude: apt,
+      attrKey: k,
+    });
+    for (const att of derived.attrAttachments[k] || []) {
+      const lbl = (att.label || '').trim();
+      if (!lbl) continue;
+      out.push({
+        key: `att:${att.id}`,
+        name: `${k}: ${lbl}`,
+        shortName: lbl,
+        aliases: [lbl, `${k} ${lbl}`, `${fullName} ${lbl}`],
+        kind: 'aspect',
+        level: att.effectiveValue,
+        aptitude: att.effectiveApt,
+        attrKey: k,
+      });
+    }
+  }
+  for (const sk of derived.skillsComputed) {
+    const pName = (sk.name || '').trim() || 'Unnamed Skill';
+    out.push({
+      key: `sk:${sk.id}`,
+      name: pName,
+      shortName: pName,
+      aliases: [pName],
+      kind: 'skill',
+      level: sk.effectiveLevel,
+      attrKey: sk.attr,
+      diffPenalty: sk.checkDiffPenalty ? 4 : 0,
+    });
+    for (const sec of sk.secondaryComputed) {
+      const sName = (sec.name || '').trim();
+      if (!sName) continue;
+      out.push({
+        key: `sec:${sk.id}:${sec.id}`,
+        name: `${pName} ↳ ${sName}`,
+        shortName: sName,
+        aliases: [sName, `${pName} ${sName}`],
+        kind: 'subskill',
+        level: sec.totalLevel,
+        attrKey: sk.attr,
+        diffPenalty: sec.checkDiffPenalty || sk.checkDiffPenalty ? 4 : 0,
+      });
+      for (const ter of sec.tertiaryComputed) {
+        const tName = (ter.name || '').trim();
+        if (!tName) continue;
+        out.push({
+          key: `ter:${sk.id}:${sec.id}:${ter.id}`,
+          name: `${pName} ↳ ${sName} ↳ ${tName}`,
+          shortName: tName,
+          aliases: [tName, `${sName} ${tName}`, `${pName} ${tName}`],
+          kind: 'subskill',
+          level: ter.totalLevel,
+          attrKey: sk.attr,
+          diffPenalty: ter.checkDiffPenalty || sec.checkDiffPenalty || sk.checkDiffPenalty ? 4 : 0,
+        });
+      }
+    }
+  }
+  return out.slice(0, 220);
+}
+
+function buildSpaceTimeRollables(
+  ch: SpaceTimeCharacter,
+  derived: STDerived
+): SyncedDiscordRollable[] {
+  const out: SyncedDiscordRollable[] = [];
+  for (const k of ST_ATTR_KEYS) {
+    const fullName = ST_ATTR_FULL_NAMES[k] || k;
+    out.push({
+      key: `attr:${k}`,
+      name: `${k} (${fullName})`,
+      shortName: k,
+      aliases: [k, fullName],
+      kind: 'attr',
+      level: derived.effectiveAttrs[k],
+      aptitude: derived.aptitudes[k],
+      attrKey: k,
+    });
+  }
+  for (const sk of ch.skills || []) {
+    const sName = (sk.name || '').trim();
+    if (!sName) continue;
+    const sb = derived.skillBreakdown[sk.id];
+    out.push({
+      key: `sk:${sk.id}`,
+      name: sName,
+      shortName: sName,
+      aliases: [sName],
+      kind: 'skill',
+      level: sk.level,
+      aptitude: sb?.apt,
+      attrKey: sk.attr,
+    });
+  }
+  return out.slice(0, 220);
 }
 
 function pickRenderablePhoto(
@@ -416,6 +565,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
         concept: ch.occupation || rec.occupation || '',
         discordText: formatCharacterDiscord(ch, derived, 'full_pretty'),
         embed: buildCharacterDiscordEmbed(ch, derived),
+        rollables: buildCorpsRollables(ch, derived),
         ...media,
       });
     } catch {
@@ -435,6 +585,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
       concept: activeCorpsChar.occupation || '',
       discordText: formatCharacterDiscord(activeCorpsChar, derived, 'full_pretty'),
       embed: buildCharacterDiscordEmbed(activeCorpsChar, derived),
+      rollables: buildCorpsRollables(activeCorpsChar, derived),
       ...media,
     });
   }
@@ -460,6 +611,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
         concept: stChar.background || rec.background || '',
         discordText: formatSpaceTimeDiscord(stChar, 'full_pretty'),
         embed: buildSpaceTimeDiscordEmbed(stChar, derived),
+        rollables: buildSpaceTimeRollables(stChar, derived),
         ...media,
       });
     } catch {
@@ -482,6 +634,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
         concept: activeSpaceTimeChar.background || '',
         discordText: formatSpaceTimeDiscord(activeSpaceTimeChar, 'full_pretty'),
         embed: buildSpaceTimeDiscordEmbed(activeSpaceTimeChar, derived),
+        rollables: buildSpaceTimeRollables(activeSpaceTimeChar, derived),
         ...media,
       });
     }

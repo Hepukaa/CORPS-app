@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Request, Response } from 'express';
 
 export interface DiscordOAuthUser {
@@ -20,6 +23,18 @@ export interface OAuthSessionEntry {
   createdAt: number;
 }
 
+export interface SyncedDiscordRollable {
+  key: string;
+  name: string;
+  shortName: string;
+  aliases: string[];
+  kind: 'attr' | 'aspect' | 'skill' | 'subskill';
+  level: number;
+  aptitude?: number;
+  attrKey?: string;
+  diffPenalty?: number;
+}
+
 export interface SyncedDiscordCharacter {
   id: string;
   name: string;
@@ -27,6 +42,7 @@ export interface SyncedDiscordCharacter {
   concept: string;
   discordText: string;
   embed?: Record<string, unknown>;
+  rollables?: SyncedDiscordRollable[];
   photoDataUrl?: string;
   photoUrl?: string;
   photoCaption?: string;
@@ -38,6 +54,8 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_STATE_ENTRIES = 500;
 const MAX_SESSION_ENTRIES = 2000;
 const MAX_SYNCED_USERS = 1000;
+const MAX_CHANNEL_DEFAULTS = 5000;
+const DISCORD_STATE_FILE = path.join(os.tmpdir(), 'corps-workbench-discord-state.json');
 
 declare global {
   // eslint-disable-next-line no-var
@@ -46,6 +64,10 @@ declare global {
   var __corpsOAuthSessionStore: Map<string, OAuthSessionEntry> | undefined;
   // eslint-disable-next-line no-var
   var __corpsDiscordCharStore: Map<string, SyncedDiscordCharacter[]> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordChannelDefaults: Map<string, string> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordStateHydrated: boolean | undefined;
 }
 
 export const oauthStateStore: Map<string, OAuthStateEntry> =
@@ -56,6 +78,61 @@ export const oauthSessionStore: Map<string, OAuthSessionEntry> =
 
 export const discordCharStore: Map<string, SyncedDiscordCharacter[]> =
   globalThis.__corpsDiscordCharStore ?? (globalThis.__corpsDiscordCharStore = new Map());
+
+// Keyed by `${channelId}:${discordUserId}` -> character id
+export const discordChannelDefaultStore: Map<string, string> =
+  globalThis.__corpsDiscordChannelDefaults ?? (globalThis.__corpsDiscordChannelDefaults = new Map());
+
+function hydrateDiscordBotStateOnce(): void {
+  if (globalThis.__corpsDiscordStateHydrated) return;
+  globalThis.__corpsDiscordStateHydrated = true;
+  try {
+    if (!fs.existsSync(DISCORD_STATE_FILE)) return;
+    const raw = fs.readFileSync(DISCORD_STATE_FILE, 'utf8');
+    if (!raw || raw.length > 32 * 1024 * 1024) return;
+    const parsed = JSON.parse(raw) as {
+      chars?: Record<string, SyncedDiscordCharacter[]>;
+      channelDefaults?: Record<string, string>;
+    };
+    if (parsed.chars && typeof parsed.chars === 'object') {
+      for (const [uid, list] of Object.entries(parsed.chars).slice(0, MAX_SYNCED_USERS)) {
+        if (/^\d{15,25}$/.test(uid) && Array.isArray(list)) {
+          discordCharStore.set(uid, list.slice(0, 100));
+        }
+      }
+    }
+    if (parsed.channelDefaults && typeof parsed.channelDefaults === 'object') {
+      for (const [key, charId] of Object.entries(parsed.channelDefaults).slice(0, MAX_CHANNEL_DEFAULTS)) {
+        if (typeof charId === 'string' && charId.length > 0 && charId.length <= 80) {
+          discordChannelDefaultStore.set(key, charId);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupted cache
+  }
+}
+
+function persistDiscordBotState(): void {
+  try {
+    const charsObj: Record<string, SyncedDiscordCharacter[]> = {};
+    for (const [uid, list] of discordCharStore.entries()) {
+      charsObj[uid] = list;
+    }
+    const defaultsObj: Record<string, string> = {};
+    for (const [key, charId] of discordChannelDefaultStore.entries()) {
+      defaultsObj[key] = charId;
+    }
+    const payload = JSON.stringify({ chars: charsObj, channelDefaults: defaultsObj });
+    const tmpFile = `${DISCORD_STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, DISCORD_STATE_FILE);
+  } catch {
+    // Non-fatal persistence failure
+  }
+}
+
+hydrateDiscordBotStateOnce();
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
@@ -182,6 +259,32 @@ export function saveSyncedCharacters(discordUserId: string, chars: SyncedDiscord
     if (first) discordCharStore.delete(first);
   }
   discordCharStore.set(discordUserId, chars);
+  persistDiscordBotState();
+}
+
+export function setChannelDefaultCharacter(
+  channelId: string,
+  discordUserId: string,
+  charId: string,
+): void {
+  const key = `${channelId}:${discordUserId}`;
+  if (!discordChannelDefaultStore.has(key) && discordChannelDefaultStore.size >= MAX_CHANNEL_DEFAULTS) {
+    const first = discordChannelDefaultStore.keys().next().value;
+    if (first) discordChannelDefaultStore.delete(first);
+  }
+  discordChannelDefaultStore.set(key, charId);
+  persistDiscordBotState();
+}
+
+export function getChannelDefaultCharacter(
+  channelId: string,
+  discordUserId: string,
+): SyncedDiscordCharacter | null {
+  const key = `${channelId}:${discordUserId}`;
+  const charId = discordChannelDefaultStore.get(key);
+  if (!charId) return null;
+  const chars = discordCharStore.get(discordUserId) || [];
+  return chars.find((c) => c.id === charId) || null;
 }
 
 export function verifyDiscordSignature(

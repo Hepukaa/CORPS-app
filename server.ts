@@ -37,7 +37,16 @@ import {
   verifyDiscordSignature,
   type DiscordOAuthUser,
   type SyncedDiscordCharacter,
+  type SyncedDiscordRollable,
 } from './server/oauthHelpers.ts';
+import {
+  buildDiscordCharacterMessageData,
+  handleDiscordBotMessage,
+} from './server/discordCommandEngine.ts';
+import {
+  getDiscordGatewayStatus,
+  startDiscordBotGateway,
+} from './server/discordBotGateway.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,90 +64,11 @@ function getDiscordConfig() {
   };
 }
 
-function cleanDiscordSlice(raw: string, maxLen: number): string {
-  const s = (raw || '').trim();
-  if (s.length <= maxLen) return s;
-  let cut = s.slice(0, Math.max(0, maxLen - 20));
-  const lastNewline = cut.lastIndexOf('\n');
-  if (lastNewline > maxLen * 0.55) {
-    cut = cut.slice(0, lastNewline);
-  }
-  const fenceCount = (cut.match(/```/g) || []).length;
-  if (fenceCount % 2 === 1) {
-    cut = `${cut}\n\`\`\``;
-  }
-  return `${cut}\n…`;
-}
-
 function buildDiscordMessageData(
   char: SyncedDiscordCharacter,
   attachment: { filename: string } | null,
 ) {
-  const fullText = (char.discordText || '').trim();
-  const sysTag = char.system || 'CORPS';
-  const providedEmbed =
-    char.embed && typeof char.embed === 'object' ? { ...char.embed } : null;
-
-  let embed: Record<string, unknown>;
-  let content = '';
-
-  if (providedEmbed && typeof providedEmbed.title === 'string') {
-    embed = {
-      title: String(providedEmbed.title).slice(0, 250),
-      description:
-        typeof providedEmbed.description === 'string'
-          ? providedEmbed.description.slice(0, 4000)
-          : undefined,
-      color: typeof providedEmbed.color === 'number' ? providedEmbed.color : sysTag === 'CORPS' ? 0x0284c7 : 0xf59e0b,
-      fields: Array.isArray(providedEmbed.fields) ? providedEmbed.fields.slice(0, 15) : undefined,
-      footer:
-        providedEmbed.footer && typeof providedEmbed.footer === 'object'
-          ? providedEmbed.footer
-          : { text: `3G3 & CORPS Workbench · ${sysTag} · /randomchar` },
-      timestamp: typeof providedEmbed.timestamp === 'string' ? providedEmbed.timestamp : undefined,
-    };
-    if (char.photoCaption) {
-      embed.description = [
-        embed.description || '',
-        `*Portrait: ${char.photoCaption.slice(0, 160)}*`,
-      ]
-        .filter(Boolean)
-        .join('\n\n')
-        .slice(0, 4096);
-    }
-    if (fullText.length > 0 && fullText.length <= 1980) {
-      content = fullText;
-    }
-  } else {
-    const useContent = fullText.length <= 1980;
-    content = useContent ? fullText : '';
-    embed = {
-      title: char.name || 'Unnamed Character',
-      color: sysTag === 'CORPS' ? 0x0284c7 : 0xf59e0b,
-      footer: { text: `3G3 & CORPS Workbench · ${sysTag} · /randomchar` },
-    };
-    if (!useContent) {
-      embed.description = cleanDiscordSlice(fullText, 4090);
-    } else if (char.photoCaption) {
-      embed.description = char.photoCaption.slice(0, 200);
-    } else if (char.concept) {
-      embed.description = char.concept.slice(0, 200);
-    }
-  }
-
-  const attachments: Array<Record<string, unknown>> = [];
-  if (attachment) {
-    embed.image = { url: `attachment://${attachment.filename}` };
-    attachments.push({ id: 0, filename: attachment.filename });
-  } else if (char.photoUrl && /^https:\/\//i.test(char.photoUrl)) {
-    embed.image = { url: char.photoUrl };
-  }
-
-  return {
-    content: content || undefined,
-    embeds: [embed],
-    attachments: attachments.length > 0 ? attachments : undefined,
-  };
+  return buildDiscordCharacterMessageData(char, attachment, '/randomchar');
 }
 
 async function startServer() {
@@ -333,6 +263,7 @@ async function startServer() {
       connected: Boolean(session),
       discordUser: session ? session.discordUser : null,
       syncedCount,
+      gateway: getDiscordGatewayStatus(),
     });
   };
   app.get('/api/auth/status', handleStatus);
@@ -425,6 +356,50 @@ async function startServer() {
         };
       }
 
+      const sanitizedRollables: SyncedDiscordRollable[] = [];
+      if (Array.isArray(item.rollables)) {
+        for (const r of item.rollables.slice(0, 220)) {
+          if (!r || typeof r !== 'object') continue;
+          const rec = r as Record<string, unknown>;
+          const rKey = String(rec.key || '').slice(0, 80).trim();
+          const rName = String(rec.name || '').slice(0, 120).trim();
+          const rShort = String(rec.shortName || rName).slice(0, 80).trim();
+          const rLevel = Number(rec.level);
+          if (!rKey || !rName || !Number.isFinite(rLevel)) continue;
+          const rKind =
+            rec.kind === 'attr' || rec.kind === 'aspect' || rec.kind === 'skill' || rec.kind === 'subskill'
+              ? rec.kind
+              : 'skill';
+          const rAliases = Array.isArray(rec.aliases)
+            ? rec.aliases
+                .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+                .slice(0, 8)
+                .map((a) => a.trim().slice(0, 80))
+            : [rShort];
+          const rApt =
+            typeof rec.aptitude === 'number' && Number.isFinite(rec.aptitude)
+              ? Math.round(rec.aptitude)
+              : undefined;
+          const rAttrKey =
+            typeof rec.attrKey === 'string' ? rec.attrKey.slice(0, 12).trim() : undefined;
+          const rDiffPen =
+            typeof rec.diffPenalty === 'number' && Number.isFinite(rec.diffPenalty) && rec.diffPenalty > 0
+              ? Math.min(20, Math.round(rec.diffPenalty))
+              : undefined;
+          sanitizedRollables.push({
+            key: rKey,
+            name: rName,
+            shortName: rShort,
+            aliases: rAliases,
+            kind: rKind,
+            level: Math.max(-50, Math.min(200, Math.round(rLevel))),
+            aptitude: rApt,
+            attrKey: rAttrKey,
+            diffPenalty: rDiffPen,
+          });
+        }
+      }
+
       if (!id || !discordText) continue;
       sanitized.push({
         id,
@@ -433,6 +408,7 @@ async function startServer() {
         concept,
         discordText,
         embed: sanitizedEmbed,
+        rollables: sanitizedRollables,
         photoDataUrl,
         photoUrl,
         photoCaption,
@@ -441,6 +417,48 @@ async function startServer() {
     }
     saveSyncedCharacters(session.discordUser.id, sanitized);
     res.json({ ok: true, syncedCount: sanitized.length });
+  });
+
+  // ── Discord Bot: Authenticated local tester for !corps / !co commands ──────
+  app.post('/api/discord/test-command', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const session = getOAuthSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Connect Discord first to test !corps commands.' });
+      return;
+    }
+    const command = typeof req.body?.command === 'string' ? req.body.command.slice(0, 500) : '';
+    const rawChan = typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
+    const channelId = /^\d{15,25}$/.test(rawChan) ? rawChan : 'workbench_preview';
+    if (!command.trim()) {
+      res.status(400).json({ error: 'Enter a !corps command or number reply.' });
+      return;
+    }
+    try {
+      const reply = await handleDiscordBotMessage({
+        channelId,
+        discordUserId: session.discordUser.id,
+        content: command,
+      });
+      if (!reply) {
+        res.json({ ok: true, matched: false, reply: null });
+        return;
+      }
+      res.json({
+        ok: true,
+        matched: true,
+        reply: {
+          content: reply.content || null,
+          embeds: reply.embeds || [],
+          hasPortraitAttachment: Boolean(reply.fileAttachment),
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to execute !corps command.' });
+    }
   });
 
   // ── Discord Bot: Register /randomchar slash command ────────────────────────
@@ -775,6 +793,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`3G3 & CORPS Workbench server listening on http://0.0.0.0:${PORT}`);
+    startDiscordBotGateway();
   });
 }
 
