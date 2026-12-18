@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Ban,
@@ -56,6 +56,9 @@ interface DiscordStatusResponse {
     avatarUrl: string | null;
   };
   syncedCount?: number;
+  appUrl?: string;
+  expectedOrigin?: string;
+  redirectUri?: string;
   gateway?: {
     started: boolean;
     connected: boolean;
@@ -152,6 +155,15 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [discordCmdInput, setDiscordCmdInput] = useState('!corps roll 5');
   const [discordCmdOutput, setDiscordCmdOutput] = useState('');
   const [discordCmdBusy, setDiscordCmdBusy] = useState(false);
+  const discordPopupRef = useRef<Window | null>(null);
+  const discordPollRef = useRef<number | null>(null);
+
+  const stopDiscordPopupPoll = () => {
+    if (discordPollRef.current !== null) {
+      window.clearInterval(discordPollRef.current);
+      discordPollRef.current = null;
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -343,7 +355,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     if (!open) return;
     const onMessage = async (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
+      if (discordPopupRef.current && event.source !== discordPopupRef.current) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopDiscordPopupPoll();
+        discordPopupRef.current = null;
+        setDiscordBusy(false);
+        setDiscordMsg('');
         const st = await refreshDiscordStatus();
         if (st?.connected && st.discordUser && user) {
           await saveUserProfile(user.uid, {
@@ -356,10 +373,20 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
           await handleSyncCharactersToDiscord(true);
           onNotify(`Connected Discord account @${st.discordUser.username}!`);
         }
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopDiscordPopupPoll();
+        discordPopupRef.current = null;
+        setDiscordBusy(false);
+        setDiscordMsg(
+          String(event.data?.error || event.data?.message || 'Discord connection failed. Please try again.')
+        );
       }
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      stopDiscordPopupPoll();
+    };
   }, [open, user, displayName, avatarData, about]);
 
   const blockedSet = useMemo(() => new Set(blockedUsers.map((b) => b.blockedUid)), [blockedUsers]);
@@ -482,35 +509,61 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     }
   }
 
-  function handleConnectDiscord() {
+  async function handleConnectDiscord() {
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
+      const resp = await fetch('/api/auth/discord/url', { credentials: 'include' });
+      const data = (await resp.json().catch(() => null)) as {
+        url?: string;
+        expectedOrigin?: string;
+        appUrl?: string;
+        error?: string;
+      } | null;
+      if (!resp.ok || !data?.url) {
+        setDiscordMsg(data?.error || `Failed to prepare Discord login (HTTP ${resp.status}).`);
+        setDiscordBusy(false);
+        return;
+      }
+
+      if (data.expectedOrigin && window.location.origin !== data.expectedOrigin) {
+        setDiscordMsg(
+          `Discord login cookies must run on ${data.appUrl || data.expectedOrigin} (you are currently on ${window.location.origin}). Open that URL directly to connect Discord.`
+        );
+        setDiscordBusy(false);
+        return;
+      }
+
       const w = 520;
       const h = 700;
       const left = window.screenX + Math.max(0, (window.outerWidth - w) / 2);
       const top = window.screenY + Math.max(0, (window.outerHeight - h) / 2);
+      // Open Discord's authorization URL directly — never a container route!
       const popup = window.open(
-        '/api/auth/discord/start',
+        data.url,
         'discord_oauth_popup',
         `width=${w},height=${h},left=${left},top=${top},popup=yes`
       );
       if (!popup) {
         setDiscordMsg('Popup was blocked by your browser. Please allow popups for this site and try again.');
+        setDiscordBusy(false);
         return;
       }
-      const poll = window.setInterval(async () => {
-        if (popup.closed) {
-          window.clearInterval(poll);
-          const st = await refreshDiscordStatus();
-          if (st?.connected) {
-            await handleSyncCharactersToDiscord(true);
-          }
+
+      discordPopupRef.current = popup;
+      stopDiscordPopupPoll();
+      discordPollRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopDiscordPopupPoll();
+        discordPopupRef.current = null;
+        setDiscordBusy(false);
+        const st = await refreshDiscordStatus();
+        if (st?.connected) {
+          await handleSyncCharactersToDiscord(true);
         }
       }, 600);
     } catch (err) {
       setDiscordMsg(err instanceof Error ? err.message : 'Could not initiate Discord OAuth.');
-    } finally {
       setDiscordBusy(false);
     }
   }
@@ -1573,6 +1626,30 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {discordStatus?.expectedOrigin &&
+                      typeof window !== 'undefined' &&
+                      window.location.origin !== discordStatus.expectedOrigin && (
+                        <div className="px-2.5 py-2 border border-[var(--warn)] bg-[var(--bg-canvas)] text-[var(--ink-main)] text-[11px] space-y-1">
+                          <div>
+                            <strong>Origin mismatch detected:</strong> Discord OAuth callbacks land on{' '}
+                            <code className="font-mono-num">{discordStatus.expectedOrigin}</code>, so cookies set on{' '}
+                            <code className="font-mono-num">{window.location.origin}</code> will not be sent back.
+                          </div>
+                          <div>
+                            Open{' '}
+                            <a
+                              href={discordStatus.appUrl || discordStatus.expectedOrigin}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline font-semibold text-indigo-400"
+                            >
+                              {discordStatus.appUrl || discordStatus.expectedOrigin}
+                            </a>{' '}
+                            directly in a browser tab to connect Discord.
+                          </div>
+                        </div>
+                      )}
 
                     {discordMsg && (
                       <div className="px-2.5 py-1.5 border border-indigo-400/50 bg-[var(--bg-canvas)] text-[var(--ink-main)] text-[11px]">

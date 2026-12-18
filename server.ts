@@ -21,18 +21,22 @@ import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   buildDiscordMultipartBody,
-  clearOAuthCookie,
   createOAuthSession,
   createOAuthState,
   discordCharStore,
   getAppBaseUrl,
+  getAppUrl,
   getExpectedOrigin,
   getOAuthSession,
+  getRedirectUri,
+  getSessionCookieOptions,
+  getStateCookieOptions,
+  isAllowedOAuthOrigin,
   isTrustedOrigin,
   oauthSessionStore,
+  renderOAuthCallbackHtml,
   resolveCharacterAttachment,
   saveSyncedCharacters,
-  setOAuthCookie,
   verifyAndConsumeState,
   verifyDiscordSignature,
   type DiscordOAuthUser,
@@ -84,22 +88,25 @@ async function startServer() {
     }),
   );
 
-  // ── Discord OAuth2: Get authorization URL ──────────────────────────────────
-  const handleGetAuthUrl = (req: Request, res: Response, redirect = false) => {
+  // ── Discord OAuth2: Get authorization URL (returns Discord URL for direct popup) ─
+  const handleGetAuthUrl = (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getDiscordConfig();
     if (!cfg.clientId || !cfg.clientSecret) {
       res.status(503).json({
         configured: false,
         error:
-          'Discord OAuth is not configured yet. Add DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in AI Studio Secrets.',
+          'Discord OAuth is not configured yet. Add DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in Settings > Secrets.',
       });
       return;
     }
     const { state, nonce } = createOAuthState();
-    setOAuthCookie(res, `${STATE_COOKIE_NAME}_${state}`, nonce, 600, req);
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...getStateCookieOptions(),
+      maxAge: 10 * 60 * 1000,
+    });
 
-    const redirectUri = `${getAppBaseUrl(req)}/auth/callback`;
+    const redirectUri = getRedirectUri('/auth/callback');
     const params = new URLSearchParams({
       client_id: cfg.clientId,
       response_type: 'code',
@@ -109,84 +116,71 @@ async function startServer() {
       prompt: 'consent',
     });
     const url = `https://discord.com/oauth2/authorize?${params.toString()}`;
-    if (redirect) {
-      res.redirect(url);
-      return;
-    }
-    res.json({ configured: true, url });
+    res.json({
+      configured: true,
+      url,
+      appUrl: getAppUrl(),
+      expectedOrigin: getExpectedOrigin(),
+      redirectUri,
+    });
   };
 
-  app.get(['/api/auth/url', '/api/auth/discord/url'], (req, res) => handleGetAuthUrl(req, res));
-  app.get('/api/auth/discord/start', (req, res) => handleGetAuthUrl(req, res, true));
+  app.get(['/api/auth/url', '/api/auth/discord/url'], handleGetAuthUrl);
 
   // ── Discord OAuth2: Callback (both with and without trailing slash) ────────
   const handleOAuthCallback = async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getDiscordConfig();
-    const expectedOrigin = getExpectedOrigin(req);
-    const sendPopupResult = (ok: boolean, message: string) => {
-      const safeMsg = message.replace(/[<>&"'`]/g, '');
-      const eventType = ok ? 'OAUTH_AUTH_SUCCESS' : 'OAUTH_AUTH_ERROR';
+    const sendPopupResult = (ok: boolean, message: string, statusCode?: number) => {
+      // Never return 502/503/504 from /auth/callback (Nginx intercepts them with warmup.html)
+      const code = statusCode ?? (ok ? 200 : 400);
       res
-        .status(ok ? 200 : 400)
+        .status(code)
         .setHeader('Content-Type', 'text/html; charset=utf-8')
-        .send(`<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8" /><title>Discord Sign-In</title></head>
-<body style="font-family:system-ui,sans-serif;background:#0a0b0d;color:#e4e4e7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
-  <div>
-    <h2 style="margin:0 0 8px 0;font-size:16px;">${ok ? 'Discord Connected' : 'Discord Connection Failed'}</h2>
-    <p style="margin:0;font-size:13px;color:#a1a1aa;">${safeMsg}</p>
-  </div>
-  <script>
-    (function () {
-      try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(${JSON.stringify({ type: eventType, provider: 'discord', message: safeMsg })}, ${JSON.stringify(expectedOrigin)});
-        }
-      } catch (e) {}
-      setTimeout(function () { window.close(); }, ${ok ? 350 : 1800});
-    })();
-  </script>
-</body>
-</html>`);
+        .send(renderOAuthCallbackHtml(ok, message));
     };
-
-    if (!cfg.clientId || !cfg.clientSecret) {
-      sendPopupResult(false, 'Server is missing DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET.');
-      return;
-    }
 
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
     const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
+    const cookieNonce =
+      typeof req.cookies?.[STATE_COOKIE_NAME] === 'string'
+        ? req.cookies[STATE_COOKIE_NAME]
+        : undefined;
 
-    const stateCookieName = /^[a-f0-9]{48}$/.test(state) ? `${STATE_COOKIE_NAME}_${state}` : null;
-    const cookieNonce = stateCookieName ? req.cookies?.[stateCookieName] : undefined;
-    if (stateCookieName) clearOAuthCookie(res, stateCookieName, req);
+    res.clearCookie(STATE_COOKIE_NAME, getStateCookieOptions());
+
+    if (!cfg.clientId || !cfg.clientSecret) {
+      sendPopupResult(false, 'Server is missing DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET.', 500);
+      return;
+    }
 
     if (oauthErr) {
-      sendPopupResult(false, `Discord returned: ${oauthErr}`);
+      sendPopupResult(false, `Discord returned: ${oauthErr}`, 400);
       return;
     }
 
-    if (!code || !stateCookieName) {
-      sendPopupResult(false, 'Discord callback is missing a code or valid OAuth state. Start a fresh login.');
+    if (!code || !state) {
+      sendPopupResult(false, 'Discord callback is missing a code or OAuth state. Start a fresh login.', 400);
       return;
     }
 
-    if (typeof cookieNonce !== 'string' || !cookieNonce) {
-      sendPopupResult(false, 'The cookie for this Discord login attempt is missing. Start a fresh login directly from the deployed app.');
+    if (!cookieNonce) {
+      sendPopupResult(
+        false,
+        `Your browser did not send the OAuth login cookie. Open the app directly at ${getAppUrl()} (not a custom domain or Incognito blocking third-party cookies) and click Connect Discord again.`,
+        400,
+      );
       return;
     }
 
     if (!verifyAndConsumeState(state, cookieNonce)) {
-      sendPopupResult(false, 'Invalid or expired OAuth state. Please try connecting again.');
+      sendPopupResult(false, 'Invalid or expired OAuth state. Please try connecting again.', 400);
       return;
     }
 
     try {
-      const redirectUri = `${getAppBaseUrl(req)}/auth/callback`;
+      const redirectUri = getRedirectUri('/auth/callback');
       const body = new URLSearchParams({
         client_id: cfg.clientId,
         client_secret: cfg.clientSecret,
@@ -202,13 +196,13 @@ async function startServer() {
       });
 
       if (!tokenResp.ok) {
-        sendPopupResult(false, `Discord token exchange failed (${tokenResp.status}).`);
+        sendPopupResult(false, `Discord token exchange failed (${tokenResp.status}).`, 500);
         return;
       }
 
       const tokenJson = (await tokenResp.json()) as { access_token?: string };
       if (!tokenJson.access_token) {
-        sendPopupResult(false, 'Discord did not return an access token.');
+        sendPopupResult(false, 'Discord did not return an access token.', 500);
         return;
       }
 
@@ -216,7 +210,7 @@ async function startServer() {
         headers: { Authorization: `Bearer ${tokenJson.access_token}` },
       });
       if (!meResp.ok) {
-        sendPopupResult(false, `Failed to load Discord profile (${meResp.status}).`);
+        sendPopupResult(false, `Failed to load Discord profile (${meResp.status}).`, 500);
         return;
       }
 
@@ -240,15 +234,17 @@ async function startServer() {
       };
 
       const sessionId = createOAuthSession(discordUser, tokenJson.access_token);
-      setOAuthCookie(res, SESSION_COOKIE_NAME, sessionId, 7 * 24 * 60 * 60, req);
-      sendPopupResult(true, 'You can close this window and return to 3G3 & CORPS Workbench.');
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...getSessionCookieOptions(),
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      sendPopupResult(true, 'You can close this window and return to 3G3 & CORPS Workbench.', 200);
     } catch {
-      sendPopupResult(false, 'Unexpected error completing Discord sign-in.');
+      sendPopupResult(false, 'Unexpected error completing Discord sign-in.', 500);
     }
   };
 
-  app.get('/auth/callback', handleOAuthCallback);
-  app.get('/auth/callback/', handleOAuthCallback);
+  app.get(['/auth/callback', '/auth/callback/'], handleOAuthCallback);
 
   // ── Discord OAuth2: Session status & logout ────────────────────────────────
   const handleStatus = (req: Request, res: Response) => {
@@ -263,6 +259,9 @@ async function startServer() {
       connected: Boolean(session),
       discordUser: session ? session.discordUser : null,
       syncedCount,
+      appUrl: getAppUrl(),
+      expectedOrigin: getExpectedOrigin(),
+      redirectUri: getRedirectUri('/auth/callback'),
       gateway: getDiscordGatewayStatus(),
     });
   };
@@ -271,7 +270,7 @@ async function startServer() {
   app.get('/api/discord/status', handleStatus);
 
   const handleLogout = (req: Request, res: Response) => {
-    if (!isTrustedOrigin(req)) {
+    if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
       return;
     }
@@ -280,7 +279,7 @@ async function startServer() {
         ? req.cookies[SESSION_COOKIE_NAME]
         : '';
     if (sid) oauthSessionStore.delete(sid);
-    clearOAuthCookie(res, SESSION_COOKIE_NAME, req);
+    res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
     res.json({ ok: true });
   };
   app.post('/api/auth/logout', handleLogout);
@@ -288,7 +287,7 @@ async function startServer() {
 
   // ── Discord Bot: Sync authenticated user's characters for /randomchar ──────
   app.post('/api/discord/sync-characters', (req: Request, res: Response) => {
-    if (!isTrustedOrigin(req)) {
+    if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
       return;
     }
@@ -421,7 +420,7 @@ async function startServer() {
 
   // ── Discord Bot: Authenticated local tester for !corps / !co commands ──────
   app.post('/api/discord/test-command', async (req: Request, res: Response) => {
-    if (!isTrustedOrigin(req)) {
+    if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
       return;
     }
@@ -463,7 +462,7 @@ async function startServer() {
 
   // ── Discord Bot: Register /randomchar slash command ────────────────────────
   app.post('/api/discord/register-commands', async (req: Request, res: Response) => {
-    if (!isTrustedOrigin(req)) {
+    if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
       return;
     }
@@ -516,7 +515,7 @@ async function startServer() {
 
   // ── Discord Bot: Post or preview a random character from connected user ────
   app.post('/api/discord/send-random', async (req: Request, res: Response) => {
-    if (!isTrustedOrigin(req)) {
+    if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
       return;
     }

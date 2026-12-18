@@ -137,20 +137,36 @@ hydrateDiscordBotStateOnce();
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
 
-export function getAppBaseUrl(req: Request): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+export function getAppUrl(): string {
+  const configured = (process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
   if (configured) return configured;
+  return 'http://localhost:3000';
+}
+
+export function getAppBaseUrl(req?: Request): string {
+  const configured = (process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  if (!req) return 'http://localhost:3000';
   const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
   const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
   return `${proto}://${host}`;
 }
 
-export function getExpectedOrigin(req: Request): string {
+export function getRedirectUri(callbackPath = '/auth/callback'): string {
+  return `${getAppUrl()}${callbackPath}`;
+}
+
+export function getExpectedOrigin(req?: Request): string {
   try {
     return new URL(getAppBaseUrl(req)).origin;
   } catch {
-    return `http://${req.get('host') || 'localhost:3000'}`;
+    return `http://${req?.get('host') || 'localhost:3000'}`;
   }
+}
+
+export function isAllowedOAuthOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return false;
+  return originHeader === getExpectedOrigin();
 }
 
 export function isTrustedOrigin(req: Request): boolean {
@@ -170,23 +186,51 @@ export function isTrustedOrigin(req: Request): boolean {
   return false;
 }
 
-export function setOAuthCookie(res: Response, name: string, value: string, maxAgeSec: number, req: Request): void {
-  const baseUrl = getAppBaseUrl(req);
-  const isHttps = baseUrl.startsWith('https://');
+export function getStateCookieOptions() {
+  const isHttps = getAppUrl().startsWith('https://');
   // Never add Partitioned; SameSite=None requires Secure on HTTPS (use Lax on plain http localhost).
-  const attrs = [
-    `${name}=${encodeURIComponent(value)}`,
-    'Path=/',
-    'HttpOnly',
-    `Max-Age=${maxAgeSec}`,
-    isHttps ? 'SameSite=None' : 'SameSite=Lax',
-  ];
-  if (isHttps) attrs.push('Secure');
-  res.append('Set-Cookie', attrs.join('; '));
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    path: '/auth/callback',
+  };
+}
+
+export function getSessionCookieOptions() {
+  const isHttps = getAppUrl().startsWith('https://');
+  // Never add Partitioned; SameSite=None requires Secure on HTTPS (use Lax on plain http localhost).
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    path: '/',
+  };
+}
+
+export function setOAuthCookie(res: Response, name: string, value: string, maxAgeSec: number, req: Request): void {
+  const isHttps = getAppBaseUrl(req).startsWith('https://');
+  res.cookie(name, value, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+    maxAge: maxAgeSec * 1000,
+  });
 }
 
 export function clearOAuthCookie(res: Response, name: string, req: Request): void {
-  setOAuthCookie(res, name, '', 0, req);
+  const isHttps = getAppBaseUrl(req).startsWith('https://');
+  res.clearCookie(name, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+  });
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 export function pruneStateStore(): void {
@@ -215,9 +259,9 @@ export function pruneSessionStore(): void {
 
 export function createOAuthState(): { state: string; nonce: string } {
   pruneStateStore();
-  const state = crypto.randomBytes(24).toString('hex');
-  const nonce = crypto.randomBytes(24).toString('hex');
-  oauthStateStore.set(state, { nonce, createdAt: Date.now() });
+  const state = crypto.randomBytes(32).toString('hex');
+  const nonce = crypto.randomBytes(32).toString('hex');
+  oauthStateStore.set(state, { nonce: sha256Hex(nonce), createdAt: Date.now() });
   return { state, nonce };
 }
 
@@ -228,14 +272,48 @@ export function verifyAndConsumeState(state: string, cookieNonce: string | undef
   if (!entry) return false;
   oauthStateStore.delete(state); // Single-use
   const a = Buffer.from(entry.nonce, 'utf8');
-  const b = Buffer.from(cookieNonce, 'utf8');
+  const b = Buffer.from(sha256Hex(cookieNonce), 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
 
+export function renderOAuthCallbackHtml(success: boolean, message: string): string {
+  const safeMsg = String(message || (success ? 'Connected.' : 'Authentication failed.'))
+    .replace(/[<>&"'`]/g, '');
+  const payload = success
+    ? { type: 'OAUTH_AUTH_SUCCESS', provider: 'discord', message: safeMsg }
+    : { type: 'OAUTH_AUTH_ERROR', provider: 'discord', error: safeMsg, message: safeMsg };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Discord Sign-In</title></head>
+<body style="font-family:system-ui,sans-serif;background:#0a0b0d;color:#e4e4e7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+  <div style="max-width:440px;">
+    <h2 style="margin:0 0 8px 0;font-size:16px;">${success ? 'Discord Connected' : 'Discord Connection Failed'}</h2>
+    <p style="margin:0;font-size:13px;color:#a1a1aa;line-height:1.5;">${safeMsg}</p>
+  </div>
+  <script>
+    (function () {
+      var msg = ${safeJson};
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(msg, window.location.origin);
+          setTimeout(function () { window.close(); }, ${success ? 300 : 2500});
+          return;
+        }
+      } catch (e) {}
+      if (${success ? 'true' : 'false'}) {
+        window.location.href = '/';
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 export function createOAuthSession(discordUser: DiscordOAuthUser, accessToken: string): string {
   pruneSessionStore();
-  const sessionId = crypto.randomBytes(24).toString('hex');
+  const sessionId = crypto.randomBytes(32).toString('hex');
   oauthSessionStore.set(sessionId, {
     discordUser,
     accessToken,
