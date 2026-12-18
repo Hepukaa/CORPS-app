@@ -1802,21 +1802,27 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   };
 }
 
+export type MeleeDamageModeType = 'auto' | 'cut' | 'puncture' | 'blunt' | 'entangle';
+
 export interface MeleeInput {
   tl: number;
   len: number;
   m: number;
   k1: number;
   k2: number;
+  dmgType1?: MeleeDamageModeType;
+  dmgType2?: MeleeDamageModeType;
   conc: number;
   qual: number;
   tld: number;
   en: number; // 0=none, 1=stun, 2=vibroblade, 3=monofilament (TL13+), 4=thermal/plasma (TL14+)
   wood: boolean;
-  str?: number; // User CORPS STR for total melee DV & throw range
+  str?: number; // User STR for total melee DV, throw range, and 1H/2H handedness check
+  strSystem?: 'corps' | 'spacetime'; // Which system STR scale to evaluate (CORPS avg 5 vs SpaceTime/TL avg 10)
   thrown?: boolean; // Balanced for throwing
   parry?: boolean; // Optional custom / Defensive Guard (+1 Parry)
   useTwoHanded?: boolean; // Apply 3G3 p. 67 ×1.5 DV & +1 3G3 Init when using a 1H-capable weapon 2H
+  useOneHanded?: boolean; // Apply 1H wield when a 2H (Normal) weapon is unlocked by high character STR
   allHaftAv?: boolean; // 3G3 pp. 67, 79, 82: All-haft / improvised ×0.25 AV (defaults on for K=5)
   avBpTrade?: number; // 3G3 p. 67: Trade AV ↔ BP 1-for-1 (positive = +AV / -BP, negative = -AV / +BP)
 }
@@ -1827,21 +1833,53 @@ export const DEFAULT_MELEE: MeleeInput = {
   m: 1.6,
   k1: 4,
   k2: -1,
+  dmgType1: 'auto',
+  dmgType2: 'auto',
   conc: 1,
   qual: 1,
   tld: 0,
   en: 0,
   wood: false,
-  str: 4,
+  str: 5,
+  strSystem: 'corps',
   thrown: false,
   parry: false,
   useTwoHanded: false,
+  useOneHanded: false,
   allHaftAv: false,
   avBpTrade: 0,
 };
 
+function resolveMeleeModeDmgType(
+  explicit: MeleeDamageModeType | undefined,
+  kIdx: number
+): 'cut' | 'puncture' | 'blunt' | 'entangle' {
+  if (explicit && explicit !== 'auto') return explicit;
+  if (kIdx === 0) return 'entangle';
+  if (kIdx === 1) return 'blunt';
+  if (kIdx === 2) return 'puncture';
+  return 'cut';
+}
+
+function meleeDmgTypeLabel(t: 'cut' | 'puncture' | 'blunt' | 'entangle'): string {
+  switch (t) {
+    case 'cut':
+      return 'Cut';
+    case 'puncture':
+      return 'Puncture';
+    case 'blunt':
+      return 'Blunt';
+    case 'entangle':
+      return 'Entangle';
+  }
+}
+
+function meleeInitMultiplier(t: 'cut' | 'puncture' | 'blunt' | 'entangle'): number {
+  return t === 'puncture' ? 10 : 20;
+}
+
 function meleeConvSummary(dv: number): string {
-  const ms = Math.round(dv / 4 - 1);
+  const ms = Math.round(dv / 4) - 1;
   const avgStrDv = Math.max(0, 1 + ms);
   return `TimeLords ${r(dv, 0)} · CORPS ${signed(ms)} (DV ${avgStrDv} @ avg STR) · GURPS avg ${r(0.26 * Math.pow(dv, 1.12), 1)} · Hero avg ${r(8.37 * log10(Math.max(1, dv)) - 6.5, 1)} · MasterBook ${r(8.3 * Math.pow(dv, 0.25), 0)} · Trav. pen ${Math.max(0, Math.floor(Math.pow(dv, 0.43) - 1))} · TNE ${tneDmg(dv)}`;
 }
@@ -1853,12 +1891,20 @@ export function calcMelee(v: MeleeInput): CalcResult {
   if (v.len <= 0 || v.m <= 0) {
     return { title: 'Melee', rows: [{ type: 'error', message: 'Enter length (cm) and mass (kg) > 0.' }] };
   }
-  const loc = Math.max(0.5, v.len / 15);
+  // 3G3 p. 67: Locations = ceil(lengthCm / 15), massXLocs = massKg * Locations
+  const loc = Math.max(1, Math.ceil(v.len / 15));
   const mx = v.m * loc;
   const dvCalc = (a: number) => Math.round(Math.pow(mx, 0.25) * a);
   const monoBonus = v.en === 3 ? 6 : v.en === 4 ? 9 : 0;
   const d1 = dvCalc(kv) + monoBonus;
-  const d2 = v.k2 >= 0 ? dvCalc(K[v.k2]) + monoBonus : null;
+  const hasSecondary = v.k2 >= 0;
+  const d2 = hasSecondary ? dvCalc(K[v.k2]) + monoBonus : null;
+
+  const mode1Type = resolveMeleeModeDmgType(v.dmgType1, v.k1);
+  const mode2Type = hasSecondary ? resolveMeleeModeDmgType(v.dmgType2, v.k2) : null;
+  const mode1Label = meleeDmgTypeLabel(mode1Type);
+  const mode2Label = mode2Type ? meleeDmgTypeLabel(mode2Type) : null;
+  const modeLabels = mode2Label ? `${mode1Label} / ${mode2Label}` : mode1Label;
 
   // 3G3 pp. 67, 79, 82: Full AV vs All-haft / Improvised (×0.25, min 2 in 3G3; ceil(base_cAv * 0.25) in CORPS)
   // Plus 3G3 p. 67 1-for-1 AV ↔ BP trade (min AV 2, min BP 1)
@@ -1872,18 +1918,29 @@ export function calcMelee(v: MeleeInput): CalcResult {
   const baseAv = Math.max(2, rawBaseAv + trade);
   const av = isAllHaftAv ? Math.max(2, Math.ceil(baseAv * 0.25)) : baseAv;
   const bp = Math.max(1, rawBp - trade);
-  const im = [20, 20, 10, 20, 20][v.k1] || 20;
-  const I = v.m * loc * im;
-  const ib = initOf(I);
-  const ini = ib - v.conc;
-  // 3G3 p. 68: Thrown Initiative uses multiplier ×5
+
+  // 3G3 pp. 67–68: Independent mode Initiative (×20 Cut/Blunt/Entangle, ×10 Thrust/Puncture, ×5 Thrown)
+  const im1 = meleeInitMultiplier(mode1Type);
+  const ini1 = initOf(v.m * loc * im1) - v.conc;
+  const im2 = mode2Type ? meleeInitMultiplier(mode2Type) : null;
+  const ini2 = im2 !== null ? initOf(v.m * loc * im2) - v.conc : null;
   const thrownIni3 = initOf(v.m * loc * 5) - v.conc;
   const thrownIniC = Math.ceil(thrownIni3 / 2);
 
-  // 3G3 p. 67 1H thresholds: <8 unbalanced (K9) / lash (K3), <10 balanced (K8) / improvised (K5), <12 thrusting (K7)
-  const lim = [8, 10, 12, 10, 8][v.k1] || 8;
-  const oneH = mx < lim;
-  const using2HBonus = oneH && Boolean(v.useTwoHanded);
+  // 3G3 p. 67 Base human 1H thresholds: <8 unbalanced (K9)/lash (K3), <10 balanced (K8)/improvised (K5), <12 thrusting (K7)
+  const baseLimit = [8, 10, 12, 10, 8][v.k1] || 8;
+  const oneH = mx < baseLimit;
+  const baseHandedness: '1H (Normal)' | '2H (Normal)' = oneH ? '1H (Normal)' : '2H (Normal)';
+  const strSystem: 'corps' | 'spacetime' = v.strSystem === 'spacetime' ? 'spacetime' : 'corps';
+  const normStr = strSystem === 'spacetime' ? 10 : 5;
+  const checkStr = Math.max(1, Math.round(v.str ?? normStr));
+  const corpsUserStr = strSystem === 'spacetime' ? Math.max(1, Math.round(checkStr / 2)) : checkStr;
+  const strLimit = baseLimit * Math.pow(checkStr / normStr, 2);
+  const reqStr1H = Math.max(1, Math.ceil(normStr * Math.sqrt(Math.max(0.01, mx) / baseLimit)));
+  const oneHUnlocked = !oneH && checkStr > normStr && mx < strLimit;
+  const weakRequires2H = oneH && mx >= strLimit;
+  const using1HOverride = oneHUnlocked && Boolean(v.useOneHanded);
+  const using2HBonus = oneH && !weakRequires2H && Boolean(v.useTwoHanded);
 
   const iaM = v.qual === 0 ? 0 : v.qual === 1 ? 1 : 2;
   const tlM = v.tld >= 0 ? Math.pow(v.tld + 1, 2) : 1 / Math.pow(Math.abs(v.tld) + 1, 2);
@@ -1892,27 +1949,38 @@ export function calcMelee(v: MeleeInput): CalcResult {
   const cost = mx2 * mx2 * tlM * enM * (v.qual === 2 ? 4 : 1) * (v.parry ? 1.25 : 1) * (v.thrown ? 1.15 : 1);
   const bk = bulk(v.m * 1000, v.len, v.tl, [5, 4, 3, 2]);
 
-  // CORPS p. 45 / 3G3 p. 82: Melee DV adds weapon modifier to Punch/STR base damage floor((STR + 2) / 4)
-  const userStr = Math.max(1, Math.round(v.str ?? 4));
-  const basePunchDv = Math.floor((userStr + 2) / 4);
-  const sb = Math.round(mx2 / 4 - 1);
-  // 3G3 p. 67: Only 1H-capable weapons gain ×1.5 DV and +1 3G3 Init when wielded two-handed
-  const sb2H = oneH ? Math.round((mx2 * 1.5) / 4 - 1) : sb;
-  const minStr = Math.max(1, Math.ceil(Math.sqrt(mx)));
-  const totalCorpsDv1H = Math.max(0, basePunchDv + sb);
-  const totalCorpsDv2H = oneH ? Math.max(0, basePunchDv + sb2H) : totalCorpsDv1H;
-  const activeSb = using2HBonus ? sb2H : sb;
-  const activeTotalCorpsDv = using2HBonus ? totalCorpsDv2H : totalCorpsDv1H;
+  // CORPS p. 45 / 3G3 p. 82: Melee DV adds weapon modifier Math.round(3g3Dv / 4) - 1 to Punch/STR base damage floor((STR + 2) / 4)
+  const basePunchDv = Math.floor((corpsUserStr + 2) / 4);
   const activeD1 = using2HBonus ? Math.round(d1 * 1.5) : d1;
   const activeD2 = d2 !== null ? (using2HBonus ? Math.round(d2 * 1.5) : d2) : null;
+  const sb1Base = Math.round(d1 / 4) - 1;
+  const sb1TwoH = oneH ? Math.round((d1 * 1.5) / 4) - 1 : sb1Base;
+  const sb1 = Math.round(activeD1 / 4) - 1;
+  const sb2 = activeD2 !== null ? Math.round(activeD2 / 4) - 1 : null;
+  const dualSbStr = sb2 !== null ? `${signed(sb1)}/${signed(sb2)}` : signed(sb1);
+  const sb = Math.round(mx2 / 4) - 1;
+  const sb2H = oneH ? Math.round((mx2 * 1.5) / 4) - 1 : sb;
+  const minStr = reqStr1H;
+  const totalCorpsDv1H = Math.max(0, basePunchDv + sb1Base);
+  const totalCorpsDv2H = oneH ? Math.max(0, basePunchDv + sb1TwoH) : totalCorpsDv1H;
+  const activeTotalCorpsDv1 = Math.max(0, basePunchDv + sb1);
+  const activeTotalCorpsDv2 = sb2 !== null ? Math.max(0, basePunchDv + sb2) : null;
+  const activeSb = sb1;
+  const activeTotalCorpsDv = activeTotalCorpsDv1;
 
   const cSize = csize(bk.sz, bk.L, v.m / bk.L) + (v.wood ? 2 : 0);
   const baseCAv = Math.ceil((baseAv * 2) / 3);
   const cAv = isAllHaftAv ? Math.max(1, Math.ceil(baseCAv * 0.25)) : baseCAv;
   const cLen = v.len <= 15 ? 1 : v.len <= 25 ? 2 : v.len <= 50 ? 3 : v.len <= 100 ? 4 : v.len <= 200 ? 5 : 6;
-  const effIni = using2HBonus ? ini + 1 : ini;
+  const effIni1 = using2HBonus ? ini1 + 1 : ini1;
+  const effIni2 = ini2 !== null ? (using2HBonus ? ini2 + 1 : ini2) : null;
+  const effIni = effIni1;
   // 3G3 v1.1 p. 80: Halve Initiative rounding towards better (higher)
-  const cIni = Math.ceil(effIni / 2);
+  const cIni1 = Math.ceil(effIni1 / 2);
+  const cIni2 = effIni2 !== null ? Math.ceil(effIni2 / 2) : null;
+  const cIni = cIni1;
+  const effIniSummary = effIni2 !== null ? `${signed(effIni1)}/${signed(effIni2)}` : signed(effIni1);
+  const cIniSummary = cIni2 !== null ? `${signed(cIni1)}/${signed(cIni2)}` : signed(cIni1);
 
   const av3g3Str = isAllHaftAv
     ? `${av} (all-haft / improvised ×0.25 of ${baseAv}, min 2${trade !== 0 ? `, AV↔BP ${signed(trade)}` : ''})`
@@ -1930,36 +1998,61 @@ export function calcMelee(v: MeleeInput): CalcResult {
         ? `${Math.ceil(baseCAv * 1.5)}/${Math.ceil(baseCAv * 0.25)} (tool head/haft)`
         : `${cAv} (full reinforced blade/body)`;
 
-  const throwMaxM = v.thrown ? Math.max(3, Math.round((userStr * 5) / Math.pow(Math.max(0.2, v.m), 0.6))) : 0;
+  const throwMaxM = v.thrown ? Math.max(3, Math.round((corpsUserStr * 5) / Math.pow(Math.max(0.2, v.m), 0.6))) : 0;
   const throwRm = v.thrown ? (v.m <= 0.5 ? 1 : 0) + (v.qual === 2 ? 1 : 0) : 0;
 
   const fmtModOp = (n: number) => (n >= 0 ? `+ ${n}` : `− ${Math.abs(n)}`);
-  const corpsDvDisplay = !oneH
-    ? `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb)} = DV ${totalCorpsDv1H}`
-    : using2HBonus
-      ? `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb2H)} = DV ${totalCorpsDv2H} (2H active; 1H: ${signed(sb)} = DV ${totalCorpsDv1H})`
-      : `Base ${basePunchDv} (STR ${userStr}) ${fmtModOp(sb)} = DV ${totalCorpsDv1H} (1H) / ${signed(sb2H)} = DV ${totalCorpsDv2H} (2H)`;
+  const corpsDvDisplay =
+    sb2 !== null && activeTotalCorpsDv2 !== null
+      ? `Base ${basePunchDv} (CORPS STR ${corpsUserStr}) · ${mode1Label} ${fmtModOp(sb1)} = DV ${activeTotalCorpsDv1} / ${mode2Label} ${fmtModOp(sb2)} = DV ${activeTotalCorpsDv2}${using2HBonus ? ' (2H active)' : ''}`
+      : !oneH
+        ? `Base ${basePunchDv} (CORPS STR ${corpsUserStr}) ${fmtModOp(sb1)} = DV ${activeTotalCorpsDv1}`
+        : using2HBonus
+          ? `Base ${basePunchDv} (CORPS STR ${corpsUserStr}) ${fmtModOp(sb1TwoH)} = DV ${totalCorpsDv2H} (2H active; 1H: ${signed(sb1Base)} = DV ${totalCorpsDv1H})`
+          : `Base ${basePunchDv} (CORPS STR ${corpsUserStr}) ${fmtModOp(sb1Base)} = DV ${totalCorpsDv1H} (1H) / ${signed(sb1TwoH)} = DV ${totalCorpsDv2H} (2H)`;
+
+  const corpsDamageTypeStr =
+    v.en === 4
+      ? `Lethal (Thermal · ${modeLabels}, ½ non-hardened AV)`
+      : v.en === 2 || v.en === 3
+        ? `Lethal (AP · ${modeLabels}, ½ target AV)`
+        : mode1Type === 'blunt' && (!mode2Type || mode2Type === 'blunt')
+          ? `Combination (${modeLabels})`
+          : `Lethal (${modeLabels})`;
+
+  const meleeHandsStr = !oneH
+    ? using1HOverride
+      ? '1H (STR Unlocked · 2H Normal)'
+      : '2H (Normal)'
+    : weakRequires2H
+      ? '2H (Req. for STR)'
+      : using2HBonus
+        ? '2H (1H-capable)'
+        : '1H (Normal)';
 
   if (v.en === 3 && v.tl < 13) rows.push({ type: 'error', message: 'Monofilament / molecular blades normally require TL 13+.' });
   if (v.en === 4 && v.tl < 14) rows.push({ type: 'error', message: 'Thermal / plasma blades normally require TL 14+.' });
-  if (userStr < minStr) {
-    rows.push({ type: 'error', message: `Weapon leverage requires ~STR ${minStr} (current user STR ${userStr}); expect −1 skill/Init penalty unless 2H.` });
+  if (weakRequires2H) {
+    rows.push({
+      type: 'error',
+      message: `Requires 2H for ${strSystem === 'spacetime' ? 'SpaceTime' : 'CORPS'} STR ${checkStr} (M×Locs ${r(mx, 1)} ≥ limit ${r(strLimit, 1)}; needs STR ${reqStr1H} for 1H).`,
+    });
   }
 
   rows.push(
     { type: 'section', label: '3G3 Melee Stats' },
     {
       type: 'data',
-      label: 'Damage Value (primary)',
+      label: `Primary DV (${mode1Label})`,
       value: using2HBonus
         ? `${activeD1} (1H: ${d1} ×1.5) → ${meleeConvSummary(activeD1)}`
         : `${d1} → ${meleeConvSummary(d1)}`,
     }
   );
-  if (d2 !== null && activeD2 !== null) {
+  if (d2 !== null && activeD2 !== null && mode2Label) {
     rows.push({
       type: 'data',
-      label: 'Damage Value (secondary)',
+      label: `Secondary DV (${mode2Label})`,
       value: using2HBonus
         ? `${activeD2} (1H: ${d2} ×1.5) → ${meleeConvSummary(activeD2)}`
         : `${d2} → ${meleeConvSummary(d2)}`,
@@ -1968,22 +2061,26 @@ export function calcMelee(v: MeleeInput): CalcResult {
   rows.push(
     {
       type: 'data',
-      label: 'Hands & Min STR',
-      value: `${
-        oneH
-          ? using2HBonus
-            ? 'One-handed — Used 2H (×1.5 DV & +1 3G3 Init active)'
-            : 'One-handed (×1.5 DV & +1 3G3 Init if used 2H)'
-          : 'Two-handed required (base DV is 2H; no extra ×1.5 bonus)'
-      } · Est. Min STR ${minStr}`,
+      label: 'Base Handedness & STR Check (3G3 p. 67)',
+      value: `${baseHandedness} · Locs ${loc}, M×L ${r(mx, 1)} (Normal lim ${baseLimit}) · ${
+        !oneH
+          ? oneHUnlocked
+            ? `1H Unlocked at ${strSystem === 'spacetime' ? 'ST' : 'CORPS'} STR ${checkStr} (limit ${r(strLimit, 1)})${using1HOverride ? ' — Wielded 1H' : ' — Wielded 2H'}`
+            : `2H Only — Requires ${strSystem === 'spacetime' ? 'SpaceTime' : 'CORPS'} STR ${reqStr1H} for 1-handed use`
+          : weakRequires2H
+            ? `Requires 2H for STR ${checkStr} (Needs STR ${reqStr1H} for 1H)`
+            : using2HBonus
+              ? 'Used 2H (×1.5 DV & +1 3G3 Init active)'
+              : '1H Normal (×1.5 DV & +1 3G3 Init if used 2H)'
+      }`,
     },
     { type: 'data', label: 'Inherent Accuracy', value: `+${iaM}${v.parry ? ' · Optional Defensive Guard (+1 Parry)' : ''}` },
     { type: 'data', label: '3G3 Armor Value', value: av3g3Str },
     { type: 'data', label: '3G3 Body Points', value: `${r(bp, 1)}` },
     {
       type: 'data',
-      label: '3G3 Initiative',
-      value: using2HBonus ? `${signed(effIni)} (base ${signed(ini)} + 1 for 2H)` : signed(effIni),
+      label: hasSecondary ? `3G3 Initiative (${modeLabels})` : '3G3 Initiative',
+      value: using2HBonus ? `${effIniSummary} (base ${ini2 !== null ? `${signed(ini1)}/${signed(ini2)}` : signed(ini1)} + 1 for 2H)` : effIniSummary,
     }
   );
   if (v.en === 1) {
@@ -2013,7 +2110,7 @@ export function calcMelee(v: MeleeInput): CalcResult {
   if (v.thrown) {
     rows.push({
       type: 'data',
-      label: `Thrown Profile (STR ${userStr}, 3G3 p. 68)`,
+      label: `Thrown Profile (CORPS STR ${corpsUserStr}, 3G3 p. 68)`,
       value: `Balanced throw · Thrown Init ${signed(thrownIni3)} (CORPS ${signed(thrownIniC)}, ×5 mass factor) · CORPS RM ${throwRm} · Max Throw ~${throwMaxM} m`,
     });
   }
@@ -2027,20 +2124,11 @@ export function calcMelee(v: MeleeInput): CalcResult {
     {
       type: 'data',
       label: 'Damage type',
-      value:
-        v.en === 4
-          ? 'Lethal (thermal / cut, ½ non-hardened AV)'
-          : v.en === 2 || v.en === 3
-            ? 'Lethal (AP cut, ½ target AV)'
-            : v.k1 === 2
-              ? 'Lethal (puncture)'
-              : v.k1 <= 1
-                ? 'Combination (blunt)'
-                : 'Lethal (cut/blunt)',
+      value: corpsDamageTypeStr,
     },
     {
       type: 'data',
-      label: `CORPS DV (at STR ${userStr})`,
+      label: `CORPS DV (at CORPS STR ${corpsUserStr})`,
       value: corpsDvDisplay,
       accent: true,
     },
@@ -2052,15 +2140,15 @@ export function calcMelee(v: MeleeInput): CalcResult {
     },
     {
       type: 'data',
-      label: 'CORPS Initiative',
-      value: `${signed(cIni)}${using2HBonus ? ' (2H grip)' : ''}`,
+      label: hasSecondary ? `CORPS Initiative (${modeLabels})` : 'CORPS Initiative',
+      value: `${cIniSummary}${using2HBonus ? ' (2H grip)' : ''}`,
       accent: true,
     },
     { type: 'data', label: 'Reach / Length class', value: `${r(v.len / 100, 2)} m (Length ${cLen})` },
     { type: 'data', label: 'CORPS Size', value: `${cSize}${v.wood ? ' (wood +2)' : ''}` },
     { type: 'data', label: 'CORPS Armor Value', value: avStr },
     { type: 'data', label: 'Tech Level', value: `${v.tl}` },
-    { type: 'data', label: 'Cost', value: `${r(cost, 0)} Cr` }
+    { type: 'data', label: 'Cost (highest DV²)', value: `${r(cost, 0)} Cr` }
   );
   rows.push(
     ...buildCraftingBugRows({
@@ -2078,16 +2166,19 @@ export function calcMelee(v: MeleeInput): CalcResult {
   if (v.len > 400) meleeOutliers.push(`Extreme reach (${r(v.len / 100, 1)} m): Pike / lance / giant-scale weapon length.`);
 
   return {
-    title: `Melee · ${KO_OPTS[v.k1][1]} (TL${v.tl})`,
+    title: `Melee · ${KO_OPTS[v.k1][1]}${hasSecondary ? ` / ${KO_OPTS[v.k2][1]}` : ''} (TL${v.tl})`,
     hud: {
-      dv3: `${using2HBonus ? Math.round(mx2 * 1.5) : mx2}`,
-      dvc: `${signed(activeSb)} (DV ${activeTotalCorpsDv})`,
+      dv3: activeD2 !== null ? `${activeD1}/${activeD2}` : `${activeD1}`,
+      dvc:
+        sb2 !== null && activeTotalCorpsDv2 !== null
+          ? `${dualSbStr} (DV ${activeTotalCorpsDv1}/${activeTotalCorpsDv2})`
+          : `${signed(sb1)} (DV ${activeTotalCorpsDv1})`,
       rc: `Len ${cLen}`,
-      rm: `${!oneH ? '2H' : using2HBonus ? '1H→2H' : '1H'} · Skill ${signed(iaM - 1)}`,
+      rm: `${!oneH ? (using1HOverride ? '2H→1H*' : '2H') : weakRequires2H ? '1H→2H!' : using2HBonus ? '1H→2H' : '1H'} · Skill ${signed(iaM - 1)}`,
       mass: `${r(v.m, 2)} kg`,
       sz: `CORPS Size ${cSize}`,
-      ini: `${signed(effIni)} / ${signed(cIni)}`,
-      rof: v.thrown ? `Melee / Thrown ${throwMaxM}m` : 'Melee',
+      ini: `${effIniSummary} / ${cIniSummary}`,
+      rof: v.thrown ? `Melee / Thrown ${throwMaxM}m` : hasSecondary ? modeLabels : 'Melee',
       cost: `${r(cost, 0)} Cr`,
       visual: {
         kind: 'melee',
@@ -2107,38 +2198,52 @@ export function calcMelee(v: MeleeInput): CalcResult {
       derived: {
         d1,
         d2,
+        activeD1,
+        activeD2,
+        hasSecondary,
+        modeLabels,
         basePunchDv,
         sb,
+        sb1,
+        sb2,
+        dualSbStr,
         sb2H,
         activeSb,
         totalCorpsDv1H,
         totalCorpsDv2H,
         activeTotalCorpsDv,
+        activeTotalCorpsDv1,
+        activeTotalCorpsDv2,
         oneH,
+        baseHandedness,
+        oneHUnlocked,
+        weakRequires2H,
+        using1HOverride,
         using2HBonus,
+        reqStr1H,
+        strLimit,
         isAllHaftAv,
         baseAv,
         av,
         baseCAv,
         cAv,
         bp,
-        ini,
+        ini: ini1,
+        ini1,
+        ini2,
         effIni,
+        effIni1,
+        effIni2,
+        effIniSummary,
         cIni,
+        cIni1,
+        cIni2,
+        cIniSummary,
         cSize,
         cLen,
-        meleeHands: !oneH ? '2H' : using2HBonus ? '2H (1H-capable)' : '1H',
+        meleeHands: meleeHandsStr,
         meleeSkillMod: iaM - 1,
-        damageType:
-          v.en === 4
-            ? 'Lethal (thermal/cut)'
-            : v.en === 2 || v.en === 3
-              ? 'Lethal (AP cut)'
-              : v.k1 === 2
-                ? 'Lethal (p)'
-                : v.k1 <= 1
-                  ? 'Comb (b)'
-                  : 'Lethal (c/b)',
+        damageType: corpsDamageTypeStr,
         throwMaxM,
         throwRm,
         costCr: r(cost, 0),

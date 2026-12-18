@@ -313,6 +313,7 @@ export const ST_ATTR_ASPECT_GROUPS: STAttrAspectGroup[] = [
       { target: 'PER_sight', label: 'Sight / Keen Eyesight', shortLabel: 'Sight', parentAttr: 'PER' },
       { target: 'PER_hearing', label: 'Hearing / Directional Hearing', shortLabel: 'Hearing', parentAttr: 'PER' },
       { target: 'PER_smell_taste', label: 'Smell & Taste', shortLabel: 'Smell & Taste', parentAttr: 'PER' },
+      { target: 'PER_touch', label: 'Touch / Other Senses', shortLabel: 'Touch / Other', parentAttr: 'PER' },
       { target: 'PER_alertness', label: 'Light Sleeper / Alertness', shortLabel: 'Alertness', parentAttr: 'PER' },
       { target: 'PER_search', label: 'Observation / Tracking', shortLabel: 'Observation', parentAttr: 'PER' },
       { target: 'PER_custom', label: 'Custom Aspect...', shortLabel: 'Custom PER Aspect', parentAttr: 'PER', isCustom: true },

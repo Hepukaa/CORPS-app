@@ -449,13 +449,24 @@ export function calcG3Railgun(inp: G3RailgunInput): G3RailgunResult {
 // ── MELEE WEAPONS (3G3 v1.1) ────────────────────────────────────────────────
 
 export type G3MeleeKind = 'lash' | 'improvised' | 'thrust' | 'balanced_cut' | 'unbalanced_cut';
+export type G3MeleeDamageModeType = 'auto' | 'cut' | 'puncture' | 'blunt' | 'entangle';
 
-export const G3_MELEE_K: Record<G3MeleeKind, { label: string; k: number; defaultClass: STDamageClass; defaultSkill: string }> = {
-  lash: { label: 'Lash / Whip (K=3)', k: 3, defaultClass: 'III', defaultSkill: 'Melee Weapon' },
-  improvised: { label: 'Improvised / Club (K=5)', k: 5, defaultClass: 'IV', defaultSkill: 'Melee Weapon' },
-  thrust: { label: 'Thrusting / Spear / Dagger (K=7)', k: 7, defaultClass: 'I', defaultSkill: 'Knife' },
-  balanced_cut: { label: 'Balanced Cut / Sword (K=8)', k: 8, defaultClass: 'I', defaultSkill: 'Sword' },
-  unbalanced_cut: { label: 'Unbalanced Cut / Axe / Mace (K=9)', k: 9, defaultClass: 'II', defaultSkill: 'Melee Weapon' },
+export const G3_MELEE_K: Record<
+  G3MeleeKind,
+  {
+    label: string;
+    k: number;
+    defaultClass: STDamageClass;
+    defaultSkill: string;
+    defaultDmgType: 'cut' | 'puncture' | 'blunt' | 'entangle';
+    baseLimit: number;
+  }
+> = {
+  lash: { label: 'Lash / Whip (K=3)', k: 3, defaultClass: 'III', defaultSkill: 'Melee Weapon', defaultDmgType: 'entangle', baseLimit: 8 },
+  improvised: { label: 'Improvised / Club (K=5)', k: 5, defaultClass: 'IV', defaultSkill: 'Melee Weapon', defaultDmgType: 'blunt', baseLimit: 10 },
+  thrust: { label: 'Thrusting / Spear / Dagger (K=7)', k: 7, defaultClass: 'I', defaultSkill: 'Knife', defaultDmgType: 'puncture', baseLimit: 12 },
+  balanced_cut: { label: 'Balanced Cut / Sword (K=8)', k: 8, defaultClass: 'I', defaultSkill: 'Sword', defaultDmgType: 'cut', baseLimit: 10 },
+  unbalanced_cut: { label: 'Unbalanced Cut / Axe / Mace (K=9)', k: 9, defaultClass: 'II', defaultSkill: 'Melee Weapon', defaultDmgType: 'cut', baseLimit: 8 },
 };
 
 export interface G3MeleeInput {
@@ -467,20 +478,69 @@ export interface G3MeleeInput {
   dmgClass: STDamageClass;
   hands: '1H' | '1/2H' | '2H';
   skill?: string;
+  balance?: number; // 0..3 (-Init mass concentration)
+  primaryDmgType?: G3MeleeDamageModeType;
+  secondaryEnabled?: boolean;
+  secondaryKind?: G3MeleeKind;
+  secondaryDmgClass?: STDamageClass;
+  secondaryDmgType?: G3MeleeDamageModeType;
+  strSystem?: 'corps' | 'spacetime';
+  charStr?: number;
+  useOneHanded?: boolean;
+  useTwoHandedBonus?: boolean;
 }
 
 export interface G3MeleeResult {
   kFactor: number;
+  kFactorSecondary?: number;
   dv: number;
+  dvSecondary?: number;
+  corpsDv1: number;
+  corpsDv2?: number;
   av: number;
   bp: number;
   costCr: number;
   ia: number;
   init: number;
+  initSecondary?: number;
+  corpsInit1: number;
+  corpsInit2?: number;
   bulkLocs: number;
+  massXLocs: number;
+  baseLimit: number;
+  baseHandedness: '1H (Normal)' | '2H (Normal)';
+  strSystem: 'corps' | 'spacetime';
+  checkStr: number;
+  strLimit: number;
+  reqStr1H: number;
+  oneHUnlocked: boolean;
+  weakRequires2H: boolean;
+  effectiveHands: '1H' | '1/2H' | '2H';
+  combinedDmgType: string;
+  corpsDmgType: string;
+  modeLabels: string;
   bulkLabel: string;
   skill: string;
   lengthM: number;
+}
+
+function g3MeleeInitOf(m: number): number {
+  const t = [0.5, 1, 3, 10, 20, 40, 80, 160];
+  for (let i = 0; i < 8; i++) if (m <= t[i]) return 4 - i;
+  return -4 - Math.floor(Math.log2(m / 160));
+}
+
+function g3MeleeDmgLabel(t: 'cut' | 'puncture' | 'blunt' | 'entangle'): string {
+  switch (t) {
+    case 'cut':
+      return 'Cut';
+    case 'puncture':
+      return 'Puncture';
+    case 'blunt':
+      return 'Blunt';
+    case 'entangle':
+      return 'Entangle';
+  }
 }
 
 export function calcG3Melee(inp: G3MeleeInput): G3MeleeResult {
@@ -488,27 +548,117 @@ export function calcG3Melee(inp: G3MeleeInput): G3MeleeResult {
   const lenCm = Math.max(10, Number(inp.lenCm) || 85);
   const massKg = Math.max(0.1, Number(inp.massKg) || 1.2);
   const meta = G3_MELEE_K[inp.kind] || G3_MELEE_K.balanced_cut;
+  const balance = clamp(Math.round(inp.balance ?? 1), 0, 3);
 
-  // Exact 3G3 Melee formulas:
-  const dv = Math.max(1, Math.round(Math.pow((lenCm / 15) * massKg, 0.25) * meta.k));
+  // Exact 3G3 p. 67 Locations & Mass×Locations
+  const bulkLocs = Math.max(1, Math.ceil(lenCm / 15));
+  const rawMassXLocs = massKg * bulkLocs;
+  const massXLocs = Math.round(rawMassXLocs * 10) / 10;
+
+  // Base normal-human handedness (3G3 p. 67)
+  const baseLimit = meta.baseLimit;
+  const isBaseOneH = rawMassXLocs < baseLimit;
+  const baseHandedness: '1H (Normal)' | '2H (Normal)' = isBaseOneH ? '1H (Normal)' : '2H (Normal)';
+
+  // Character STR handedness check
+  const strSystem: 'corps' | 'spacetime' = inp.strSystem === 'corps' ? 'corps' : 'spacetime';
+  const normStr = strSystem === 'corps' ? 5 : 10;
+  const checkStr = Math.max(1, Math.round(inp.charStr ?? normStr));
+  const rawStrLimit = baseLimit * Math.pow(checkStr / normStr, 2);
+  const strLimit = Math.round(rawStrLimit * 10) / 10;
+  const reqStr1H = Math.max(1, Math.ceil(normStr * Math.sqrt(Math.max(0.01, rawMassXLocs) / baseLimit)));
+  const oneHUnlocked = !isBaseOneH && checkStr > normStr && rawMassXLocs < rawStrLimit;
+  const weakRequires2H = isBaseOneH && rawMassXLocs >= rawStrLimit;
+  const using1HOverride = oneHUnlocked && Boolean(inp.useOneHanded);
+  const using2HBonus = isBaseOneH && !weakRequires2H && Boolean(inp.useTwoHandedBonus);
+
+  const effectiveHands: '1H' | '1/2H' | '2H' = !isBaseOneH
+    ? using1HOverride
+      ? '1H'
+      : '2H'
+    : weakRequires2H
+      ? '2H'
+      : using2HBonus
+        ? '2H'
+        : inp.hands === '2H'
+          ? '1/2H'
+          : inp.hands;
+
+  // Primary attack mode
+  const dmgType1 =
+    inp.primaryDmgType && inp.primaryDmgType !== 'auto'
+      ? inp.primaryDmgType
+      : meta.defaultDmgType;
+  const baseDv1 = Math.max(1, Math.round(Math.pow(rawMassXLocs, 0.25) * meta.k));
+  const dv = using2HBonus ? Math.max(1, Math.round(baseDv1 * 1.5)) : baseDv1;
+  const initMult1 = dmgType1 === 'puncture' ? 10 : 20;
+  const baseInit1 = g3MeleeInitOf(rawMassXLocs * initMult1) - balance;
+  const init = using2HBonus ? baseInit1 + 1 : baseInit1;
+  const corpsDv1 = Math.round(dv / 4) - 1;
+  const corpsInit1 = Math.ceil(init / 2);
+
+  // Optional secondary attack mode
+  const hasSecondary = Boolean(inp.secondaryEnabled);
+  const secMeta = hasSecondary ? G3_MELEE_K[inp.secondaryKind || 'thrust'] || G3_MELEE_K.thrust : null;
+  const dmgType2 =
+    hasSecondary && secMeta
+      ? inp.secondaryDmgType && inp.secondaryDmgType !== 'auto'
+        ? inp.secondaryDmgType
+        : secMeta.defaultDmgType
+      : null;
+  const baseDv2 = hasSecondary && secMeta ? Math.max(1, Math.round(Math.pow(rawMassXLocs, 0.25) * secMeta.k)) : undefined;
+  const dvSecondary = baseDv2 !== undefined ? (using2HBonus ? Math.max(1, Math.round(baseDv2 * 1.5)) : baseDv2) : undefined;
+  const initMult2 = dmgType2 ? (dmgType2 === 'puncture' ? 10 : 20) : null;
+  const baseInit2 = initMult2 !== null ? g3MeleeInitOf(rawMassXLocs * initMult2) - balance : undefined;
+  const initSecondary = baseInit2 !== undefined ? (using2HBonus ? baseInit2 + 1 : baseInit2) : undefined;
+  const corpsDv2 = dvSecondary !== undefined ? Math.round(dvSecondary / 4) - 1 : undefined;
+  const corpsInit2 = initSecondary !== undefined ? Math.ceil(initSecondary / 2) : undefined;
+
   const av = Math.max(2, Math.ceil((massKg / Math.max(0.3, lenCm / 100)) * 3 * Math.sqrt(tl)));
   const bp = Math.max(2, Math.round(massKg * 5));
-  const costCr = Math.max(2, dv * dv);
-
-  const bulkLocs = Math.max(1, Math.ceil(lenCm / 15));
+  const maxBaseDv = Math.max(baseDv1, baseDv2 || 0);
+  const costCr = Math.max(2, maxBaseDv * maxBaseDv);
   const ia = inp.kind === 'balanced_cut' ? 1 : inp.kind === 'improvised' ? -1 : 0;
-  const init = lenCm <= 35 ? 2 : lenCm <= 75 ? 1 : lenCm <= 125 ? 0 : -1;
+
+  const lbl1 = g3MeleeDmgLabel(dmgType1);
+  const lbl2 = dmgType2 ? g3MeleeDmgLabel(dmgType2) : null;
+  const modeLabels = lbl2 ? `${lbl1} / ${lbl2}` : lbl1;
+  const combinedDmgType = modeLabels;
+  const corpsDmgType =
+    dmgType1 === 'blunt' && (!dmgType2 || dmgType2 === 'blunt')
+      ? `Combination (${modeLabels})`
+      : `Lethal (${modeLabels})`;
 
   return {
     kFactor: meta.k,
+    kFactorSecondary: secMeta?.k,
     dv,
+    dvSecondary,
+    corpsDv1,
+    corpsDv2,
     av,
     bp,
     costCr,
     ia,
     init,
+    initSecondary,
+    corpsInit1,
+    corpsInit2,
     bulkLocs,
-    bulkLabel: bulkLabelFromLocs(bulkLocs, inp.hands === '2H'),
+    massXLocs,
+    baseLimit,
+    baseHandedness,
+    strSystem,
+    checkStr,
+    strLimit,
+    reqStr1H,
+    oneHUnlocked,
+    weakRequires2H,
+    effectiveHands,
+    combinedDmgType,
+    corpsDmgType,
+    modeLabels,
+    bulkLabel: bulkLabelFromLocs(bulkLocs, effectiveHands === '2H'),
     skill: inp.skill || meta.defaultSkill,
     lengthM: Math.round((lenCm / 100) * 100) / 100,
   };
@@ -613,19 +763,23 @@ export function g3MeleeToSTHth(inp: G3MeleeInput, res: G3MeleeResult): STHthWeap
     name: inp.name.trim() || `Custom ${G3_MELEE_K[inp.kind].label.split(' (')[0]}`,
     dv: res.dv,
     dmgClass: inp.dmgClass,
+    dvSecondary: res.dvSecondary,
+    dmgClassSecondary: res.dvSecondary !== undefined ? inp.secondaryDmgClass || 'I' : undefined,
     ia: res.ia,
     init: res.init,
+    initSecondary: res.initSecondary,
+    modeLabels: res.dvSecondary !== undefined ? res.modeLabels : undefined,
     skill: res.skill,
     massKg: inp.massKg,
     size: res.bulkLabel,
     lengthM: res.lengthM,
     tl: inp.tl,
     costCr: res.costCr,
-    hands: inp.hands,
+    hands: res.effectiveHands,
     av: res.av,
     bp: res.bp,
     equipped: true,
     carryState: 'equipped',
-    notes: `3G3 Melee · K=${res.kFactor} · ${inp.lenCm}cm`,
+    notes: `3G3 Melee · ${res.modeLabels} · K=${res.kFactor}${res.kFactorSecondary ? `/${res.kFactorSecondary}` : ''} · ${inp.lenCm}cm · Base ${res.baseHandedness}${res.oneHUnlocked && inp.useOneHanded ? ` (1H Unlocked @ STR ${res.checkStr})` : ''}`,
   };
 }

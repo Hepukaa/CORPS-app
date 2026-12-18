@@ -39,6 +39,7 @@ import {
   subscribeToSharedCollection,
 } from '../lib/storage';
 import { AttachedBug } from '../engine/systemsMath';
+import { findDuplicatePowerBuilds } from '../engine/powerMath';
 import { User } from '../lib/firebase';
 
 interface LibraryViewProps {
@@ -67,6 +68,7 @@ interface LibraryViewProps {
   onDuplicateBuild: (build: SavedBuild) => Promise<void>;
   onSaveSharedCopy: (build: SavedBuild) => Promise<void>;
   onDeleteBuild: (build: SavedBuild) => Promise<void>;
+  onBatchDeleteBuilds?: (builds: SavedBuild[]) => Promise<void>;
   onSendToMap: (build: SavedBuild) => void;
   onSendToSpaceTime?: (build: SavedBuild) => void;
   availableParties?: { code: string; name: string }[];
@@ -238,6 +240,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDuplicateBuild,
   onSaveSharedCopy,
   onDeleteBuild,
+  onBatchDeleteBuilds,
   onSendToMap,
   onSendToSpaceTime,
   availableParties = [],
@@ -332,6 +335,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const localCount = useMemo(() => builds.filter((b) => b.storage === 'local').length, [builds]);
   const cloudCount = useMemo(() => builds.filter((b) => b.storage === 'cloud').length, [builds]);
+  const duplicatePowerInfo = useMemo(
+    () => (isSharedView ? { keepers: [], duplicates: [], groupCount: 0 } : findDuplicatePowerBuilds(builds)),
+    [builds, isSharedView]
+  );
+  const [cleaningPowerDups, setCleaningPowerDups] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -548,6 +556,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <span className="font-mono-num text-[10px] opacity-90">({myShares.filter((s) => s.active).length})</span>
                 )}
               </button>
+
+              {duplicatePowerInfo.duplicates.length > 0 && (
+                <button
+                  type="button"
+                  disabled={cleaningPowerDups}
+                  onClick={async () => {
+                    setCleaningPowerDups(true);
+                    try {
+                      if (onBatchDeleteBuilds) {
+                        await onBatchDeleteBuilds(duplicatePowerInfo.duplicates);
+                      } else {
+                        for (const dup of duplicatePowerInfo.duplicates) {
+                          await onDeleteBuild(dup);
+                        }
+                      }
+                    } finally {
+                      setCleaningPowerDups(false);
+                    }
+                  }}
+                  title={`Clean ${duplicatePowerInfo.duplicates.length} duplicate power(s) (keeps cloud-synced / newest copy in each group)`}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {cleaningPowerDups
+                    ? 'Cleaning...'
+                    : `Clean Duplicate Powers (${duplicatePowerInfo.duplicates.length})`}
+                </button>
+              )}
 
               {onShareFolderToParty && availableParties.length > 0 && builds.length > 0 && (() => {
                 const uniqueFolders = Array.from(new Set(builds.map((b) => b.folder || 'General'))).sort();

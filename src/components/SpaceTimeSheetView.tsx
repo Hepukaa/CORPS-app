@@ -24,6 +24,7 @@ import {
   Settings,
   Share2,
   Shield,
+  Sliders,
   Sparkles,
   Square,
   Star,
@@ -56,6 +57,7 @@ import {
   STSex,
   STSkill,
   STSkillCostMode,
+  STTraitStatModifier,
   STWalletAccount,
   STWalletTx,
   SpaceTimeCharacter,
@@ -68,6 +70,7 @@ import {
   convertSpaceTimeToCorps,
   createBlankSpaceTimeCharacter,
   createEmptyImpairments,
+  formatSTTraitModChip,
   getSTCarryState,
   getSkillGovAttrs,
   makeStId,
@@ -75,6 +78,7 @@ import {
   stApplyUmc,
   stMeleeWeaponWithStr,
 } from '../engine/spacetimeMath';
+import { TraitModifierModal } from './TraitModifierModal';
 import {
   ST_CHARACTER_TEMPLATES,
   ST_CORE_ARMOR,
@@ -446,6 +450,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   // Quick Sheet Roll log state
   const [rollLogs, setRollLogs] = useState<RollLogEntry[]>([]);
+  const [traitModModalId, setTraitModModalId] = useState<string | null>(null);
 
   // Custom item quick-add state
   const [customKind, setCustomKind] = useState<'ranged' | 'hth' | 'armor' | 'gear' | 'enh'>('gear');
@@ -1896,85 +1901,139 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       const entry = character.attrs[k];
                       const eff = derived.effectiveAttrs[k];
                       const apt = derived.aptitudes[k];
+                      const traitDelta = derived.traitAttrDeltas?.[k] || 0;
+                      const aspects = derived.attrAspects?.[k] || [];
                       return (
-                        <tr key={k} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-1.5 py-0.5 font-medium text-[var(--ink-main)]">
-                            <button
-                              type="button"
-                              onClick={() => executeRoll(`${ST_ATTR_LABELS[k]} Check`, eff, 0)}
-                              title={`Click to roll 1d20 vs ${ST_ATTR_LABELS[k]} (Eff ${eff})`}
-                              className="text-left hover:text-[var(--accent)] cursor-pointer"
-                            >
-                              {ST_ATTR_LABELS[k]}
-                            </button>
-                          </td>
-                          <td className="p-0 border-l border-[var(--border-line)]">
-                            <CompactNumInput
-                              min={0}
-                              max={99}
-                              showZero
-                              ariaLabel={`${ST_ATTR_LABELS[k]} Base`}
-                              value={entry.base}
-                              disabled={locked}
-                              onChange={(n) =>
-                                updateChar((p) => ({
-                                  ...p,
-                                  attrs: {
-                                    ...p.attrs,
-                                    [k]: { ...p.attrs[k], base: Math.max(0, n) },
-                                  },
-                                }))
-                              }
-                              className={`w-full px-1 py-0.5 text-right font-mono-num bg-transparent focus:outline-none focus:bg-[var(--bg-well)] ${
-                                locked ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-main)]'
-                              }`}
-                            />
-                          </td>
-                          <td className="p-0 border-l border-[var(--border-line)]">
-                            <CompactNumInput
-                              showZero
-                              ariaLabel={`${ST_ATTR_LABELS[k]} Adj`}
-                              value={entry.adj}
-                              disabled={locked}
-                              onChange={(n) =>
-                                updateChar((p) => ({
-                                  ...p,
-                                  attrs: {
-                                    ...p.attrs,
-                                    [k]: { ...p.attrs[k], adj: n },
-                                  },
-                                }))
-                              }
-                              className="w-full px-1 py-0.5 text-right font-mono-num bg-transparent text-[var(--ink-muted)] focus:outline-none focus:bg-[var(--bg-well)]"
-                            />
-                          </td>
-                          {/* Attribute Bank stays interactive during In-Play lock */}
-                          <td className="p-0 border-l border-[var(--border-line)]">
-                            <CompactNumInput
-                              min={0}
-                              ariaLabel={`${ST_ATTR_LABELS[k]} Bank`}
-                              value={entry.bank || 0}
-                              placeholder="0"
-                              onChange={(n) =>
-                                updateChar(
-                                  (p) => ({
+                        <React.Fragment key={k}>
+                          <tr className="hover:bg-[var(--bg-hover)]">
+                            <td className="px-1.5 py-0.5 font-medium text-[var(--ink-main)]">
+                              <button
+                                type="button"
+                                onClick={() => executeRoll(`${ST_ATTR_LABELS[k]} Check`, eff, 0)}
+                                title={`Click to roll 1d20 vs ${ST_ATTR_LABELS[k]} (Eff ${eff}${traitDelta !== 0 ? `, includes ${traitDelta > 0 ? `+${traitDelta}` : traitDelta} from full-attribute Traits` : ''})`}
+                                className="text-left hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <span>{ST_ATTR_LABELS[k]}</span>
+                                {traitDelta !== 0 && (
+                                  <span className="text-[9.5px] font-mono-num font-bold text-[var(--accent)]">
+                                    →{eff}
+                                  </span>
+                                )}
+                              </button>
+                            </td>
+                            <td className="p-0 border-l border-[var(--border-line)]">
+                              <CompactNumInput
+                                min={0}
+                                max={99}
+                                showZero
+                                ariaLabel={`${ST_ATTR_LABELS[k]} Base`}
+                                value={entry.base}
+                                disabled={locked}
+                                onChange={(n) =>
+                                  updateChar((p) => ({
                                     ...p,
                                     attrs: {
                                       ...p.attrs,
-                                      [k]: { ...p.attrs[k], bank: Math.max(0, n) },
+                                      [k]: { ...p.attrs[k], base: Math.max(0, n) },
                                     },
-                                  }),
-                                  true
-                                )
-                              }
-                              className="w-full px-1 py-0.5 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
-                            />
-                          </td>
-                          {/* Aptitude is strictly read-only */}
-                          <td className="px-1.5 py-0.5 text-right font-mono-num font-semibold text-[var(--ink-main)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none">
-                            {apt}
-                          </td>
-                        </tr>
+                                  }))
+                                }
+                                className={`w-full px-1 py-0.5 text-right font-mono-num bg-transparent focus:outline-none focus:bg-[var(--bg-well)] ${
+                                  locked ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-main)]'
+                                }`}
+                              />
+                            </td>
+                            <td className="p-0 border-l border-[var(--border-line)]">
+                              <CompactNumInput
+                                showZero
+                                ariaLabel={`${ST_ATTR_LABELS[k]} Adj`}
+                                value={entry.adj}
+                                disabled={locked}
+                                onChange={(n) =>
+                                  updateChar((p) => ({
+                                    ...p,
+                                    attrs: {
+                                      ...p.attrs,
+                                      [k]: { ...p.attrs[k], adj: n },
+                                    },
+                                  }))
+                                }
+                                className="w-full px-1 py-0.5 text-right font-mono-num bg-transparent text-[var(--ink-muted)] focus:outline-none focus:bg-[var(--bg-well)]"
+                              />
+                            </td>
+                            {/* Attribute Bank stays interactive during In-Play lock */}
+                            <td className="p-0 border-l border-[var(--border-line)]">
+                              <CompactNumInput
+                                min={0}
+                                ariaLabel={`${ST_ATTR_LABELS[k]} Bank`}
+                                value={entry.bank || 0}
+                                placeholder="0"
+                                onChange={(n) =>
+                                  updateChar(
+                                    (p) => ({
+                                      ...p,
+                                      attrs: {
+                                        ...p.attrs,
+                                        [k]: { ...p.attrs[k], bank: Math.max(0, n) },
+                                      },
+                                    }),
+                                    true
+                                  )
+                                }
+                                className="w-full px-1 py-0.5 text-right font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                              />
+                            </td>
+                            {/* Aptitude is strictly read-only */}
+                            <td className="px-1.5 py-0.5 text-right font-mono-num font-semibold text-[var(--ink-main)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none">
+                              {apt}
+                            </td>
+                          </tr>
+                          {aspects.map((att) => (
+                            <tr
+                              key={att.id}
+                              className="bg-[var(--bg-well)]/60 text-[10.5px]"
+                              title={`Situational Attribute Aspect from "${att.sourceName}" — does not alter base ${k} or base Aptitude`}
+                            >
+                              <td className="pl-3 pr-1 py-0.5 truncate">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    executeRoll(
+                                      `${ST_ATTR_LABELS[k]} (${att.label})`,
+                                      att.effectiveValue,
+                                      0
+                                    )
+                                  }
+                                  className="text-left hover:underline cursor-pointer truncate max-w-full"
+                                  style={{ color: att.color }}
+                                >
+                                  ↳ {att.label}
+                                </button>
+                              </td>
+                              <td
+                                className="px-1 py-0.5 text-right font-mono-num font-bold border-l border-[var(--border-line)]"
+                                style={{ color: att.color }}
+                              >
+                                {att.effectiveValue}
+                              </td>
+                              <td
+                                className="px-1 py-0.5 text-right font-mono-num border-l border-[var(--border-line)]"
+                                style={{ color: att.color }}
+                              >
+                                {att.delta > 0 ? `+${att.delta}` : att.delta}
+                              </td>
+                              <td className="px-1 py-0.5 text-right font-mono-num text-[var(--ink-muted)] border-l border-[var(--border-line)]">
+                                —
+                              </td>
+                              <td
+                                className="px-1.5 py-0.5 text-right font-mono-num border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none"
+                                style={{ color: att.color }}
+                              >
+                                {att.effectiveApt}
+                              </td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
@@ -2126,7 +2185,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <th className="text-center px-1 py-0.5 font-semibold w-20">Cat</th>
                     <th className="text-right px-1.5 py-0.5 font-semibold w-14">Val</th>
                     <th className="text-center px-1 py-0.5 font-semibold w-10">Pool</th>
-                    {!locked && <th className="w-6" />}
+                    {!locked && <th className="w-11" />}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-line)]">
@@ -2141,6 +2200,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       const cat: STDisadCategory = tr.category || (tr.value > 0 ? 'advantage' : 'other');
                       const isPsych = cat === 'psych' && tr.value < 0;
                       const wilTarget = Math.max(1, derived.effectiveAttrs.WIL - Math.abs(tr.value));
+                      const trMods = tr.modifiers || [];
+                      const trColor = tr.highlightColor || '#16a34a';
                       return (
                         <tr key={tr.id} className="hover:bg-[var(--bg-hover)]">
                           <td className="p-0">
@@ -2165,6 +2226,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             {isPsych && (
                               <div className="px-1.5 pb-0.5 text-[9.5px] text-[var(--warn)] font-mono-num">
                                 WIL roll ≤ {wilTarget} (-{Math.abs(tr.value)})
+                              </div>
+                            )}
+                            {trMods.length > 0 && (
+                              <div className="px-1.5 pb-1 flex flex-wrap gap-1">
+                                {trMods.map((m) => (
+                                  <span
+                                    key={m.id}
+                                    className="px-1 py-0 text-[9px] font-mono-num font-bold border"
+                                    style={{ borderColor: trColor, color: trColor }}
+                                  >
+                                    {formatSTTraitModChip(m)}
+                                  </span>
+                                ))}
                               </div>
                             )}
                           </td>
@@ -2241,16 +2315,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           </td>
                           {!locked && (
                             <td className="text-center border-l border-[var(--border-line)]">
-                              <button
-                                type="button"
-                                aria-label="Remove trait"
-                                onClick={() =>
-                                  updateChar((p) => ({ ...p, traits: p.traits.filter((x) => x.id !== tr.id) }))
-                                }
-                                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
+                              <div className="inline-flex items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label="Edit trait attribute aspects"
+                                  title="Attach Attribute or Attribute Aspect modifiers (e.g. PER Sight, STR Upper Body, Custom)"
+                                  onClick={() => setTraitModModalId(tr.id)}
+                                  className="p-0.5 cursor-pointer"
+                                  style={{ color: trMods.length > 0 ? trColor : 'var(--ink-muted)' }}
+                                >
+                                  <Sliders className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Remove trait"
+                                  onClick={() =>
+                                    updateChar((p) => ({ ...p, traits: p.traits.filter((x) => x.id !== tr.id) }))
+                                  }
+                                  className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
                             </td>
                           )}
                         </tr>
@@ -5766,6 +5852,38 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* SpaceTime Trait Attribute & Aspect Modifiers Modal */}
+      {(() => {
+        const activeTr = traitModModalId
+          ? character.traits.find((x) => x.id === traitModModalId) || null
+          : null;
+        return (
+          <TraitModifierModal
+            open={Boolean(activeTr)}
+            trait={activeTr}
+            kindLabel={activeTr && activeTr.value < 0 ? 'Disadvantage' : 'Advantage'}
+            system="spacetime"
+            onSave={(mods, highlightColor) => {
+              if (!activeTr) return;
+              const stMods: STTraitStatModifier[] = mods.map((m) => ({
+                id: m.id,
+                target: m.target,
+                delta: m.delta,
+                customLabel: m.customLabel,
+                allowForSkills: m.allowForSkills,
+              }));
+              updateChar((p) => ({
+                ...p,
+                traits: p.traits.map((x) =>
+                  x.id === activeTr.id ? { ...x, modifiers: stMods, highlightColor } : x
+                ),
+              }));
+            }}
+            onClose={() => setTraitModModalId(null)}
+          />
+        );
+      })()}
 
       {/* Fullscreen Discord-style Portrait Gallery Lightbox */}
       <PortraitLightboxModal

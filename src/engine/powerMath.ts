@@ -3122,3 +3122,135 @@ export function calcCovenCultSacrifice(input: CovenCultSacrificeInput): CovenCul
   };
 }
 
+// ── DUPLICATE POWER DETECTION & CLEANUP HELPERS ──────────────────────────────
+
+function normalizeStatModsForSig(mods?: { target: string; delta: number; customLabel?: string; allowForSkills?: boolean }[]): string {
+  if (!Array.isArray(mods) || mods.length === 0) return '';
+  return mods
+    .map((m) => ({
+      t: m.target || '',
+      d: Number(m.delta) || 0,
+      c: (m.customLabel || '').trim().toLowerCase(),
+      s: m.allowForSkills !== false,
+    }))
+    .sort((a, b) => `${a.t}:${a.c}:${a.d}`.localeCompare(`${b.t}:${b.c}:${b.d}`))
+    .map((m) => `${m.t}|${m.d}|${m.c}|${m.s ? 1 : 0}`)
+    .join(';');
+}
+
+function powerInputCanonicalSig(raw: Partial<PowerBuilderInput> | undefined): string {
+  const n = normalizePowerInput(raw || {});
+  const stripLim = (list?: { label: string; spReduction: number }[]) =>
+    (list || []).map((cl) => ({
+      l: (cl.label || '').trim().toLowerCase(),
+      s: Number(cl.spReduction) || 0,
+    }));
+  const stripped = {
+    ...n,
+    name: n.name.trim().toLowerCase(),
+    notes: (n.notes || '').trim(),
+    statModifiers: normalizeStatModsForSig(n.statModifiers),
+    customLimitations: stripLim(n.customLimitations),
+    modifiers: {
+      ...n.modifiers,
+      customLimitations: stripLim(n.modifiers?.customLimitations),
+    },
+    multiples: (n.multiples || []).map((m) => ({
+      t: m.type,
+      c: Number(m.count) || 0,
+      l: (m.label || '').trim().toLowerCase(),
+      n: (m.conditionNote || '').trim().toLowerCase(),
+    })),
+  };
+  return JSON.stringify(stripped);
+}
+
+export interface DuplicatePowerBuildLike {
+  id: string;
+  name: string;
+  category: string;
+  subTab: string;
+  storage: 'local' | 'cloud';
+  updatedAtMs: number;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Detects duplicate saved power builds (same normalized name, category, type, and
+ * identical stats/modifiers). Always prefers keeping Cloud-synced first, then newest updatedAtMs.
+ */
+export function findDuplicatePowerBuilds<T extends DuplicatePowerBuildLike>(builds: T[]): {
+  keepers: T[];
+  duplicates: T[];
+  groupCount: number;
+} {
+  const powerOnly = builds.filter((b) => b.category === 'power');
+  const groups = new Map<string, T[]>();
+  for (const b of powerOnly) {
+    const rawPayload = (b.payload || {}) as Partial<PowerBuilderInput>;
+    const sig = [
+      (b.name || '').trim().toLowerCase(),
+      b.category,
+      b.subTab || '',
+      powerInputCanonicalSig({ ...rawPayload, name: rawPayload.name || b.name }),
+    ].join('||');
+    const arr = groups.get(sig) || [];
+    arr.push(b);
+    groups.set(sig, arr);
+  }
+  const keepers: T[] = [];
+  const duplicates: T[] = [];
+  let groupCount = 0;
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue;
+    groupCount++;
+    const sorted = [...list].sort((a, b) => {
+      if (a.storage !== b.storage) return a.storage === 'cloud' ? -1 : 1;
+      return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+    });
+    keepers.push(sorted[0]);
+    duplicates.push(...sorted.slice(1));
+  }
+  return { keepers, duplicates, groupCount };
+}
+
+/**
+ * Detects duplicate powers on a character sheet (same name, category, stats & modifiers).
+ */
+export function findDuplicateCharPowers(powers: CharPowerEntry[]): {
+  kept: CharPowerEntry[];
+  removedCount: number;
+} {
+  if (!Array.isArray(powers) || powers.length <= 1) {
+    return { kept: powers || [], removedCount: 0 };
+  }
+  const seen = new Set<string>();
+  const kept: CharPowerEntry[] = [];
+  let removedCount = 0;
+  for (const p of powers) {
+    const sig = [
+      (p.name || '').trim().toLowerCase(),
+      (p.category || '').trim().toLowerCase(),
+      p.attrSource || '',
+      Number(p.powerLevel) || 0,
+      Number(p.difficulty) || 4,
+      Number(p.spCost) || 0,
+      Number(p.apCost) || 0,
+      (p.baseEffect || '').trim(),
+      (p.rangeLabel || '').trim(),
+      (p.areaLabel || '').trim(),
+      (p.durationLabel || '').trim(),
+      (p.limitationsText || '').trim(),
+      normalizeStatModsForSig(p.statModifiers),
+    ].join('||');
+    if (seen.has(sig)) {
+      removedCount++;
+    } else {
+      seen.add(sig);
+      kept.push(p);
+    }
+  }
+  return { kept, removedCount };
+}
+
+

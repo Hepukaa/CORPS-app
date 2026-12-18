@@ -3220,17 +3220,28 @@ function WorkbenchApp() {
     let savedResult = build;
     if (target === 'cloud') {
       if (!user) throw new Error('Sign in with Google first to save to Cloud.');
-      const saved = await saveCloudBuild(user.uid, build, isUpdate);
+      const alreadyInCloud = cloudBuilds.some((b) => b.id === build.id);
+      const saved = await saveCloudBuild(user.uid, build, isUpdate || alreadyInCloud);
       savedResult = saved;
       setCloudBuilds((prev) =>
-        isUpdate ? prev.map((b) => (b.id === saved.id ? saved : b)) : [saved, ...prev]
+        prev.some((b) => b.id === saved.id)
+          ? prev.map((b) => (b.id === saved.id ? saved : b))
+          : [saved, ...prev]
       );
+      // Upgrading a local build to Cloud removes the stale local copy with the same ID
+      if (localBuilds.some((lb) => lb.id === saved.id)) {
+        setLocalBuilds(deleteLocalBuild(saved.id));
+      }
       if (myShares.length > 0) {
         void syncBuildToMyShares(user.uid, saved, myShares).catch((err) =>
           console.error('Live share sync error:', err)
         );
       }
-      showToast(isUpdate ? `Updated "${saved.name}" in your Cloud Account.` : `Saved "${saved.name}" to your Cloud Account.`);
+      showToast(
+        isUpdate || alreadyInCloud
+          ? `Updated "${saved.name}" in your Cloud Account.`
+          : `Saved "${saved.name}" to your Cloud Account.`
+      );
     } else {
       const next = upsertLocalBuild(build);
       setLocalBuilds(next);
@@ -3239,6 +3250,9 @@ function WorkbenchApp() {
     }
     if (!editingBuild || (loadedBuild && loadedBuild.id === savedResult.id)) {
       setLoadedBuild(savedResult);
+    }
+    if (loadedPowerBuild && loadedPowerBuild.id === savedResult.id) {
+      setLoadedPowerBuild(savedResult);
     }
   };
 
@@ -3298,12 +3312,42 @@ function WorkbenchApp() {
       warnSheetLocked(activeCharTab.kind === 'shared', character.name);
       return;
     }
-    setCharacter((prev) => ({
-      ...prev,
-      powers: [...(prev.powers || []), entry],
-    }));
+    const normName = entry.name.trim().toLowerCase();
+    const existingList = character.powers || [];
+    const matchIdx = existingList.findIndex(
+      (p) =>
+        p.id === entry.id ||
+        (Boolean(entry.sourceBuildId) && p.sourceBuildId === entry.sourceBuildId) ||
+        (p.name.trim().toLowerCase() === normName && p.category === entry.category)
+    );
+    setCharacter((prev) => {
+      const list = prev.powers || [];
+      const idx = list.findIndex(
+        (p) =>
+          p.id === entry.id ||
+          (Boolean(entry.sourceBuildId) && p.sourceBuildId === entry.sourceBuildId) ||
+          (p.name.trim().toLowerCase() === normName && p.category === entry.category)
+      );
+      if (idx >= 0) {
+        const existing = list[idx];
+        const nextList = [...list];
+        nextList[idx] = {
+          ...existing,
+          ...entry,
+          id: existing.id,
+          modsActive: existing.modsActive ?? entry.modsActive,
+        };
+        return { ...prev, powers: nextList };
+      }
+      return {
+        ...prev,
+        powers: [...list, entry],
+      };
+    });
     showToast(
-      `Added "${entry.name}" to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
+      matchIdx >= 0
+        ? `Updated "${entry.name}" on ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
+        : `Added "${entry.name}" to ${character.name || 'active character'} (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
     );
   };
 
@@ -4183,16 +4227,62 @@ function WorkbenchApp() {
     showToast(`Deleted "${b.name}".`);
   };
 
+  const handleBatchDeleteBuilds = async (buildsToDelete: SavedBuild[]) => {
+    if (buildsToDelete.length === 0) return;
+    const cloudIds = new Set<string>();
+    let nextLocal = localBuilds;
+    let deletedCount = 0;
+    for (const b of buildsToDelete) {
+      try {
+        if (b.storage === 'cloud' && user) {
+          await deleteCloudBuild(user.uid, b.id);
+          cloudIds.add(b.id);
+          if (myShares.length > 0) {
+            void removeBuildFromMyShares(user.uid, b.id, myShares).catch(() => {});
+          }
+          deletedCount++;
+        } else if (b.storage === 'local') {
+          nextLocal = deleteLocalBuild(b.id);
+          deletedCount++;
+        }
+      } catch (err) {
+        console.error('Duplicate cleanup delete error:', err);
+      }
+    }
+    if (cloudIds.size > 0) {
+      setCloudBuilds((prev) => prev.filter((x) => !cloudIds.has(x.id)));
+    }
+    setLocalBuilds(nextLocal);
+    if (loadedBuild && buildsToDelete.some((b) => b.id === loadedBuild.id && b.storage === loadedBuild.storage)) {
+      setLoadedBuild(null);
+    }
+    if (
+      loadedPowerBuild &&
+      buildsToDelete.some((b) => b.id === loadedPowerBuild.id && b.storage === loadedPowerBuild.storage)
+    ) {
+      setLoadedPowerBuild(null);
+    }
+    showToast(`Cleaned ${deletedCount} duplicate power(s) (kept cloud-synced / newest copies).`);
+  };
+
   const handleSyncLocalToCloud = async () => {
     if (!user || localBuilds.length === 0) return;
     setCloudLoading(true);
     try {
       let synced = 0;
+      const syncedIds: string[] = [];
       for (const lb of localBuilds) {
         const existsInCloud = cloudBuilds.some((cb) => cb.id === lb.id);
         await saveCloudBuild(user.uid, { ...lb, ownerId: user.uid, storage: 'cloud' }, existsInCloud);
+        syncedIds.push(lb.id);
         synced++;
       }
+      // Remove synced local copies so they don't duplicate alongside their Cloud counterparts
+      let nextLocal = localBuilds;
+      for (const sid of syncedIds) {
+        nextLocal = deleteLocalBuild(sid);
+      }
+      setLocalBuilds(nextLocal);
       const refreshed = await refreshCloud(user.uid);
       if (refreshed && refreshed.sList.length > 0) {
         await Promise.all(
@@ -4201,7 +4291,7 @@ function WorkbenchApp() {
             .map((s) => resyncShareItems(user.uid, s, refreshed.bList).catch(() => 0))
         );
       }
-      showToast(`Synced ${synced} local build(s) to ${user.email}.`);
+      showToast(`Synced ${synced} local build(s) to ${user.email} (local duplicates cleared).`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cloud sync failed.');
     } finally {
@@ -5008,6 +5098,7 @@ function WorkbenchApp() {
             activeCharacterShared={activeCharTab.kind === 'shared'}
             onSavePowerBuild={handleSaveBuild}
             onDeletePowerBuild={handleDeleteBuild}
+            onBatchDeletePowerBuilds={handleBatchDeleteBuilds}
             onAddPowerToActiveCharacter={handleAddPowerToActiveCharacter}
             spaceTimeCharName={spaceTimeChar.name || 'SpaceTime Sheet'}
             spaceTimeLocked={Boolean(spaceTimeChar.locked)}
@@ -5462,6 +5553,7 @@ function WorkbenchApp() {
             onDuplicateBuild={handleDuplicateBuild}
             onSaveSharedCopy={handleSaveSharedCopy}
             onDeleteBuild={handleDeleteBuild}
+            onBatchDeleteBuilds={handleBatchDeleteBuilds}
             onSendToMap={(b) => {
               setPendingDropToken(buildToHexToken(b));
               setWorkspaceMode('hexmap');

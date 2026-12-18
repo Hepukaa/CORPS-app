@@ -15,6 +15,7 @@ import {
   PowerBuilderInput,
   PowerBuilderResult,
   calcCorpsPower,
+  findDuplicatePowerBuilds,
   normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
@@ -41,6 +42,7 @@ interface PowersForgeViewProps {
   activeCharacterShared?: boolean;
   onSavePowerBuild: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   onDeletePowerBuild: (build: SavedBuild) => Promise<void>;
+  onBatchDeletePowerBuilds?: (builds: SavedBuild[]) => Promise<void>;
   onAddPowerToActiveCharacter: (entry: CharPowerEntry) => void;
   spaceTimeCharName?: string;
   spaceTimeLocked?: boolean;
@@ -70,6 +72,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
   activeCharacterShared = false,
   onSavePowerBuild,
   onDeletePowerBuild,
+  onBatchDeletePowerBuilds,
   onAddPowerToActiveCharacter,
   spaceTimeCharName = 'SpaceTime Sheet',
   spaceTimeLocked = false,
@@ -102,6 +105,29 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
     () => activePartyCode || availableParties[0]?.code || ''
   );
   const [sharingFolderToParty, setSharingFolderToParty] = useState(false);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
+
+  const duplicateInfo = useMemo(() => findDuplicatePowerBuilds(powerBuilds), [powerBuilds]);
+
+  const handleCleanDuplicates = async () => {
+    if (duplicateInfo.duplicates.length === 0) {
+      onNotify('No duplicate powers detected in your Powers Library.');
+      return;
+    }
+    setCleaningDuplicates(true);
+    try {
+      if (onBatchDeletePowerBuilds) {
+        await onBatchDeletePowerBuilds(duplicateInfo.duplicates);
+      } else {
+        for (const dup of duplicateInfo.duplicates) {
+          await onDeletePowerBuild(dup);
+        }
+        onNotify(`Cleaned ${duplicateInfo.duplicates.length} duplicate power(s).`);
+      }
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
 
   const handleFolderChange = (nextFolder: string) => {
     setFolderName(nextFolder);
@@ -169,12 +195,9 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       mode === 'update' &&
       Boolean(loadedPowerBuild) &&
       (loadedPowerBuild!.storage === 'local' || (user && loadedPowerBuild!.ownerId === user.uid));
-    const target: 'local' | 'cloud' = canUpdateExisting
-      ? loadedPowerBuild!.storage
-      : storageTarget === 'cloud' && user
-        ? 'cloud'
-        : 'local';
+    const target: 'local' | 'cloud' = storageTarget === 'cloud' && user ? 'cloud' : 'local';
     const id = canUpdateExisting ? loadedPowerBuild!.id : makeSafeId('pwr');
+    const isUpdate = Boolean(canUpdateExisting && target === loadedPowerBuild!.storage);
     const cleanName = input.name.trim() || result.typeDef.shortLabel;
     const cleanFolder = (folderName.trim() || 'Powers').slice(0, 48);
     const now = Date.now();
@@ -208,7 +231,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       createdAtMs: canUpdateExisting ? loadedPowerBuild!.createdAtMs : now,
       updatedAtMs: now,
     };
-    return { build, isUpdate: Boolean(canUpdateExisting), target };
+    return { build, isUpdate, target };
   };
 
   const handleSaveToLibrary = async (
@@ -365,6 +388,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
           blankResetSeq={blankResetSeq}
           draftStorageKey={POWERS_FORGE_DRAFT_KEY}
           editingLibraryBuildName={loadedPowerBuild?.name || null}
+          loadedBuildStorage={loadedPowerBuild?.storage || null}
           isCloudSignedIn={Boolean(user)}
           onSaveToLibrary={(inp, res, mode, target) => void handleSaveToLibrary(inp, res, mode, target)}
           onSaveToCharacter={
@@ -384,11 +408,27 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
       {/* Saved Powers Library */}
       <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <FolderOpen className="w-4 h-4 text-[var(--accent)]" />
             <h3 className="font-bold text-sm text-[var(--ink-main)]">
               Saved Powers Library ({powerBuilds.length})
             </h3>
+            {duplicateInfo.duplicates.length > 0 && (
+              <button
+                type="button"
+                disabled={cleaningDuplicates}
+                onClick={() => void handleCleanDuplicates()}
+                title={`Remove ${duplicateInfo.duplicates.length} cloned duplicate power(s) across ${duplicateInfo.groupCount} group(s), keeping cloud-synced / newest copies`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>
+                  {cleaningDuplicates
+                    ? 'Cleaning...'
+                    : `Clean Duplicates (${duplicateInfo.duplicates.length})`}
+                </span>
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative">

@@ -84,6 +84,7 @@ import {
   computeItemTotalDv,
   evalAttackFormula,
   formatLimbCoverageLabel,
+  formatTraitModChip,
   formatWeaponDvStat,
   getHitLocPerHitCap,
   getItemCoveredLimbs,
@@ -103,6 +104,7 @@ import {
   PowerBuilderResult,
   calcCorpsPower,
   charEntryToPowerInput,
+  findDuplicateCharPowers,
   formatPowerAttrLabel,
   normalizePowerAttrSource,
   normalizePowerInput,
@@ -754,7 +756,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const handleSavePowerVariantToLibrary = async (
     rawInput: PowerBuilderInput,
     result: PowerBuilderResult,
-    _mode: 'new' | 'update',
+    mode: 'new' | 'update',
     storageTarget: 'local' | 'cloud'
   ) => {
     if (!onSavePowerBuild) return;
@@ -762,13 +764,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const target: 'local' | 'cloud' = storageTarget === 'cloud' && user ? 'cloud' : 'local';
     const cleanName = input.name.trim() || result.typeDef.shortLabel;
     const now = Date.now();
+    const matchedExisting =
+      mode === 'update'
+        ? libraryPowerBuilds.find(
+            (lb) =>
+              (editingPowerEntry?.sourceBuildId && lb.id === editingPowerEntry.sourceBuildId) ||
+              (lb.name.trim().toLowerCase() === cleanName.toLowerCase() && lb.subTab === input.powerType)
+          )
+        : undefined;
+    const canOverwrite =
+      Boolean(matchedExisting) &&
+      (matchedExisting!.storage === 'local' || (user && matchedExisting!.ownerId === user.uid));
     const build: SavedBuild = {
-      id: makeSafeId('pwr'),
+      id: canOverwrite ? matchedExisting!.id : makeSafeId('pwr'),
       ownerId: target === 'cloud' && user ? user.uid : 'local',
       name: cleanName.slice(0, 100),
       category: 'power',
       subTab: input.powerType,
-      folder: 'Powers',
+      folder: canOverwrite ? matchedExisting!.folder || 'Powers' : 'Powers',
       notes: (input.notes || '').trim().slice(0, 500),
       tl: 1,
       summary: {
@@ -789,11 +802,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       payload: input as unknown as Record<string, unknown>,
       imageData: '',
       storage: target,
-      createdAtMs: now,
+      createdAtMs: canOverwrite ? matchedExisting!.createdAtMs : now,
       updatedAtMs: now,
     };
-    await onSavePowerBuild(build, target, false);
-    onNotify?.(`Saved "${cleanName}" to your ${target === 'cloud' ? 'Cloud' : 'Local'} Powers Forge Library.`);
+    const isUpdateSameStorage = Boolean(canOverwrite && matchedExisting!.storage === target);
+    await onSavePowerBuild(build, target, isUpdateSameStorage);
+    onNotify?.(
+      canOverwrite
+        ? `Updated "${cleanName}" in your ${target === 'cloud' ? 'Cloud' : 'Local'} Powers Forge Library.`
+        : `Saved "${cleanName}" to your ${target === 'cloud' ? 'Cloud' : 'Local'} Powers Forge Library.`
+    );
   };
 
   const handleExportCharPowerToLibrary = async (rawPwr: CharPowerEntry, storageTarget: 'local' | 'cloud') => {
@@ -810,7 +828,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         highlightColor: rawPwr.highlightColor,
       });
     const calc = calcCorpsPower(parsed);
-    await handleSavePowerVariantToLibrary(parsed, calc, 'new', storageTarget);
+    await handleSavePowerVariantToLibrary(parsed, calc, 'update', storageTarget);
   };
 
   const handleTogglePowerModsActive = (id: string) => {
@@ -830,11 +848,50 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       sourceBuildId: b.id,
       sourceBuildName: b.name,
     });
+    const alreadyExists = (character.powers || []).some(
+      (p) => p.sourceBuildId === b.id || (p.name.trim().toLowerCase() === entry.name.trim().toLowerCase() && p.category === entry.category)
+    );
+    setCharacter((prev) => {
+      const list = prev.powers || [];
+      const idx = list.findIndex(
+        (p) =>
+          p.sourceBuildId === b.id ||
+          (p.name.trim().toLowerCase() === entry.name.trim().toLowerCase() && p.category === entry.category)
+      );
+      if (idx >= 0) {
+        const existing = list[idx];
+        const nextList = [...list];
+        nextList[idx] = {
+          ...existing,
+          ...entry,
+          id: existing.id,
+          modsActive: existing.modsActive ?? entry.modsActive,
+        };
+        return { ...prev, powers: nextList };
+      }
+      return {
+        ...prev,
+        powers: [...list, entry],
+      };
+    });
+    onNotify?.(
+      alreadyExists
+        ? `Updated "${entry.name}" on ${character.name || 'character'} from Powers Library.`
+        : `Added "${entry.name}" from Powers Library to ${character.name || 'character'} (editable locally).`
+    );
+  };
+
+  const handleCleanCharDuplicatePowers = () => {
+    const { kept, removedCount } = findDuplicateCharPowers(character.powers || []);
+    if (removedCount <= 0) {
+      onNotify?.('No duplicate powers found on this character.');
+      return;
+    }
     setCharacter((prev) => ({
       ...prev,
-      powers: [...(prev.powers || []), entry],
+      powers: kept,
     }));
-    onNotify?.(`Added "${entry.name}" from Powers Library to ${character.name || 'character'} (editable locally).`);
+    onNotify?.(`Removed ${removedCount} duplicate power(s) from ${character.name || 'character'}.`);
   };
 
   const handleDeleteCharacterPower = (id: string) => {
@@ -4996,18 +5053,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </div>
                           {mods.length > 0 && (
                             <div className="flex flex-wrap gap-1 pl-1">
-                              {mods.map((m, mi) => {
-                                const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === m.target);
-                                return (
-                                  <span
-                                    key={mi}
-                                    className="px-1 py-0 text-[9.5px] font-mono-num font-bold border"
-                                    style={{ borderColor: tColor, color: tColor }}
-                                  >
-                                    {meta?.label || m.target} {m.delta > 0 ? `+${m.delta}` : m.delta}
-                                  </span>
-                                );
-                              })}
+                              {mods.map((m, mi) => (
+                                <span
+                                  key={m.id || mi}
+                                  className="px-1 py-0 text-[9.5px] font-mono-num font-bold border"
+                                  style={{ borderColor: tColor, color: tColor }}
+                                >
+                                  {formatTraitModChip(m)}
+                                </span>
+                              ))}
                             </div>
                           )}
                           {isLocked && hasNote && (
@@ -5212,7 +5266,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 key={m.id}
                                 className="text-[9.5px] px-1 py-0.25 border border-[var(--accent)]/40 bg-[var(--accent-soft)]/40 text-[var(--ink-main)] font-mono-num"
                               >
-                                {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.customLabel || m.target}
+                                {formatTraitModChip(m)}
                               </span>
                             ))}
                           </div>
@@ -10180,6 +10234,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 </span>
                 {!isLocked && (
                   <>
+                    {(() => {
+                      const dupInfo = findDuplicateCharPowers(character.powers || []);
+                      if (dupInfo.removedCount <= 0) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleCleanCharDuplicatePowers}
+                          title={`Remove ${dupInfo.removedCount} identical duplicate power(s) from this character`}
+                          className="px-2 py-1 text-xs font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" /> Clean Duplicates ({dupInfo.removedCount})
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => {
@@ -10372,7 +10440,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             key={m.id}
                             className="px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--ink-main)] font-mono-num"
                           >
-                            {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.customLabel || m.target}
+                            {formatTraitModChip(m)}
                           </span>
                         ))}
                       </div>
