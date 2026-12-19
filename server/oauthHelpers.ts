@@ -175,10 +175,23 @@ export function isTrustedOrigin(req: Request): boolean {
   if (!origin) return true; // Same-origin requests without Origin header or server tools
   const expected = getExpectedOrigin(req);
   if (origin === expected) return true;
-  // Allow localhost dev / Electron local wrapper origin when APP_URL is not localhost
+
+  // Trust same-origin requests matching the incoming Host / X-Forwarded-Host header (e.g., custom published domains)
+  const reqHost = (
+    (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() ||
+    req.get('host') ||
+    ''
+  ).toLowerCase();
+  const publicUrl = (process.env.PUBLIC_APP_URL || 'https://corpscalculator.ai.studio').trim();
   try {
     const parsed = new URL(origin);
     if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return true;
+    }
+    if (reqHost && parsed.host.toLowerCase() === reqHost) {
+      return true;
+    }
+    if (publicUrl && origin === new URL(publicUrl).origin) {
       return true;
     }
   } catch {

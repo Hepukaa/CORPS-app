@@ -355,6 +355,10 @@ import {
 } from './engine/spacetimeMath';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { buildSyncedDiscordCharactersPayload } from './lib/discordFoundation';
+import {
+  loadUserDiscordConfig,
+  saveDiscordLinkAndSyncCharacters,
+} from './lib/discordLinkStore';
 import { parseSharedCharacterPayload } from './components/LiveCharacterViewerModal';
 import { CommsTab, DmPeerContact } from './components/DirectMessagesModal';
 import { CampaignGmView } from './components/CampaignGmView';
@@ -1020,6 +1024,31 @@ function WorkbenchApp() {
   const [profileModalTab, setProfileModalTab] = useState<
     'profile' | 'friends' | 'requests' | 'discord' | 'blocked'
   >('profile');
+  const [pendingDiscordLinkToken, setPendingDiscordLinkToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = (params.get('discordLink') || '').trim();
+      return token || null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (!pendingDiscordLinkToken) return;
+    setProfileModalTab('discord');
+    setProfileModalOpen(true);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('discordLink')) {
+        url.searchParams.delete('discordLink');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, [pendingDiscordLinkToken]);
 
   useEffect(() => {
     try {
@@ -1491,25 +1520,24 @@ function WorkbenchApp() {
     };
   }, [user?.uid]);
 
-  // Auto-sync saved CORPS + SpaceTime characters (hydrated portraits + embeds) to connected Discord Bot when connected
+  // Auto-sync saved CORPS + SpaceTime characters to Firestore Discord link when the signed-in user has linked Discord
   useEffect(() => {
+    if (!user?.uid) return;
     const localSt = loadLocalSpaceTimeChars();
-    if (!allChars.length && !cloudSpaceTimeChars.length && !localSt.length && !character && !spaceTimeChar) {
+    if (!allChars.length && !cloudSpaceTimeChars.length && !localSt.length) {
       return;
     }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const stRes = await fetch('/api/discord/status', { credentials: 'include' });
-        if (!stRes.ok || cancelled) return;
-        const st = (await stRes.json()) as { connected?: boolean };
-        if (!st.connected || cancelled) return;
+        const cfg = await loadUserDiscordConfig(user.uid);
+        if (!cfg || cancelled) return;
 
         const stMap = new Map(cloudSpaceTimeChars.map((c) => [c.id, c]));
         for (const l of localSt) if (!stMap.has(l.id)) stMap.set(l.id, { ...l, storage: 'cloud' });
 
         const payloadChars = await buildSyncedDiscordCharactersPayload({
-          userUid: user?.uid,
+          userUid: user.uid,
           corpsRecords: allChars,
           activeCorpsChar: character,
           activeCorpsRecordId: activeCharRecordId,
@@ -1519,21 +1547,35 @@ function WorkbenchApp() {
         });
         if (cancelled || payloadChars.length === 0) return;
 
-        await fetch('/api/discord/sync-characters', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ characters: payloadChars }),
+        await saveDiscordLinkAndSyncCharacters({
+          uid: user.uid,
+          linkKey: cfg.linkKey,
+          discordId: cfg.discordId,
+          discordUsername: cfg.discordUsername,
+          characters: payloadChars,
         });
+        if (cancelled) return;
+
+        const idToken = await user.getIdToken().catch(() => '');
+        if (idToken) {
+          await fetch('/api/discord/cache/invalidate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ discordId: cfg.discordId, linkKey: cfg.linkKey }),
+          }).catch(() => {});
+        }
       } catch {
         // silent background sync
       }
-    }, 1500);
+    }, 3500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [allChars, cloudSpaceTimeChars, character, activeCharRecordId, spaceTimeChar, activeStTab?.recordId, user?.uid]);
+  }, [allChars, cloudSpaceTimeChars, user?.uid]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -6256,6 +6298,8 @@ function WorkbenchApp() {
         }}
         onSignIn={handleSignIn}
         onNotify={showToast}
+        pendingDiscordLinkToken={pendingDiscordLinkToken}
+        onClearPendingDiscordLinkToken={() => setPendingDiscordLinkToken(null)}
       />
 
       {/* Floating Compact Square Campaign Activity & Dice Log (Only when Campaign Started) */}

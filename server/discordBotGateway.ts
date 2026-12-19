@@ -1,5 +1,6 @@
 import { buildDiscordMultipartBody } from './oauthHelpers.ts';
 import {
+  getDiscordSlashCommandDefinitions,
   handleDiscordBotMessage,
   handleDiscordInteraction,
   type DiscordBotReply,
@@ -16,6 +17,8 @@ interface GatewayStatus {
   connected: boolean;
   botTag: string | null;
   guildCount: number;
+  commandsRegistered: boolean;
+  lastRegisterError: string | null;
   lastError: string | null;
   lastReplyError: string | null;
 }
@@ -41,12 +44,63 @@ const gatewayStatus: GatewayStatus =
     connected: false,
     botTag: null,
     guildCount: 0,
+    commandsRegistered: false,
+    lastRegisterError: null,
     lastError: null,
     lastReplyError: null,
   });
 
 export function getDiscordGatewayStatus(): GatewayStatus {
   return { ...gatewayStatus };
+}
+
+export async function autoRegisterDiscordSlashCommands(guildId?: string): Promise<{
+  ok: boolean;
+  count?: number;
+  error?: string;
+}> {
+  const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
+  const clientId = (process.env.DISCORD_CLIENT_ID || '').trim();
+  if (!botToken || !clientId) {
+    return { ok: false, error: 'Missing DISCORD_BOT_TOKEN or DISCORD_CLIENT_ID.' };
+  }
+  const cleanGuild = guildId && /^\d{15,22}$/.test(guildId.trim()) ? guildId.trim() : '';
+  const endpoint = cleanGuild
+    ? `https://discord.com/api/v10/applications/${clientId}/guilds/${cleanGuild}/commands`
+    : `https://discord.com/api/v10/applications/${clientId}/commands`;
+  const definitions = getDiscordSlashCommandDefinitions(!cleanGuild);
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(definitions),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      const msg = `Discord command registration failed (${resp.status}): ${errText.slice(0, 140)}`;
+      gatewayStatus.lastRegisterError = msg;
+      console.warn(`[Discord Bot] ${msg}`);
+      return { ok: false, error: msg };
+    }
+    const created = (await resp.json().catch(() => [])) as unknown[];
+    const count = Array.isArray(created) ? created.length : definitions.length;
+    gatewayStatus.commandsRegistered = true;
+    gatewayStatus.lastRegisterError = null;
+    console.log(
+      `[Discord Bot] Registered ${count} slash commands (/corps, /co, /randomchar)${
+        cleanGuild ? ` in server ${cleanGuild}` : ' globally (User + Server Install)'
+      }`,
+    );
+    return { ok: true, count };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to contact Discord API.';
+    gatewayStatus.lastRegisterError = msg;
+    return { ok: false, error: msg };
+  }
 }
 
 async function postDiscordMessagePayload(

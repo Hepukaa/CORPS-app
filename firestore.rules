@@ -945,6 +945,83 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidDiscordLinkKey(key) {
+      return key is string && key.size() == 35 && key.matches('^dl_[a-f0-9]{32}$');
+    }
+
+    function isValidUserDiscordConfig(data, userId, configId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == configId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidDiscordLinkKey(data.linkKey) &&
+      data.discordId is string && data.discordId.size() >= 1 && data.discordId.size() <= 32 && data.discordId.matches('^[0-9]+$') &&
+      data.discordUsername is string && data.discordUsername.size() >= 1 && data.discordUsername.size() <= 64 &&
+      data.syncedCount is number && data.syncedCount >= 0 && data.syncedCount <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDiscordBotLink(data, linkKey) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'discordUsername', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'discordUsername', 'active', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDiscordLinkKey(data.id) &&
+      data.id == linkKey &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.discordUsername is string && data.discordUsername.size() >= 1 && data.discordUsername.size() <= 64 &&
+      data.active is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDiscordBotCharacter(data, linkKey, charId) {
+      return data.keys().hasAll([
+        'id', 'linkKey', 'ownerId', 'name', 'system', 'discordText', 'embed',
+        'rollables', 'photoDataUrl', 'photoUrl', 'photoCaption', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'linkKey', 'ownerId', 'name', 'system', 'discordText', 'embed',
+        'rollables', 'photoDataUrl', 'photoUrl', 'photoCaption', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == charId &&
+      isValidDiscordLinkKey(data.linkKey) &&
+      data.linkKey == linkKey &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.system is string && data.system in ['CORPS', 'SpaceTime'] &&
+      data.discordText is string && data.discordText.size() <= 1950 &&
+      data.embed is map && data.embed.keys().size() <= 15 &&
+      data.rollables is list && data.rollables.size() <= 250 &&
+      (data.rollables.size() == 0 || data.rollables[0] is map) &&
+      data.photoDataUrl is string && data.photoDataUrl.size() <= 760000 &&
+      data.photoUrl is string && data.photoUrl.size() <= 2048 &&
+      data.photoCaption is string && data.photoCaption.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function discordLinkExists(linkKey) {
+      return exists(/databases/$(database)/documents/discord_links/$(linkKey));
+    }
+
+    function getDiscordLink(linkKey) {
+      return get(/databases/$(database)/documents/discord_links/$(linkKey)).data;
+    }
+
     function getShare(shareCode) {
       return get(/databases/$(database)/documents/shares/$(shareCode)).data;
     }
@@ -2510,6 +2587,113 @@ service cloud.firestore {
       allow delete: if isVerified()
         && isValidDocId(inviteId)
         && request.auth.uid in existing().participants;
+    }
+
+    // Private user Discord bot link configuration (owner-only)
+    match /users/{userId}/discord_config/{configId} {
+      allow get: if isOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(configId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(configId)
+        && isValidUserDiscordConfig(incoming(), userId, configId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(configId)
+        && existing().ownerId == request.auth.uid
+        && isValidUserDiscordConfig(incoming(), userId, configId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update linked Discord account metadata or synced count
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocId(configId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // HMAC-keyed Discord bot account links & synced character rosters (zero PII, no public list scraping)
+    match /discord_links/{linkKey} {
+      allow get: if isValidDiscordLinkKey(linkKey)
+        && (resource == null || existing().active == true || isOwner(existing().ownerId));
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidDiscordLinkKey(linkKey)
+        && isValidDiscordBotLink(incoming(), linkKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidDiscordLinkKey(linkKey)
+        && existing().ownerId == request.auth.uid
+        && isValidDiscordBotLink(incoming(), linkKey)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update linked Discord handle or toggle active status
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'discordUsername', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified()
+        && isValidDiscordLinkKey(linkKey)
+        && existing().ownerId == request.auth.uid;
+
+      match /characters/{charId} {
+        allow get: if isValidDiscordLinkKey(linkKey)
+          && isValidDocId(charId)
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          && (resource == null || existing().linkKey == linkKey);
+        allow list: if isValidDiscordLinkKey(linkKey)
+          && resource.data.linkKey == linkKey
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId));
+        allow create: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(charId)
+          && isValidDiscordBotCharacter(incoming(), linkKey, charId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && isValidDiscordBotCharacter(incoming(), linkKey, charId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().linkKey == existing().linkKey
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Sync updated character stats, rollables, embed, or portrait
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'system', 'discordText', 'embed', 'rollables',
+              'photoDataUrl', 'photoUrl', 'photoCaption', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
+      }
     }
   }
 }

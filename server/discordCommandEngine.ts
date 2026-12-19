@@ -1,13 +1,18 @@
 import crypto from 'node:crypto';
 import {
+  discordChannelDefaultStore,
   discordCharStore,
-  getChannelDefaultCharacter,
   resolveCharacterAttachment,
   setChannelDefaultCharacter,
   type ResolvedImageAttachment,
   type SyncedDiscordCharacter,
   type SyncedDiscordRollable,
 } from './oauthHelpers.ts';
+import {
+  createDiscordLinkToken,
+  fetchDiscordCharactersFromFirestore,
+  getPublicAppUrl,
+} from './discordFirestoreHelpers.ts';
 
 const PENDING_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_PROMPTS = 2000;
@@ -263,6 +268,7 @@ function tokenizeArgs(input: string): { tokens: ParsedToken[]; error?: string } 
 
 type ParsedCommand =
   | { kind: 'help' }
+  | { kind: 'link' }
   | { kind: 'error'; message: string }
   | { kind: 'search'; charQuery: string }
   | { kind: 'select'; charQuery: string | null }
@@ -339,6 +345,9 @@ export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
   if (verb === 'help' || verb === '?') {
     return { kind: 'help' };
   }
+  if (verb === 'link' || verb === 'connect') {
+    return { kind: 'link' };
+  }
   if (verb === 'select' || verb === 'sel') {
     if (charQuery === null && tail[0]?.quoted) {
       charQuery = tail[0].value;
@@ -357,7 +366,7 @@ export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
 
   return {
     kind: 'error',
-    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), or \`!corps "Name"\` to search characters.`,
+    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), or \`!corps "Name"\` to search characters.`,
   };
 }
 
@@ -369,6 +378,10 @@ function buildHelpReply(): DiscordBotReply {
         description: 'All commands start with `!corps` or `!co`. Character name matching inside `"quotes"` is **case-sensitive**.',
         color: 0x0284c7,
         fields: [
+          {
+            name: 'Link Your Account (One-Time Setup)',
+            value: '`/corps link` — Sends you a private 1-click link to connect Discord to your Google workbench account.',
+          },
           {
             name: 'Search Characters',
             value: '`!corps "Mandy"` — Lists all your characters with a full or partial (case-sensitive) match for `Mandy`.',
@@ -389,7 +402,7 @@ function buildHelpReply(): DiscordBotReply {
               '`!corps roll 5` (`r 5`) — Raw `1d10` roll vs target `5` (roll ≤ 5 succeeds).\n`!corps roll 5 "Punch"` — Rolls your default character\'s Attribute/Skill vs Difficulty `5`.\n`!corps "Mandy" roll 5 "Punch"` — Rolls `Mandy`\'s Attribute/Skill vs Difficulty `5`.',
           },
         ],
-        footer: { text: '3G3 & CORPS Workbench · Alias: !co' },
+        footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps' },
       },
     ],
   };
@@ -708,11 +721,43 @@ function executeCharacterStatRoll(
   return formatNumberedStatList(char, matches, difficulty, discordUserId);
 }
 
-function noSyncedCharsReply(): DiscordBotReply {
+function noSyncedCharsReply(isLinked = false): DiscordBotReply {
+  if (isLinked) {
+    return {
+      content:
+        'Your Discord account is linked, but you have no characters synced yet. Open **3G3 & CORPS Workbench → Account Profile → Discord Bot** and click **Sync My Characters Now**.',
+    };
+  }
   return {
     content:
-      'No 3G3 & CORPS characters are synced to your Discord account yet. Open the workbench, connect Discord in **Account Profile → Discord Bot**, and click **Sync My Characters Now**.',
+      'Your Discord account is not linked yet. Run **`/corps link`** to get a private 1-click link and connect it to your Google workbench account.',
   };
+}
+
+export async function loadCharactersForDiscordUser(
+  discordUserId: string,
+  bypassCache = false,
+): Promise<{ linked: boolean; characters: SyncedDiscordCharacter[] }> {
+  const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
+  if (botToken && /^\d{15,25}$/.test(discordUserId)) {
+    const roster = await fetchDiscordCharactersFromFirestore(discordUserId, botToken, bypassCache);
+    if (roster.linked) {
+      return { linked: true, characters: roster.characters };
+    }
+  }
+  const fallback = discordCharStore.get(discordUserId) || [];
+  return { linked: fallback.length > 0, characters: fallback };
+}
+
+function findChannelDefaultInRoster(
+  channelId: string,
+  discordUserId: string,
+  chars: SyncedDiscordCharacter[],
+): SyncedDiscordCharacter | null {
+  const key = `${channelId}:${discordUserId}`;
+  const charId = discordChannelDefaultStore.get(key);
+  if (!charId) return null;
+  return chars.find((c) => c.id === charId) || null;
 }
 
 function noCharMatchReply(query: string): DiscordBotReply {
@@ -744,6 +789,12 @@ export async function handleDiscordBotMessage(params: {
     pendingPrompts.delete(promptKey);
 
     if (parsed.kind === 'help') return buildHelpReply();
+    if (parsed.kind === 'link') {
+      return {
+        content:
+          'For privacy, run the slash command **`/corps link`** instead — Discord will send your personal 1-click link only to you.',
+      };
+    }
     if (parsed.kind === 'error') return { content: parsed.message };
 
     // Raw 1d10 roll vs target X requires no synced character at all!
@@ -751,9 +802,10 @@ export async function handleDiscordBotMessage(params: {
       return executeRawTargetRoll(parsed.x);
     }
 
-    const userChars = discordCharStore.get(discordUserId) || [];
+    const roster = await loadCharactersForDiscordUser(discordUserId);
+    const userChars = roster.characters;
     if (userChars.length === 0) {
-      return noSyncedCharsReply();
+      return noSyncedCharsReply(roster.linked);
     }
 
     // Search-only: !corps "Mandy"
@@ -769,7 +821,7 @@ export async function handleDiscordBotMessage(params: {
     // Select default character: !corps ["Mandy"] select
     if (parsed.kind === 'select') {
       if (parsed.charQuery === null) {
-        const current = getChannelDefaultCharacter(channelId, discordUserId);
+        const current = findChannelDefaultInRoster(channelId, discordUserId, userChars);
         const header = current
           ? `Current default character in this channel: **${current.name}** \`[${current.system || 'CORPS'}]\`.\nChoose a character to switch to:`
           : 'No default character is selected in this channel yet. Choose one from your synced characters:';
@@ -805,7 +857,7 @@ export async function handleDiscordBotMessage(params: {
     // Show character sheet: !corps ["Mandy"] sheet
     if (parsed.kind === 'sheet') {
       if (parsed.charQuery === null) {
-        const def = getChannelDefaultCharacter(channelId, discordUserId);
+        const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
         if (!def) return noDefaultCharReply('!corps "Mandy" sheet');
         return buildSheetReply(def);
       }
@@ -835,7 +887,7 @@ export async function handleDiscordBotMessage(params: {
       }
 
       if (parsed.charQuery === null) {
-        const def = getChannelDefaultCharacter(channelId, discordUserId);
+        const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
         if (!def) return noDefaultCharReply(`!corps "Mandy" roll ${parsed.x} "${parsed.statQuery}"`);
         return executeCharacterStatRoll(promptKey, discordUserId, def, parsed.x, parsed.statQuery);
       }
@@ -923,6 +975,11 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
         : 'Short alias for /corps (search, select, sheet, roll)',
     type: 1,
     options: [
+      {
+        type: 1, // SUB_COMMAND
+        name: 'link',
+        description: 'Get a private 1-click link to connect Discord to your Google workbench account',
+      },
       {
         type: 1, // SUB_COMMAND
         name: 'search',
@@ -1048,8 +1105,8 @@ export interface DiscordInteractionPayload {
     values?: string[];
     options?: DiscordInteractionOption[];
   };
-  member?: { user?: { id?: string } };
-  user?: { id?: string };
+  member?: { user?: { id?: string; username?: string; global_name?: string | null } };
+  user?: { id?: string; username?: string; global_name?: string | null };
 }
 
 export interface DiscordInteractionHttpResult {
@@ -1094,7 +1151,9 @@ export async function handleDiscordInteraction(
     return { payload: { type: 1 }, fileAttachment: null };
   }
 
-  const discordUserId = interaction.member?.user?.id || interaction.user?.id || '';
+  const userObj = interaction.member?.user || interaction.user;
+  const discordUserId = userObj?.id || '';
+  const discordUsername = userObj?.global_name || userObj?.username || 'DiscordUser';
   const channelId = interaction.channel_id || interaction.channel?.id || `dm_${discordUserId || 'anon'}`;
 
   // Type 3: MESSAGE_COMPONENT (String Select Menu disambiguation)
@@ -1155,15 +1214,17 @@ export async function handleDiscordInteraction(
     const cmdName = (interaction.data?.name || '').toLowerCase();
 
     if (cmdName === 'randomchar') {
-      const chars = discordUserId ? discordCharStore.get(discordUserId) || [] : [];
+      const roster = discordUserId
+        ? await loadCharactersForDiscordUser(discordUserId)
+        : { linked: false, characters: [] };
+      const chars = roster.characters;
       if (chars.length === 0) {
         return {
           payload: {
             type: 4,
             data: {
               flags: 64,
-              content:
-                'No 3G3 & CORPS characters are synced to your Discord account yet. Open the workbench, connect Discord in Account Profile → Discord Bot, and click Sync My Characters Now.',
+              content: noSyncedCharsReply(roster.linked).content,
             },
           },
           fileAttachment: null,
@@ -1182,6 +1243,47 @@ export async function handleDiscordInteraction(
       const sub = interaction.data?.options?.[0];
       const subName = (sub?.name || '').toLowerCase();
       const subOpts = sub?.options;
+
+      if (subName === 'link') {
+        const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
+        if (!botToken || !discordUserId) {
+          return {
+            payload: {
+              type: 4,
+              data: {
+                flags: 64,
+                content: 'Bot linking is not configured on the server yet (missing `DISCORD_BOT_TOKEN`).',
+              },
+            },
+            fileAttachment: null,
+          };
+        }
+        const token = createDiscordLinkToken(discordUserId, discordUsername, botToken);
+        const linkUrl = `${getPublicAppUrl()}/?discordLink=${encodeURIComponent(token)}`;
+        return {
+          payload: {
+            type: 4,
+            data: {
+              flags: 64, // Ephemeral — only visible to the user who ran /corps link
+              embeds: [
+                {
+                  title: 'Link Your Discord Account to 3G3 & CORPS Workbench',
+                  description:
+                    `1. **[Click here to open the Workbench & link automatically](${linkUrl})**\n` +
+                    `2. Sign in with your **Google** account (if not already signed in).\n` +
+                    `3. Your characters will sync immediately for \`/corps\`, \`/co\`, \`/randomchar\`, and \`!corps\`!\n\n` +
+                    `Or copy this link code and paste it in **Account Profile → Discord Bot**:\n` +
+                    `\`\`\`\n${token}\n\`\`\``,
+                  color: 0x6366f1,
+                  footer: { text: 'This private link expires in 15 minutes. Do not share it.' },
+                },
+              ],
+            },
+          },
+          fileAttachment: null,
+        };
+      }
+
       let syntheticCmd = '!corps';
 
       if (subName === 'search') {
@@ -1219,7 +1321,7 @@ export async function handleDiscordInteraction(
         return {
           payload: {
             type: 4,
-            data: { flags: 64, content: 'Could not parse command. Try `/corps roll` or `/corps sheet`.' },
+            data: { flags: 64, content: 'Could not parse command. Try `/corps link`, `/corps roll`, or `/corps sheet`.' },
           },
           fileAttachment: null,
         };

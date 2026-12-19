@@ -1762,6 +1762,57 @@
         "name", "category", "subTab", "tl", "summaryJson", "notes", "payloadJson",
         "createdAt", "updatedAt"
       ]
+    },
+    "UserDiscordConfig": {
+      "title": "UserDiscordConfig",
+      "description": "Private user record storing their verified Discord link key and handle so any browser session can sync characters without Discord OAuth.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkKey": { "type": "string", "minLength": 35, "maxLength": 35, "pattern": "^dl_[a-f0-9]{32}$" },
+        "discordId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[0-9]+$" },
+        "discordUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "syncedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "linkKey", "discordId", "discordUsername", "syncedCount", "createdAt", "updatedAt"]
+    },
+    "DiscordBotLink": {
+      "title": "DiscordBotLink",
+      "description": "HMAC-keyed Discord bot account link (zero PII) gated by active flag so the bot can serve the owner's synced character roster.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 35, "maxLength": 35, "pattern": "^dl_[a-f0-9]{32}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "discordUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "discordUsername", "active", "createdAt", "updatedAt"]
+    },
+    "DiscordBotCharacter": {
+      "title": "DiscordBotCharacter",
+      "description": "A Discord-ready CORPS or SpaceTime character entry stored under a user's HMAC-keyed DiscordBotLink for /corps, /co, /randomchar, and !corps commands.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkKey": { "type": "string", "minLength": 35, "maxLength": 35, "pattern": "^dl_[a-f0-9]{32}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "system": { "type": "string", "enum": ["CORPS", "SpaceTime"] },
+        "discordText": { "type": "string", "maxLength": 1950 },
+        "embed": { "type": "object" },
+        "rollables": { "type": "array" },
+        "photoDataUrl": { "type": "string", "maxLength": 760000 },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "photoCaption": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "linkKey", "ownerId", "name", "system", "discordText", "embed", "rollables", "photoDataUrl", "photoUrl", "photoCaption", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1908,6 +1959,18 @@
     "/party_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/PartyInvite" },
       "description": "Direct party/campaign invitations restricted strictly to sender and recipient."
+    },
+    "/users/{userId}/discord_config/{configId}": {
+      "schema": { "$ref": "#/entities/UserDiscordConfig" },
+      "description": "Private user record mapping their Google account to their verified Discord bot link key."
+    },
+    "/discord_links/{linkKey}": {
+      "schema": { "$ref": "#/entities/DiscordBotLink" },
+      "description": "HMAC-keyed Discord account link controlling bot access to synced characters."
+    },
+    "/discord_links/{linkKey}/characters/{charId}": {
+      "schema": { "$ref": "#/entities/DiscordBotCharacter" },
+      "description": "Discord-ready character stats, rollables, and portraits synced by the account owner."
     }
   }
 }

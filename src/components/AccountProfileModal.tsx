@@ -44,22 +44,18 @@ import { CorpsCharacter } from '../engine/characterMath';
 import { SpaceTimeCharacter } from '../engine/spacetimeMath';
 import { SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
 import { buildSyncedDiscordCharactersPayload } from '../lib/discordFoundation';
+import {
+  UserDiscordConfigRecord,
+  loadUserDiscordConfig,
+  saveDiscordLinkAndSyncCharacters,
+  unlinkDiscordAccount,
+} from '../lib/discordLinkStore';
 import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 
 interface DiscordStatusResponse {
-  connected: boolean;
-  configured?: boolean;
   botConfigured?: boolean;
-  discordUser?: {
-    id: string;
-    username: string;
-    globalName: string | null;
-    avatarUrl: string | null;
-  };
-  syncedCount?: number;
-  appUrl?: string;
-  expectedOrigin?: string;
-  redirectUri?: string;
+  interactionsConfigured?: boolean;
+  publicAppUrl?: string;
   installUrl?: string | null;
   botInviteUrl?: string | null;
   interactionsEndpointUrl?: string;
@@ -68,6 +64,8 @@ interface DiscordStatusResponse {
     connected: boolean;
     botTag: string | null;
     guildCount?: number;
+    commandsRegistered?: boolean;
+    lastRegisterError?: string | null;
     lastError: string | null;
     lastReplyError?: string | null;
   };
@@ -93,6 +91,8 @@ interface AccountProfileModalProps {
   onAcceptPartyInvite: (partyCode: string, partyName: string) => Promise<void>;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
+  pendingDiscordLinkToken?: string | null;
+  onClearPendingDiscordLinkToken?: () => void;
 }
 
 export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
@@ -115,6 +115,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   onAcceptPartyInvite,
   onSignIn,
   onNotify,
+  pendingDiscordLinkToken = null,
+  onClearPendingDiscordLinkToken,
 }) => {
   const [tab, setTab] = useState<'profile' | 'friends' | 'requests' | 'discord' | 'blocked'>(initialTab);
   const [displayName, setDisplayName] = useState('');
@@ -152,8 +154,11 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [selectedPartyCodeForInvite, setSelectedPartyCodeForInvite] = useState<string>('');
   const [blockUidInput, setBlockUidInput] = useState('');
 
-  // Discord OAuth & Bot state
+  // Discord Bot & Firestore Link state (zero Discord OAuth)
   const [discordStatus, setDiscordStatus] = useState<DiscordStatusResponse | null>(null);
+  const [discordLinkConfig, setDiscordLinkConfig] = useState<UserDiscordConfigRecord | null>(null);
+  const [discordLinkLoading, setDiscordLinkLoading] = useState(false);
+  const [discordLinkCodeInput, setDiscordLinkCodeInput] = useState('');
   const [discordBusy, setDiscordBusy] = useState(false);
   const [discordGuildId, setDiscordGuildId] = useState('');
   const [discordChannelId, setDiscordChannelId] = useState('');
@@ -162,15 +167,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [discordCmdInput, setDiscordCmdInput] = useState('!corps roll 5');
   const [discordCmdOutput, setDiscordCmdOutput] = useState('');
   const [discordCmdBusy, setDiscordCmdBusy] = useState(false);
-  const discordPopupRef = useRef<Window | null>(null);
-  const discordPollRef = useRef<number | null>(null);
-
-  const stopDiscordPopupPoll = () => {
-    if (discordPollRef.current !== null) {
-      window.clearInterval(discordPollRef.current);
-      discordPollRef.current = null;
-    }
-  };
+  const [copiedEndpointUrl, setCopiedEndpointUrl] = useState(false);
+  const autoLinkedTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -336,10 +334,10 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     }
   }
 
-  // Load Discord status when opening modal
+  // Load Discord server status and user's Firestore link config when opening modal
   const refreshDiscordStatus = async () => {
     try {
-      const resp = await fetch('/api/auth/discord/status', { credentials: 'include' });
+      const resp = await fetch('/api/discord/status');
       if (resp.ok) {
         const data = (await resp.json()) as DiscordStatusResponse;
         setDiscordStatus(data);
@@ -351,50 +349,37 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     return null;
   };
 
-  useEffect(() => {
-    if (open) {
-      void refreshDiscordStatus();
+  const refreshDiscordLinkConfig = async (uid: string) => {
+    setDiscordLinkLoading(true);
+    try {
+      const cfg = await loadUserDiscordConfig(uid);
+      setDiscordLinkConfig(cfg);
+      return cfg;
+    } catch {
+      return null;
+    } finally {
+      setDiscordLinkLoading(false);
     }
-  }, [open]);
+  };
 
-  // Listen for OAuth popup completion postMessage
   useEffect(() => {
     if (!open) return;
-    const onMessage = async (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (discordPopupRef.current && event.source !== discordPopupRef.current) return;
-      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
-        stopDiscordPopupPoll();
-        discordPopupRef.current = null;
-        setDiscordBusy(false);
-        setDiscordMsg('');
-        const st = await refreshDiscordStatus();
-        if (st?.connected && st.discordUser && user) {
-          await saveUserProfile(user.uid, {
-            displayName: displayName || user.displayName || 'Player',
-            avatarData,
-            about,
-            discordId: st.discordUser.id,
-            discordUsername: st.discordUser.username,
-          }).catch(() => {});
-          await handleSyncCharactersToDiscord(true);
-          onNotify(`Connected Discord account @${st.discordUser.username}!`);
-        }
-      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
-        stopDiscordPopupPoll();
-        discordPopupRef.current = null;
-        setDiscordBusy(false);
-        setDiscordMsg(
-          String(event.data?.error || event.data?.message || 'Discord connection failed. Please try again.')
-        );
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => {
-      window.removeEventListener('message', onMessage);
-      stopDiscordPopupPoll();
-    };
-  }, [open, user, displayName, avatarData, about]);
+    void refreshDiscordStatus();
+    if (user?.uid) {
+      void refreshDiscordLinkConfig(user.uid);
+    } else {
+      setDiscordLinkConfig(null);
+    }
+  }, [open, user?.uid]);
+
+  // Auto-complete 1-click /corps link URL handoff once user is signed in with Google
+  useEffect(() => {
+    if (!open || !pendingDiscordLinkToken || !user) return;
+    if (autoLinkedTokenRef.current === pendingDiscordLinkToken) return;
+    autoLinkedTokenRef.current = pendingDiscordLinkToken;
+    setTab('discord');
+    void handleCompleteDiscordLink(pendingDiscordLinkToken);
+  }, [open, pendingDiscordLinkToken, user]);
 
   const blockedSet = useMemo(() => new Set(blockedUsers.map((b) => b.blockedUid)), [blockedUsers]);
 
@@ -505,93 +490,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         displayName: myName,
         avatarData,
         about,
-        discordId: discordStatus?.discordUser?.id || myProfile?.discordId || '',
-        discordUsername: discordStatus?.discordUser?.username || myProfile?.discordUsername || '',
+        discordId: discordLinkConfig?.discordId || myProfile?.discordId || '',
+        discordUsername: discordLinkConfig?.discordUsername || myProfile?.discordUsername || '',
       });
       onNotify('Saved account profile & avatar!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to save profile.');
     } finally {
       setSavingProfile(false);
-    }
-  }
-
-  async function handleConnectDiscord() {
-    setDiscordBusy(true);
-    setDiscordMsg('');
-    try {
-      const resp = await fetch('/api/auth/discord/url', { credentials: 'include' });
-      const data = (await resp.json().catch(() => null)) as {
-        url?: string;
-        expectedOrigin?: string;
-        appUrl?: string;
-        error?: string;
-      } | null;
-      if (!resp.ok || !data?.url) {
-        setDiscordMsg(data?.error || `Failed to prepare Discord login (HTTP ${resp.status}).`);
-        setDiscordBusy(false);
-        return;
-      }
-
-      if (data.expectedOrigin && window.location.origin !== data.expectedOrigin) {
-        setDiscordMsg(
-          `Discord login cookies must run on ${data.appUrl || data.expectedOrigin} (you are currently on ${window.location.origin}). Open that URL directly to connect Discord.`
-        );
-        setDiscordBusy(false);
-        return;
-      }
-
-      const w = 520;
-      const h = 700;
-      const left = window.screenX + Math.max(0, (window.outerWidth - w) / 2);
-      const top = window.screenY + Math.max(0, (window.outerHeight - h) / 2);
-      // Open Discord's authorization URL directly — never a container route!
-      const popup = window.open(
-        data.url,
-        'discord_oauth_popup',
-        `width=${w},height=${h},left=${left},top=${top},popup=yes`
-      );
-      if (!popup) {
-        setDiscordMsg('Popup was blocked by your browser. Please allow popups for this site and try again.');
-        setDiscordBusy(false);
-        return;
-      }
-
-      discordPopupRef.current = popup;
-      stopDiscordPopupPoll();
-      discordPollRef.current = window.setInterval(async () => {
-        if (!popup.closed) return;
-        stopDiscordPopupPoll();
-        discordPopupRef.current = null;
-        setDiscordBusy(false);
-        const st = await refreshDiscordStatus();
-        if (st?.connected) {
-          await handleSyncCharactersToDiscord(true);
-        }
-      }, 600);
-    } catch (err) {
-      setDiscordMsg(err instanceof Error ? err.message : 'Could not initiate Discord OAuth.');
-      setDiscordBusy(false);
-    }
-  }
-
-  async function handleDisconnectDiscord() {
-    setDiscordBusy(true);
-    try {
-      await fetch('/api/auth/discord/logout', { method: 'POST', credentials: 'include' });
-      setDiscordStatus({ connected: false, configured: discordStatus?.configured, botConfigured: discordStatus?.botConfigured });
-      if (user) {
-        await saveUserProfile(user.uid, {
-          displayName: myName,
-          avatarData,
-          about,
-          discordId: '',
-          discordUsername: '',
-        }).catch(() => {});
-      }
-      onNotify('Disconnected Discord account.');
-    } finally {
-      setDiscordBusy(false);
     }
   }
 
@@ -609,25 +515,152 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     });
   }
 
-  async function handleSyncCharactersToDiscord(silent = false) {
+  async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+    if (!user) throw new Error('Sign in with Google first.');
+    const idToken = await user.getIdToken();
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    };
+  }
+
+  async function invalidateDiscordServerCache(discordId: string, linkKey: string) {
+    if (!user) return;
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      await fetch('/api/discord/cache/invalidate', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ discordId, linkKey }),
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function handleCompleteDiscordLink(rawCode?: string) {
+    if (!user) {
+      setDiscordMsg('Sign in with your Google account first to link Discord.');
+      return;
+    }
+    const token = (rawCode ?? discordLinkCodeInput).trim();
+    if (!token) {
+      setDiscordMsg('Run /corps link in Discord first, then click the link or paste the code here.');
+      return;
+    }
+    setDiscordBusy(true);
+    setDiscordMsg('Verifying your Discord link code…');
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const resp = await fetch('/api/discord/link/verify', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token }),
+      });
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        discordId?: string;
+        discordUsername?: string;
+        linkKey?: string;
+        error?: string;
+      } | null;
+      if (!resp.ok || !data?.ok || !data.discordId || !data.linkKey) {
+        setDiscordMsg(data?.error || `Link verification failed (HTTP ${resp.status}).`);
+        onClearPendingDiscordLinkToken?.();
+        return;
+      }
+
+      const discordUsername = data.discordUsername || 'DiscordUser';
+      setDiscordMsg(`Linked @${discordUsername}! Syncing your characters to Firestore…`);
+
+      const chars = await buildDiscordCharacterPayloads();
+      const { syncedCount } = await saveDiscordLinkAndSyncCharacters({
+        uid: user.uid,
+        linkKey: data.linkKey,
+        discordId: data.discordId,
+        discordUsername,
+        characters: chars,
+      });
+
+      await invalidateDiscordServerCache(data.discordId, data.linkKey);
+
+      await saveUserProfile(user.uid, {
+        displayName: myName,
+        avatarData,
+        about,
+        discordId: data.discordId,
+        discordUsername,
+      }).catch(() => {});
+
+      setDiscordLinkConfig({
+        linkKey: data.linkKey,
+        discordId: data.discordId,
+        discordUsername,
+        syncedCount,
+        updatedAtMs: Date.now(),
+      });
+      setDiscordLinkCodeInput('');
+      onClearPendingDiscordLinkToken?.();
+      const msg = `Linked Discord @${discordUsername} and synced ${syncedCount} character${syncedCount === 1 ? '' : 's'}! You can now run /corps, /co, /randomchar, and !corps in Discord.`;
+      setDiscordMsg(msg);
+      onNotify(`Linked Discord @${discordUsername}!`);
+    } catch (err) {
+      setDiscordMsg(err instanceof Error ? err.message : 'Failed to link Discord account.');
+      onClearPendingDiscordLinkToken?.();
+    } finally {
+      setDiscordBusy(false);
+    }
+  }
+
+  async function handleUnlinkDiscord() {
+    if (!user || !discordLinkConfig) return;
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
+      const prev = discordLinkConfig;
+      await unlinkDiscordAccount(user.uid, prev.linkKey);
+      await invalidateDiscordServerCache(prev.discordId, prev.linkKey);
+      setDiscordLinkConfig(null);
+      await saveUserProfile(user.uid, {
+        displayName: myName,
+        avatarData,
+        about,
+        discordId: '',
+        discordUsername: '',
+      }).catch(() => {});
+      setDiscordMsg('Unlinked Discord account and cleared synced Discord roster.');
+      onNotify('Unlinked Discord account.');
+    } catch (err) {
+      setDiscordMsg(err instanceof Error ? err.message : 'Could not unlink Discord account.');
+    } finally {
+      setDiscordBusy(false);
+    }
+  }
+
+  async function handleSyncCharactersToDiscord(silent = false) {
+    if (!user || !discordLinkConfig) {
+      if (!silent) setDiscordMsg('Link your Discord account via /corps link first.');
+      return;
+    }
+    setDiscordBusy(true);
+    if (!silent) setDiscordMsg('');
+    try {
       const chars = await buildDiscordCharacterPayloads();
-      const resp = await fetch('/api/discord/sync-characters', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ characters: chars }),
+      const { syncedCount } = await saveDiscordLinkAndSyncCharacters({
+        uid: user.uid,
+        linkKey: discordLinkConfig.linkKey,
+        discordId: discordLinkConfig.discordId,
+        discordUsername: discordLinkConfig.discordUsername,
+        characters: chars,
       });
-      const data = (await resp.json().catch(() => null)) as { syncedCount?: number; error?: string } | null;
-      if (!resp.ok) {
-        if (!silent) setDiscordMsg(data?.error || `Failed to sync characters (HTTP ${resp.status}).`);
-        return;
-      }
-      await refreshDiscordStatus();
+      await invalidateDiscordServerCache(discordLinkConfig.discordId, discordLinkConfig.linkKey);
+      setDiscordLinkConfig((prev) =>
+        prev ? { ...prev, syncedCount, updatedAtMs: Date.now() } : prev
+      );
       if (!silent) {
-        setDiscordMsg(`Synced ${data?.syncedCount ?? 0} characters for /randomchar.`);
+        setDiscordMsg(
+          `Synced ${syncedCount} character${syncedCount === 1 ? '' : 's'} to Cloud Firestore for /corps, /co, /randomchar & !corps.`
+        );
       }
     } catch (err) {
       if (!silent) setDiscordMsg(err instanceof Error ? err.message : 'Sync failed.');
@@ -637,27 +670,32 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   }
 
   async function handleRegisterSlashCommand() {
+    if (!user) {
+      setDiscordMsg('Sign in with Google first.');
+      return;
+    }
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
+      const headers = await getFirebaseAuthHeaders();
       const resp = await fetch('/api/discord/register-commands', {
         method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ guildId: discordGuildId.trim() || undefined }),
       });
-      const data = (await resp.json()) as {
+      const data = (await resp.json().catch(() => null)) as {
         ok?: boolean;
         scope?: string;
         count?: number;
         error?: string;
-      };
+      } | null;
       if (!resp.ok) {
-        setDiscordMsg(data.error || 'Could not register Discord commands.');
+        setDiscordMsg(data?.error || 'Could not register Discord commands.');
         return;
       }
+      await refreshDiscordStatus();
       setDiscordMsg(
-        `Registered ${data.count ?? 3} commands (/corps, /co, /randomchar) — ${data.scope || 'global (User + Server Install)'}!`,
+        `Registered ${data?.count ?? 3} commands (/corps, /co, /randomchar) — ${data?.scope || 'global (User + Server Install)'}!`,
       );
     } catch (err) {
       setDiscordMsg(err instanceof Error ? err.message : 'Command registration failed.');
@@ -667,6 +705,10 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   }
 
   async function handleSendRandomToDiscord() {
+    if (!user || !discordLinkConfig) {
+      setDiscordMsg('Link your Discord account via /corps link first.');
+      return;
+    }
     if (!discordChannelId.trim()) {
       setDiscordMsg('Enter a Discord Channel ID first.');
       return;
@@ -674,18 +716,26 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     setDiscordBusy(true);
     setDiscordMsg('');
     try {
+      const headers = await getFirebaseAuthHeaders();
       const resp = await fetch('/api/discord/send-random', {
         method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channelId: discordChannelId.trim() }),
+        headers,
+        body: JSON.stringify({
+          channelId: discordChannelId.trim(),
+          discordId: discordLinkConfig.discordId,
+          linkKey: discordLinkConfig.linkKey,
+        }),
       });
-      const data = (await resp.json()) as { ok?: boolean; characterName?: string; error?: string };
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        characterName?: string;
+        error?: string;
+      } | null;
       if (!resp.ok) {
-        setDiscordMsg(data.error || 'Failed to post random character to Discord.');
+        setDiscordMsg(data?.error || 'Failed to post random character to Discord.');
         return;
       }
-      setDiscordMsg(`Posted "${data.characterName}" (+ portrait) to Discord channel ${discordChannelId.trim()}!`);
+      setDiscordMsg(`Posted "${data?.characterName || 'character'}" (+ portrait) to Discord channel ${discordChannelId.trim()}!`);
     } catch (err) {
       setDiscordMsg(err instanceof Error ? err.message : 'Could not send message.');
     } finally {
@@ -694,17 +744,23 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   }
 
   async function handleRunDiscordTestCommand(customCmd?: string) {
+    if (!user || !discordLinkConfig) {
+      setDiscordCmdOutput('Link your Discord account via /corps link first.');
+      return;
+    }
     const cmd = (customCmd ?? discordCmdInput).trim();
     if (!cmd) return;
     setDiscordCmdBusy(true);
     try {
+      const headers = await getFirebaseAuthHeaders();
       const resp = await fetch('/api/discord/test-command', {
         method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           command: cmd,
           channelId: discordChannelId.trim() || undefined,
+          discordId: discordLinkConfig.discordId,
+          linkKey: discordLinkConfig.linkKey,
         }),
       });
       const data = (await resp.json().catch(() => null)) as {
@@ -1613,79 +1669,96 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                 </div>
               )}
 
-              {/* ── TAB 4: OFFICIAL DISCORD OAUTH2 & BOT (/randomchar) ── */}
+              {/* ── TAB 4: DISCORD BOT (GOOGLE SIGN-IN + /corps link, ZERO OAUTH) ── */}
               {tab === 'discord' && (
                 <div className="space-y-4">
-                  <div className="border border-indigo-500/40 bg-indigo-500/10 p-3.5 space-y-2.5">
+                  <div className="border border-indigo-500/40 bg-indigo-500/10 p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <Bot className="w-5 h-5 text-indigo-400" />
+                        <Bot className="w-5 h-5 text-indigo-400 shrink-0" />
                         <div>
                           <div className="font-bold text-sm text-[var(--ink-main)]">
-                            Discord Account &amp; /randomchar Bot
+                            Discord Bot Link (via Google Account)
                           </div>
                           <div className="text-[11px] text-[var(--ink-muted)]">
-                            Connect your real Discord account via OAuth2 so the bot can pull your random characters with portraits &amp; Discord-formatted stats.
+                            No Discord OAuth required. Run <code>/corps link</code> in Discord to link your Discord ID directly to your Google account in Cloud Firestore.
                           </div>
                         </div>
                       </div>
-                      {discordStatus?.connected && discordStatus.discordUser ? (
+                      {user && discordLinkConfig && (
                         <div className="flex items-center gap-2">
-                          {discordStatus.discordUser.avatarUrl && (
-                            <img
-                              src={discordStatus.discordUser.avatarUrl}
-                              alt={discordStatus.discordUser.username}
-                              className="w-7 h-7 rounded-full border border-indigo-400"
-                            />
-                          )}
                           <span className="font-semibold text-indigo-300">
-                            @{discordStatus.discordUser.username}
+                            @{discordLinkConfig.discordUsername}
                           </span>
                           <button
                             type="button"
                             disabled={discordBusy}
-                            onClick={() => void handleDisconnectDiscord()}
-                            className="px-2 py-1 text-[11px] border border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger)]/10 cursor-pointer"
+                            onClick={() => void handleUnlinkDiscord()}
+                            className="px-2 py-1 text-[11px] border border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger)]/10 cursor-pointer disabled:opacity-50"
                           >
-                            Disconnect
+                            Unlink
                           </button>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={discordBusy}
-                          onClick={() => void handleConnectDiscord()}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 font-semibold bg-indigo-600 text-white hover:bg-indigo-500 cursor-pointer disabled:opacity-50"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          {discordBusy ? 'Opening Discord…' : 'Connect Discord'}
-                        </button>
                       )}
                     </div>
 
-                    {discordStatus?.expectedOrigin &&
-                      typeof window !== 'undefined' &&
-                      window.location.origin !== discordStatus.expectedOrigin && (
-                        <div className="px-2.5 py-2 border border-[var(--warn)] bg-[var(--bg-canvas)] text-[var(--ink-main)] text-[11px] space-y-1">
-                          <div>
-                            <strong>Origin mismatch detected:</strong> Discord OAuth callbacks land on{' '}
-                            <code className="font-mono-num">{discordStatus.expectedOrigin}</code>, so cookies set on{' '}
-                            <code className="font-mono-num">{window.location.origin}</code> will not be sent back.
-                          </div>
-                          <div>
-                            Open{' '}
-                            <a
-                              href={discordStatus.appUrl || discordStatus.expectedOrigin}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="underline font-semibold text-indigo-400"
-                            >
-                              {discordStatus.appUrl || discordStatus.expectedOrigin}
-                            </a>{' '}
-                            directly in a browser tab to connect Discord.
-                          </div>
+                    {!user ? (
+                      <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] text-[var(--ink-main)]">
+                          {pendingDiscordLinkToken ? (
+                            <span>
+                              <strong>Link code ready!</strong> Sign in with your Google account to finish linking Discord automatically.
+                            </span>
+                          ) : (
+                            <span>Sign in with Google to link your Discord account and sync characters to the bot.</span>
+                          )}
                         </div>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => void onSignIn()}
+                          className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                        >
+                          Sign In with Google
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {!discordLinkConfig && !discordLinkLoading && (
+                          <div className="text-[11px] text-[var(--ink-main)] bg-[var(--bg-canvas)] border border-[var(--border-line)] p-2.5 space-y-1">
+                            <div className="font-semibold">How to link (takes 10 seconds):</div>
+                            <div>1. Click <strong>Add App (User / Server)</strong> below to install the app on your Discord account.</div>
+                            <div>2. Run <code>/corps link</code> in any Discord channel or DM — Discord sends you a private 1-click link &amp; code.</div>
+                            <div>3. Click that link (or paste the code below) while signed into Google here.</div>
+                          </div>
+                        )}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleCompleteDiscordLink();
+                          }}
+                          className="flex flex-wrap gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            value={discordLinkCodeInput}
+                            onChange={(e) => setDiscordLinkCodeInput(e.target.value)}
+                            placeholder={
+                              discordLinkConfig
+                                ? 'Paste a new /corps link code to relink or switch Discord accounts…'
+                                : 'Paste your /corps link code (or full link URL) here…'
+                            }
+                            className="flex-1 min-w-[200px] px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] font-mono-num"
+                          />
+                          <button
+                            type="submit"
+                            disabled={discordBusy || !discordLinkCodeInput.trim()}
+                            className="px-3 py-1.5 font-semibold bg-indigo-600 text-white hover:bg-indigo-500 cursor-pointer disabled:opacity-45"
+                          >
+                            {discordBusy ? 'Linking…' : discordLinkConfig ? 'Relink Discord' : 'Link Discord'}
+                          </button>
+                        </form>
+                      </div>
+                    )}
 
                     {discordMsg && (
                       <div className="px-2.5 py-1.5 border border-indigo-400/50 bg-[var(--bg-canvas)] text-[var(--ink-main)] text-[11px]">
@@ -1699,19 +1772,19 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
                       <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1.5">
                         <RefreshCw className="w-3.5 h-3.5 text-[var(--accent)]" />
-                        Sync Roster for Discord Commands
+                        Sync Roster to Cloud Firestore
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Synced characters: <strong>{discordStatus?.syncedCount ?? 0}</strong> · CORPS + SpaceTime ready:{' '}
+                        Synced characters: <strong>{discordLinkConfig?.syncedCount ?? 0}</strong> · CORPS + SpaceTime ready:{' '}
                         <strong>
                           {(savedCharacters.length || (activeCharacter ? 1 : 0)) +
                             (savedSpaceTimeCharacters.length || (activeSpaceTimeCharacter ? 1 : 0))}
                         </strong>
-                        . Syncs stats, rollable attributes/skills, and active portraits for your Discord account.
+                        . Stored persistently in Firestore so Discord commands keep working even across server restarts.
                       </p>
                       <button
                         type="button"
-                        disabled={!discordStatus?.connected || discordBusy}
+                        disabled={!user || !discordLinkConfig || discordBusy}
                         onClick={() => void handleSyncCharactersToDiscord(false)}
                         className="w-full px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-45"
                       >
@@ -1722,30 +1795,30 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
                       <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                        Register Discord Commands
+                        Slash Commands (/corps, /co, /randomchar)
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Leave blank to register <strong>/corps</strong>, <strong>/co</strong>, and <strong>/randomchar</strong> globally for User Install &amp; Server Install.
+                        Auto-registered on startup for User Install &amp; Server Install. Leave blank to refresh globally, or enter a Server ID to push immediately to one server.
                       </p>
                       <input
                         type="text"
                         value={discordGuildId}
                         onChange={(e) => setDiscordGuildId(e.target.value)}
-                        placeholder="Optional Server (Guild) ID for server-only…"
+                        placeholder="Optional Server (Guild) ID for instant push…"
                         className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-mono-num"
                       />
                       <button
                         type="button"
-                        disabled={!discordStatus?.connected || discordBusy}
+                        disabled={!user || discordBusy}
                         onClick={() => void handleRegisterSlashCommand()}
                         className="w-full px-3 py-1.5 font-semibold border border-indigo-500 text-indigo-400 hover:bg-indigo-500/10 cursor-pointer disabled:opacity-45"
                       >
-                        Register /corps, /co &amp; /randomchar
+                        Re-Register Slash Commands
                       </button>
                     </div>
                   </div>
 
-                  {/* Install App Anywhere & Developer Portal Endpoint */}
+                  {/* Install App Anywhere & Published Interactions Endpoint URL */}
                   {(discordStatus?.installUrl || discordStatus?.interactionsEndpointUrl) && (
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1754,7 +1827,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             Install &amp; Share Discord App
                           </div>
                           <div className="text-[11px] text-[var(--ink-muted)]">
-                            Anyone who adds the app to their Discord account can run <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> in any server or DM. Invite the bot to a server if you also want <code>!corps</code> chat messages.
+                            Anyone who adds the app to their Discord account can run <code>/corps link</code>, <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> in any server or DM. Invite the bot to a server if you also want <code>!corps</code> chat messages.
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -1780,10 +1853,34 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                           )}
                         </div>
                       </div>
-                      <div className="pt-1.5 border-t border-[var(--border-line)] text-[11px] text-[var(--ink-muted)]">
-                        <strong>Discord Developer Portal tip:</strong> Leave <em>Interactions Endpoint URL</em>{' '}
-                        <strong>blank</strong> and enable <em>User Install</em> under <strong>Installation</strong>. The bot receives all <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> commands automatically over its live Gateway connection—no webhook URL required.
-                      </div>
+                      {discordStatus?.interactionsEndpointUrl && (
+                        <div className="pt-2 border-t border-[var(--border-line)] space-y-1.5 text-[11px] text-[var(--ink-muted)]">
+                          <div>
+                            <strong className="text-[var(--ink-main)]">24/7 Slash Command Endpoint (Published App):</strong> Paste this into Discord Developer Portal → <em>General Information → Interactions Endpoint URL</em> (with <em>User Install</em> enabled under <em>Installation</em>):
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <code className="flex-1 min-w-[200px] px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono-num text-[11px] break-all">
+                              {discordStatus.interactionsEndpointUrl}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(discordStatus.interactionsEndpointUrl || '');
+                                  setCopiedEndpointUrl(true);
+                                  window.setTimeout(() => setCopiedEndpointUrl(false), 1800);
+                                } catch {
+                                  onNotify('Could not copy URL to clipboard.');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer font-semibold"
+                            >
+                              {copiedEndpointUrl ? <Check className="w-3 h-3 text-[var(--ok)]" /> : <Copy className="w-3 h-3" />}
+                              {copiedEndpointUrl ? 'Copied' : 'Copy URL'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1802,7 +1899,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                       />
                       <button
                         type="button"
-                        disabled={!discordStatus?.connected || discordBusy}
+                        disabled={!user || !discordLinkConfig || discordBusy}
                         onClick={() => void handleSendRandomToDiscord()}
                         className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold bg-indigo-600 text-white hover:bg-indigo-500 cursor-pointer disabled:opacity-45"
                       >
@@ -1847,6 +1944,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     </div>
                     <div className="text-[11px] text-[var(--ink-muted)] space-y-1 font-mono-num">
                       <div>
+                        <strong className="text-[var(--ink-main)]">/corps link</strong> — Private 1-click link to tie your Discord account to your Google workbench account
+                      </div>
+                      <div>
                         <strong className="text-[var(--ink-main)]">/corps search</strong> or <strong className="text-[var(--ink-main)]">!corps "Name"</strong> — List case-sensitive partial/full character matches
                       </div>
                       <div>
@@ -1881,7 +1981,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                       />
                       <button
                         type="submit"
-                        disabled={!discordStatus?.connected || discordCmdBusy}
+                        disabled={!user || !discordLinkConfig || discordCmdBusy}
                         className="px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-45"
                       >
                         {discordCmdBusy ? 'Running…' : 'Test Command'}
