@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SyncedDiscordCharacter, SyncedDiscordRollable } from './oauthHelpers.ts';
+import {
+  getCorpsOverlayForCharacter,
+  type SyncedDiscordBuild,
+} from './discordCorpsActions.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,9 +34,11 @@ export interface VerifiedFirebaseUser {
 
 export interface DiscordFirestoreRoster {
   linked: boolean;
+  linkKey?: string;
   ownerId?: string;
   discordUsername?: string;
   characters: SyncedDiscordCharacter[];
+  builds: SyncedDiscordBuild[];
 }
 
 interface CacheEntry {
@@ -337,6 +343,13 @@ function parseSyncedCharacterDoc(docId: string, fields: Record<string, unknown>)
       ? data.photoCaption.trim()
       : undefined;
 
+  const corpsStateJson =
+    system === 'CORPS' && typeof data.corpsStateJson === 'string' && data.corpsStateJson.trim()
+      ? data.corpsStateJson
+      : undefined;
+  const ownerId =
+    typeof data.ownerId === 'string' && data.ownerId.trim() ? data.ownerId.trim() : undefined;
+
   const updatedAt = typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt)
     ? data.updatedAt
     : Date.now();
@@ -357,7 +370,35 @@ function parseSyncedCharacterDoc(docId: string, fields: Record<string, unknown>)
     photoDataUrl,
     photoUrl,
     photoCaption,
+    corpsStateJson,
+    ownerId,
     updatedAt,
+  };
+}
+
+function parseSyncedBuildDoc(docId: string, fields: Record<string, unknown>): SyncedDiscordBuild | null {
+  const data = decodeFirestoreFields(fields);
+  const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : docId;
+  const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : '';
+  const category = typeof data.category === 'string' && data.category.trim() ? data.category.trim() : 'equipment';
+  if (!id || !name || category === 'power') return null;
+
+  return {
+    id,
+    name,
+    category,
+    subTab: typeof data.subTab === 'string' ? data.subTab : '',
+    tl: typeof data.tl === 'number' && Number.isFinite(data.tl) ? data.tl : 10,
+    dv: typeof data.dv === 'string' ? data.dv : '—',
+    init: typeof data.init === 'string' ? data.init : '0',
+    rm: typeof data.rm === 'string' ? data.rm : '—',
+    av: typeof data.av === 'string' ? data.av : '—',
+    massKg: typeof data.massKg === 'number' && Number.isFinite(data.massKg) ? data.massKg : 0,
+    size: typeof data.size === 'number' && Number.isFinite(data.size) ? data.size : 0,
+    costCr: typeof data.costCr === 'number' && Number.isFinite(data.costCr) ? data.costCr : 0,
+    notes: typeof data.notes === 'string' ? data.notes : '',
+    equipJson: typeof data.equipJson === 'string' ? data.equipJson : '',
+    updatedAt: typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now(),
   };
 }
 
@@ -390,7 +431,7 @@ export async function fetchDiscordCharactersFromFirestore(
 ): Promise<DiscordFirestoreRoster> {
   const cleanId = String(discordUserId || '').trim();
   if (!DISCORD_SNOWFLAKE_RE.test(cleanId) || !botToken.trim()) {
-    return { linked: false, characters: [] };
+    return { linked: false, characters: [], builds: [] };
   }
 
   if (!bypassCache && LINKED_CACHE_TTL_MS > 0) {
@@ -402,7 +443,7 @@ export async function fetchDiscordCharactersFromFirestore(
 
   const fsCfg = getFirebaseAppletConfig();
   if (!fsCfg) {
-    return { linked: false, characters: [] };
+    return { linked: false, characters: [], builds: [] };
   }
 
   const linkKey = computeDiscordLinkKey(cleanId, botToken);
@@ -419,14 +460,14 @@ export async function fetchDiscordCharactersFromFirestore(
       headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
     });
     if (!linkResp.ok) {
-      const result: DiscordFirestoreRoster = { linked: false, characters: [] };
+      const result: DiscordFirestoreRoster = { linked: false, characters: [], builds: [] };
       setCachedRoster(cleanId, result, UNLINKED_CACHE_TTL_MS);
       return result;
     }
     const linkDoc = (await linkResp.json()) as { fields?: Record<string, unknown> };
     const linkData = decodeFirestoreFields(linkDoc.fields);
     if (linkData.active !== true) {
-      const result: DiscordFirestoreRoster = { linked: false, characters: [] };
+      const result: DiscordFirestoreRoster = { linked: false, characters: [], builds: [] };
       setCachedRoster(cleanId, result, UNLINKED_CACHE_TTL_MS);
       return result;
     }
@@ -436,29 +477,35 @@ export async function fetchDiscordCharactersFromFirestore(
     const ownerId =
       typeof linkData.ownerId === 'string' ? linkData.ownerId : undefined;
 
-    // 2. Query synced characters under /discord_links/{linkKey}/characters where linkKey == linkKey
-    const queryResp = await fetch(`${docsBase}/discord_links/${encodeURIComponent(linkKey)}:runQuery`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-cache',
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'characters' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'linkKey' },
-              op: 'EQUAL',
-              value: { stringValue: linkKey },
-            },
-          },
-          limit: 250,
+    // 2. Query synced characters AND synced CORPS Forge builds in parallel
+    const runSubQuery = (collectionId: string) =>
+      fetch(`${docsBase}/discord_links/${encodeURIComponent(linkKey)}:runQuery`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache',
         },
-      }),
-    });
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'linkKey' },
+                op: 'EQUAL',
+                value: { stringValue: linkKey },
+              },
+            },
+            limit: 250,
+          },
+        }),
+      });
+
+    const [queryResp, buildsResp] = await Promise.all([
+      runSubQuery('characters'),
+      runSubQuery('builds').catch(() => null),
+    ]);
 
     const characters: SyncedDiscordCharacter[] = [];
     if (queryResp.ok) {
@@ -470,22 +517,50 @@ export async function fetchDiscordCharactersFromFirestore(
           if (!row.document?.fields) continue;
           const docId = row.document.name ? row.document.name.split('/').pop() || '' : '';
           const parsed = parseSyncedCharacterDoc(docId, row.document.fields);
-          if (parsed) characters.push(parsed);
+          if (!parsed) continue;
+          if (parsed.system === 'CORPS') {
+            const overlay = getCorpsOverlayForCharacter(cleanId, parsed.id, parsed.updatedAt);
+            if (overlay) {
+              parsed.corpsStateJson = overlay.corpsStateJson;
+              if (overlay.embed) parsed.embed = overlay.embed;
+              if (overlay.discordText) parsed.discordText = overlay.discordText;
+              parsed.updatedAt = overlay.mutatedAtMs;
+            }
+          }
+          characters.push(parsed);
+        }
+      }
+    }
+
+    const builds: SyncedDiscordBuild[] = [];
+    if (buildsResp && buildsResp.ok) {
+      const rows = (await buildsResp.json()) as Array<{
+        document?: { name?: string; fields?: Record<string, unknown> };
+      }>;
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (!row.document?.fields) continue;
+          const docId = row.document.name ? row.document.name.split('/').pop() || '' : '';
+          const parsed = parseSyncedBuildDoc(docId, row.document.fields);
+          if (parsed) builds.push(parsed);
         }
       }
     }
 
     characters.sort((a, b) => a.name.localeCompare(b.name));
+    builds.sort((a, b) => a.name.localeCompare(b.name));
     const result: DiscordFirestoreRoster = {
       linked: true,
+      linkKey,
       ownerId,
       discordUsername,
       characters,
+      builds,
     };
     setCachedRoster(cleanId, result, LINKED_CACHE_TTL_MS);
     return result;
   } catch {
-    return { linked: false, characters: [] };
+    return { linked: false, characters: [], builds: [] };
   } finally {
     clearTimeout(timer);
   }

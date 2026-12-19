@@ -47,6 +47,8 @@ export interface SyncedDiscordCharacter {
   photoDataUrl?: string;
   photoUrl?: string;
   photoCaption?: string;
+  corpsStateJson?: string;
+  ownerId?: string;
   updatedAt: number;
 }
 

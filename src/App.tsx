@@ -354,7 +354,10 @@ import {
   normalizeSpaceTimeCharacter,
 } from './engine/spacetimeMath';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
-import { buildSyncedDiscordCharactersPayload } from './lib/discordFoundation';
+import {
+  buildSyncedDiscordBuildsPayload,
+  buildSyncedDiscordCharactersPayload,
+} from './lib/discordFoundation';
 import {
   deleteDiscordSyncedCharacter,
   loadUserDiscordConfig,
@@ -1566,6 +1569,7 @@ function WorkbenchApp() {
           spaceTimeRecords: Array.from(stMap.values()),
           includeUnsavedActive: false,
         });
+        const payloadBuilds = buildSyncedDiscordBuildsPayload(allBuilds);
         if (cancelled) return;
 
         const syncRes = await saveDiscordLinkAndSyncCharacters({
@@ -1574,6 +1578,7 @@ function WorkbenchApp() {
           discordId: cfg.discordId,
           discordUsername: cfg.discordUsername,
           characters: payloadChars,
+          builds: payloadBuilds,
         });
         if (cancelled) return;
 
@@ -1598,7 +1603,169 @@ function WorkbenchApp() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [allChars, cloudSpaceTimeChars, localStRevision, cloudRosterReady, user?.uid]);
+  }, [allChars, allBuilds, cloudSpaceTimeChars, localStRevision, cloudRosterReady, user?.uid]);
+
+  // Pull live Discord bot CORPS mutations (damage, inventory, forge) back into open sheets & cloud records
+  const appliedDiscordMutationKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!user?.uid || !cloudRosterReady) return;
+    let cancelled = false;
+    let pulling = false;
+
+    const pullPendingDiscordUpdates = async () => {
+      if (cancelled || pulling) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      pulling = true;
+      try {
+        const cfg = await loadUserDiscordConfig(user.uid);
+        if (!cfg || cancelled) return;
+        const idToken = await user.getIdToken().catch(() => '');
+        if (!idToken || cancelled) return;
+
+        const params = new URLSearchParams({
+          discordId: cfg.discordId,
+          linkKey: cfg.linkKey,
+        });
+        const resp = await fetch(`/api/discord/pending-updates?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!resp.ok || cancelled) return;
+        const data = (await resp.json().catch(() => null)) as {
+          updates?: Array<{
+            mutationId: string;
+            charId: string;
+            charName: string;
+            mutatedAtMs: number;
+            summary: string;
+            corpsStateJson: string;
+          }>;
+        } | null;
+        const updates = Array.isArray(data?.updates) ? data!.updates : [];
+        if (updates.length === 0 || cancelled) return;
+
+        const ackIds: string[] = [];
+        const mergeBotState = (prev: CorpsCharacter, bot: Partial<CorpsCharacter>): CorpsCharacter => {
+          const prevImgById = new Map<string, string>();
+          for (const it of prev.equipment || []) {
+            if (it.id && it.imageData) prevImgById.set(it.id, it.imageData);
+          }
+          const nextEquipment = Array.isArray(bot.equipment)
+            ? bot.equipment.map((it) => ({
+                ...it,
+                imageData: it.imageData || prevImgById.get(it.id) || '',
+              }))
+            : prev.equipment;
+          return {
+            ...prev,
+            hitLocs: bot.hitLocs ? { ...prev.hitLocs, ...bot.hitLocs } : prev.hitLocs,
+            bleedingWounds: Array.isArray(bot.bleedingWounds) ? bot.bleedingWounds : prev.bleedingWounds,
+            injuries: Array.isArray(bot.injuries) ? bot.injuries : prev.injuries,
+            cumulativeLethalTaken:
+              typeof bot.cumulativeLethalTaken === 'number'
+                ? bot.cumulativeLethalTaken
+                : prev.cumulativeLethalTaken,
+            equipment: nextEquipment,
+          };
+        };
+
+        for (const u of updates) {
+          if (!u?.mutationId || !u?.charId || !u?.corpsStateJson) continue;
+          const dedupeKey = `${u.charId}:${u.mutationId}`;
+          if (appliedDiscordMutationKeysRef.current.has(dedupeKey)) {
+            ackIds.push(u.mutationId);
+            continue;
+          }
+          let parsedBot: Partial<CorpsCharacter> | null = null;
+          try {
+            parsedBot = JSON.parse(u.corpsStateJson) as Partial<CorpsCharacter>;
+          } catch {
+            parsedBot = null;
+          }
+          if (!parsedBot) {
+            ackIds.push(u.mutationId);
+            continue;
+          }
+
+          appliedDiscordMutationKeysRef.current.add(dedupeKey);
+          const botState = parsedBot;
+
+          // 1. Update any open own tab for this CORPS character
+          setCharTabs((prev) =>
+            prev.map((t) => {
+              if (t.kind !== 'own') return t;
+              if (t.recordId !== u.charId && t.character.id !== u.charId) return t;
+              return { ...t, character: mergeBotState(t.character, botState) };
+            })
+          );
+
+          // 2. Persist back to saved cloud record if present
+          const existingCloud = cloudChars.find((c) => c.id === u.charId);
+          if (existingCloud) {
+            try {
+              const prevParsed = JSON.parse(existingCloud.payloadJson || '{}') as CorpsCharacter;
+              const merged = mergeBotState(prevParsed, botState);
+              const nextRec: SavedCharacterRecord = {
+                ...existingCloud,
+                payloadJson: JSON.stringify(merged),
+                updatedAtMs: Date.now(),
+              };
+              const saved = await saveCloudCharacter(user.uid, nextRec, true);
+              setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+            } catch {
+              // non-fatal
+            }
+          } else {
+            const existingLocal = localChars.find((c) => c.id === u.charId);
+            if (existingLocal) {
+              try {
+                const prevParsed = JSON.parse(existingLocal.payloadJson || '{}') as CorpsCharacter;
+                const merged = mergeBotState(prevParsed, botState);
+                const nextRec: SavedCharacterRecord = {
+                  ...existingLocal,
+                  payloadJson: JSON.stringify(merged),
+                  updatedAtMs: Date.now(),
+                };
+                const nextLocal = await upsertLocalCharacterAsync(nextRec);
+                setLocalChars(nextLocal);
+              } catch {
+                // non-fatal
+              }
+            }
+          }
+          ackIds.push(u.mutationId);
+        }
+
+        if (ackIds.length > 0 && !cancelled) {
+          await fetch('/api/discord/pending-updates/ack', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              discordId: cfg.discordId,
+              linkKey: cfg.linkKey,
+              mutationIds: ackIds,
+            }),
+          }).catch(() => {});
+        }
+      } catch {
+        // silent background pull
+      } finally {
+        pulling = false;
+      }
+    };
+
+    void pullPendingDiscordUpdates();
+    const interval = window.setInterval(() => void pullPendingDiscordUpdates(), 25_000);
+    const onFocus = () => void pullPendingDiscordUpdates();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [user?.uid, cloudRosterReady, cloudChars, localChars]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -4895,15 +5062,6 @@ function WorkbenchApp() {
           <CharacterSheetView
             character={character}
             setCharacter={setCharacter}
-            onUpdateCharTabCharacter={(tabId, updater) => {
-              setCharTabs((prev) =>
-                prev.map((t) =>
-                  t.tabId === tabId && t.kind === 'own' && !t.locked
-                    ? { ...t, character: updater(t.character) }
-                    : t
-                )
-              );
-            }}
             charTabs={charTabs}
             activeTab={activeCharTab}
             onSelectCharTab={(tabId) => {
@@ -6325,6 +6483,7 @@ function WorkbenchApp() {
         activeCharacter={character}
         savedSpaceTimeCharacters={cloudSpaceTimeChars}
         activeSpaceTimeCharacter={spaceTimeChar}
+        savedBuilds={allBuilds}
         onOpenDmWithUser={(uid, displayName) => {
           setProfileModalOpen(false);
           handleOpenDmWithUser(uid, displayName);

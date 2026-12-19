@@ -14,6 +14,15 @@ import {
   getFirebaseAppletConfig,
   getPublicAppUrl,
 } from './discordFirestoreHelpers.ts';
+import {
+  executeDiscordCorpsDamage,
+  executeDiscordCorpsForge,
+  executeDiscordCorpsInventory,
+  recordCorpsOverlayMutation,
+  type CorpsBotState,
+  type DiscordCorpsActionResult,
+  type SyncedDiscordBuild,
+} from './discordCorpsActions.ts';
 
 const PENDING_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_PROMPTS = 2000;
@@ -41,6 +50,28 @@ type PendingPrompt =
       character: SyncedDiscordCharacter;
       options: SyncedDiscordRollable[];
       difficulty: number;
+      createdAt: number;
+    }
+  | {
+      kind: 'damage_char';
+      options: SyncedDiscordCharacter[];
+      args: string;
+      linkKey: string;
+      createdAt: number;
+    }
+  | {
+      kind: 'inv_char';
+      options: SyncedDiscordCharacter[];
+      args: string;
+      linkKey: string;
+      createdAt: number;
+    }
+  | {
+      kind: 'forge_char';
+      options: SyncedDiscordCharacter[];
+      args: string;
+      linkKey: string;
+      builds: SyncedDiscordBuild[];
       createdAt: number;
     };
 
@@ -274,7 +305,10 @@ type ParsedCommand =
   | { kind: 'search'; charQuery: string }
   | { kind: 'select'; charQuery: string | null }
   | { kind: 'sheet'; charQuery: string | null }
-  | { kind: 'roll'; charQuery: string | null; x: number; statQuery: string | null };
+  | { kind: 'roll'; charQuery: string | null; x: number; statQuery: string | null }
+  | { kind: 'damage'; charQuery: string | null; args: string }
+  | { kind: 'inventory'; charQuery: string | null; args: string }
+  | { kind: 'forge'; charQuery: string | null; args: string };
 
 function parseRollTail(
   tail: ParsedToken[],
@@ -364,10 +398,22 @@ export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
   if (verb === 'roll' || verb === 'r') {
     return parseRollTail(tail, charQuery);
   }
+  if (verb === 'damage' || verb === 'dam') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'damage', charQuery, args };
+  }
+  if (verb === 'inventory' || verb === 'inv') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'inventory', charQuery, args };
+  }
+  if (verb === 'forge') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'forge', charQuery, args };
+  }
 
   return {
     kind: 'error',
-    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), or \`!corps "Name"\` to search characters.`,
+    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), \`damage\` (\`dam\`), \`inventory\` (\`inv\`), \`forge\`, or \`!corps "Name"\` to search characters.`,
   };
 }
 
@@ -376,7 +422,7 @@ function buildHelpReply(): DiscordBotReply {
     embeds: [
       {
         title: '3G3 & CORPS Discord Commands',
-        description: 'All commands start with `!corps` or `!co`. Character name matching inside `"quotes"` is **case-sensitive**.',
+        description: 'All commands start with `!corps` or `!co` (or slash `/corps` & `/co`). Character name matching inside `"quotes"` is **case-sensitive**.',
         color: 0x0284c7,
         fields: [
           {
@@ -384,26 +430,32 @@ function buildHelpReply(): DiscordBotReply {
             value: '`/corps link` — Sends you a private 1-click link to connect Discord to your Google workbench account.',
           },
           {
-            name: 'Search Characters',
-            value: '`!corps "Mandy"` — Lists all your characters with a full or partial (case-sensitive) match for `Mandy`.',
-          },
-          {
-            name: 'Select Default Character (Per Channel)',
+            name: 'Search, Select & Sheet',
             value:
-              '`!corps "Mandy" select` (or `sel`) — Sets the default character for this channel (or lists numbered matches to pick from).',
-          },
-          {
-            name: 'Show Character Sheet',
-            value:
-              '`!corps sheet` (`sh`) — Posts your default character sheet in this channel.\n`!corps "Mandy" sheet` — Posts the matching character sheet (or lists numbered matches).',
+              '`!corps "Mandy"` — Case-sensitive character search.\n`!corps "Mandy" select` (`sel`) — Set channel default character.\n`!corps ["Mandy"] sheet` (`sh`) — Post character sheet.',
           },
           {
             name: 'Roll Dice (CORPS 2e)',
             value:
-              '`!corps roll 5` (`r 5`) — Raw `1d10` roll vs target `5` (roll ≤ 5 succeeds).\n`!corps roll 5 "Punch"` — Rolls your default character\'s Attribute/Skill vs Difficulty `5`.\n`!corps "Mandy" roll 5 "Punch"` — Rolls `Mandy`\'s Attribute/Skill vs Difficulty `5`.',
+              '`!corps roll 5` (`r 5`) — Raw `1d10` vs target `5`.\n`!corps ["Mandy"] roll 5 "Punch"` — Roll Attribute/Skill vs Difficulty `5`.',
+          },
+          {
+            name: 'Damage (CORPS Only)',
+            value:
+              '`!corps ["Mandy"] damage <DV> <L|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 L 3 ap` · `!corps dam 8 nl head hp`',
+          },
+          {
+            name: 'Inventory (CORPS Only)',
+            value:
+              '`!corps ["Mandy"] inventory <find|equip|carry|stow> [X] <item>` (alias `inv`)\nExamples: `!corps inv find knife` · `!corps inv equip 2 knife` · `!corps inv stow Kevlar`',
+          },
+          {
+            name: 'Forge & Catalog (CORPS Only)',
+            value:
+              '`!corps ["Mandy"] forge <find|equip|carry|stow> [X] <item>`\nSearches your synced Forge builds & CORPS Core/Expansion gear.\nExamples: `!corps forge find Beretta` · `!corps forge equip 2 Beretta 92F`',
           },
         ],
-        footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps' },
+        footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps & /co' },
       },
     ],
   };
@@ -738,7 +790,12 @@ function noSyncedCharsReply(isLinked = false): DiscordBotReply {
 export async function loadCharactersForDiscordUser(
   discordUserId: string,
   bypassCache = true,
-): Promise<{ linked: boolean; characters: SyncedDiscordCharacter[] }> {
+): Promise<{
+  linked: boolean;
+  linkKey: string;
+  characters: SyncedDiscordCharacter[];
+  builds: SyncedDiscordBuild[];
+}> {
   const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
   if (botToken && /^\d{15,25}$/.test(discordUserId)) {
     const roster = await fetchDiscordCharactersFromFirestore(discordUserId, botToken, bypassCache);
@@ -746,17 +803,118 @@ export async function loadCharactersForDiscordUser(
       if (discordCharStore.has(discordUserId)) {
         discordCharStore.delete(discordUserId);
       }
-      return { linked: true, characters: roster.characters };
+      return {
+        linked: true,
+        linkKey: roster.linkKey || '',
+        characters: roster.characters,
+        builds: roster.builds || [],
+      };
     }
     if (getFirebaseAppletConfig()) {
       if (discordCharStore.has(discordUserId)) {
         discordCharStore.delete(discordUserId);
       }
-      return { linked: false, characters: [] };
+      return { linked: false, linkKey: '', characters: [], builds: [] };
     }
   }
   const fallback = discordCharStore.get(discordUserId) || [];
-  return { linked: fallback.length > 0, characters: fallback };
+  return { linked: fallback.length > 0, linkKey: '', characters: fallback, builds: [] };
+}
+
+function formatCorpsActionReply(res: DiscordCorpsActionResult, cmdTag: string): DiscordBotReply {
+  const desc = [res.summary, res.details.length > 0 ? res.details.join('\n') : '']
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 3950);
+  return {
+    embeds: [
+      {
+        title: res.title.slice(0, 250),
+        description: desc,
+        color: res.color,
+        footer: { text: `3G3 & CORPS Workbench · CORPS Only · ${cmdTag}` },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+function executeCorpsOnlyCommand(params: {
+  kind: 'damage' | 'inventory' | 'forge';
+  discordUserId: string;
+  linkKey: string;
+  char: SyncedDiscordCharacter;
+  args: string;
+  builds: SyncedDiscordBuild[];
+}): DiscordBotReply {
+  const { kind, discordUserId, linkKey, char, args, builds } = params;
+  const sys = char.system || 'CORPS';
+  if (sys !== 'CORPS') {
+    return {
+      embeds: [
+        {
+          title: `CORPS-Only Command`,
+          description: `\`${kind}\` is only enabled for **CORPS** characters.\n**${char.name}** is a **${sys}** character.`,
+          color: 0xef4444,
+          footer: { text: '3G3 & CORPS Workbench · CORPS Only' },
+        },
+      ],
+    };
+  }
+
+  if (!char.corpsStateJson) {
+    return {
+      content: `**${char.name}** needs a fresh sync to enable live \`${kind}\` commands. Open **3G3 & CORPS Workbench → Account Profile → Discord Bot** and click **Sync My Characters Now** once.`,
+    };
+  }
+
+  let parsedState: CorpsBotState | null = null;
+  try {
+    parsedState = JSON.parse(char.corpsStateJson) as CorpsBotState;
+  } catch {
+    parsedState = null;
+  }
+  if (!parsedState) {
+    return {
+      content: `Could not read synced CORPS state for **${char.name}**. Please re-sync from **Account Profile → Discord Bot**.`,
+    };
+  }
+
+  const res =
+    kind === 'damage'
+      ? executeDiscordCorpsDamage(parsedState, args, char.embed, char.discordText)
+      : kind === 'inventory'
+      ? executeDiscordCorpsInventory(parsedState, args, char.embed, char.discordText)
+      : executeDiscordCorpsForge(parsedState, builds, args, char.embed, char.discordText);
+
+  if (res.mutated && res.nextState) {
+    recordCorpsOverlayMutation({
+      discordUserId,
+      linkKey,
+      charId: char.id,
+      charName: char.name,
+      summary: res.summary,
+      nextState: res.nextState,
+      nextEmbed: res.nextEmbed,
+      nextDiscordText: res.nextDiscordText,
+    });
+    // Also update in-memory fallback store if active (e.g. local/offline testing)
+    const fallbackList = discordCharStore.get(discordUserId);
+    if (fallbackList) {
+      const idx = fallbackList.findIndex((c) => c.id === char.id);
+      if (idx >= 0) {
+        fallbackList[idx] = {
+          ...fallbackList[idx],
+          corpsStateJson: JSON.stringify(res.nextState),
+          embed: res.nextEmbed || fallbackList[idx].embed,
+          discordText: res.nextDiscordText || fallbackList[idx].discordText,
+          updatedAt: Date.now(),
+        };
+      }
+    }
+  }
+
+  return formatCorpsActionReply(res, `!corps ${kind}`);
 }
 
 function findChannelDefaultInRoster(
@@ -818,6 +976,21 @@ export async function handleDiscordBotMessage(params: {
 
     const roster = await loadCharactersForDiscordUser(discordUserId);
     const userChars = roster.characters;
+
+    // `forge find <item>` works even without any synced or selected character!
+    if (parsed.kind === 'forge') {
+      const firstWord = parsed.args.trim().split(/\s+/)[0]?.toLowerCase() || '';
+      if (
+        firstWord === 'find' ||
+        firstWord === 'search' ||
+        firstWord === 'list' ||
+        firstWord === 'lookup'
+      ) {
+        const res = executeDiscordCorpsForge(null, roster.builds, parsed.args);
+        return formatCorpsActionReply(res, '!corps forge');
+      }
+    }
+
     if (userChars.length === 0) {
       return noSyncedCharsReply(roster.linked);
     }
@@ -925,6 +1098,74 @@ export async function handleDiscordBotMessage(params: {
         discordUserId,
       );
     }
+
+    // CORPS-Only commands: damage/dam, inventory/inv, forge
+    if (parsed.kind === 'damage' || parsed.kind === 'inventory' || parsed.kind === 'forge') {
+      const actionHint =
+        parsed.kind === 'damage'
+          ? `!corps "Mandy" dam ${parsed.args || '10 L 3'}`
+          : parsed.kind === 'inventory'
+          ? `!corps "Mandy" inv ${parsed.args || 'find knife'}`
+          : `!corps "Mandy" forge ${parsed.args || 'equip Beretta 92F'}`;
+
+      if (parsed.charQuery === null) {
+        const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
+        if (!def) return noDefaultCharReply(actionHint);
+        return executeCorpsOnlyCommand({
+          kind: parsed.kind,
+          discordUserId,
+          linkKey: roster.linkKey,
+          char: def,
+          args: parsed.args,
+          builds: roster.builds,
+        });
+      }
+
+      const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
+      if (matches.length === 0) return noCharMatchReply(parsed.charQuery);
+      if (matches.length === 1) {
+        return executeCorpsOnlyCommand({
+          kind: parsed.kind,
+          discordUserId,
+          linkKey: roster.linkKey,
+          char: matches[0],
+          args: parsed.args,
+          builds: roster.builds,
+        });
+      }
+      if (parsed.kind === 'damage') {
+        setPendingPrompt(promptKey, {
+          kind: 'damage_char',
+          options: matches.slice(0, 25),
+          args: parsed.args,
+          linkKey: roster.linkKey,
+          createdAt: Date.now(),
+        });
+      } else if (parsed.kind === 'inventory') {
+        setPendingPrompt(promptKey, {
+          kind: 'inv_char',
+          options: matches.slice(0, 25),
+          args: parsed.args,
+          linkKey: roster.linkKey,
+          createdAt: Date.now(),
+        });
+      } else {
+        setPendingPrompt(promptKey, {
+          kind: 'forge_char',
+          options: matches.slice(0, 25),
+          args: parsed.args,
+          linkKey: roster.linkKey,
+          builds: roster.builds,
+          createdAt: Date.now(),
+        });
+      }
+      return formatNumberedCharacterList(
+        `Multiple characters matched **"${parsed.charQuery}"** for \`${parsed.kind}\`:`,
+        matches,
+        true,
+        discordUserId,
+      );
+    }
   }
 
   // 2. Otherwise check if this user has an active numbered-list prompt in this channel
@@ -973,6 +1214,42 @@ export async function handleDiscordBotMessage(params: {
   if (pending.kind === 'roll_stat') {
     const chosenStat = pending.options[idx];
     return executeStatRollReply(pending.character, chosenStat, pending.difficulty);
+  }
+
+  if (pending.kind === 'damage_char') {
+    const chosen = pending.options[idx];
+    return executeCorpsOnlyCommand({
+      kind: 'damage',
+      discordUserId,
+      linkKey: pending.linkKey,
+      char: chosen,
+      args: pending.args,
+      builds: [],
+    });
+  }
+
+  if (pending.kind === 'inv_char') {
+    const chosen = pending.options[idx];
+    return executeCorpsOnlyCommand({
+      kind: 'inventory',
+      discordUserId,
+      linkKey: pending.linkKey,
+      char: chosen,
+      args: pending.args,
+      builds: [],
+    });
+  }
+
+  if (pending.kind === 'forge_char') {
+    const chosen = pending.options[idx];
+    return executeCorpsOnlyCommand({
+      kind: 'forge',
+      discordUserId,
+      linkKey: pending.linkKey,
+      char: chosen,
+      args: pending.args,
+      builds: pending.builds,
+    });
   }
 
   return null;
@@ -1060,13 +1337,134 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       },
       {
         type: 1,
+        name: 'damage',
+        description: '[CORPS Only] Apply damage to a CORPS character (armor, AP/HP, wounds & KO)',
+        options: [
+          {
+            type: 4, // INTEGER
+            name: 'dv',
+            description: 'Damage Value (DV) of the incoming hit',
+            required: true,
+          },
+          {
+            type: 3, // STRING
+            name: 'type',
+            description: 'Damage type (Lethal, Non-Lethal, or Combination)',
+            required: true,
+            choices: [
+              { name: 'Lethal (L)', value: 'L' },
+              { name: 'Non-Lethal (NL)', value: 'NL' },
+              { name: 'Combination (Comb)', value: 'Comb' },
+            ],
+          },
+          {
+            type: 3, // STRING
+            name: 'location',
+            description: 'Hit location (1-10, 0/all, head, torso, abdomen, rarm, larm, rleg, lleg, eye, throat, groin, spine)',
+            required: true,
+          },
+          {
+            type: 3, // STRING
+            name: 'special',
+            description: 'Optional special ammo modifier (AP or HP)',
+            required: false,
+            choices: [
+              { name: 'Normal', value: 'Normal' },
+              { name: 'AP (Armor Piercing — AV halved)', value: 'AP' },
+              { name: 'HP (Hollow Point — AV x1.5, +1 penetrating)', value: 'HP' },
+            ],
+          },
+          {
+            type: 3, // STRING
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'inventory',
+        description: '[CORPS Only] Search, equip, carry, or stow items in your CORPS character inventory',
+        options: [
+          {
+            type: 3,
+            name: 'action',
+            description: 'Action to perform on inventory items',
+            required: true,
+            choices: [
+              { name: 'find', value: 'find' },
+              { name: 'equip', value: 'equip' },
+              { name: 'carry', value: 'carry' },
+              { name: 'stow', value: 'stow' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'item',
+            description: 'Item name or search query (e.g. knife, Kevlar)',
+            required: false,
+          },
+          {
+            type: 4,
+            name: 'count',
+            description: 'How many matching items to update (default 1)',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'forge',
+        description: '[CORPS Only] Search or add CORPS Forge builds & Core/Expansion gear to your character',
+        options: [
+          {
+            type: 3,
+            name: 'action',
+            description: 'Search Forge/Core catalog or add item directly to your CORPS character',
+            required: true,
+            choices: [
+              { name: 'find', value: 'find' },
+              { name: 'equip', value: 'equip' },
+              { name: 'carry', value: 'carry' },
+              { name: 'stow', value: 'stow' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'item',
+            description: 'Forge build or CORPS catalog item name (e.g. Beretta 92F, Kevlar)',
+            required: true,
+          },
+          {
+            type: 4,
+            name: 'count',
+            description: 'How many copies to add (default 1)',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
         name: 'cmd',
-        description: 'Run exact !corps command syntax (e.g. "Mandy" roll 5 "Punch")',
+        description: 'Run exact !corps command syntax (e.g. "Mandy" dam 10 L 3 ap)',
         options: [
           {
             type: 3,
             name: 'text',
-            description: 'Everything after !corps (e.g. "Mandy" sheet, or roll 5 "Punch")',
+            description: 'Everything after !corps (e.g. dam 10 L 3 ap, inv equip 2 knife, forge find Beretta)',
             required: true,
           },
         ],
@@ -1320,6 +1718,36 @@ export async function handleDiscordInteraction(
         } else {
           syntheticCmd = `!corps roll ${x}`;
         }
+      } else if (subName === 'damage') {
+        const dv = getIntOpt(subOpts, 'dv') ?? 0;
+        const type = getStringOpt(subOpts, 'type') ?? 'L';
+        const loc = getStringOpt(subOpts, 'location') ?? 'torso';
+        const special = getStringOpt(subOpts, 'special');
+        const ch = getStringOpt(subOpts, 'character');
+        const specPart = special && special.toLowerCase() !== 'normal' ? ` ${special}` : '';
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" damage ${dv} ${type} ${loc}${specPart}`
+          : `!corps damage ${dv} ${type} ${loc}${specPart}`;
+      } else if (subName === 'inventory') {
+        const action = getStringOpt(subOpts, 'action') ?? 'find';
+        const item = getStringOpt(subOpts, 'item') ?? '';
+        const count = getIntOpt(subOpts, 'count');
+        const ch = getStringOpt(subOpts, 'character');
+        const countPart = count && count > 1 && action !== 'find' ? ` ${count}` : '';
+        const itemPart = item ? ` ${item}` : '';
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" inventory ${action}${countPart}${itemPart}`
+          : `!corps inventory ${action}${countPart}${itemPart}`;
+      } else if (subName === 'forge') {
+        const action = getStringOpt(subOpts, 'action') ?? 'find';
+        const item = getStringOpt(subOpts, 'item') ?? '';
+        const count = getIntOpt(subOpts, 'count');
+        const ch = getStringOpt(subOpts, 'character');
+        const countPart = count && count > 1 && action !== 'find' ? ` ${count}` : '';
+        const itemPart = item ? ` ${item}` : '';
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" forge ${action}${countPart}${itemPart}`
+          : `!corps forge ${action}${countPart}${itemPart}`;
       } else if (subName === 'cmd') {
         const text = (getStringOpt(subOpts, 'text') || '').trim();
         syntheticCmd = /^!(?:corps|co)(?:\s|$)/i.test(text) ? text : `!corps ${text}`;

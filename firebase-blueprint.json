@@ -1809,10 +1809,37 @@
         "photoDataUrl": { "type": "string", "maxLength": 760000 },
         "photoUrl": { "type": "string", "maxLength": 2048 },
         "photoCaption": { "type": "string", "maxLength": 160 },
+        "corpsStateJson": { "type": "string", "maxLength": 180000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "linkKey", "ownerId", "name", "system", "discordText", "embed", "rollables", "photoDataUrl", "photoUrl", "photoCaption", "createdAt", "updatedAt"]
+    },
+    "DiscordBotBuild": {
+      "title": "DiscordBotBuild",
+      "description": "A Discord-ready CORPS Forge build (excluding Powers) stored under a user's HMAC-keyed DiscordBotLink for /corps forge and !corps forge commands.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkKey": { "type": "string", "minLength": 35, "maxLength": 35, "pattern": "^dl_[a-f0-9]{32}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subTab": { "type": "string", "maxLength": 40 },
+        "tl": { "type": "number" },
+        "dv": { "type": "string", "maxLength": 64 },
+        "init": { "type": "string", "maxLength": 32 },
+        "rm": { "type": "string", "maxLength": 32 },
+        "av": { "type": "string", "maxLength": 64 },
+        "massKg": { "type": "number" },
+        "size": { "type": "number" },
+        "costCr": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1200 },
+        "equipJson": { "type": "string", "maxLength": 20000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "linkKey", "ownerId", "name", "category", "subTab", "tl", "dv", "init", "rm", "av", "massKg", "size", "costCr", "notes", "equipJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1971,6 +1998,10 @@
     "/discord_links/{linkKey}/characters/{charId}": {
       "schema": { "$ref": "#/entities/DiscordBotCharacter" },
       "description": "Discord-ready character stats, rollables, and portraits synced by the account owner."
+    },
+    "/discord_links/{linkKey}/builds/{buildId}": {
+      "schema": { "$ref": "#/entities/DiscordBotBuild" },
+      "description": "Discord-ready CORPS Forge builds synced by the account owner for /corps forge and !corps forge commands."
     }
   }
 }

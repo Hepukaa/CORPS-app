@@ -47,6 +47,10 @@ import {
   type VerifiedFirebaseUser,
 } from './server/discordFirestoreHelpers.ts';
 import {
+  ackPendingCorpsUpdatesForLinkKey,
+  getPendingCorpsUpdatesForLinkKey,
+} from './server/discordCorpsActions.ts';
+import {
   checkMediaImportRateLimit,
   safeFetchExternalMedia,
 } from './server/mediaImportHelpers.ts';
@@ -201,6 +205,60 @@ async function startServer() {
     }
     invalidateDiscordFirestoreCache(discordId);
     res.json({ ok: true });
+  });
+
+  // ── Discord Bot: Pull & Ack live CORPS character mutations from Discord ───
+  app.get('/api/discord/pending-updates', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const fbUser = await requireFirebaseUser(req, res);
+    if (!fbUser) return;
+
+    const cfg = getDiscordConfig();
+    const discordId = typeof req.query.discordId === 'string' ? req.query.discordId.trim() : '';
+    const linkKey = typeof req.query.linkKey === 'string' ? req.query.linkKey.trim() : '';
+    if (!verifyLinkKeyMatchesDiscordId(discordId, linkKey, cfg.botToken)) {
+      res.status(403).json({ error: 'Link key verification failed.' });
+      return;
+    }
+
+    const roster = await fetchDiscordCharactersFromFirestore(discordId, cfg.botToken, true);
+    if (roster.linked && roster.ownerId && roster.ownerId !== fbUser.uid) {
+      res.status(403).json({ error: 'This Discord link belongs to another account.' });
+      return;
+    }
+
+    const updates = getPendingCorpsUpdatesForLinkKey(linkKey);
+    res.json({ ok: true, updates });
+  });
+
+  app.post('/api/discord/pending-updates/ack', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const fbUser = await requireFirebaseUser(req, res);
+    if (!fbUser) return;
+
+    const cfg = getDiscordConfig();
+    const discordId = typeof req.body?.discordId === 'string' ? req.body.discordId.trim() : '';
+    const linkKey = typeof req.body?.linkKey === 'string' ? req.body.linkKey.trim() : '';
+    if (!verifyLinkKeyMatchesDiscordId(discordId, linkKey, cfg.botToken)) {
+      res.status(403).json({ error: 'Link key verification failed.' });
+      return;
+    }
+
+    const roster = await fetchDiscordCharactersFromFirestore(discordId, cfg.botToken, true);
+    if (roster.linked && roster.ownerId && roster.ownerId !== fbUser.uid) {
+      res.status(403).json({ error: 'This Discord link belongs to another account.' });
+      return;
+    }
+
+    const rawIds = Array.isArray(req.body?.mutationIds) ? req.body.mutationIds : [];
+    const mutationIds = rawIds
+      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80)
+      .slice(0, 100);
+    const cleared = ackPendingCorpsUpdatesForLinkKey(linkKey, mutationIds);
+    res.json({ ok: true, cleared });
   });
 
   // ── Discord Bot: Authenticated local tester for !corps / !co commands ──────

@@ -13,7 +13,11 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import type { SyncedDiscordPayloadItem, SyncedDiscordRollable } from './discordFoundation';
+import type {
+  SyncedDiscordBuildItem,
+  SyncedDiscordPayloadItem,
+  SyncedDiscordRollable,
+} from './discordFoundation';
 
 export interface UserDiscordConfigRecord {
   linkKey: string;
@@ -73,6 +77,7 @@ function isSyncedCharacterDocUnchanged(
   if ((existing.photoUrl || '') !== (nextPayload.photoUrl || '')) return false;
   if ((existing.photoCaption || '') !== (nextPayload.photoCaption || '')) return false;
   if ((existing.photoDataUrl || '') !== (nextPayload.photoDataUrl || '')) return false;
+  if ((existing.corpsStateJson || '') !== (nextPayload.corpsStateJson || '')) return false;
   if (
     JSON.stringify(stripEmbedTimestamp(existing.embed)) !==
     JSON.stringify(stripEmbedTimestamp(nextPayload.embed))
@@ -83,6 +88,28 @@ function isSyncedCharacterDocUnchanged(
     return false;
   }
   return true;
+}
+
+function isSyncedBuildDocUnchanged(
+  existing: Record<string, unknown> | undefined,
+  nextPayload: Record<string, unknown>,
+): boolean {
+  if (!existing) return false;
+  return (
+    existing.name === nextPayload.name &&
+    existing.category === nextPayload.category &&
+    (existing.subTab || '') === (nextPayload.subTab || '') &&
+    existing.tl === nextPayload.tl &&
+    (existing.dv || '') === (nextPayload.dv || '') &&
+    (existing.init || '') === (nextPayload.init || '') &&
+    (existing.rm || '') === (nextPayload.rm || '') &&
+    (existing.av || '') === (nextPayload.av || '') &&
+    existing.massKg === nextPayload.massKg &&
+    existing.size === nextPayload.size &&
+    existing.costCr === nextPayload.costCr &&
+    (existing.notes || '') === (nextPayload.notes || '') &&
+    (existing.equipJson || '') === (nextPayload.equipJson || '')
+  );
 }
 
 function sanitizeEmbedForFirestore(
@@ -241,9 +268,10 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   discordId: string;
   discordUsername: string;
   characters: SyncedDiscordPayloadItem[];
+  builds?: SyncedDiscordBuildItem[];
   force?: boolean;
 }): Promise<{ syncedCount: number; writtenCount: number; deletedCount: number }> {
-  const { uid, linkKey, discordId, characters, force = false } = params;
+  const { uid, linkKey, discordId, characters, builds, force = false } = params;
   const cleanUsername = (params.discordUsername || 'DiscordUser').trim().slice(0, 64) || 'DiscordUser';
   const linkPath = `discord_links/${linkKey}`;
 
@@ -324,13 +352,19 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
           ? item.photoDataUrl
           : '';
 
+      const corpsStateJson =
+        system === 'CORPS' && typeof item.corpsStateJson === 'string' && item.corpsStateJson.length <= 178_000
+          ? item.corpsStateJson
+          : '';
+
       // Stay well below Firestore's 1 MiB document size limit
       const baseOverhead =
         discordText.length +
         JSON.stringify(embed).length +
         JSON.stringify(rollables).length +
         photoUrl.length +
-        photoCaption.length;
+        photoCaption.length +
+        corpsStateJson.length;
       if (photoDataUrl && baseOverhead + photoDataUrl.length > 860_000) {
         photoDataUrl = '';
       }
@@ -348,6 +382,7 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
         photoDataUrl,
         photoUrl,
         photoCaption,
+        corpsStateJson,
         createdAt: existingDoc?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -377,6 +412,79 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       await batch.commit();
     }
 
+    // 3b. Diff-sync CORPS Forge builds (excluding Powers) into /discord_links/{linkKey}/builds
+    let buildsWrittenCount = 0;
+    let buildsDeletedCount = 0;
+    if (Array.isArray(builds)) {
+      const buildsColRef = collection(db, 'discord_links', linkKey, 'builds');
+      const existingBuildsSnap = await getDocs(
+        query(buildsColRef, where('linkKey', '==', linkKey), limit(250))
+      );
+      const existingBuildsById = new Map<string, Record<string, unknown>>();
+      for (const d of existingBuildsSnap.docs) {
+        existingBuildsById.set(d.id, d.data());
+      }
+
+      const keptBuildIds = new Set<string>();
+      const changedBuilds: Array<{ docId: string; payload: Record<string, unknown> }> = [];
+      for (let i = 0; i < Math.min(builds.length, 200); i++) {
+        const b = builds[i];
+        if (!b || b.category === 'power') continue;
+        let docId = sanitizeCharDocId(b.id, i);
+        if (keptBuildIds.has(docId)) {
+          docId = sanitizeCharDocId(`${docId}_${i}`, i);
+        }
+        keptBuildIds.add(docId);
+
+        const existingBuild = existingBuildsById.get(docId);
+        const buildPayload: Record<string, unknown> = {
+          id: docId,
+          linkKey,
+          ownerId: uid,
+          name: String(b.name || 'Unnamed Build').trim().slice(0, 120) || 'Unnamed Build',
+          category: String(b.category || 'equipment').trim().slice(0, 40) || 'equipment',
+          subTab: String(b.subTab || '').trim().slice(0, 40),
+          tl: Number.isFinite(Number(b.tl)) ? Math.max(0, Math.min(50, Number(b.tl))) : 10,
+          dv: String(b.dv || '—').slice(0, 64),
+          init: String(b.init || '0').slice(0, 32),
+          rm: String(b.rm || '—').slice(0, 32),
+          av: String(b.av || '—').slice(0, 64),
+          massKg: Number.isFinite(Number(b.massKg)) ? Math.max(0, Math.min(100_000_000, Number(b.massKg))) : 0,
+          size: Number.isFinite(Number(b.size)) ? Math.max(-50, Math.min(100, Number(b.size))) : 0,
+          costCr: Number.isFinite(Number(b.costCr)) ? Math.max(0, Math.min(1_000_000_000_000, Number(b.costCr))) : 0,
+          notes: String(b.notes || '').slice(0, 1200),
+          equipJson: String(b.equipJson || '').slice(0, 20_000),
+          createdAt: existingBuild?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (force || !isSyncedBuildDocUnchanged(existingBuild, buildPayload)) {
+          changedBuilds.push({ docId, payload: buildPayload });
+        }
+      }
+
+      for (let i = 0; i < changedBuilds.length; i += 25) {
+        const batch = writeBatch(db);
+        for (const entry of changedBuilds.slice(i, i + 25)) {
+          batch.set(doc(db, 'discord_links', linkKey, 'builds', entry.docId), entry.payload);
+        }
+        await batch.commit();
+      }
+      buildsWrittenCount = changedBuilds.length;
+
+      const staleBuildIds = existingBuildsSnap.docs
+        .map((d) => d.id)
+        .filter((id) => !keptBuildIds.has(id));
+      for (let i = 0; i < staleBuildIds.length; i += 100) {
+        const batch = writeBatch(db);
+        for (const id of staleBuildIds.slice(i, i + 100)) {
+          batch.delete(doc(db, 'discord_links', linkKey, 'builds', id));
+        }
+        await batch.commit();
+      }
+      buildsDeletedCount = staleBuildIds.length;
+    }
+
     const totalCount = keptIds.size;
 
     // 4. Upsert private owner-only config /users/{uid}/discord_config/main when anything changed or on force
@@ -391,7 +499,9 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       existingCfgData.discordUsername !== cleanUsername ||
       existingCfgData.syncedCount !== totalCount ||
       changedWrites.length > 0 ||
-      staleIds.length > 0;
+      staleIds.length > 0 ||
+      buildsWrittenCount > 0 ||
+      buildsDeletedCount > 0;
 
     if (configChanged) {
       await setDoc(cfgRef, {
@@ -420,8 +530,8 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
 
     return {
       syncedCount: totalCount,
-      writtenCount: changedWrites.length,
-      deletedCount: staleIds.length,
+      writtenCount: changedWrites.length + buildsWrittenCount,
+      deletedCount: staleIds.length + buildsDeletedCount,
     };
   } catch (err) {
     if (err instanceof Error && err.message.includes('currently linked to another Google account')) {
@@ -442,6 +552,17 @@ export async function unlinkDiscordAccount(uid: string, linkKey: string): Promis
       for (let i = 0; i < existingSnap.docs.length; i += 100) {
         const batch = writeBatch(db);
         for (const d of existingSnap.docs.slice(i, i + 100)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+      const buildsColRef = collection(db, 'discord_links', linkKey, 'builds');
+      const existingBuildsSnap = await getDocs(
+        query(buildsColRef, where('linkKey', '==', linkKey), limit(250))
+      );
+      for (let i = 0; i < existingBuildsSnap.docs.length; i += 100) {
+        const batch = writeBatch(db);
+        for (const d of existingBuildsSnap.docs.slice(i, i + 100)) {
           batch.delete(d.ref);
         }
         await batch.commit();

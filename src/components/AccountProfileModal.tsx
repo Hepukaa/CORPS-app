@@ -42,8 +42,11 @@ import {
 } from '../lib/storage';
 import { CorpsCharacter } from '../engine/characterMath';
 import { SpaceTimeCharacter } from '../engine/spacetimeMath';
-import { SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
-import { buildSyncedDiscordCharactersPayload } from '../lib/discordFoundation';
+import { SavedBuild, SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
+import {
+  buildSyncedDiscordBuildsPayload,
+  buildSyncedDiscordCharactersPayload,
+} from '../lib/discordFoundation';
 import {
   DISCORD_SYNC_UPDATED_EVENT,
   UserDiscordConfigRecord,
@@ -88,6 +91,7 @@ interface AccountProfileModalProps {
   activeCharacter?: CorpsCharacter;
   savedSpaceTimeCharacters?: SavedSpaceTimeRecord[];
   activeSpaceTimeCharacter?: SpaceTimeCharacter;
+  savedBuilds?: SavedBuild[];
   onOpenDmWithUser: (uid: string, displayName: string) => void;
   onAcceptPartyInvite: (partyCode: string, partyName: string) => Promise<void>;
   onSignIn: () => Promise<void>;
@@ -112,6 +116,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   activeCharacter,
   savedSpaceTimeCharacters = [],
   activeSpaceTimeCharacter,
+  savedBuilds = [],
   onOpenDmWithUser,
   onAcceptPartyInvite,
   onSignIn,
@@ -590,12 +595,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       setDiscordMsg(`Linked @${discordUsername}! Syncing your characters to Firestore…`);
 
       const chars = await buildDiscordCharacterPayloads();
+      const buildsPayload = buildSyncedDiscordBuildsPayload(savedBuilds);
       const { syncedCount } = await saveDiscordLinkAndSyncCharacters({
         uid: user.uid,
         linkKey: data.linkKey,
         discordId: data.discordId,
         discordUsername,
         characters: chars,
+        builds: buildsPayload,
       });
 
       await invalidateDiscordServerCache(data.discordId, data.linkKey);
@@ -662,12 +669,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     if (!silent) setDiscordMsg('');
     try {
       const chars = await buildDiscordCharacterPayloads();
+      const buildsPayload = buildSyncedDiscordBuildsPayload(savedBuilds);
       const { syncedCount } = await saveDiscordLinkAndSyncCharacters({
         uid: user.uid,
         linkKey: discordLinkConfig.linkKey,
         discordId: discordLinkConfig.discordId,
         discordUsername: discordLinkConfig.discordUsername,
         characters: chars,
+        builds: buildsPayload,
         force: !silent,
       });
       await invalidateDiscordServerCache(discordLinkConfig.discordId, discordLinkConfig.linkKey);

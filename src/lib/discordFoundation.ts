@@ -7,7 +7,12 @@
  * directly to the 3G3 & CORPS Workbench without refactoring core data models.
  */
 
-import { CorpsCharacter, calcCharacter, makeDefaultCharacter } from '../engine/characterMath';
+import {
+  CorpsCharacter,
+  calcCharacter,
+  makeDefaultCharacter,
+  savedBuildToEquipment,
+} from '../engine/characterMath';
 import {
   STDerived,
   ST_ATTR_KEYS,
@@ -18,6 +23,7 @@ import {
 } from '../engine/spacetimeMath';
 import { formatCharacterDiscord, formatSpaceTimeDiscord } from '../utils/formatters';
 import {
+  SavedBuild,
   SavedSpaceTimeRecord,
   SharedCharacterSnapshot,
   hydrateCharacterPayloadMedia,
@@ -365,6 +371,25 @@ export interface SyncedDiscordPayloadItem {
   photoDataUrl?: string;
   photoUrl?: string;
   photoCaption?: string;
+  /** Compact CORPS character JSON (CORPS-only; NEVER populated for SpaceTime/TimeLords) */
+  corpsStateJson?: string;
+}
+
+export interface SyncedDiscordBuildItem {
+  id: string;
+  name: string;
+  category: string;
+  subTab: string;
+  tl: number;
+  dv: string;
+  init: string;
+  rm: string;
+  av: string;
+  massKg: number;
+  size: number;
+  costCr: number;
+  notes: string;
+  equipJson: string;
 }
 
 const CORPS_ATTR_FULL_NAMES: Record<'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW', string> = {
@@ -525,6 +550,100 @@ function pickRenderablePhoto(
   return {};
 }
 
+function serializeCompactCorpsState(ch: CorpsCharacter): string {
+  try {
+    const compact: CorpsCharacter = {
+      ...ch,
+      photos: [],
+      equipment: (ch.equipment || []).map((eq) => ({
+        ...eq,
+        imageData: '',
+      })),
+    };
+    const raw = JSON.stringify(compact);
+    if (raw.length <= 175_000) return raw;
+    // Fallback: trim long text notes if character payload is unusually huge
+    const trimmed: CorpsCharacter = {
+      ...compact,
+      notes: (compact.notes || '').slice(0, 2000),
+      background: (compact.background || '').slice(0, 2000),
+      equipment: compact.equipment.map((eq) => ({
+        ...eq,
+        notes: (eq.notes || '').slice(0, 400),
+      })),
+    };
+    const rawTrimmed = JSON.stringify(trimmed);
+    return rawTrimmed.length <= 175_000 ? rawTrimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+export function buildSyncedDiscordBuildsPayload(builds: SavedBuild[]): SyncedDiscordBuildItem[] {
+  const out: SyncedDiscordBuildItem[] = [];
+  const seen = new Set<string>();
+  for (const b of builds.slice(0, 200)) {
+    if (!b || !b.id || b.category === 'power') continue;
+    if (seen.has(b.id)) continue;
+    seen.add(b.id);
+    try {
+      const eq = savedBuildToEquipment(b, true, 'free');
+      eq.imageData = '';
+      const equipJsonRaw = JSON.stringify(eq);
+      if (equipJsonRaw.length > 19_500) continue;
+      const soak = eq.soak ?? 0;
+      const bt = eq.bt ?? 0;
+      const avStr =
+        soak > 0 || bt > 0
+          ? `${soak}/${bt}${eq.hardened ? 'H' : ''}`
+          : eq.weaponAv
+          ? `Item AV ${eq.weaponAv}`
+          : eq.av > 0
+          ? `${eq.av}`
+          : '—';
+      const dvStr = eq.dvSummary
+        ? eq.dvSummary.replace(/^DV\s*/i, '').trim()
+        : (b.summary?.dvSummary ? String(b.summary.dvSummary).replace(/^DV\s*/i, '').trim() : '—');
+      const initStr =
+        typeof eq.initMod === 'number' && eq.initMod !== 0
+          ? eq.initMod > 0
+            ? `+${eq.initMod}`
+            : String(eq.initMod)
+          : '0';
+      const rmStr =
+        eq.rm !== undefined && Number.isFinite(eq.rm)
+          ? eq.rmM
+            ? `${eq.rm} (${Math.round(eq.rmM)}m)`
+            : String(eq.rm)
+          : '—';
+      const noteText = [eq.summaryText, b.notes || eq.notes]
+        .filter((s) => typeof s === 'string' && s.trim().length > 0)
+        .join(' · ')
+        .slice(0, 1150);
+
+      out.push({
+        id: b.id,
+        name: String(b.name || eq.name || 'Unnamed Build').trim().slice(0, 120) || 'Unnamed Build',
+        category: String(b.category || 'equipment').slice(0, 40),
+        subTab: String(b.subTab || '').slice(0, 40),
+        tl: Number.isFinite(Number(b.tl)) ? Math.max(0, Math.min(50, Number(b.tl))) : 10,
+        dv: dvStr.slice(0, 64),
+        init: initStr.slice(0, 32),
+        rm: rmStr.slice(0, 32),
+        av: avStr.slice(0, 64),
+        massKg: Number.isFinite(eq.massKg) ? Math.max(0, Math.min(100_000_000, Math.round(eq.massKg * 1000) / 1000)) : 0,
+        size: Number.isFinite(eq.size) ? Math.max(-50, Math.min(100, Math.round(eq.size * 100) / 100)) : 0,
+        costCr: Number.isFinite(eq.costCr) ? Math.max(0, Math.min(1_000_000_000_000, Math.round(eq.costCr))) : 0,
+        notes: noteText,
+        equipJson: equipJsonRaw,
+      });
+    } catch {
+      // skip corrupt build
+    }
+  }
+  return out;
+}
+
 export async function buildSyncedDiscordCharactersPayload(params: {
   userUid?: string;
   corpsRecords: Array<{ id: string; name?: string; occupation?: string; payloadJson: string }>;
@@ -569,6 +688,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
         discordText: formatCharacterDiscord(ch, derived, 'full_pretty'),
         embed: buildCharacterDiscordEmbed(ch, derived),
         rollables: buildCorpsRollables(ch, derived),
+        corpsStateJson: serializeCompactCorpsState(ch),
         ...media,
       });
     } catch {
@@ -593,6 +713,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
       discordText: formatCharacterDiscord(activeCorpsChar, derived, 'full_pretty'),
       embed: buildCharacterDiscordEmbed(activeCorpsChar, derived),
       rollables: buildCorpsRollables(activeCorpsChar, derived),
+      corpsStateJson: serializeCompactCorpsState(activeCorpsChar),
       ...media,
     });
   }

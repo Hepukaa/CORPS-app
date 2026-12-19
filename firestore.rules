@@ -993,7 +993,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'linkKey', 'ownerId', 'name', 'system', 'discordText', 'embed',
-        'rollables', 'photoDataUrl', 'photoUrl', 'photoCaption', 'createdAt', 'updatedAt'
+        'rollables', 'photoDataUrl', 'photoUrl', 'photoCaption', 'corpsStateJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
       data.id == charId &&
@@ -1010,6 +1010,41 @@ service cloud.firestore {
       data.photoDataUrl is string && data.photoDataUrl.size() <= 760000 &&
       data.photoUrl is string && data.photoUrl.size() <= 2048 &&
       data.photoCaption is string && data.photoCaption.size() <= 160 &&
+      (!('corpsStateJson' in data) || (data.corpsStateJson is string && data.corpsStateJson.size() <= 180000)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDiscordBotBuild(data, linkKey, buildId) {
+      return data.keys().hasAll([
+        'id', 'linkKey', 'ownerId', 'name', 'category', 'subTab', 'tl',
+        'dv', 'init', 'rm', 'av', 'massKg', 'size', 'costCr', 'notes', 'equipJson',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'linkKey', 'ownerId', 'name', 'category', 'subTab', 'tl',
+        'dv', 'init', 'rm', 'av', 'massKg', 'size', 'costCr', 'notes', 'equipJson',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == buildId &&
+      isValidDiscordLinkKey(data.linkKey) &&
+      data.linkKey == linkKey &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+      data.subTab is string && data.subTab.size() <= 40 &&
+      data.tl is number && data.tl >= 0 && data.tl <= 50 &&
+      data.dv is string && data.dv.size() <= 64 &&
+      data.init is string && data.init.size() <= 32 &&
+      data.rm is string && data.rm.size() <= 32 &&
+      data.av is string && data.av.size() <= 64 &&
+      data.massKg is number && data.massKg >= 0 && data.massKg <= 100000000 &&
+      data.size is number && data.size >= -50 && data.size <= 100 &&
+      data.costCr is number && data.costCr >= 0 && data.costCr <= 1000000000000 &&
+      data.notes is string && data.notes.size() <= 1200 &&
+      data.equipJson is string && data.equipJson.size() <= 20000 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -2682,15 +2717,59 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Sync updated character stats, rollables, embed, or portrait
+            // Action: Sync updated character stats, rollables, embed, portrait, or CORPS state
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'system', 'discordText', 'embed', 'rollables',
-              'photoDataUrl', 'photoUrl', 'photoCaption', 'updatedAt'
+              'photoDataUrl', 'photoUrl', 'photoCaption', 'corpsStateJson', 'updatedAt'
             ])
           );
         allow delete: if isVerified()
           && isValidDiscordLinkKey(linkKey)
           && isValidDocId(charId)
+          && existing().ownerId == request.auth.uid
+          && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
+      }
+
+      match /builds/{buildId} {
+        allow get: if isValidDiscordLinkKey(linkKey)
+          && isValidDocId(buildId)
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          && (resource == null || existing().linkKey == linkKey);
+        allow list: if isValidDiscordLinkKey(linkKey)
+          && resource.data.linkKey == linkKey
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId));
+        allow create: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(buildId)
+          && isValidDiscordBotBuild(incoming(), linkKey, buildId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(buildId)
+          && existing().ownerId == request.auth.uid
+          && isValidDiscordBotBuild(incoming(), linkKey, buildId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().linkKey == existing().linkKey
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Sync updated CORPS Forge build stats and equipment snapshot
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'subTab', 'tl', 'dv', 'init', 'rm', 'av',
+              'massKg', 'size', 'costCr', 'notes', 'equipJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(buildId)
           && existing().ownerId == request.auth.uid
           && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
       }
