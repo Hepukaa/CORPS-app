@@ -698,7 +698,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [powerLibSearch, setPowerLibSearch] = useState('');
   const [quickHitLoc, setQuickHitLoc] = useState<HitLocKey | null>(null);
   const [quickHitDv, setQuickHitDv] = useState(5);
-  const [quickHitLethal, setQuickHitLethal] = useState(true);
+  const [quickHitMode, setQuickHitMode] = useState<'lt' | 'nl' | 'comb'>('lt');
   const [quickHitAmmo, setQuickHitAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
   const [healRestOpen, setHealRestOpen] = useState(false);
   const [survivalOpen, setSurvivalOpen] = useState(false);
@@ -1700,7 +1700,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
     const res = applyCorpsHitToLocation(curLoc, locKey, {
       rawDv: quickHitDv,
-      isLethal: quickHitLethal,
+      isLethal: quickHitMode !== 'nl',
+      damageMode: quickHitMode === 'lt' ? 'lethal' : quickHitMode === 'nl' ? 'non_lethal' : 'combination',
       ammoMode: quickHitAmmo,
       soak,
       bt,
@@ -2365,7 +2366,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     addLt: number,
     addImp: number,
     newBleeder?: BleedingWound,
-    brokenNote?: string
+    brokenNote?: string,
+    turnImp?: number
   ) => {
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
@@ -2376,8 +2378,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       let nextLt = curLt;
       let nextNl = curNl;
       let nextMaxLt = curMaxLt;
+      let hitLt = 0;
+      let nlInc = 0;
       if (addLt > 0) {
-        const hitLt = Math.min(locCap, Math.round(addLt));
+        hitLt = Math.min(locCap, Math.round(addLt));
         if (curMaxLt === 0) {
           nextLt = Math.min(10, curLt + hitLt);
           nextMaxLt = hitLt;
@@ -2392,11 +2396,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         nextNl = Math.max(0, Math.min(nextNl, 10 - nextLt));
       }
       if (addNl > 0) {
-        const nlInc = Math.max(1, Math.ceil(addNl / 10));
+        nlInc = Math.max(1, Math.ceil(addNl / 10));
         nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
       }
-      const extraShock = addNl > 0 && addImp > 1 ? Math.max(0, Math.min(locCap, addImp) - 1) : 0;
-      const nextShock = Math.min(10, Math.max(0, (cur.turnShock || 0) + extraShock));
+      const lastingFromHit = hitLt + nlInc;
+      const effTurnImp = turnImp !== undefined ? turnImp : addImp;
+      const extraShock = addNl > 0 ? Math.max(0, Math.min(locCap, effTurnImp) - lastingFromHit) : 0;
+      const nextShock = Math.min(10, Math.max(0, Math.max(cur.turnShock || 0, extraShock)));
       const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === loc)?.label || loc).toLowerCase();
       const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
       const updatedBleeders = existingBleeders.map((w) => {
@@ -7698,21 +7704,31 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">
                                 <button
                                   type="button"
-                                  onClick={() => setQuickHitLethal(true)}
+                                  onClick={() => setQuickHitMode('lt')}
                                   className={`px-1.5 py-0.5 cursor-pointer ${
-                                    quickHitLethal ? 'bg-[var(--danger)] text-white font-bold' : 'text-[var(--ink-muted)]'
+                                    quickHitMode === 'lt' ? 'bg-[var(--danger)] text-white font-bold' : 'text-[var(--ink-muted)]'
                                   }`}
                                 >
                                   LT
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setQuickHitLethal(false)}
+                                  onClick={() => setQuickHitMode('nl')}
                                   className={`px-1.5 py-0.5 cursor-pointer ${
-                                    !quickHitLethal ? 'bg-[var(--warn)] text-white font-bold' : 'text-[var(--ink-muted)]'
+                                    quickHitMode === 'nl' ? 'bg-[var(--warn)] text-white font-bold' : 'text-[var(--ink-muted)]'
                                   }`}
                                 >
                                   NL
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickHitMode('comb')}
+                                  title="Combination damage (CORPS p. 45): splits half LT / half NL, rounding fractions toward NL; no Blunt Trauma"
+                                  className={`px-1.5 py-0.5 cursor-pointer ${
+                                    quickHitMode === 'comb' ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold' : 'text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  COMB
                                 </button>
                               </div>
                               <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-surface)]">

@@ -1016,6 +1016,7 @@ export function applyCorpsHitToLocation(
   opts: {
     rawDv: number;
     isLethal: boolean;
+    damageMode?: 'lethal' | 'non_lethal' | 'combination';
     ammoMode: 'normal' | 'ap' | 'hp';
     soak: number;
     bt: number;
@@ -1066,18 +1067,24 @@ export function applyCorpsHitToLocation(
     };
   }
 
+  const damageMode: 'lethal' | 'non_lethal' | 'combination' =
+    opts.damageMode ?? (opts.isLethal ? 'lethal' : 'non_lethal');
   const afterSoak = Math.max(0, rawDv - effSoak);
   const scaledPen = Math.max(0, Math.round(afterSoak * toughMult));
 
   let lethalPen = 0;
   let nlPen = 0;
-  if (opts.isLethal) {
+  if (damageMode === 'lethal') {
     const btConv = Math.min(scaledPen, effBt);
     lethalPen = Math.max(0, scaledPen - btConv);
     nlPen = btConv;
+  } else if (damageMode === 'combination') {
+    // CORPS pp. 45–46: Blunt trauma has no effect vs combination; split half each, fractions toward NL
+    lethalPen = Math.floor(scaledPen / 2);
+    nlPen = Math.ceil(scaledPen / 2);
   } else {
-    const btBlocked = Math.min(scaledPen, effBt);
-    nlPen = Math.max(0, scaledPen - btBlocked);
+    // CORPS p. 46: Blunt trauma has no effect vs non-lethal attacks
+    nlPen = scaledPen;
   }
 
   const effectiveNl = Math.max(0, nlPen - painIgnore);
@@ -1085,8 +1092,8 @@ export function applyCorpsHitToLocation(
   if (lethalPen <= 0 && effectiveNl <= 0) {
     const stoppedNote =
       nlPen > 0 && effectiveNl === 0
-        ? `Armor converted ${nlPen} to NL; Pain Tolerance ignored all ${nlPen} NL.`
-        : `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}${effBt > 0 ? ` / B.T. ${effBt}` : ''}).`;
+        ? `Pain Tolerance ignored all ${nlPen} NL.`
+        : `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}${damageMode === 'lethal' && effBt > 0 ? ` / B.T. ${effBt}` : ''}).`;
     return {
       next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
       dmgAfterArmor: 0,
@@ -1105,10 +1112,11 @@ export function applyCorpsHitToLocation(
   let nextNl = curNl;
   let nextShock = curShock;
   let cappedLtDmg = 0;
+  let nlGain = 0;
+  const ammoImpMod = opts.ammoMode === 'hp' ? 1 : opts.ammoMode === 'ap' ? -2 : 0;
 
   // Apply Lethal portion (if any)
   if (lethalPen > 0) {
-    const ammoImpMod = opts.ammoMode === 'hp' ? 1 : opts.ammoMode === 'ap' ? -2 : 0;
     const rawLtImp = Math.max(1, lethalPen + locMod + ammoImpMod);
     cappedLtDmg = Math.max(1, Math.min(locCap, rawLtImp));
     if (curLt === 0) {
@@ -1128,10 +1136,25 @@ export function applyCorpsHitToLocation(
 
   // Apply Non-Lethal / Blunt Trauma portion (if any)
   if (effectiveNl > 0) {
-    const nlGain = Math.max(1, Math.ceil(effectiveNl / 10));
+    nlGain = Math.max(1, Math.ceil(effectiveNl / 10));
     const room = Math.max(0, 10 - nextLt);
     nextNl = Math.min(room, nextNl + nlGain);
-    const shockFromHit = Math.max(0, Math.min(locCap, effectiveNl + locMod) - 1);
+  }
+
+  // CORPS p. 47: Turn impairment applies location modifier ONCE to the combined (LT + NL) total, not per component.
+  const lastingFromHit = (lethalPen > 0 ? cappedLtDmg : 0) + nlGain;
+  const totalTurnImp =
+    lethalPen > 0 || effectiveNl > 0
+      ? Math.min(
+          locCap,
+          Math.max(
+            lethalPen > 0 ? 1 : 0,
+            lethalPen + effectiveNl + locMod + (lethalPen > 0 ? ammoImpMod : 0)
+          )
+        )
+      : 0;
+  const shockFromHit = Math.max(0, totalTurnImp - lastingFromHit);
+  if (shockFromHit > 0) {
     nextShock = Math.max(nextShock, shockFromHit);
   }
 
@@ -1143,10 +1166,10 @@ export function applyCorpsHitToLocation(
 
   const summaryParts: string[] = [];
   if (lethalPen > 0) {
-    summaryParts.push(`Lethal ${cappedLtDmg} → LT ${curLt}→${nextLt} (Max ${nextMaxLt})`);
+    summaryParts.push(`Lethal ${lethalPen} (Imp +${cappedLtDmg}) → LT ${curLt}→${nextLt} (Max ${nextMaxLt})`);
   }
   if (effectiveNl > 0) {
-    summaryParts.push(`NL ${effectiveNl} → NL ${curNl}→${nextNl}${nextShock > 0 ? ` (+${nextShock} shock)` : ''}`);
+    summaryParts.push(`NL ${effectiveNl} → NL ${curNl}→${nextNl}${shockFromHit > 0 ? ` (+${shockFromHit} shock, turn Imp ${totalTurnImp})` : ''}`);
   }
   summaryParts.push(`Imp ${nextImp}`);
   if (ampFatal) summaryParts.push('[Amp/Fatal]');
@@ -4457,7 +4480,7 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
 /** CORPS Core pp. 46–50 & Rules Expansion pp. 9, 12–14 Incoming Hit / Wound Calculator */
 export function calcIncomingHit(inp: {
   incomingDv: number;
-  attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal';
+  attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal' | 'combination';
   locationKey: HitLocKey;
   calledShot: 'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine';
   soak: number;
@@ -4503,8 +4526,12 @@ export function calcIncomingHit(inp: {
   let nonLethal = 0;
 
   if (inp.attackType === 'non_lethal') {
-    const blockedByBt = Math.min(scaledPen, effBt);
-    nonLethal = Math.max(0, scaledPen - blockedByBt);
+    // CORPS p. 46: Blunt trauma value has no effect vs. non-lethal attacks
+    nonLethal = scaledPen;
+  } else if (inp.attackType === 'combination') {
+    // CORPS pp. 45–46: Blunt trauma has no effect vs. combination; split half each, fractions toward NL
+    lethal = Math.floor(scaledPen / 2);
+    nonLethal = Math.ceil(scaledPen / 2);
   } else {
     // Lethal penetration vs Blunt Trauma conversion (Core p. 46)
     const btConverted = Math.min(scaledPen, effBt);
@@ -4560,10 +4587,21 @@ export function calcIncomingHit(inp: {
   const painIgnored = Math.min(nonLethal, painIgnore);
   const effNonLethal = Math.max(0, nonLethal - painIgnored);
   const nlLastingImp = effNonLethal > 0 ? Math.min(maxLocImp, Math.ceil(effNonLethal / 10)) : 0;
-  const nlTurnImp = effNonLethal > 0 ? Math.min(maxLocImp, Math.max(0, effNonLethal + locImpMod)) : 0;
 
+  // CORPS p. 47: Location modifier applies ONCE to total (LT + NL) turn impairment, not separately per component
   const totalImp = Math.min(maxLocImp, lethalImp + nlLastingImp);
-  const turnImpairment = Math.min(maxLocImp, lethalImp + Math.max(nlLastingImp, nlTurnImp));
+  const combinedTurnImp =
+    lethal > 0 || effNonLethal > 0
+      ? Math.min(
+          maxLocImp,
+          Math.max(
+            lethal > 0 ? 1 : 0,
+            lethal + effNonLethal + locImpMod + (lethal > 0 ? atkImpMod : 0)
+          )
+        )
+      : 0;
+  const turnImpairment = Math.min(maxLocImp, Math.max(totalImp, combinedTurnImp));
+  const nlTurnImp = effNonLethal > 0 ? Math.max(nlLastingImp, turnImpairment - lethalImp) : 0;
 
   // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
   // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
@@ -6215,7 +6253,7 @@ export function parseToughnessAndPainTraits(
   }
 
   return {
-    toughnessMult: Math.max(0.2, Math.round(mult * 10) / 10),
+    toughnessMult: Math.max(0.1, Math.round(mult * 10) / 10),
     toughnessLvls,
     frailnessLvls,
     hasPainTolerance,

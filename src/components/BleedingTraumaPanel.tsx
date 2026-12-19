@@ -26,7 +26,8 @@ interface BleedingTraumaPanelProps {
     addLt: number,
     addImp: number,
     newBleeder?: BleedingWound,
-    brokenNote?: string
+    brokenNote?: string,
+    turnImp?: number
   ) => void;
 }
 
@@ -83,7 +84,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
 
   // Incoming Hit Calculator state
   const [incomingDv, setIncomingDv] = useState(6);
-  const [attackType, setAttackType] = useState<'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal'>('normal');
+  const [attackType, setAttackType] = useState<'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal' | 'combination'>('normal');
   const [fabricArmor, setFabricArmor] = useState(false);
   const [locKey, setLocKey] = useState<HitLocKey>('torso');
   const [calledShot, setCalledShot] = useState<'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine'>('none');
@@ -384,9 +385,18 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
       }
     }
     const brokenNote = hitRes.brokenBone ? `Broken bone — ${locLabel} (DV ${incomingDv})` : undefined;
-    onApplyHitLocDamage(locKey, hitRes.nonLethal, hitRes.lethal, hitRes.impairment, bleeder, brokenNote);
+    // Pass modified lethal impairment (hitRes.lethalImp) as LT impairment slot and full turnImpairment for shock
+    onApplyHitLocDamage(
+      locKey,
+      hitRes.nonLethal,
+      hitRes.lethalImp,
+      hitRes.impairment,
+      bleeder,
+      brokenNote,
+      hitRes.turnImpairment
+    );
     setLiveStatus(
-      `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT / ${hitRes.impairment} Imp to ${locLabel}.${rollMsg}`
+      `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT (${hitRes.lethalImp} LT Imp) / ${hitRes.impairment} Imp${hitRes.turnImpairment > hitRes.impairment ? ` (${hitRes.turnImpairment} turn)` : ''} to ${locLabel}.${rollMsg}`
     );
   };
 
@@ -498,7 +508,8 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                 <option value="melee_thrust">Melee Thrust (−1 Imp, AP vs fabric)</option>
                 <option value="hollow_point">Hollow-Point (×1.5 AV, +1 Imp/+1 EF)</option>
                 <option value="ap">Armor Piercing (½ AV, −2 Imp/−1 EF)</option>
-                <option value="non_lethal">Non-Lethal / Blunt</option>
+                <option value="non_lethal">Non-Lethal / Blunt (no BT)</option>
+                <option value="combination">Combination (½ LT / ½ NL, fractions NL, no BT)</option>
               </select>
             </label>
             <label>

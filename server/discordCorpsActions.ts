@@ -405,13 +405,41 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
     }
 
     if (/\btough(?:ness)?\b/.test(n)) {
-      const m = n.match(/([+-]?\d+)/);
-      const lvl = m ? Math.min(3, Math.max(1, Math.abs(parseInt(m[1], 10)))) : Math.min(3, Math.max(1, Math.abs(ap) || 1));
-      toughnessMult = Math.max(0.5, 1 - 0.1 * lvl);
-    } else if (/\bfrail\b/.test(n)) {
-      const m = n.match(/([+-]?\d+)/);
-      const lvl = m ? Math.min(3, Math.max(1, Math.abs(parseInt(m[1], 10)))) : Math.min(3, Math.max(1, Math.abs(ap) || 1));
-      toughnessMult = 1 + 0.1 * lvl;
+      const multMatch = n.match(/[×x]\s*(0?\.\d+)/i);
+      if (multMatch) {
+        const parsedMult = Number(multMatch[1]);
+        if (parsedMult > 0 && parsedMult < 1) {
+          toughnessMult = Math.max(0.1, parsedMult);
+        }
+      } else {
+        const lvlMatch = n.match(/tough(?:ness)?[-\s]*(\d+)/i);
+        const lvl = lvlMatch
+          ? Math.max(1, parseInt(lvlMatch[1], 10))
+          : Math.abs(ap) >= 35
+            ? 3
+            : Math.abs(ap) >= 15
+              ? 2
+              : 1;
+        toughnessMult = Math.max(0.1, Math.round((1 - 0.1 * lvl) * 10) / 10);
+      }
+    } else if (/\bfrail(?:ness)?\b/.test(n)) {
+      const multMatch = n.match(/[×x]\s*(1\.\d+|[2-9](?:\.\d+)?)/i);
+      if (multMatch) {
+        const parsedMult = Number(multMatch[1]);
+        if (parsedMult > 1) {
+          toughnessMult = Math.round(parsedMult * 10) / 10;
+        }
+      } else {
+        const lvlMatch = n.match(/frail(?:ness)?[-\s]*(\d+)/i);
+        const lvl = lvlMatch
+          ? Math.max(1, parseInt(lvlMatch[1], 10))
+          : Math.abs(ap) >= 15
+            ? 3
+            : Math.abs(ap) >= 10
+              ? 2
+              : 1;
+        toughnessMult = Math.round((1 + 0.1 * lvl) * 10) / 10;
+      }
     }
 
     // Never add Pain Tolerance, Toughness, or Physical Ads to WIL for Stun checks!
@@ -1127,26 +1155,19 @@ export function executeDiscordCorpsDamage(
 
   let rawLethal = 0;
   let rawNonLethal = 0;
+  const afterSoak = Math.max(0, parsed.dv - effSoak);
+  const scaledPen = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
   if (parsed.type === 'lethal') {
-    const afterSoak = Math.max(0, parsed.dv - effSoak);
-    const scaledPen = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
     const bluntConverted = Math.min(effBt, scaledPen);
     rawLethal = Math.max(0, scaledPen - bluntConverted);
     rawNonLethal = bluntConverted;
   } else if (parsed.type === 'non_lethal') {
-    const afterSoak = Math.max(0, parsed.dv - effSoak);
-    const scaledPen = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
-    rawNonLethal = Math.max(0, scaledPen - Math.min(scaledPen, effBt));
+    // CORPS p. 46: Blunt trauma has no effect vs. non-lethal attacks
+    rawNonLethal = scaledPen;
   } else {
-    // Combination: half Lethal (round up) + half Non-Lethal (round down)
-    const ltPart = Math.ceil(parsed.dv / 2);
-    const nlPart = Math.floor(parsed.dv / 2);
-    const afterSoak = Math.max(0, ltPart - effSoak);
-    const scaledLt = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
-    const bluntConverted = Math.min(effBt, scaledLt);
-    rawLethal = Math.max(0, scaledLt - bluntConverted);
-    const remainingAvForNl = Math.max(0, effSoak - ltPart) + Math.max(0, effBt - bluntConverted);
-    rawNonLethal = bluntConverted + Math.max(0, Math.round(Math.max(0, nlPart - remainingAvForNl) * traits.toughnessMult));
+    // CORPS pp. 45–46: Blunt trauma has no effect vs. combination; split half each, rounding fractions toward NL
+    rawLethal = Math.floor(scaledPen / 2);
+    rawNonLethal = Math.ceil(scaledPen / 2);
   }
 
   const lethalTaken = Math.max(0, Math.round(rawLethal));
@@ -1162,14 +1183,24 @@ export function executeDiscordCorpsDamage(
 
   // Impairment Formula (p. 47):
   // - Lethal > 0: clamp(lethalTaken + impMod + atkImpMod, 1, maxImpPerHit)
-  // - NL > 0: +nlEffective for rest of current turn, Math.ceil(nlEffective / 10) lasting
+  // - NL lasting: Math.ceil(nlEffective / 10)
+  // - Turn impairment: apply impMod ONCE to total (lethalTaken + nlEffective), NOT per component
   const rawLethalImpUnclamped = lethalTaken > 0 ? lethalTaken + locCfg.impMod + atkImpMod : 0;
   const hitLethalImp =
     lethalTaken > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, rawLethalImpUnclamped)) : 0;
   const nlLastingImp = nlEffective > 0 ? Math.min(locCfg.maxImpPerHit, Math.ceil(nlEffective / 10)) : 0;
-  const nlTurnShockExtra = nlEffective > 0 ? Math.max(0, nlEffective - nlLastingImp) : 0;
   const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImp);
-  const hitTurnImp = lethalTaken > 0 || nlEffective > 0 ? hitLethalImp + nlEffective : 0;
+  const hitTurnImp =
+    lethalTaken > 0 || nlEffective > 0
+      ? Math.min(
+          locCfg.maxImpPerHit,
+          Math.max(
+            lethalTaken > 0 ? 1 : 0,
+            lethalTaken + nlEffective + locCfg.impMod + (lethalTaken > 0 ? atkImpMod : 0),
+          ),
+        )
+      : 0;
+  const nlTurnShockExtra = Math.max(0, hitTurnImp - hitLastingImp);
 
   const hitLocs: Record<CorpsHitLocKey, HitLocDamageState> = {
     head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
@@ -1183,40 +1214,37 @@ export function executeDiscordCorpsDamage(
   };
 
   const prevLoc = hitLocs[parsed.loc];
-  const prevImp = Math.max(0, safeParseNum(prevLoc.imp, 0));
   const prevLt = Math.max(0, safeParseNum(prevLoc.lt, 0));
   const prevNl = Math.max(0, safeParseNum(prevLoc.nl, 0));
   const prevMaxLt = Math.max(0, safeParseNum(prevLoc.maxLt, prevLt));
 
   let nextLt = prevLt;
   let nextMaxLt = prevMaxLt;
-  let nextImp = prevImp;
-
-  if (lethalTaken > 0) {
-    if (prevLt <= 0 && prevImp <= 0) {
-      nextLt = lethalTaken;
-      nextMaxLt = lethalTaken;
-      nextImp = hitLastingImp;
-    } else if (lethalTaken > prevMaxLt) {
-      const priorExtra = Math.max(0, prevLt - prevMaxLt);
-      nextMaxLt = lethalTaken;
-      nextLt = lethalTaken + priorExtra + 1;
-      nextImp = Math.min(10, Math.max(prevImp + 1, hitLastingImp));
-    } else {
-      nextLt = prevLt + 1;
-      nextImp = Math.min(10, prevImp + 1);
-    }
-  }
-
   let nextNl = prevNl;
-  if (nlLastingImp > 0) {
-    nextNl = Math.min(10, prevNl + nlLastingImp);
-    if (lethalTaken === 0) {
-      nextImp = Math.min(10, prevImp + nlLastingImp);
+
+  // Store lethal impairment (hitLethalImp) in hitLocs.lt so nl + lt === imp matches the web sheet!
+  if (lethalTaken > 0) {
+    if (prevLt <= 0) {
+      nextLt = Math.min(10, hitLethalImp);
+      nextMaxLt = hitLethalImp;
+    } else if (hitLethalImp > prevMaxLt) {
+      const priorExtra = Math.max(0, prevLt - prevMaxLt);
+      nextMaxLt = hitLethalImp;
+      nextLt = Math.min(10, hitLethalImp + priorExtra + 1);
+    } else {
+      nextLt = Math.min(10, prevLt + 1);
+    }
+    if (nextNl + nextLt > 10) {
+      nextNl = Math.max(0, 10 - nextLt);
     }
   }
 
-  const nextTurnShock = Math.min(20, Math.max(0, safeParseNum(prevLoc.turnShock, 0)) + nlTurnShockExtra);
+  if (nlLastingImp > 0) {
+    nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlLastingImp);
+  }
+
+  const nextImp = Math.min(10, nextLt + nextNl);
+  const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShockExtra));
 
   if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlEffective > 0)) {
     // Called shot notes preserved without distorting base location imp unless critical
