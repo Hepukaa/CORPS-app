@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Request, Response } from 'express';
+import { safeFetchExternalMedia } from './mediaImportHelpers.ts';
 
 export interface DiscordOAuthUser {
   id: string;
@@ -414,44 +415,16 @@ export async function resolveCharacterAttachment(
   }
   if (char.photoUrl && /^https:\/\//i.test(char.photoUrl)) {
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
-      const resp = await fetch(char.photoUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': '3G3-Corps-Workbench/1.0 (+https://discord.com)',
-          Accept: 'image/png,image/jpeg,image/webp,image/gif,image/*,*/*;q=0.8',
-        },
+      const media = await safeFetchExternalMedia(char.photoUrl, {
+        maxBytes: 6 * 1024 * 1024,
+        allowVideo: false,
+        timeoutMs: 4500,
       });
-      clearTimeout(timeout);
-      if (resp.ok) {
-        const rawCt = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        const urlExtMatch = /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.exec(char.photoUrl);
-        const inferredCt =
-          rawCt.startsWith('image/')
-            ? rawCt
-            : urlExtMatch
-              ? `image/${urlExtMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : urlExtMatch[1].toLowerCase()}`
-              : '';
-        if (inferredCt && inferredCt.startsWith('image/')) {
-          const arr = new Uint8Array(await resp.arrayBuffer());
-          if (arr.byteLength > 0 && arr.byteLength <= 6 * 1024 * 1024) {
-            const extMap: Record<string, string> = {
-              'image/png': 'png',
-              'image/jpeg': 'jpg',
-              'image/jpg': 'jpg',
-              'image/webp': 'webp',
-              'image/gif': 'gif',
-            };
-            const ext = extMap[inferredCt] || 'png';
-            return {
-              buffer: Buffer.from(arr),
-              filename: `portrait.${ext}`,
-              contentType: inferredCt === 'image/jpg' ? 'image/jpeg' : inferredCt,
-            };
-          }
-        }
-      }
+      return {
+        buffer: media.buffer,
+        filename: media.filename,
+        contentType: media.contentType,
+      };
     } catch {
       // Fallback gracefully to embed.image.url
     }

@@ -45,12 +45,19 @@ import {
 } from './server/oauthHelpers.ts';
 import {
   buildDiscordCharacterMessageData,
+  getDiscordSlashCommandDefinitions,
   handleDiscordBotMessage,
+  handleDiscordInteraction,
+  type DiscordInteractionPayload,
 } from './server/discordCommandEngine.ts';
 import {
   getDiscordGatewayStatus,
   startDiscordBotGateway,
 } from './server/discordBotGateway.ts';
+import {
+  checkMediaImportRateLimit,
+  safeFetchExternalMedia,
+} from './server/mediaImportHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -252,6 +259,15 @@ async function startServer() {
     const cfg = getDiscordConfig();
     const session = getOAuthSession(req);
     const syncedCount = session ? (discordCharStore.get(session.discordUser.id)?.length ?? 0) : 0;
+    const appUrl = getAppUrl();
+    const installUrl = cfg.clientId
+      ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(cfg.clientId)}`
+      : null;
+    const botInviteUrl = cfg.clientId
+      ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(
+          cfg.clientId,
+        )}&scope=bot%20applications.commands&permissions=117760`
+      : null;
     res.json({
       configured: Boolean(cfg.clientId && cfg.clientSecret),
       botConfigured: Boolean(cfg.botToken && cfg.clientId),
@@ -259,9 +275,12 @@ async function startServer() {
       connected: Boolean(session),
       discordUser: session ? session.discordUser : null,
       syncedCount,
-      appUrl: getAppUrl(),
+      appUrl,
       expectedOrigin: getExpectedOrigin(),
       redirectUri: getRedirectUri('/auth/callback'),
+      installUrl,
+      botInviteUrl,
+      interactionsEndpointUrl: `${appUrl}/api/discord/interactions`,
       gateway: getDiscordGatewayStatus(),
     });
   };
@@ -460,7 +479,7 @@ async function startServer() {
     }
   });
 
-  // ── Discord Bot: Register /randomchar slash command ────────────────────────
+  // ── Discord Bot: Register /corps, /co, and /randomchar slash commands ──────
   app.post('/api/discord/register-commands', async (req: Request, res: Response) => {
     if (!isAllowedOAuthOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Untrusted origin.' });
@@ -486,18 +505,14 @@ async function startServer() {
       const endpoint = guildId
         ? `https://discord.com/api/v10/applications/${cfg.clientId}/guilds/${guildId}/commands`
         : `https://discord.com/api/v10/applications/${cfg.clientId}/commands`;
+      const definitions = getDiscordSlashCommandDefinitions(!guildId);
       const resp = await fetch(endpoint, {
-        method: 'POST',
+        method: 'PUT',
         headers: {
           Authorization: `Bot ${cfg.botToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          name: 'randomchar',
-          description:
-            'Post a random 3G3 & CORPS character (with stats & portrait) from your linked account',
-          type: 1,
-        }),
+        body: JSON.stringify(definitions),
       });
       if (!resp.ok) {
         const text = await resp.text().catch(() => '');
@@ -507,7 +522,12 @@ async function startServer() {
         return;
       }
       const created = await resp.json();
-      res.json({ ok: true, command: created });
+      res.json({
+        ok: true,
+        scope: guildId ? `server ${guildId}` : 'global (User + Server Install)',
+        count: Array.isArray(created) ? created.length : definitions.length,
+        commands: created,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to contact Discord API.' });
     }
@@ -583,7 +603,7 @@ async function startServer() {
     }
   });
 
-  // ── Discord Bot: Official Ed25519-verified Interactions Endpoint (/randomchar) ─
+  // ── Discord Bot: Official Ed25519-verified Interactions Endpoint ───────────
   app.post('/api/discord/interactions', async (req: RawBodyRequest, res: Response) => {
     const cfg = getDiscordConfig();
     const signature = req.header('X-Signature-Ed25519');
@@ -595,53 +615,23 @@ async function startServer() {
       return;
     }
 
-    const interaction = req.body as {
-      type?: number;
-      data?: { name?: string };
-      member?: { user?: { id?: string } };
-      user?: { id?: string };
-    };
-
-    // Type 1: PING
-    if (interaction?.type === 1) {
-      res.json({ type: 1 });
-      return;
-    }
-
-    // Type 2: APPLICATION_COMMAND
-    if (interaction?.type === 2 && interaction.data?.name === 'randomchar') {
-      const discordUserId = interaction.member?.user?.id || interaction.user?.id || '';
-      const chars = discordUserId ? discordCharStore.get(discordUserId) || [] : [];
-      if (chars.length === 0) {
-        res.json({
-          type: 4,
-          data: {
-            flags: 64,
-            content:
-              'No 3G3 & CORPS characters are synced to your Discord account yet. Open the workbench, connect Discord in your Account Profile, and click Sync Characters.',
-          },
-        });
-        return;
-      }
-
-      const picked = chars[crypto.randomInt(chars.length)];
-      const attachment = await resolveCharacterAttachment(picked);
-      const data = buildDiscordMessageData(picked, attachment);
-      const payload = { type: 4, data };
-
-      if (attachment) {
-        const { body, contentType } = buildDiscordMultipartBody(payload, attachment);
+    try {
+      const result = await handleDiscordInteraction(req.body as DiscordInteractionPayload);
+      if (result.fileAttachment) {
+        const { body, contentType } = buildDiscordMultipartBody(
+          result.payload,
+          result.fileAttachment,
+        );
         res.status(200).setHeader('Content-Type', contentType).send(body);
         return;
       }
-      res.json(payload);
-      return;
+      res.json(result.payload);
+    } catch {
+      res.json({
+        type: 4,
+        data: { flags: 64, content: 'Failed to process that Discord command. Please try again.' },
+      });
     }
-
-    res.json({
-      type: 4,
-      data: { flags: 64, content: 'Unknown command. Try /randomchar.' },
-    });
   });
 
   // ── Public Share Embed Portrait Endpoint (for Discord/OpenGraph link previews) ─
@@ -665,6 +655,45 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'inline');
     res.status(200).send(embed.portrait.buffer);
+  });
+
+  // ── Server-side Image Link Copier (prevents expiring Discord CDN links) ────
+  app.post('/api/media/import-url', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    if (!checkMediaImportRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many image link imports. Please wait a moment and try again.' });
+      return;
+    }
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const allowVideo = req.body?.allowVideo === true;
+    if (!rawUrl || rawUrl.length > 2048) {
+      res.status(400).json({ error: 'Please paste a valid http:// or https:// image link.' });
+      return;
+    }
+    try {
+      const imported = await safeFetchExternalMedia(rawUrl, {
+        maxBytes: 10 * 1024 * 1024,
+        maxVideoBytes: 560 * 1024,
+        allowVideo,
+        timeoutMs: 8000,
+      });
+      res.setHeader('Content-Type', imported.contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Media-Filename', imported.filename);
+      res.setHeader('X-Media-Type', imported.mediaType);
+      res.status(200).send(imported.buffer);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not copy image from that link.';
+      res.status(422).json({ error: message });
+    }
   });
 
   // ── Live Character Dossier Viewer Presence (Accounts + Guest Counter) ──────

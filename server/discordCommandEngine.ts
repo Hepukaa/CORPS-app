@@ -79,7 +79,35 @@ export interface DiscordBotReply {
   content?: string;
   embeds?: Array<Record<string, unknown>>;
   attachments?: Array<Record<string, unknown>>;
+  components?: Array<Record<string, unknown>>;
   fileAttachment?: ResolvedImageAttachment | null;
+}
+
+function buildSelectMenuComponents(
+  discordUserId: string,
+  placeholder: string,
+  options: Array<{ label: string; description?: string; value: string }>,
+): Array<Record<string, unknown>> {
+  if (options.length === 0) return [];
+  return [
+    {
+      type: 1, // ACTION_ROW
+      components: [
+        {
+          type: 3, // STRING_SELECT
+          custom_id: `corps_pick:${discordUserId}`,
+          placeholder: placeholder.slice(0, 140),
+          min_values: 1,
+          max_values: 1,
+          options: options.slice(0, 25).map((opt) => ({
+            label: opt.label.slice(0, 100),
+            value: opt.value.slice(0, 100),
+            ...(opt.description ? { description: opt.description.slice(0, 100) } : {}),
+          })),
+        },
+      ],
+    },
+  ];
 }
 
 export function cleanDiscordSlice(raw: string, maxLen: number): string {
@@ -371,8 +399,10 @@ function formatNumberedCharacterList(
   header: string,
   matches: SyncedDiscordCharacter[],
   includeReplyHint: boolean,
+  discordUserId?: string,
 ): DiscordBotReply {
-  const lines = matches.slice(0, 25).map((c, idx) => {
+  const sliced = matches.slice(0, 25);
+  const lines = sliced.map((c, idx) => {
     const sys = c.system || 'CORPS';
     const concept = c.concept ? ` — *${c.concept.slice(0, 50)}*` : '';
     return `**${idx + 1}.** ${c.name} \`[${sys}]\`${concept}`;
@@ -380,10 +410,23 @@ function formatNumberedCharacterList(
   const footer =
     matches.length > 25 ? `\n*(Showing first 25 of ${matches.length} matches)*` : '';
   const hint = includeReplyHint
-    ? '\n\nReply with a **number** (`1`–`' + Math.min(matches.length, 25) + '`) to choose, or type `cancel`.'
+    ? '\n\nSelect from the menu below or reply with a **number** (`1`–`' + sliced.length + '`), or type `cancel`.'
     : '';
+  const components =
+    includeReplyHint && discordUserId
+      ? buildSelectMenuComponents(
+          discordUserId,
+          'Choose a character…',
+          sliced.map((c, idx) => ({
+            label: `${idx + 1}. ${c.name}`,
+            description: `${c.system || 'CORPS'}${c.concept ? ` — ${c.concept}` : ''}`,
+            value: String(idx + 1),
+          })),
+        )
+      : undefined;
   return {
     content: `${header}\n${lines.join('\n')}${footer}${hint}`,
+    components,
   };
 }
 
@@ -391,18 +434,31 @@ function formatNumberedStatList(
   char: SyncedDiscordCharacter,
   matches: SyncedDiscordRollable[],
   difficulty: number,
+  discordUserId?: string,
 ): DiscordBotReply {
-  const lines = matches.slice(0, 25).map((r, idx) => {
+  const sliced = matches.slice(0, 25);
+  const lines = sliced.map((r, idx) => {
     const tag = r.kind === 'attr' ? 'Attr' : r.kind === 'aspect' ? 'Aspect' : 'Skill';
     const deb = r.diffPenalty ? ` (+${r.diffPenalty} Diff)` : '';
     return `**${idx + 1}.** ${r.name} \`[${tag} · Lv ${r.level}]\`${deb}`;
   });
-  const cap = Math.min(matches.length, 25);
+  const components = discordUserId
+    ? buildSelectMenuComponents(
+        discordUserId,
+        'Choose an Attribute or Skill to roll…',
+        sliced.map((r, idx) => ({
+          label: `${idx + 1}. ${r.name}`,
+          description: `Lv ${r.level}${r.diffPenalty ? ` (+${r.diffPenalty} Diff)` : ''}`,
+          value: String(idx + 1),
+        })),
+      )
+    : undefined;
   return {
     content:
       `Multiple Attributes/Skills on **${char.name}** matched for Difficulty **${difficulty}**:\n` +
       `${lines.join('\n')}\n\n` +
-      `Reply with a **number** (\`1\`–\`${cap}\`) to roll, or type \`cancel\`.`,
+      `Select from the menu below or reply with a **number** (\`1\`–\`${sliced.length}\`), or type \`cancel\`.`,
+    components,
   };
 }
 
@@ -617,6 +673,7 @@ async function buildSheetReply(char: SyncedDiscordCharacter): Promise<DiscordBot
 
 function executeCharacterStatRoll(
   promptKey: string,
+  discordUserId: string,
   char: SyncedDiscordCharacter,
   difficulty: number,
   statQuery: string,
@@ -648,7 +705,7 @@ function executeCharacterStatRoll(
     difficulty,
     createdAt: Date.now(),
   });
-  return formatNumberedStatList(char, matches, difficulty);
+  return formatNumberedStatList(char, matches, difficulty, discordUserId);
 }
 
 function noSyncedCharsReply(): DiscordBotReply {
@@ -721,7 +778,7 @@ export async function handleDiscordBotMessage(params: {
           options: userChars.slice(0, 25),
           createdAt: Date.now(),
         });
-        return formatNumberedCharacterList(header, userChars, true);
+        return formatNumberedCharacterList(header, userChars, true, discordUserId);
       }
       const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
       if (matches.length === 0) return noCharMatchReply(parsed.charQuery);
@@ -741,6 +798,7 @@ export async function handleDiscordBotMessage(params: {
         `Multiple characters matched **"${parsed.charQuery}"** for \`select\`:`,
         matches,
         true,
+        discordUserId,
       );
     }
 
@@ -765,6 +823,7 @@ export async function handleDiscordBotMessage(params: {
         `Multiple characters matched **"${parsed.charQuery}"** for \`sheet\`:`,
         matches,
         true,
+        discordUserId,
       );
     }
 
@@ -778,13 +837,13 @@ export async function handleDiscordBotMessage(params: {
       if (parsed.charQuery === null) {
         const def = getChannelDefaultCharacter(channelId, discordUserId);
         if (!def) return noDefaultCharReply(`!corps "Mandy" roll ${parsed.x} "${parsed.statQuery}"`);
-        return executeCharacterStatRoll(promptKey, def, parsed.x, parsed.statQuery);
+        return executeCharacterStatRoll(promptKey, discordUserId, def, parsed.x, parsed.statQuery);
       }
 
       const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
       if (matches.length === 0) return noCharMatchReply(parsed.charQuery);
       if (matches.length === 1) {
-        return executeCharacterStatRoll(promptKey, matches[0], parsed.x, parsed.statQuery);
+        return executeCharacterStatRoll(promptKey, discordUserId, matches[0], parsed.x, parsed.statQuery);
       }
       setPendingPrompt(promptKey, {
         kind: 'roll_char',
@@ -797,6 +856,7 @@ export async function handleDiscordBotMessage(params: {
         `Multiple characters matched **"${parsed.charQuery}"** for \`roll ${parsed.x} "${parsed.statQuery}"\`:`,
         matches,
         true,
+        discordUserId,
       );
     }
   }
@@ -841,7 +901,7 @@ export async function handleDiscordBotMessage(params: {
 
   if (pending.kind === 'roll_char') {
     const chosen = pending.options[idx];
-    return executeCharacterStatRoll(promptKey, chosen, pending.difficulty, pending.statQuery);
+    return executeCharacterStatRoll(promptKey, discordUserId, chosen, pending.difficulty, pending.statQuery);
   }
 
   if (pending.kind === 'roll_stat') {
@@ -850,4 +910,336 @@ export async function handleDiscordBotMessage(params: {
   }
 
   return null;
+}
+
+// ── User-Installable & Guild-Installable Discord Slash Commands (/corps, /co, /randomchar) ──
+
+function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: boolean): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    name,
+    description:
+      name === 'corps'
+        ? 'Search, select, view sheets, and roll CORPS 2e tests for your characters'
+        : 'Short alias for /corps (search, select, sheet, roll)',
+    type: 1,
+    options: [
+      {
+        type: 1, // SUB_COMMAND
+        name: 'search',
+        description: 'List your characters with a case-sensitive partial or full match',
+        options: [
+          {
+            type: 3, // STRING
+            name: 'name',
+            description: 'Case-sensitive character name to search (e.g. Mandy)',
+            required: true,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'select',
+        description: 'Set your default character for this channel',
+        options: [
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive character name (omit to pick from all synced characters)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'sheet',
+        description: 'Show a character sheet (defaults to your selected character in this channel)',
+        options: [
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive character name (optional)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'roll',
+        description: 'Roll 1d10 vs target X, or roll an Attribute/Skill vs Difficulty X',
+        options: [
+          {
+            type: 4, // INTEGER
+            name: 'x',
+            description: 'Target number (for raw 1d10 <= X) or CORPS Difficulty when rolling a stat',
+            required: true,
+          },
+          {
+            type: 3,
+            name: 'stat',
+            description: 'Attribute or Skill name (e.g. Punch, STR). Omit for raw 1d10 <= X',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'cmd',
+        description: 'Run exact !corps command syntax (e.g. "Mandy" roll 5 "Punch")',
+        options: [
+          {
+            type: 3,
+            name: 'text',
+            description: 'Everything after !corps (e.g. "Mandy" sheet, or roll 5 "Punch")',
+            required: true,
+          },
+        ],
+      },
+    ],
+  };
+
+  if (includeUserInstall) {
+    // integration_types: 0 = Guild Install, 1 = User Install (anyone with app installed!)
+    // contexts: 0 = Guild, 1 = Bot DM, 2 = Private Channel / Group DM
+    base.integration_types = [0, 1];
+    base.contexts = [0, 1, 2];
+  }
+  return base;
+}
+
+export function getDiscordSlashCommandDefinitions(includeUserInstall: boolean): Array<Record<string, unknown>> {
+  const randomChar: Record<string, unknown> = {
+    name: 'randomchar',
+    description: 'Post a random 3G3 & CORPS character (with stats & portrait) from your linked account',
+    type: 1,
+  };
+  if (includeUserInstall) {
+    randomChar.integration_types = [0, 1];
+    randomChar.contexts = [0, 1, 2];
+  }
+  return [
+    buildCorpsSlashCommandBody('corps', includeUserInstall),
+    buildCorpsSlashCommandBody('co', includeUserInstall),
+    randomChar,
+  ];
+}
+
+export interface DiscordInteractionOption {
+  name?: string;
+  type?: number;
+  value?: string | number | boolean;
+  options?: DiscordInteractionOption[];
+}
+
+export interface DiscordInteractionPayload {
+  id?: string;
+  token?: string;
+  type?: number;
+  channel_id?: string;
+  channel?: { id?: string };
+  data?: {
+    name?: string;
+    custom_id?: string;
+    values?: string[];
+    options?: DiscordInteractionOption[];
+  };
+  member?: { user?: { id?: string } };
+  user?: { id?: string };
+}
+
+export interface DiscordInteractionHttpResult {
+  payload: Record<string, unknown>;
+  fileAttachment: ResolvedImageAttachment | null;
+}
+
+function escapeQuotedArg(raw: string): string {
+  return raw.replace(/"/g, '\\"');
+}
+
+function getStringOpt(opts: DiscordInteractionOption[] | undefined, name: string): string | null {
+  const found = opts?.find((o) => o.name === name);
+  return typeof found?.value === 'string' && found.value.length > 0 ? found.value : null;
+}
+
+function getIntOpt(opts: DiscordInteractionOption[] | undefined, name: string): number | null {
+  const found = opts?.find((o) => o.name === name);
+  return typeof found?.value === 'number' && Number.isFinite(found.value) ? Math.round(found.value) : null;
+}
+
+function buildInteractionDataFromReply(reply: DiscordBotReply, clearComponents = false): Record<string, unknown> {
+  const data: Record<string, unknown> = {};
+  if (reply.content !== undefined) data.content = reply.content.slice(0, 2000);
+  else if (clearComponents) data.content = '';
+  if (reply.embeds && reply.embeds.length > 0) data.embeds = reply.embeds;
+  else if (clearComponents) data.embeds = [];
+  if (reply.attachments && reply.attachments.length > 0) data.attachments = reply.attachments;
+  if (reply.components && reply.components.length > 0) {
+    data.components = reply.components;
+  } else if (clearComponents) {
+    data.components = [];
+  }
+  return data;
+}
+
+export async function handleDiscordInteraction(
+  interaction: DiscordInteractionPayload,
+): Promise<DiscordInteractionHttpResult> {
+  // Type 1: PING
+  if (interaction?.type === 1) {
+    return { payload: { type: 1 }, fileAttachment: null };
+  }
+
+  const discordUserId = interaction.member?.user?.id || interaction.user?.id || '';
+  const channelId = interaction.channel_id || interaction.channel?.id || `dm_${discordUserId || 'anon'}`;
+
+  // Type 3: MESSAGE_COMPONENT (String Select Menu disambiguation)
+  if (interaction?.type === 3) {
+    const customId = typeof interaction.data?.custom_id === 'string' ? interaction.data.custom_id : '';
+    if (customId.startsWith('corps_pick:')) {
+      const ownerId = customId.slice('corps_pick:'.length);
+      if (!discordUserId || ownerId !== discordUserId) {
+        return {
+          payload: {
+            type: 4,
+            data: {
+              flags: 64,
+              content: 'Only the user who ran this command can pick from this list.',
+            },
+          },
+          fileAttachment: null,
+        };
+      }
+      const pickedVal = Array.isArray(interaction.data?.values) ? String(interaction.data?.values[0] || '') : '';
+      const reply = await handleDiscordBotMessage({
+        channelId,
+        discordUserId,
+        content: pickedVal,
+      });
+      if (!reply) {
+        return {
+          payload: {
+            type: 7, // UPDATE_MESSAGE
+            data: {
+              content: 'That selection prompt expired. Run `/corps` again.',
+              components: [],
+            },
+          },
+          fileAttachment: null,
+        };
+      }
+      return {
+        payload: {
+          type: 7, // UPDATE_MESSAGE
+          data: buildInteractionDataFromReply(reply, true),
+        },
+        fileAttachment: reply.fileAttachment ?? null,
+      };
+    }
+
+    return {
+      payload: {
+        type: 4,
+        data: { flags: 64, content: 'Unknown interaction component.' },
+      },
+      fileAttachment: null,
+    };
+  }
+
+  // Type 2: APPLICATION_COMMAND
+  if (interaction?.type === 2) {
+    const cmdName = (interaction.data?.name || '').toLowerCase();
+
+    if (cmdName === 'randomchar') {
+      const chars = discordUserId ? discordCharStore.get(discordUserId) || [] : [];
+      if (chars.length === 0) {
+        return {
+          payload: {
+            type: 4,
+            data: {
+              flags: 64,
+              content:
+                'No 3G3 & CORPS characters are synced to your Discord account yet. Open the workbench, connect Discord in Account Profile → Discord Bot, and click Sync My Characters Now.',
+            },
+          },
+          fileAttachment: null,
+        };
+      }
+      const picked = chars[crypto.randomInt(chars.length)];
+      const attachment = await resolveCharacterAttachment(picked);
+      const data = buildDiscordCharacterMessageData(picked, attachment, '/randomchar');
+      return {
+        payload: { type: 4, data },
+        fileAttachment: attachment,
+      };
+    }
+
+    if (cmdName === 'corps' || cmdName === 'co') {
+      const sub = interaction.data?.options?.[0];
+      const subName = (sub?.name || '').toLowerCase();
+      const subOpts = sub?.options;
+      let syntheticCmd = '!corps';
+
+      if (subName === 'search') {
+        const name = getStringOpt(subOpts, 'name') ?? '';
+        syntheticCmd = `!corps "${escapeQuotedArg(name)}"`;
+      } else if (subName === 'select') {
+        const ch = getStringOpt(subOpts, 'character');
+        syntheticCmd = ch ? `!corps "${escapeQuotedArg(ch)}" select` : '!corps select';
+      } else if (subName === 'sheet') {
+        const ch = getStringOpt(subOpts, 'character');
+        syntheticCmd = ch ? `!corps "${escapeQuotedArg(ch)}" sheet` : '!corps sheet';
+      } else if (subName === 'roll') {
+        const x = getIntOpt(subOpts, 'x') ?? 5;
+        const stat = getStringOpt(subOpts, 'stat');
+        const ch = getStringOpt(subOpts, 'character');
+        if (stat) {
+          syntheticCmd = ch
+            ? `!corps "${escapeQuotedArg(ch)}" roll ${x} "${escapeQuotedArg(stat)}"`
+            : `!corps roll ${x} "${escapeQuotedArg(stat)}"`;
+        } else {
+          syntheticCmd = `!corps roll ${x}`;
+        }
+      } else if (subName === 'cmd') {
+        const text = (getStringOpt(subOpts, 'text') || '').trim();
+        syntheticCmd = /^!(?:corps|co)(?:\s|$)/i.test(text) ? text : `!corps ${text}`;
+      }
+
+      const reply = await handleDiscordBotMessage({
+        channelId,
+        discordUserId,
+        content: syntheticCmd,
+      });
+
+      if (!reply) {
+        return {
+          payload: {
+            type: 4,
+            data: { flags: 64, content: 'Could not parse command. Try `/corps roll` or `/corps sheet`.' },
+          },
+          fileAttachment: null,
+        };
+      }
+
+      return {
+        payload: {
+          type: 4,
+          data: buildInteractionDataFromReply(reply, false),
+        },
+        fileAttachment: reply.fileAttachment ?? null,
+      };
+    }
+  }
+
+  return {
+    payload: {
+      type: 4,
+      data: { flags: 64, content: 'Unknown command. Try `/corps`, `/co`, or `/randomchar`.' },
+    },
+    fileAttachment: null,
+  };
 }

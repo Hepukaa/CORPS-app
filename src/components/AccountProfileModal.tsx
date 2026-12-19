@@ -44,6 +44,7 @@ import { CorpsCharacter } from '../engine/characterMath';
 import { SpaceTimeCharacter } from '../engine/spacetimeMath';
 import { SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
 import { buildSyncedDiscordCharactersPayload } from '../lib/discordFoundation';
+import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 
 interface DiscordStatusResponse {
   connected: boolean;
@@ -59,11 +60,16 @@ interface DiscordStatusResponse {
   appUrl?: string;
   expectedOrigin?: string;
   redirectUri?: string;
+  installUrl?: string | null;
+  botInviteUrl?: string | null;
+  interactionsEndpointUrl?: string;
   gateway?: {
     started: boolean;
     connected: boolean;
     botTag: string | null;
+    guildCount?: number;
     lastError: string | null;
+    lastReplyError?: string | null;
   };
 }
 
@@ -115,6 +121,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [about, setAbout] = useState('');
   const [avatarData, setAvatarData] = useState('');
   const [avatarUrlInput, setAvatarUrlInput] = useState('');
+  const [avatarUrlBusy, setAvatarUrlBusy] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Interactive Profile Picture Resize / Crop state
@@ -639,12 +646,19 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ guildId: discordGuildId.trim() || undefined }),
       });
-      const data = (await resp.json()) as { ok?: boolean; scope?: string; error?: string };
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        scope?: string;
+        count?: number;
+        error?: string;
+      };
       if (!resp.ok) {
-        setDiscordMsg(data.error || 'Could not register /randomchar command.');
+        setDiscordMsg(data.error || 'Could not register Discord commands.');
         return;
       }
-      setDiscordMsg(`Registered /randomchar slash command (${data.scope || 'global'})!`);
+      setDiscordMsg(
+        `Registered ${data.count ?? 3} commands (/corps, /co, /randomchar) — ${data.scope || 'global (User + Server Install)'}!`,
+      );
     } catch (err) {
       setDiscordMsg(err instanceof Error ? err.message : 'Command registration failed.');
     } finally {
@@ -1121,24 +1135,46 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             type="url"
                             value={avatarUrlInput}
                             onChange={(e) => setAvatarUrlInput(e.target.value)}
-                            placeholder="https://… (.png, .jpg, .webp, .gif)"
-                            className="flex-1 min-w-0 px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+                            disabled={avatarUrlBusy}
+                            placeholder="https://… (.png, .jpg, .webp, .gif — saved as copy)"
+                            className="flex-1 min-w-0 px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] disabled:opacity-60"
                           />
                           <button
                             type="button"
-                            onClick={() => {
+                            disabled={avatarUrlBusy}
+                            onClick={async () => {
                               const u = avatarUrlInput.trim();
-                              if (/^https?:\/\//i.test(u)) {
-                                setAvatarData(u);
+                              if (!/^https?:\/\//i.test(u)) {
+                                onNotify('Enter a valid http:// or https:// image URL.');
+                                return;
+                              }
+                              setAvatarUrlBusy(true);
+                              try {
+                                const imported = await importImageUrlAsStoredMedia(u, {
+                                  maxImageBytes: 210_000,
+                                  maxGifBytes: 210_000,
+                                  maxDim: 512,
+                                  allowVideo: false,
+                                });
+                                setAvatarData(imported.dataUrl);
                                 setAvatarCropSource('');
                                 setAvatarSourceFile(null);
                                 setCropImgDims(null);
                                 setAvatarUrlInput('');
+                                onNotify(imported.notice || 'Saved a permanent copy of your avatar.');
+                              } catch (err) {
+                                onNotify(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Could not copy avatar from that link.',
+                                );
+                              } finally {
+                                setAvatarUrlBusy(false);
                               }
                             }}
-                            className="px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                            className="px-2.5 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
                           >
-                            Apply
+                            {avatarUrlBusy ? 'Saving…' : 'Apply'}
                           </button>
                         </div>
                       </label>
@@ -1663,7 +1699,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
                       <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1.5">
                         <RefreshCw className="w-3.5 h-3.5 text-[var(--accent)]" />
-                        Sync Roster for /randomchar
+                        Sync Roster for Discord Commands
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
                         Synced characters: <strong>{discordStatus?.syncedCount ?? 0}</strong> · CORPS + SpaceTime ready:{' '}
@@ -1671,7 +1707,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                           {(savedCharacters.length || (activeCharacter ? 1 : 0)) +
                             (savedSpaceTimeCharacters.length || (activeSpaceTimeCharacter ? 1 : 0))}
                         </strong>
-                        . Includes structured Discord embeds, stats, and active portraits.
+                        . Syncs stats, rollable attributes/skills, and active portraits for your Discord account.
                       </p>
                       <button
                         type="button"
@@ -1686,25 +1722,70 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
                       <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                        Register /randomchar Command
+                        Register Discord Commands
                       </div>
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        Leave blank to register <strong>/corps</strong>, <strong>/co</strong>, and <strong>/randomchar</strong> globally for User Install &amp; Server Install.
+                      </p>
                       <input
                         type="text"
                         value={discordGuildId}
                         onChange={(e) => setDiscordGuildId(e.target.value)}
-                        placeholder="Optional Server (Guild) ID for instant update…"
+                        placeholder="Optional Server (Guild) ID for server-only…"
                         className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-mono-num"
                       />
                       <button
                         type="button"
-                        disabled={discordBusy}
+                        disabled={!discordStatus?.connected || discordBusy}
                         onClick={() => void handleRegisterSlashCommand()}
                         className="w-full px-3 py-1.5 font-semibold border border-indigo-500 text-indigo-400 hover:bg-indigo-500/10 cursor-pointer disabled:opacity-45"
                       >
-                        Register /randomchar on Discord
+                        Register /corps, /co &amp; /randomchar
                       </button>
                     </div>
                   </div>
+
+                  {/* Install App Anywhere & Developer Portal Endpoint */}
+                  {(discordStatus?.installUrl || discordStatus?.interactionsEndpointUrl) && (
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[var(--ink-main)]">
+                            Install &amp; Share Discord App
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-muted)]">
+                            Anyone who adds the app to their Discord account can run <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> in any server or DM. Invite the bot to a server if you also want <code>!corps</code> chat messages.
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {discordStatus?.installUrl && (
+                            <a
+                              href={discordStatus.installUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold bg-indigo-600 text-white hover:bg-indigo-500 text-[11px]"
+                            >
+                              <ExternalLink className="w-3 h-3" /> Add App (User / Server)
+                            </a>
+                          )}
+                          {discordStatus?.botInviteUrl && (
+                            <a
+                              href={discordStatus.botInviteUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-main)] text-[11px]"
+                            >
+                              <Bot className="w-3 h-3" /> Invite Bot (!corps)
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <div className="pt-1.5 border-t border-[var(--border-line)] text-[11px] text-[var(--ink-muted)]">
+                        <strong>Discord Developer Portal tip:</strong> Leave <em>Interactions Endpoint URL</em>{' '}
+                        <strong>blank</strong> and enable <em>User Install</em> under <strong>Installation</strong>. The bot receives all <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> commands automatically over its live Gateway connection—no webhook URL required.
+                      </div>
+                    </div>
+                  )}
 
                   {/* Direct Bot Post & Local Output Preview */}
                   <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
@@ -1752,33 +1833,36 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     )}
                   </div>
 
-                  {/* !corps / !co Prefix Commands Reference & Live Tester */}
+                  {/* Slash & Prefix Commands Reference + Live Tester */}
                   <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold text-[var(--ink-main)]">
-                        Chat Commands (!corps / !co)
+                        Commands (/corps, /co &amp; !corps, !co)
                       </div>
-                      {discordStatus?.gateway?.lastError && (
+                      {(discordStatus?.gateway?.lastError || discordStatus?.gateway?.lastReplyError) && (
                         <span className="text-[11px] text-[var(--warn)]">
-                          {discordStatus.gateway.lastError}
+                          {discordStatus.gateway.lastError || discordStatus.gateway.lastReplyError}
                         </span>
                       )}
                     </div>
                     <div className="text-[11px] text-[var(--ink-muted)] space-y-1 font-mono-num">
                       <div>
-                        <strong className="text-[var(--ink-main)]">!corps "Name"</strong> — List case-sensitive partial/full character matches
+                        <strong className="text-[var(--ink-main)]">/corps search</strong> or <strong className="text-[var(--ink-main)]">!corps "Name"</strong> — List case-sensitive partial/full character matches
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">!corps "Name" select</strong> (<code>sel</code>) — Set default character in channel (numbered list if &gt;1 match)
+                        <strong className="text-[var(--ink-main)]">/corps select</strong> or <strong className="text-[var(--ink-main)]">!corps "Name" select</strong> (<code>sel</code>) — Set default character in channel (dropdown or numbered pick if &gt;1 match)
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">!corps ["Name"] sheet</strong> (<code>sh</code>) — Post character sheet embed + portrait
+                        <strong className="text-[var(--ink-main)]">/corps sheet</strong> or <strong className="text-[var(--ink-main)]">!corps ["Name"] sheet</strong> (<code>sh</code>) — Post character sheet embed + portrait
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">!corps roll X</strong> (<code>r X</code>) — Raw 1d10 roll vs target X (≤ X succeeds)
+                        <strong className="text-[var(--ink-main)]">/corps roll</strong> or <strong className="text-[var(--ink-main)]">!corps roll X</strong> (<code>r X</code>) — Raw 1d10 roll vs target X (≤ X succeeds)
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">!corps ["Name"] roll X "Y"</strong> — CORPS 2e test of Attribute/Skill Y vs Difficulty X
+                        <strong className="text-[var(--ink-main)]">/corps roll target:X stat:Y</strong> or <strong className="text-[var(--ink-main)]">!corps ["Name"] roll X "Y"</strong> — CORPS 2e test of Attribute/Skill Y vs Difficulty X
+                      </div>
+                      <div>
+                        <strong className="text-[var(--ink-main)]">/corps cmd</strong> — Run exact <code>!corps</code> text syntax anywhere with User Install
                       </div>
                     </div>
                     <form

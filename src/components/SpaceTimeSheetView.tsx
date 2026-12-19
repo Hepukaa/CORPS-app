@@ -106,6 +106,7 @@ import {
   upsertLocalSpaceTimeCharAsync,
 } from '../lib/storage';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 import {
   SPACETIME_DISCORD_MODES,
   SpaceTimeDiscordMode,
@@ -442,6 +443,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const importJsonRef = useRef<HTMLInputElement | null>(null);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
   const [photoUrlOpen, setPhotoUrlOpen] = useState(false);
+  const [photoUrlImporting, setPhotoUrlImporting] = useState(false);
   const [pendingDeletePhotoIdx, setPendingDeletePhotoIdx] = useState<number | null>(null);
   const [pendingDeleteRecordId, setPendingDeleteRecordId] = useState<string | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string>('');
@@ -793,18 +795,53 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
   };
 
-  const handleAddPhotoUrl = () => {
+  const handleAddPhotoUrl = async () => {
     const url = photoUrlDraft.trim();
-    if (!url || (!url.startsWith('https://') && !url.startsWith('http://') && !url.startsWith('data:image/'))) {
+    if (!url) {
       onNotify('Enter a valid http(s):// image URL.');
       return;
     }
-    updateChar((prev) => ({
-      ...prev,
-      photos: [...(prev.photos || []), { id: makeStId('ph'), imageData: url, caption: '', mediaType: 'image' }],
-      activePhotoIdx: (prev.photos || []).length,
-    }));
-    setPhotoUrlDraft('');
+    if (url.startsWith('data:image/')) {
+      updateChar((prev) => ({
+        ...prev,
+        photos: [...(prev.photos || []), { id: makeStId('ph'), imageData: url, caption: '', mediaType: 'image' }],
+        activePhotoIdx: (prev.photos || []).length,
+      }));
+      setPhotoUrlDraft('');
+      return;
+    }
+    if (!url.startsWith('https://') && !url.startsWith('http://')) {
+      onNotify('Enter a valid http(s):// image URL.');
+      return;
+    }
+    setPhotoUrlImporting(true);
+    try {
+      const imported = await importImageUrlAsStoredMedia(url, {
+        maxImageBytes: 450_000,
+        maxGifBytes: 740_000,
+        maxDim: 960,
+        allowVideo: false,
+      });
+      const caption = imported.filename.replace(/\.[^.]+$/, '');
+      updateChar((prev) => ({
+        ...prev,
+        photos: [
+          ...(prev.photos || []),
+          { id: makeStId('ph'), imageData: imported.dataUrl, caption, mediaType: 'image' },
+        ],
+        activePhotoIdx: (prev.photos || []).length,
+      }));
+      setPhotoUrlDraft('');
+      onNotify(imported.notice || 'Saved a permanent copy of that image.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Could not save a copy from that image link.',
+      );
+    } finally {
+      setPhotoUrlImporting(false);
+    }
   };
 
   const confirmDeletePhoto = (idx: number) => {
@@ -2425,15 +2462,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     type="url"
                     value={photoUrlDraft}
                     onChange={(e) => setPhotoUrlDraft(e.target.value)}
-                    placeholder="https://... image URL"
-                    className="flex-1 px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !photoUrlImporting) {
+                        e.preventDefault();
+                        void handleAddPhotoUrl();
+                      }
+                    }}
+                    disabled={photoUrlImporting}
+                    placeholder="https://… image URL (saved as permanent copy)"
+                    className="flex-1 px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    onClick={handleAddPhotoUrl}
-                    className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                    disabled={photoUrlImporting}
+                    onClick={() => void handleAddPhotoUrl()}
+                    className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-50"
                   >
-                    Add
+                    {photoUrlImporting ? 'Saving…' : 'Save Copy'}
                   </button>
                 </div>
               )}

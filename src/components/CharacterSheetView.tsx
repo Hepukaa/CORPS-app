@@ -143,6 +143,7 @@ import {
   sanitizePresencePrivacy,
   upsertPartyCarry,
 } from '../lib/storage';
+import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 import {
   CHAR_DISCORD_MODES,
   CharacterDiscordMode,
@@ -2551,55 +2552,95 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         .map((line) => line.trim())
         .find((line) => line.startsWith('https://') || line.startsWith('http://')) || '';
     if (firstUrl) {
-      const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(firstUrl);
-      setCharacter((prev) => {
-        // Prevent dragging an existing character picture back into the gallery from duplicating itself
-        if (prev.photos.some((p) => p.imageData === firstUrl)) {
-          return prev;
-        }
-        return {
-          ...prev,
-          photos: [
-            ...prev.photos,
-            {
-              id: makeSafeId('ph'),
-              imageData: firstUrl,
-              caption: isVid ? 'Dropped Video' : 'Dropped Image',
-              mediaType: isVid ? 'video' : 'image',
-            },
-          ],
-          activePhotoIdx: prev.photos.length,
-        };
-      });
+      setPhotoError('');
+      setPhotoUploadProgress('Saving copy from dropped link…');
+      try {
+        const imported = await importImageUrlAsStoredMedia(firstUrl, {
+          maxImageBytes: 380_000,
+          maxGifBytes: 740_000,
+          maxDim: 960,
+          allowVideo: true,
+        });
+        const cleanCaption =
+          imported.filename.replace(/\.[^.]+$/, '') ||
+          (imported.mediaType === 'video' ? 'Dropped Video' : 'Dropped Image');
+        setCharacter((prev) => {
+          if (prev.photos.some((p) => p.imageData === imported.dataUrl)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            photos: [
+              ...prev.photos,
+              {
+                id: makeSafeId('ph'),
+                imageData: imported.dataUrl,
+                caption: cleanCaption,
+                mediaType: imported.mediaType,
+              },
+            ],
+            activePhotoIdx: prev.photos.length,
+          };
+        });
+        if (imported.notice) setPhotoError(imported.notice);
+      } catch (err) {
+        setPhotoError(
+          err instanceof Error
+            ? err.message
+            : 'Could not copy image from that link.',
+        );
+      } finally {
+        setPhotoUploadProgress('');
+      }
     }
   };
 
-  const handleAddPhotoUrl = () => {
+  const handleAddPhotoUrl = async () => {
     setPhotoError('');
     const u = photoUrlInput.trim();
     if (!u.startsWith('https://') && !u.startsWith('http://')) {
       setPhotoError('Please enter a valid http:// or https:// image, GIF, or video URL.');
       return;
     }
-    const wasEmpty = character.photos.length === 0;
-    const isVid = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(u);
-    setCharacter((prev) => ({
-      ...prev,
-      photos: [
-        ...prev.photos,
-        {
-          id: makeSafeId('ph'),
-          imageData: u,
-          caption: photoCaptionInput.trim() || (isVid ? 'Character Video' : 'Character Photo'),
-          mediaType: isVid ? 'video' : 'image',
-        },
-      ],
-      activePhotoIdx: prev.photos.length,
-    }));
-    setPhotoUrlInput('');
-    setPhotoCaptionInput('');
-    // Keep Add Media open until the user explicitly turns it off
-    if (wasEmpty) setShowMediaUploader(true);
+    setPhotoUploadProgress('Saving permanent copy from link…');
+    try {
+      const imported = await importImageUrlAsStoredMedia(u, {
+        maxImageBytes: 380_000,
+        maxGifBytes: 740_000,
+        maxDim: 960,
+        allowVideo: true,
+      });
+      const wasEmpty = character.photos.length === 0;
+      const defaultCaption =
+        imported.filename.replace(/\.[^.]+$/, '') ||
+        (imported.mediaType === 'video' ? 'Character Video' : 'Character Photo');
+      setCharacter((prev) => ({
+        ...prev,
+        photos: [
+          ...prev.photos,
+          {
+            id: makeSafeId('ph'),
+            imageData: imported.dataUrl,
+            caption: photoCaptionInput.trim() || defaultCaption,
+            mediaType: imported.mediaType,
+          },
+        ],
+        activePhotoIdx: prev.photos.length,
+      }));
+      setPhotoUrlInput('');
+      setPhotoCaptionInput('');
+      if (imported.notice) setPhotoError(imported.notice);
+      // Keep Add Media open until the user explicitly turns it off
+      if (wasEmpty) setShowMediaUploader(true);
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error
+          ? err.message
+          : 'Could not save a copy from that link. Try uploading the image file directly.',
+      );
+    } finally {
+      setPhotoUploadProgress('');
+    }
   };
 
   const removePhoto = (idx: number) => {
@@ -6459,17 +6500,25 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         <div className="flex gap-1">
                           <input
                             type="url"
-                            placeholder="Paste Image, GIF, or Video (.mp4/.webm) URL..."
+                            placeholder="Paste Image, GIF, or Video URL (saved as permanent copy)…"
                             value={photoUrlInput}
                             onChange={(e) => setPhotoUrlInput(e.target.value)}
-                            className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !photoUploadProgress) {
+                                e.preventDefault();
+                                void handleAddPhotoUrl();
+                              }
+                            }}
+                            disabled={Boolean(photoUploadProgress)}
+                            className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px] disabled:opacity-60"
                           />
                           <button
                             type="button"
-                            onClick={handleAddPhotoUrl}
-                            className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)] shrink-0"
+                            onClick={() => void handleAddPhotoUrl()}
+                            disabled={Boolean(photoUploadProgress)}
+                            className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer hover:border-[var(--accent)] shrink-0 disabled:opacity-50"
                           >
-                            Add URL
+                            {photoUploadProgress ? 'Saving…' : 'Save URL'}
                           </button>
                         </div>
                         {photoError && <div className="text-[11px] text-[var(--danger)]">{photoError}</div>}

@@ -1,5 +1,11 @@
 import { buildDiscordMultipartBody } from './oauthHelpers.ts';
-import { handleDiscordBotMessage, type DiscordBotReply } from './discordCommandEngine.ts';
+import {
+  handleDiscordBotMessage,
+  handleDiscordInteraction,
+  type DiscordBotReply,
+  type DiscordInteractionHttpResult,
+  type DiscordInteractionPayload,
+} from './discordCommandEngine.ts';
 
 // GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | DIRECT_MESSAGES (1<<12) | MESSAGE_CONTENT (1<<15)
 const DISCORD_GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
@@ -9,7 +15,9 @@ interface GatewayStatus {
   started: boolean;
   connected: boolean;
   botTag: string | null;
+  guildCount: number;
   lastError: string | null;
+  lastReplyError: string | null;
 }
 
 interface GatewayPayload {
@@ -32,11 +40,40 @@ const gatewayStatus: GatewayStatus =
     started: false,
     connected: false,
     botTag: null,
+    guildCount: 0,
     lastError: null,
+    lastReplyError: null,
   });
 
 export function getDiscordGatewayStatus(): GatewayStatus {
   return { ...gatewayStatus };
+}
+
+async function postDiscordMessagePayload(
+  botToken: string,
+  endpoint: string,
+  payload: Record<string, unknown>,
+  fileAttachment?: DiscordBotReply['fileAttachment'],
+): Promise<Response> {
+  if (fileAttachment) {
+    const { body, contentType } = buildDiscordMultipartBody(payload, fileAttachment);
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        'Content-Type': contentType,
+      },
+      body: new Uint8Array(body),
+    });
+  }
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bot ${botToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
 }
 
 async function sendDiscordChannelReply(
@@ -47,11 +84,15 @@ async function sendDiscordChannelReply(
 ): Promise<void> {
   if (!/^\d{15,25}$/.test(channelId)) return;
 
-  const payload: Record<string, unknown> = {};
-  if (reply.content) payload.content = reply.content.slice(0, 2000);
-  if (reply.embeds && reply.embeds.length > 0) payload.embeds = reply.embeds;
-  if (reply.attachments && reply.attachments.length > 0) payload.attachments = reply.attachments;
-  if (replyToMessageId && /^\d{15,25}$/.test(replyToMessageId)) {
+  const basePayload: Record<string, unknown> = {};
+  if (reply.content) basePayload.content = reply.content.slice(0, 2000);
+  if (reply.embeds && reply.embeds.length > 0) basePayload.embeds = reply.embeds;
+  if (reply.components && reply.components.length > 0) basePayload.components = reply.components;
+  if (reply.attachments && reply.attachments.length > 0) basePayload.attachments = reply.attachments;
+
+  const payload: Record<string, unknown> = { ...basePayload };
+  const hasMessageRef = Boolean(replyToMessageId && /^\d{15,25}$/.test(replyToMessageId));
+  if (hasMessageRef) {
     payload.message_reference = {
       message_id: replyToMessageId,
       fail_if_not_exists: false,
@@ -60,35 +101,55 @@ async function sendDiscordChannelReply(
   }
 
   const endpoint = `https://discord.com/api/v10/channels/${channelId}/messages`;
+  let resp = await postDiscordMessagePayload(botToken, endpoint, payload, reply.fileAttachment);
 
-  if (reply.fileAttachment) {
-    const { body, contentType } = buildDiscordMultipartBody(payload, reply.fileAttachment);
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${botToken}`,
-        'Content-Type': contentType,
-      },
-      body: new Uint8Array(body),
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      console.warn(`[Discord Bot] Failed multipart reply (${resp.status}): ${errText.slice(0, 140)}`);
-    }
+  // Retry once without message_reference if Discord rejected the reply (e.g., missing Read Message History permission)
+  if (!resp.ok && hasMessageRef && (resp.status === 400 || resp.status === 403)) {
+    resp = await postDiscordMessagePayload(botToken, endpoint, basePayload, reply.fileAttachment);
+  }
+
+  if (resp.ok) {
+    gatewayStatus.lastReplyError = null;
     return;
   }
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bot ${botToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
+  const errText = await resp.text().catch(() => '');
+  const summary = `Discord rejected channel reply (${resp.status})${
+    resp.status === 403 ? ' — check bot Send Messages / Embed Links / Attach Files permissions' : ''
+  }`;
+  gatewayStatus.lastReplyError = summary;
+  console.warn(`[Discord Bot] ${summary}: ${errText.slice(0, 140)}`);
+}
+
+async function sendDiscordInteractionCallback(
+  interactionId: string,
+  interactionToken: string,
+  result: DiscordInteractionHttpResult,
+): Promise<void> {
+  if (!/^\d{15,25}$/.test(interactionId) || !interactionToken) return;
+  const endpoint = `https://discord.com/api/v10/interactions/${interactionId}/${encodeURIComponent(
+    interactionToken,
+  )}/callback`;
+
+  let resp: Response;
+  if (result.fileAttachment) {
+    const { body, contentType } = buildDiscordMultipartBody(result.payload, result.fileAttachment);
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body: new Uint8Array(body),
+    });
+  } else {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result.payload),
+    });
+  }
+
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    console.warn(`[Discord Bot] Failed reply (${resp.status}): ${errText.slice(0, 140)}`);
+    console.warn(`[Discord Bot] Interaction callback failed (${resp.status}): ${errText.slice(0, 140)}`);
   }
 }
 
@@ -119,6 +180,7 @@ export function startDiscordBotGateway(): void {
   let resumeGatewayUrl: string | null = null;
   let backoffMs = 2000;
   let fatalStop = false;
+  const knownGuildIds = new Set<string>();
 
   const stopHeartbeat = () => {
     if (heartbeatTimer) {
@@ -272,14 +334,42 @@ export function startDiscordBotGateway(): void {
             session_id?: string;
             resume_gateway_url?: string;
             user?: { username?: string; discriminator?: string };
+            guilds?: Array<{ id?: string }>;
           };
           sessionId = d.session_id || null;
           resumeGatewayUrl = d.resume_gateway_url || null;
+          knownGuildIds.clear();
+          if (Array.isArray(d.guilds)) {
+            for (const g of d.guilds) {
+              if (typeof g?.id === 'string' && g.id) knownGuildIds.add(g.id);
+            }
+          }
           gatewayStatus.connected = true;
           gatewayStatus.lastError = null;
           gatewayStatus.botTag = d.user?.username || 'CORPS Bot';
+          gatewayStatus.guildCount = knownGuildIds.size;
           backoffMs = 2000;
-          console.log(`[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (!corps / !co active)`);
+          console.log(
+            `[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (${gatewayStatus.guildCount} servers; /corps & !corps active)`,
+          );
+          return;
+        }
+
+        if (payload.t === 'GUILD_CREATE' && payload.d && typeof payload.d === 'object') {
+          const gid = (payload.d as { id?: unknown }).id;
+          if (typeof gid === 'string' && gid) {
+            knownGuildIds.add(gid);
+            gatewayStatus.guildCount = knownGuildIds.size;
+          }
+          return;
+        }
+
+        if (payload.t === 'GUILD_DELETE' && payload.d && typeof payload.d === 'object') {
+          const gid = (payload.d as { id?: unknown }).id;
+          if (typeof gid === 'string' && gid) {
+            knownGuildIds.delete(gid);
+            gatewayStatus.guildCount = knownGuildIds.size;
+          }
           return;
         }
 
@@ -287,6 +377,20 @@ export function startDiscordBotGateway(): void {
           gatewayStatus.connected = true;
           gatewayStatus.lastError = null;
           backoffMs = 2000;
+          return;
+        }
+
+        if (payload.t === 'INTERACTION_CREATE' && payload.d && typeof payload.d === 'object') {
+          const raw = payload.d as DiscordInteractionPayload & { id?: string; token?: string };
+          const interactionId = typeof raw.id === 'string' ? raw.id : '';
+          const interactionToken = typeof raw.token === 'string' ? raw.token : '';
+          if (!interactionId || !interactionToken) return;
+
+          void handleDiscordInteraction(raw)
+            .then((result) => sendDiscordInteractionCallback(interactionId, interactionToken, result))
+            .catch((err) => {
+              console.warn('[Discord Bot] Interaction error:', err instanceof Error ? err.message : err);
+            });
           return;
         }
 
