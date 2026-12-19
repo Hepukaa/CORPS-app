@@ -47,7 +47,7 @@ export function withFirestoreTimeout<T>(
       settled = true;
       reject(
         new Error(
-          `Cloud request timed out while ${stepLabel}. Your connection to Firestore stalled — please try again.`
+          `Cloud request timed out while ${stepLabel}. The connection stalled or Firestore's daily free-tier write quota is exhausted — use Save Local for now.`
         )
       );
     }, timeoutMs);
@@ -128,6 +128,9 @@ export function handleFirestoreError(
   const lower = raw.toLowerCase();
   if (lower.includes('timed out')) {
     throw new Error(raw);
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota exceeded') || lower.includes('quota limit')) {
+    throw new Error('Cloud Firestore daily free-tier quota is exceeded (resets at midnight Pacific). Use Save Local to keep your changes safely.');
   }
   if (auth.currentUser && auth.currentUser.emailVerified === false) {
     throw new Error('Your Google account email is not verified. Verify your email to save to Cloud Firestore.');

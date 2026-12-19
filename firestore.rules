@@ -23,6 +23,91 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == userId;
     }
 
+    function isSuperAdminEmail(email) {
+      return email is string && email.lower() in [
+        'taisilvester@gmail.com',
+        'vanessa.a.wallon@gmail.com'
+      ];
+    }
+
+    function isSuperAdmin() {
+      return isVerified() &&
+        ('email' in request.auth.token) &&
+        isSuperAdminEmail(request.auth.token.email);
+    }
+
+    function adminAccountPath(uid) {
+      return /databases/$(database)/documents/admin_accounts/$(uid);
+    }
+
+    function isStaff() {
+      return isSuperAdmin() || (
+        isVerified() &&
+        exists(adminAccountPath(request.auth.uid)) &&
+        get(adminAccountPath(request.auth.uid)).data.active == true
+      );
+    }
+
+    function hasAdminPerm(perm) {
+      return isSuperAdmin() || (
+        isVerified() &&
+        exists(adminAccountPath(request.auth.uid)) &&
+        get(adminAccountPath(request.auth.uid)).data.active == true &&
+        get(adminAccountPath(request.auth.uid)).data[perm] == true
+      );
+    }
+
+    function canAdminInspectFiles() {
+      return hasAdminPerm('canInspectFiles');
+    }
+
+    function canAdminEditFiles() {
+      return hasAdminPerm('canEditFiles');
+    }
+
+    function restrictionPath(uid) {
+      return /databases/$(database)/documents/user_restrictions/$(uid);
+    }
+
+    function canSendChat() {
+      return isSuperAdmin() || (
+        !exists(restrictionPath(request.auth.uid)) || (
+          get(restrictionPath(request.auth.uid)).data.blockMessages != true &&
+          get(restrictionPath(request.auth.uid)).data.timeoutUntilMs <= request.time.toMillis()
+        )
+      );
+    }
+
+    function canSendDm() {
+      return isSuperAdmin() || (
+        !exists(restrictionPath(request.auth.uid)) || (
+          get(restrictionPath(request.auth.uid)).data.blockDms != true &&
+          get(restrictionPath(request.auth.uid)).data.timeoutUntilMs <= request.time.toMillis()
+        )
+      );
+    }
+
+    function canUseParties() {
+      return isSuperAdmin() || (
+        !exists(restrictionPath(request.auth.uid)) ||
+        get(restrictionPath(request.auth.uid)).data.blockParties != true
+      );
+    }
+
+    function canViewOtherSheets() {
+      return !isSignedIn() || isSuperAdmin() || (
+        !exists(restrictionPath(request.auth.uid)) ||
+        get(restrictionPath(request.auth.uid)).data.blockViewSheets != true
+      );
+    }
+
+    function canUploadCloud() {
+      return isSuperAdmin() || (
+        !exists(restrictionPath(request.auth.uid)) ||
+        get(restrictionPath(request.auth.uid)).data.blockCloudUploads != true
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -60,7 +145,7 @@ service cloud.firestore {
       data.id == buildId &&
       isValidId(data.ownerId) &&
       data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.category is string &&
       data.category in ['conventional', 'energy', 'melee', 'special', 'vehicle', 'reverse', 'systems', 'power'] &&
@@ -92,7 +177,7 @@ service cloud.firestore {
       data.id == mapId &&
       isValidId(data.ownerId) &&
       data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.hexScaleM is number && data.hexScaleM >= 0.5 && data.hexScaleM <= 10000 &&
       data.gridCols is number && data.gridCols >= 6 && data.gridCols <= 80 &&
@@ -137,7 +222,7 @@ service cloud.firestore {
       data.id == charId &&
       isValidId(data.ownerId) &&
       data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
       data.age is number && data.age >= 0 && data.age <= 1000000000 &&
@@ -278,7 +363,7 @@ service cloud.firestore {
       isValidShareCode(data.shareId) &&
       data.shareId == shareCode &&
       isValidId(data.ownerId) &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
@@ -463,7 +548,7 @@ service cloud.firestore {
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
       isValidId(data.ownerId) &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.occupation is string && data.occupation.size() <= 80 &&
@@ -1000,7 +1085,7 @@ service cloud.firestore {
       isValidDiscordLinkKey(data.linkKey) &&
       data.linkKey == linkKey &&
       isValidId(data.ownerId) &&
-      data.ownerId == request.auth.uid &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
       data.system is string && data.system in ['CORPS', 'SpaceTime'] &&
       data.discordText is string && data.discordText.size() <= 1950 &&
@@ -1149,20 +1234,233 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/dm_threads/$(threadId)).data;
     }
 
+    function isValidAdminAccount(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'preset', 'active',
+        'canViewAccounts', 'canWarnUsers', 'canTimeoutMessages',
+        'canBanSocial', 'canBanCloudUploads', 'canInspectFiles', 'canEditFiles',
+        'notes', 'grantedByUid', 'grantedByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'preset', 'active',
+        'canViewAccounts', 'canWarnUsers', 'canTimeoutMessages',
+        'canBanSocial', 'canBanCloudUploads', 'canInspectFiles', 'canEditFiles',
+        'notes', 'grantedByUid', 'grantedByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.email is string && data.email.size() <= 160 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      data.preset is string && data.preset in ['moderator', 'administrator', 'custom'] &&
+      data.active is bool &&
+      data.canViewAccounts is bool &&
+      data.canWarnUsers is bool &&
+      data.canTimeoutMessages is bool &&
+      data.canBanSocial is bool &&
+      data.canBanCloudUploads is bool &&
+      data.canInspectFiles is bool &&
+      data.canEditFiles is bool &&
+      data.notes is string && data.notes.size() <= 300 &&
+      isValidId(data.grantedByUid) &&
+      data.grantedByEmail is string && data.grantedByEmail.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserDirectoryEntry(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.email is string && data.email.size() <= 160 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      data.photoUrl is string && data.photoUrl.size() <= 512 &&
+      data.lastSeenAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserRestriction(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'blockMessages', 'blockDms',
+        'blockParties', 'blockViewSheets', 'blockCloudUploads', 'timeoutUntilMs',
+        'reason', 'updatedByUid', 'updatedByName', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'blockMessages', 'blockDms',
+        'blockParties', 'blockViewSheets', 'blockCloudUploads', 'timeoutUntilMs',
+        'reason', 'updatedByUid', 'updatedByName', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.email is string && data.email.size() <= 160 &&
+      data.displayName is string && data.displayName.size() <= 80 &&
+      data.blockMessages is bool &&
+      data.blockDms is bool &&
+      data.blockParties is bool &&
+      data.blockViewSheets is bool &&
+      data.blockCloudUploads is bool &&
+      data.timeoutUntilMs is number && data.timeoutUntilMs >= 0 && data.timeoutUntilMs <= 4102444800000 &&
+      data.reason is string && data.reason.size() <= 500 &&
+      isValidId(data.updatedByUid) &&
+      data.updatedByUid == request.auth.uid &&
+      data.updatedByName is string && data.updatedByName.size() <= 80 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserWarning(data, warningId) {
+      return data.keys().hasAll([
+        'id', 'targetUid', 'targetName', 'targetEmail', 'authorUid', 'authorName',
+        'authorRole', 'severity', 'reason', 'status', 'reviewedByUid', 'reviewedByName',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'targetUid', 'targetName', 'targetEmail', 'authorUid', 'authorName',
+        'authorRole', 'severity', 'reason', 'status', 'reviewedByUid', 'reviewedByName',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == warningId &&
+      isValidId(data.targetUid) &&
+      data.targetName is string && data.targetName.size() <= 80 &&
+      data.targetEmail is string && data.targetEmail.size() <= 160 &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() <= 80 &&
+      data.authorRole is string && data.authorRole.size() <= 32 &&
+      data.severity is string && data.severity in ['info', 'warning', 'urgent'] &&
+      data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+      data.status is string && data.status in ['open', 'reviewed', 'dismissed'] &&
+      data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+      data.reviewedByName is string && data.reviewedByName.size() <= 80 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Delegated admin & moderator accounts (managed strictly by hardcoded super-admins)
+    match /admin_accounts/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isStaff());
+      allow list: if isStaff();
+      allow create: if isSuperAdmin()
+        && isValidId(uid)
+        && isValidAdminAccount(incoming(), uid)
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(uid)
+        && isValidAdminAccount(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(uid);
+    }
+
+    // PII-isolated user directory (emails & UIDs readable only by self, super-admins, or canViewAccounts)
+    match /user_directory/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin() || hasAdminPerm('canViewAccounts'));
+      allow list: if isSuperAdmin() || hasAdminPerm('canViewAccounts');
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserDirectoryEntry(incoming(), uid)
+        && (!('email' in request.auth.token) || incoming().email == request.auth.token.email)
+        && incoming().lastSeenAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(uid)
+        && isValidUserDirectoryEntry(incoming(), uid)
+        && (!('email' in request.auth.token) || incoming().email == request.auth.token.email)
+        && incoming().uid == existing().uid
+        && incoming().lastSeenAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(uid);
+    }
+
+    // Server-enforced moderation timeouts & feature bans (offline local saving always stays available)
+    match /user_restrictions/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isStaff());
+      allow list: if isStaff();
+      allow create: if isValidId(uid)
+        && isValidUserRestriction(incoming(), uid)
+        && !isSuperAdminEmail(incoming().email)
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (hasAdminPerm('canBanSocial') && hasAdminPerm('canBanCloudUploads')) ||
+          (hasAdminPerm('canBanSocial') && incoming().blockCloudUploads == false) ||
+          (hasAdminPerm('canBanCloudUploads') && incoming().blockMessages == false && incoming().blockDms == false && incoming().blockParties == false && incoming().blockViewSheets == false && incoming().timeoutUntilMs == 0) ||
+          (hasAdminPerm('canTimeoutMessages') && incoming().blockParties == false && incoming().blockViewSheets == false && incoming().blockCloudUploads == false)
+        );
+      allow update: if isValidId(uid)
+        && isValidUserRestriction(incoming(), uid)
+        && !isSuperAdminEmail(existing().email)
+        && !isSuperAdminEmail(incoming().email)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (hasAdminPerm('canBanSocial') && hasAdminPerm('canBanCloudUploads')) ||
+          (hasAdminPerm('canBanSocial') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'blockMessages', 'blockDms', 'blockParties', 'blockViewSheets',
+            'timeoutUntilMs', 'reason', 'updatedByUid', 'updatedByName', 'updatedAt'
+          ])) ||
+          (hasAdminPerm('canBanCloudUploads') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'blockCloudUploads', 'reason', 'updatedByUid', 'updatedByName', 'updatedAt'
+          ])) ||
+          (hasAdminPerm('canTimeoutMessages') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'blockMessages', 'blockDms', 'timeoutUntilMs', 'reason', 'updatedByUid', 'updatedByName', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(uid)
+        && (isSuperAdmin() || (hasAdminPerm('canBanSocial') && hasAdminPerm('canBanCloudUploads')));
+    }
+
+    // Moderation warnings & flags (moderators create, admins review/dismiss)
+    match /user_warnings/{warningId} {
+      allow get: if isValidDocId(warningId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidDocId(warningId)
+        && (isSuperAdmin() || hasAdminPerm('canWarnUsers'))
+        && isValidUserWarning(incoming(), warningId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidDocId(warningId)
+        && (isSuperAdmin() || hasAdminPerm('canInspectFiles') || hasAdminPerm('canBanSocial') || hasAdminPerm('canBanCloudUploads'))
+        && isValidUserWarning(incoming(), warningId)
+        && incoming().id == existing().id
+        && incoming().targetUid == existing().targetUid
+        && incoming().authorUid == existing().authorUid
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedByUid', 'reviewedByName', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidDocId(warningId);
+    }
+
     // User-owned saved builds library
     match /users/{userId}/builds/{buildId} {
-      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(buildId) && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidDocId(buildId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(buildId)
         && isValidBuild(incoming(), userId, buildId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidDocId(buildId)
-        && existing().ownerId == request.auth.uid
+        && ((isVerifiedOwner(userId) && canUploadCloud() && existing().ownerId == request.auth.uid) || canAdminEditFiles())
         && isValidBuild(incoming(), userId, buildId)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -1175,26 +1473,25 @@ service cloud.firestore {
             'summary', 'payload', 'imageData', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(buildId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
     // User-owned saved tactical hex maps
     match /users/{userId}/maps/{mapId} {
-      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(mapId) && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidDocId(mapId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(mapId)
         && isValidHexMap(incoming(), userId, mapId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidDocId(mapId)
-        && existing().ownerId == request.auth.uid
+        && ((isVerifiedOwner(userId) && canUploadCloud() && existing().ownerId == request.auth.uid) || canAdminEditFiles())
         && isValidHexMap(incoming(), userId, mapId)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -1206,10 +1503,9 @@ service cloud.firestore {
             'name', 'hexScaleM', 'gridCols', 'gridRows', 'tokens', 'terrain', 'tileOverlays', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(mapId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
     // User-owned private blocked-users list
@@ -1230,18 +1526,18 @@ service cloud.firestore {
 
     // User-owned saved CORPS character dossiers
     match /users/{userId}/characters/{charId} {
-      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(charId) && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidDocId(charId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(charId)
         && isValidCharacter(incoming(), userId, charId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidDocId(charId)
-        && existing().ownerId == request.auth.uid
+        && ((isVerifiedOwner(userId) && canUploadCloud() && existing().ownerId == request.auth.uid) || canAdminEditFiles())
         && isValidCharacter(incoming(), userId, charId)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -1253,23 +1549,20 @@ service cloud.firestore {
             'name', 'occupation', 'age', 'folder', 'presencePrivacy', 'payloadJson', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(charId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
 
       match /media/{mediaId} {
-        allow get: if isOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId)
           && isValidDocId(charId)
           && isValidDocId(mediaId)
-          && (resource == null || (existing().ownerId == request.auth.uid && existing().charId == charId));
-        allow list: if isOwner(userId)
-          && isValidId(userId)
+          && ((isOwner(userId) && (resource == null || (existing().ownerId == request.auth.uid && existing().charId == charId))) || canAdminInspectFiles());
+        allow list: if isValidId(userId)
           && isValidDocId(charId)
-          && resource.data.ownerId == request.auth.uid
-          && resource.data.charId == charId;
+          && ((isOwner(userId) && resource.data.ownerId == request.auth.uid && resource.data.charId == charId) || canAdminInspectFiles());
         allow create: if isVerifiedOwner(userId)
+          && canUploadCloud()
           && isValidId(userId)
           && isValidDocId(charId)
           && isValidDocId(mediaId)
@@ -1337,15 +1630,17 @@ service cloud.firestore {
 
     // User-owned simplified NPC & Enemy encounter rosters
     match /users/{userId}/encounters/{encId} {
-      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(encId) && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidDocId(encId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(encId)
         && isValidNpcEncounter(incoming(), userId, encId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(encId)
         && existing().ownerId == request.auth.uid
@@ -1360,23 +1655,24 @@ service cloud.firestore {
             'name', 'notes', 'entriesJson', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(encId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
     // User-owned custom CORPS skill trees
     match /users/{userId}/skill_trees/{treeId} {
-      allow get: if isOwner(userId) && isValidId(userId) && isValidDocId(treeId) && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidDocId(treeId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(treeId)
         && isValidCustomSkillTree(incoming(), userId, treeId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(treeId)
         && existing().ownerId == request.auth.uid
@@ -1391,18 +1687,18 @@ service cloud.firestore {
             'name', 'description', 'skillsJson', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(treeId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
     // Live-updating shared campaign folders & shared libraries (zero PII)
     match /shares/{shareCode} {
       allow get: if isValidShareCode(shareCode)
-        && (resource == null || existing().active == true || isOwner(existing().ownerId));
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        && (resource == null || existing().active == true || isOwner(existing().ownerId) || canAdminInspectFiles());
+      allow list: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerified()
+        && canUploadCloud()
         && isValidShareCode(shareCode)
         && isValidShare(incoming(), shareCode)
         && incoming().createdAt == request.time
@@ -1473,16 +1769,17 @@ service cloud.firestore {
     // Live character & character-folder shares (zero PII)
     match /char_shares/{shareCode} {
       allow get: if isValidShareCode(shareCode)
-        && (resource == null || existing().active == true || isOwner(existing().ownerId));
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        && (resource == null || existing().active == true || isOwner(existing().ownerId) || canAdminInspectFiles());
+      allow list: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerified()
+        && canUploadCloud()
         && isValidShareCode(shareCode)
         && isValidCharShare(incoming(), shareCode)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidShareCode(shareCode)
-        && existing().ownerId == request.auth.uid
+        && ((existing().ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
         && isValidCharShare(incoming(), shareCode)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -1496,33 +1793,43 @@ service cloud.firestore {
         );
       allow delete: if isVerified()
         && isValidShareCode(shareCode)
-        && existing().ownerId == request.auth.uid;
+        && (existing().ownerId == request.auth.uid || canAdminEditFiles());
 
       match /items/{charId} {
         allow get: if isValidShareCode(shareCode)
           && isValidDocId(charId)
-          && charShareExists(shareCode)
-          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId))
+          && (canAdminInspectFiles() || (
+            charShareExists(shareCode)
+            && (
+              isOwner(getCharShare(shareCode).ownerId) ||
+              (getCharShare(shareCode).active == true && canViewOtherSheets())
+            )
+          ))
           && (resource == null || existing().shareId == shareCode);
         allow list: if isValidShareCode(shareCode)
           && resource.data.shareId == shareCode
-          && charShareExists(shareCode)
-          && (getCharShare(shareCode).active == true || isOwner(getCharShare(shareCode).ownerId));
+          && (canAdminInspectFiles() || (
+            charShareExists(shareCode)
+            && (
+              isOwner(getCharShare(shareCode).ownerId) ||
+              (getCharShare(shareCode).active == true && canViewOtherSheets())
+            )
+          ));
         allow create: if isVerified()
           && isValidShareCode(shareCode)
           && isValidDocId(charId)
           && isValidCharShareItem(incoming(), shareCode, charId)
           && charShareExists(shareCode)
-          && getCharShare(shareCode).ownerId == request.auth.uid
+          && ((getCharShare(shareCode).ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(shareCode)
           && isValidDocId(charId)
-          && existing().ownerId == request.auth.uid
+          && ((existing().ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
           && isValidCharShareItem(incoming(), shareCode, charId)
           && charShareExists(shareCode)
-          && getCharShare(shareCode).ownerId == request.auth.uid
+          && (getCharShare(shareCode).ownerId == request.auth.uid || canAdminEditFiles())
           && incoming().id == existing().id
           && incoming().shareId == existing().shareId
           && incoming().ownerId == existing().ownerId
@@ -1537,8 +1844,10 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidShareCode(shareCode)
           && isValidDocId(charId)
-          && existing().ownerId == request.auth.uid
-          && (!charShareExists(shareCode) || getCharShare(shareCode).ownerId == request.auth.uid);
+          && (
+            (existing().ownerId == request.auth.uid && (!charShareExists(shareCode) || getCharShare(shareCode).ownerId == request.auth.uid)) ||
+            canAdminEditFiles()
+          );
 
         match /media/{mediaId} {
           allow get: if isValidShareCode(shareCode)
@@ -1638,9 +1947,10 @@ service cloud.firestore {
     // Real-time collaborative campaign parties (members, stash, credits pool, presence)
     match /parties/{partyCode} {
       allow get: if isValidShareCode(partyCode)
-        && (resource == null || existing().active == true || isOwner(existing().ownerId));
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        && (resource == null || existing().active == true || isOwner(existing().ownerId) || canAdminInspectFiles());
+      allow list: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerified()
+        && canUseParties()
         && isValidShareCode(partyCode)
         && isValidParty(incoming(), partyCode)
         && incoming().ownerId == request.auth.uid
@@ -1659,39 +1969,48 @@ service cloud.firestore {
             'ownerName', 'name', 'description', 'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
           ])) ||
           // Tier 2 (Signed-In Member on active party): Update shared party credits pool or start/end campaign session
-          (existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly([
+          (existing().active == true && canUseParties() && incoming().diff(existing()).affectedKeys().hasOnly([
             'partyCreditsCr', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
           ]))
         );
       allow delete: if isVerified()
         && isValidShareCode(partyCode)
-        && existing().ownerId == request.auth.uid;
+        && (existing().ownerId == request.auth.uid || canAdminEditFiles());
 
       match /members/{charId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(charId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (canAdminInspectFiles() || (
+            partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+            && (resource == null || isOwner(existing().ownerId) || canViewOtherSheets())
+          ))
           && (resource == null || existing().partyId == partyCode);
         allow list: if isValidShareCode(partyCode)
           && resource.data.partyId == partyCode
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && (canAdminInspectFiles() || (
+            partyExists(partyCode)
+            && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+            && (isOwner(resource.data.ownerId) || canViewOtherSheets())
+          ));
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(charId)
           && isValidPartyMember(incoming(), partyCode, charId)
           && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && (
+            (canUseParties() && canUploadCloud() && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)) ||
+            canAdminEditFiles()
+          )
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(charId)
-          && existing().ownerId == request.auth.uid
+          && ((existing().ownerId == request.auth.uid && canUseParties() && canUploadCloud()) || canAdminEditFiles())
           && isValidPartyMember(incoming(), partyCode, charId)
           && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid || canAdminEditFiles())
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().ownerId == existing().ownerId
@@ -1710,7 +2029,8 @@ service cloud.firestore {
           && isValidDocId(charId)
           && (
             existing().ownerId == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid) ||
+            canAdminEditFiles()
           );
 
         match /media/{mediaId} {
@@ -1864,6 +2184,7 @@ service cloud.firestore {
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
         allow create: if isVerified()
+          && canUseParties()
           && isValidShareCode(partyCode)
           && isValidId(uid)
           && uid == request.auth.uid
@@ -1874,6 +2195,7 @@ service cloud.firestore {
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
+          && canUseParties()
           && isValidShareCode(partyCode)
           && isValidId(uid)
           && uid == request.auth.uid
@@ -2026,6 +2348,7 @@ service cloud.firestore {
           && partyExists(partyCode)
           && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
         allow create: if isVerified()
+          && canSendChat()
           && isValidShareCode(partyCode)
           && isValidDocId(msgId)
           && isValidPartyChatMessage(incoming(), partyCode, msgId)
@@ -2455,6 +2778,7 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && request.auth.uid in resource.data.participants;
       allow create: if isVerified()
+        && canSendDm()
         && isValidId(threadId)
         && isValidDmThread(incoming(), threadId)
         && incoming().createdAt == request.time
@@ -2492,6 +2816,7 @@ service cloud.firestore {
           && dmThreadExists(threadId)
           && request.auth.uid in getDmThread(threadId).participants;
         allow create: if isVerified()
+          && canSendDm()
           && isValidId(threadId)
           && isValidDocId(msgId)
           && isValidDmMessage(incoming(), threadId, msgId)
@@ -2624,20 +2949,21 @@ service cloud.firestore {
         && request.auth.uid in existing().participants;
     }
 
-    // Private user Discord bot link configuration (owner-only)
+    // Private user Discord bot link configuration (owner-only, inspectable by authorized admins)
     match /users/{userId}/discord_config/{configId} {
-      allow get: if isOwner(userId)
-        && isValidId(userId)
+      allow get: if isValidId(userId)
         && isValidDocId(configId)
-        && (resource == null || existing().ownerId == request.auth.uid);
-      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(configId)
         && isValidUserDiscordConfig(incoming(), userId, configId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedOwner(userId)
+        && canUploadCloud()
         && isValidId(userId)
         && isValidDocId(configId)
         && existing().ownerId == request.auth.uid
@@ -2652,25 +2978,25 @@ service cloud.firestore {
             'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow delete: if isValidId(userId)
         && isValidDocId(configId)
-        && existing().ownerId == request.auth.uid;
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
     // HMAC-keyed Discord bot account links & synced character rosters (zero PII, no public list scraping)
     match /discord_links/{linkKey} {
       allow get: if isValidDiscordLinkKey(linkKey)
-        && (resource == null || existing().active == true || isOwner(existing().ownerId));
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        && (resource == null || existing().active == true || isOwner(existing().ownerId) || canAdminInspectFiles());
+      allow list: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
       allow create: if isVerified()
+        && canUploadCloud()
         && isValidDiscordLinkKey(linkKey)
         && isValidDiscordBotLink(incoming(), linkKey)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidDiscordLinkKey(linkKey)
-        && existing().ownerId == request.auth.uid
+        && ((existing().ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
         && isValidDiscordBotLink(incoming(), linkKey)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -2684,33 +3010,37 @@ service cloud.firestore {
         );
       allow delete: if isVerified()
         && isValidDiscordLinkKey(linkKey)
-        && existing().ownerId == request.auth.uid;
+        && (existing().ownerId == request.auth.uid || canAdminEditFiles());
 
       match /characters/{charId} {
         allow get: if isValidDiscordLinkKey(linkKey)
           && isValidDocId(charId)
-          && discordLinkExists(linkKey)
-          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          && (canAdminInspectFiles() || (
+            discordLinkExists(linkKey)
+            && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          ))
           && (resource == null || existing().linkKey == linkKey);
         allow list: if isValidDiscordLinkKey(linkKey)
           && resource.data.linkKey == linkKey
-          && discordLinkExists(linkKey)
-          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId));
+          && (canAdminInspectFiles() || (
+            discordLinkExists(linkKey)
+            && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          ));
         allow create: if isVerified()
           && isValidDiscordLinkKey(linkKey)
           && isValidDocId(charId)
           && isValidDiscordBotCharacter(incoming(), linkKey, charId)
           && discordLinkExists(linkKey)
-          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && ((getDiscordLink(linkKey).ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidDiscordLinkKey(linkKey)
           && isValidDocId(charId)
-          && existing().ownerId == request.auth.uid
+          && ((existing().ownerId == request.auth.uid && canUploadCloud()) || canAdminEditFiles())
           && isValidDiscordBotCharacter(incoming(), linkKey, charId)
           && discordLinkExists(linkKey)
-          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && (getDiscordLink(linkKey).ownerId == request.auth.uid || canAdminEditFiles())
           && incoming().id == existing().id
           && incoming().linkKey == existing().linkKey
           && incoming().ownerId == existing().ownerId
@@ -2726,8 +3056,10 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidDiscordLinkKey(linkKey)
           && isValidDocId(charId)
-          && existing().ownerId == request.auth.uid
-          && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
+          && (
+            (existing().ownerId == request.auth.uid && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid)) ||
+            canAdminEditFiles()
+          );
       }
 
       match /builds/{buildId} {

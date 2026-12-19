@@ -1840,6 +1840,101 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "linkKey", "ownerId", "name", "category", "subTab", "tl", "dv", "init", "rm", "av", "massKg", "size", "costCr", "notes", "equipJson", "createdAt", "updatedAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Delegated admin or moderator account record managed strictly by hardcoded super-admins, with preset and granular permission flags.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "preset": { "type": "string", "enum": ["moderator", "administrator", "custom"] },
+        "active": { "type": "boolean" },
+        "canViewAccounts": { "type": "boolean" },
+        "canWarnUsers": { "type": "boolean" },
+        "canTimeoutMessages": { "type": "boolean" },
+        "canBanSocial": { "type": "boolean" },
+        "canBanCloudUploads": { "type": "boolean" },
+        "canInspectFiles": { "type": "boolean" },
+        "canEditFiles": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "email", "displayName", "preset", "active",
+        "canViewAccounts", "canWarnUsers", "canTimeoutMessages",
+        "canBanSocial", "canBanCloudUploads", "canInspectFiles", "canEditFiles",
+        "notes", "grantedByUid", "grantedByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "PII-isolated directory record mapping Firebase Auth UIDs to verified emails and display names, readable only by account owner, super-admins, or admins with canViewAccounts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 512 },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "photoUrl", "lastSeenAt", "updatedAt"]
+    },
+    "UserRestriction": {
+      "title": "UserRestriction",
+      "description": "Server-enforced moderation timeouts and feature bans per user UID. Offline local saving always remains available.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "blockMessages": { "type": "boolean" },
+        "blockDms": { "type": "boolean" },
+        "blockParties": { "type": "boolean" },
+        "blockViewSheets": { "type": "boolean" },
+        "blockCloudUploads": { "type": "boolean" },
+        "timeoutUntilMs": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "email", "displayName", "blockMessages", "blockDms",
+        "blockParties", "blockViewSheets", "blockCloudUploads", "timeoutUntilMs",
+        "reason", "updatedByUid", "updatedByName", "updatedAt"
+      ]
+    },
+    "UserWarning": {
+      "title": "UserWarning",
+      "description": "Moderation warning or flag submitted by moderators/admins and reviewable by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "maxLength": 80 },
+        "targetEmail": { "type": "string", "maxLength": 160 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorRole": { "type": "string", "maxLength": 32 },
+        "severity": { "type": "string", "enum": ["info", "warning", "urgent"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "dismissed"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "targetUid", "targetName", "targetEmail", "authorUid", "authorName",
+        "authorRole", "severity", "reason", "status", "reviewedByUid", "reviewedByName",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2002,6 +2097,22 @@
     "/discord_links/{linkKey}/builds/{buildId}": {
       "schema": { "$ref": "#/entities/DiscordBotBuild" },
       "description": "Discord-ready CORPS Forge builds synced by the account owner for /corps forge and !corps forge commands."
+    },
+    "/admin_accounts/{uid}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Delegated admin and moderator accounts managed only by hardcoded super-admins."
+    },
+    "/user_directory/{uid}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "PII-isolated directory of user emails and UIDs visible only to super-admins, authorized admins, and the account owner."
+    },
+    "/user_restrictions/{uid}": {
+      "schema": { "$ref": "#/entities/UserRestriction" },
+      "description": "Server-enforced timeouts and bans for chat, DMs, parties, sheet viewing, and cloud uploads."
+    },
+    "/user_warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/UserWarning" },
+      "description": "Moderation warnings and flags created by moderators/admins for administrator review."
     }
   }
 }

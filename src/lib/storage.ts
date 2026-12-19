@@ -20,7 +20,9 @@ import {
   IDB_MEDIA_PREFIX,
   dehydrateLocalCharacterPayload,
   deleteLocalMediaByPrefix,
+  getLocalMediaBlobs,
   hydrateLocalCharacterPayload,
+  putLocalMediaBlobs,
 } from './localMediaStore';
 
 export type BuildCategory =
@@ -1320,16 +1322,76 @@ export type CloudMediaScope =
   | { kind: 'char_share'; shareCode: string; uid: string; charId: string }
   | { kind: 'party_member'; partyCode: string; uid: string; charId: string };
 
-const MAX_CLOUD_INLINE_BYTES = 640_000;
+// Always offload inline data: photos/videos (> 2 KB) into the /media subcollection so
+// frequent stat/HP/gear updates only write ~15–20 KB instead of re-writing hundreds of KB of images.
+const MAX_CLOUD_INLINE_BYTES = 0;
+const MIN_OFFLOAD_DATA_URL_BYTES = 2_048;
 const MAX_SINGLE_MEDIA_DOC_BYTES = 770_000;
+const CLOUD_MEDIA_IDB_PREFIX = 'cloudcache:';
+
+// In-memory session caches to eliminate redundant Firestore reads/writes when nothing changed
+const hydratedMediaCache = new Map<string, string>();
+const syncedMediaManifestCache = new Map<string, Map<string, string>>();
+const lastCloudMainSigCache = new Map<string, { sig: string; hadOffloaded: boolean }>();
+const lastShareItemSigCache = new Map<string, { sig: string; hadOffloaded: boolean }>();
+const lastPartyMemberSigCache = new Map<string, { sig: string; hadOffloaded: boolean }>();
+
+function getCloudMediaScopeKey(scope: CloudMediaScope): string {
+  if (scope.kind === 'user') return `u:${scope.uid}:${scope.charId}`;
+  if (scope.kind === 'char_share') return `cs:${scope.shareCode}:${scope.charId}`;
+  return `pm:${scope.partyCode}:${scope.charId}`;
+}
+
+function fastHashString(str: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const len = str.length;
+  for (let i = 0; i < len; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${len.toString(36)}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+function computeMediaBlobSig(mediaType: string, imageData: string): string {
+  return `${mediaType}:${fastHashString(imageData)}`;
+}
+
+function computeDocSnapshotSig(parts: Array<string | number>): string {
+  return fastHashString(parts.join('\u0000'));
+}
+
+function manifestsEqual(a: Map<string, string>, b: Map<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a.entries()) {
+    if (b.get(k) !== v) return false;
+  }
+  return true;
+}
+
+function rememberHydratedMedia(scope: CloudMediaScope, mediaId: string, imageData: string): void {
+  const scopeKey = getCloudMediaScopeKey(scope);
+  hydratedMediaCache.set(`${scopeKey}:${mediaId}`, imageData);
+}
+
+function clearMediaCachesForScope(scope: CloudMediaScope): void {
+  const scopeKey = getCloudMediaScopeKey(scope);
+  syncedMediaManifestCache.delete(scopeKey);
+  const prefix = `${scopeKey}:`;
+  for (const key of Array.from(hydratedMediaCache.keys())) {
+    if (key.startsWith(prefix)) hydratedMediaCache.delete(key);
+  }
+}
 
 function splitCharacterPayloadForCloud(
   payloadJson: string,
   maxInlineBytes = MAX_CLOUD_INLINE_BYTES
 ): { mainPayloadJson: string; offloadedMedia: OffloadedMediaItem[] } {
   const raw = String(payloadJson || '{}');
-  const rawBytes = utf8ByteLength(raw);
-  if (rawBytes <= maxInlineBytes && !raw.includes(CLOUD_MEDIA_PREFIX)) {
+  if (!raw.includes('data:') && !raw.includes(CLOUD_MEDIA_PREFIX)) {
     return { mainPayloadJson: raw, offloadedMedia: [] };
   }
   try {
@@ -1350,19 +1412,22 @@ function splitCharacterPayloadForCloud(
     const offloadedMedia: OffloadedMediaItem[] = [];
     const usedIds = new Set<string>();
 
-    // Offload non-active inline data: photos first so the active portrait stays inline when possible
+    // Offload non-active inline data: photos first, and keep offloading until <= maxInlineBytes
+    // (when maxInlineBytes === 0, offload every inline data: item > 2 KB to /media).
     const order: number[] = [];
     for (let i = 0; i < nextPhotos.length; i++) {
       if (i !== activeIdx) order.push(i);
     }
     order.push(activeIdx);
 
-    let approxSize = rawBytes;
+    let approxSize = utf8ByteLength(raw);
     for (const idx of order) {
-      if (approxSize <= maxInlineBytes) break;
+      if (maxInlineBytes > 0 && approxSize <= maxInlineBytes) break;
       const ph = nextPhotos[idx];
       if (!ph || typeof ph.imageData !== 'string' || !ph.imageData.startsWith('data:')) continue;
-      if (utf8ByteLength(ph.imageData) > MAX_SINGLE_MEDIA_DOC_BYTES) {
+      const imgBytes = utf8ByteLength(ph.imageData);
+      if (maxInlineBytes === 0 && imgBytes <= MIN_OFFLOAD_DATA_URL_BYTES) continue;
+      if (imgBytes > MAX_SINGLE_MEDIA_DOC_BYTES) {
         throw new Error(
           `Media item "${ph.caption || `#${idx + 1}`}" exceeds the 750 KB single-file cloud limit. Use a direct https:// URL or a smaller clip.`
         );
@@ -1378,10 +1443,13 @@ function splitCharacterPayloadForCloud(
         ph.mediaType === 'video' || ph.imageData.startsWith('data:video/') ? 'video' : 'image';
       offloadedMedia.push({ mediaId, imageData: ph.imageData, mediaType });
       const pointer = `${CLOUD_MEDIA_PREFIX}${mediaId}`;
-      approxSize -= Math.max(0, utf8ByteLength(ph.imageData) - utf8ByteLength(pointer));
+      approxSize -= Math.max(0, imgBytes - utf8ByteLength(pointer));
       ph.imageData = pointer;
     }
 
+    if (offloadedMedia.length === 0) {
+      return { mainPayloadJson: raw, offloadedMedia: [] };
+    }
     const mainPayloadJson = JSON.stringify({ ...parsed, photos: nextPhotos });
     return { mainPayloadJson, offloadedMedia };
   } catch (err) {
@@ -1428,6 +1496,16 @@ async function syncCharacterMediaSubcollection(
 ): Promise<void> {
   if (offloadedMedia.length === 0 && !hadPriorOffloadedMedia) return;
 
+  const scopeKey = getCloudMediaScopeKey(scope);
+  const nextManifest = new Map<string, string>();
+  for (const m of offloadedMedia) {
+    nextManifest.set(m.mediaId, computeMediaBlobSig(m.mediaType, m.imageData));
+  }
+  const cachedManifest = syncedMediaManifestCache.get(scopeKey);
+  if (cachedManifest && manifestsEqual(cachedManifest, nextManifest)) {
+    return; // 0 Firestore reads & 0 writes — media subcollection already matches!
+  }
+
   const existingMap = new Map<string, { imageData: string; mediaType: string }>();
   let listedSuccessfully = false;
   let listedCount = 0;
@@ -1441,10 +1519,10 @@ async function syncCharacterMediaSubcollection(
     listedCount = snap.size;
     for (const d of snap.docs) {
       const dd = d.data();
-      existingMap.set(d.id, {
-        imageData: String(dd.imageData || ''),
-        mediaType: String(dd.mediaType || 'image'),
-      });
+      const imageData = String(dd.imageData || '');
+      const mediaType = String(dd.mediaType || 'image');
+      existingMap.set(d.id, { imageData, mediaType });
+      if (imageData) rememberHydratedMedia(scope, d.id, imageData);
     }
   } catch {
     // Subcollection may not exist yet, have no docs, or timed out while listing
@@ -1461,13 +1539,16 @@ async function syncCharacterMediaSubcollection(
         15_000,
         'removing obsolete character media'
       ).catch(() => {});
+      hydratedMediaCache.delete(`${scopeKey}:${existingId}`);
     }
   }
 
   // Upsert only new or changed media docs (skipping identical blobs saves Firestore write units!)
+  const idbToPersist: Array<{ key: string; dataUrl: string }> = [];
   for (const m of offloadedMedia) {
     const prev = existingMap.get(m.mediaId);
     if (prev && prev.imageData === m.imageData && prev.mediaType === m.mediaType) {
+      rememberHydratedMedia(scope, m.mediaId, m.imageData);
       continue;
     }
     const ref = getMediaDocRef(scope, m.mediaId);
@@ -1539,10 +1620,18 @@ async function syncCharacterMediaSubcollection(
         'uploading party character media'
       );
     }
+    rememberHydratedMedia(scope, m.mediaId, m.imageData);
+    idbToPersist.push({ key: `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${m.mediaId}`, dataUrl: m.imageData });
+  }
+
+  syncedMediaManifestCache.set(scopeKey, nextManifest);
+  if (idbToPersist.length > 0) {
+    void putLocalMediaBlobs(idbToPersist).catch(() => {});
   }
 }
 
 async function deleteCharacterMediaSubcollection(scope: CloudMediaScope): Promise<void> {
+  clearMediaCachesForScope(scope);
   try {
     const snap = await getDocs(buildMediaListQuery(scope));
     for (const d of snap.docs) {
@@ -1554,8 +1643,48 @@ async function deleteCharacterMediaSubcollection(scope: CloudMediaScope): Promis
 }
 
 /**
+ * Resolves a single offloaded `cloudmedia://` portrait with memory + IndexedDB caching so
+ * Roster cards show full images without fetching entire subcollections or re-reading on refresh.
+ */
+export async function resolveCloudCharacterThumbnail(
+  uid: string,
+  charId: string,
+  mediaId: string
+): Promise<string> {
+  if (!uid || !charId || !mediaId || !ID_REGEX.test(mediaId)) return '';
+  const scope: CloudMediaScope = { kind: 'user', uid, charId };
+  const scopeKey = getCloudMediaScopeKey(scope);
+  const memKey = `${scopeKey}:${mediaId}`;
+  const memHit = hydratedMediaCache.get(memKey);
+  if (memHit) return memHit;
+
+  const idbKey = `${CLOUD_MEDIA_IDB_PREFIX}${memKey}`;
+  const idbHits = await getLocalMediaBlobs([idbKey]);
+  if (idbHits[idbKey]) {
+    hydratedMediaCache.set(memKey, idbHits[idbKey]);
+    return idbHits[idbKey];
+  }
+
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(getMediaDocRef(scope, mediaId)),
+      12_000,
+      'loading character portrait'
+    );
+    if (!snap.exists()) return '';
+    const imageData = String(snap.data()?.imageData || '');
+    if (!imageData) return '';
+    hydratedMediaCache.set(memKey, imageData);
+    void putLocalMediaBlobs([{ key: idbKey, dataUrl: imageData }]).catch(() => {});
+    return imageData;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Hydrates any `cloudmedia://` or `idbmedia://` pointers inside a character's `payloadJson`.
- * Zero Firestore reads if no `cloudmedia://` pointers are present!
+ * Checks in-memory and IndexedDB caches first so unchanged media causes zero Firestore reads!
  */
 export async function hydrateCharacterPayloadMedia(
   payloadJson: string,
@@ -1574,18 +1703,74 @@ export async function hydrateCharacterPayloadMedia(
       [k: string]: unknown;
     };
     if (!Array.isArray(parsed.photos) || parsed.photos.length === 0) return out;
-    const snap = await withFirestoreTimeout(
-      getDocs(buildMediaListQuery(cloudScope)),
-      12_000,
-      'loading cloud media'
+
+    const scopeKey = getCloudMediaScopeKey(cloudScope);
+    const wantedIds = Array.from(
+      new Set(
+        parsed.photos
+          .map((ph) =>
+            typeof ph?.imageData === 'string' && ph.imageData.startsWith(CLOUD_MEDIA_PREFIX)
+              ? ph.imageData.slice(CLOUD_MEDIA_PREFIX.length)
+              : ''
+          )
+          .filter(Boolean)
+      )
     );
+    if (wantedIds.length === 0) return out;
+
     const mediaMap = new Map<string, string>();
-    for (const d of snap.docs) {
-      const dd = d.data();
-      if (typeof dd.imageData === 'string' && dd.imageData.length > 0) {
-        mediaMap.set(d.id, dd.imageData);
+    const missingAfterMem: string[] = [];
+    for (const id of wantedIds) {
+      const memHit = hydratedMediaCache.get(`${scopeKey}:${id}`);
+      if (memHit) {
+        mediaMap.set(id, memHit);
+      } else {
+        missingAfterMem.push(id);
       }
     }
+
+    const missingAfterIdb: string[] = [];
+    if (missingAfterMem.length > 0) {
+      const idbKeys = missingAfterMem.map((id) => `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${id}`);
+      const idbBlobs = await getLocalMediaBlobs(idbKeys);
+      for (const id of missingAfterMem) {
+        const hit = idbBlobs[`${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${id}`];
+        if (hit) {
+          mediaMap.set(id, hit);
+          hydratedMediaCache.set(`${scopeKey}:${id}`, hit);
+        } else {
+          missingAfterIdb.push(id);
+        }
+      }
+    }
+
+    if (missingAfterIdb.length > 0) {
+      const snap = await withFirestoreTimeout(
+        getDocs(buildMediaListQuery(cloudScope)),
+        12_000,
+        'loading cloud media'
+      );
+      const manifest = new Map<string, string>();
+      const idbToPersist: Array<{ key: string; dataUrl: string }> = [];
+      for (const d of snap.docs) {
+        const dd = d.data();
+        const imageData = typeof dd.imageData === 'string' ? dd.imageData : '';
+        const mediaType = String(dd.mediaType || 'image');
+        if (imageData.length > 0) {
+          mediaMap.set(d.id, imageData);
+          rememberHydratedMedia(cloudScope, d.id, imageData);
+          manifest.set(d.id, computeMediaBlobSig(mediaType, imageData));
+          idbToPersist.push({ key: `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${d.id}`, dataUrl: imageData });
+        }
+      }
+      if (snap.size < 250) {
+        syncedMediaManifestCache.set(scopeKey, manifest);
+      }
+      if (idbToPersist.length > 0) {
+        void putLocalMediaBlobs(idbToPersist).catch(() => {});
+      }
+    }
+
     let changed = false;
     const hydratedPhotos = parsed.photos.map((ph) => {
       if (typeof ph?.imageData === 'string' && ph.imageData.startsWith(CLOUD_MEDIA_PREFIX)) {
@@ -1618,9 +1803,10 @@ export async function listCloudCharacters(uid: string): Promise<SavedCharacterRe
         const data = d.data();
         let folder = sanitizeCharFolder(data.folder);
         let presencePrivacy = sanitizePresencePrivacy(data.presencePrivacy);
+        const payloadJson = String(data.payloadJson || '{}');
         if (!data.folder || !data.presencePrivacy) {
           try {
-            const parsed = JSON.parse(String(data.payloadJson || '{}')) as {
+            const parsed = JSON.parse(payloadJson) as {
               folder?: unknown;
               presencePrivacy?: unknown;
             };
@@ -1632,15 +1818,23 @@ export async function listCloudCharacters(uid: string): Promise<SavedCharacterRe
             // keep defaults
           }
         }
+        const safeId = String(data.id || d.id);
+        const cleanName = String(data.name || 'Unnamed Operative');
+        const cleanOcc = String(data.occupation || '');
+        const cleanAge = Number(data.age || 20);
+        lastCloudMainSigCache.set(`users/${uid}/characters/${safeId}`, {
+          sig: computeDocSnapshotSig([cleanName, cleanOcc, cleanAge, folder, presencePrivacy, payloadJson]),
+          hadOffloaded: payloadJson.includes(CLOUD_MEDIA_PREFIX),
+        });
         return {
-          id: String(data.id || d.id),
+          id: safeId,
           ownerId: String(data.ownerId || uid),
-          name: String(data.name || 'Unnamed Operative'),
-          occupation: String(data.occupation || ''),
-          age: Number(data.age || 20),
+          name: cleanName,
+          occupation: cleanOcc,
+          age: cleanAge,
           folder,
           presencePrivacy,
-          payloadJson: String(data.payloadJson || '{}'),
+          payloadJson,
           storage: 'cloud' as const,
           createdAtMs: tsToMs(data.createdAt),
           updatedAtMs: tsToMs(data.updatedAt),
@@ -1681,50 +1875,88 @@ export async function saveCloudCharacter(
     );
   }
 
-  let exists = Boolean(_isExistingCloudDoc);
-  let hadPriorOffloaded = false;
+  const mainSig = computeDocSnapshotSig([
+    cleanName,
+    cleanOcc,
+    cleanAge,
+    cleanFolder,
+    cleanPrivacy,
+    mainPayloadJson,
+  ]);
+  const cachedMain = lastCloudMainSigCache.get(path);
+  let exists = Boolean(_isExistingCloudDoc || cachedMain);
+  let hadPriorOffloaded = Boolean(cachedMain?.hadOffloaded);
+
   try {
-    const ref = doc(db, 'users', uid, 'characters', safeId);
-    const snap = await withFirestoreTimeout(
-      getDoc(ref),
-      15_000,
-      'checking existing cloud dossier'
-    );
-    exists = snap.exists();
-    if (exists) {
-      hadPriorOffloaded = String(snap.data()?.payloadJson || '').includes(CLOUD_MEDIA_PREFIX);
-      await withFirestoreTimeout(
-        updateDoc(ref, {
-          name: cleanName,
-          occupation: cleanOcc,
-          age: cleanAge,
-          folder: cleanFolder,
-          presencePrivacy: cleanPrivacy,
-          payloadJson: mainPayloadJson,
-          updatedAt: serverTimestamp(),
-        }),
-        20_000,
-        'updating cloud dossier'
-      );
-    } else {
-      await withFirestoreTimeout(
-        setDoc(ref, {
-          id: safeId,
-          ownerId: uid,
-          name: cleanName,
-          occupation: cleanOcc,
-          age: cleanAge,
-          folder: cleanFolder,
-          presencePrivacy: cleanPrivacy,
-          payloadJson: mainPayloadJson,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        20_000,
-        'creating cloud dossier'
-      );
+    // Fast path: if the main doc is byte-for-byte unchanged in this session, skip the write!
+    if (cachedMain && cachedMain.sig === mainSig && _isExistingCloudDoc !== false) {
+      await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded);
+      return {
+        ...rec,
+        id: safeId,
+        ownerId: uid,
+        name: cleanName,
+        occupation: cleanOcc,
+        age: cleanAge,
+        folder: cleanFolder,
+        presencePrivacy: cleanPrivacy,
+        payloadJson: fullPayload,
+        storage: 'cloud',
+      };
     }
+
+    const ref = doc(db, 'users', uid, 'characters', safeId);
+    const updateBody = {
+      name: cleanName,
+      occupation: cleanOcc,
+      age: cleanAge,
+      folder: cleanFolder,
+      presencePrivacy: cleanPrivacy,
+      payloadJson: mainPayloadJson,
+      updatedAt: serverTimestamp(),
+    };
+    const createBody = {
+      id: safeId,
+      ownerId: uid,
+      ...updateBody,
+      createdAt: serverTimestamp(),
+    };
+
+    if (cachedMain && _isExistingCloudDoc !== false) {
+      // Skip pre-write getDoc read when we already loaded/saved this doc in this session
+      try {
+        await withFirestoreTimeout(updateDoc(ref, updateBody), 20_000, 'updating cloud dossier');
+        exists = true;
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : String(updateErr).toLowerCase();
+        if (msg.includes('not-found') || msg.includes('no document to update')) {
+          exists = false;
+          hadPriorOffloaded = false;
+          await withFirestoreTimeout(setDoc(ref, createBody), 20_000, 'creating cloud dossier');
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      const snap = await withFirestoreTimeout(
+        getDoc(ref),
+        15_000,
+        'checking existing cloud dossier'
+      );
+      exists = snap.exists();
+      if (exists) {
+        hadPriorOffloaded = String(snap.data()?.payloadJson || '').includes(CLOUD_MEDIA_PREFIX);
+        await withFirestoreTimeout(updateDoc(ref, updateBody), 20_000, 'updating cloud dossier');
+      } else {
+        await withFirestoreTimeout(setDoc(ref, createBody), 20_000, 'creating cloud dossier');
+      }
+    }
+
     await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded);
+    lastCloudMainSigCache.set(path, {
+      sig: mainSig,
+      hadOffloaded: offloadedMedia.length > 0,
+    });
     const now = Date.now();
     return {
       ...rec,
@@ -1747,6 +1979,7 @@ export async function saveCloudCharacter(
 
 export async function deleteCloudCharacter(uid: string, charId: string): Promise<void> {
   const path = `users/${uid}/characters/${charId}`;
+  lastCloudMainSigCache.delete(path);
   try {
     await deleteCharacterMediaSubcollection({ kind: 'user', uid, charId });
     await deleteDoc(doc(db, 'users', uid, 'characters', charId));
@@ -2129,10 +2362,26 @@ async function upsertSingleCharShareItem(
     throw new Error(`Character "${cleanName}" exceeds 790 KB limit for live sharing even after offloading photos.`);
   }
 
-  let exists = mode === 'update';
-  let hadPriorOffloadedMedia = false;
-  if (mode === 'auto' || mode === 'update') {
-    const snap = await getDoc(ref);
+  const shareScope: CloudMediaScope = { kind: 'char_share', shareCode, uid, charId: safeCharId };
+  const itemSig = computeDocSnapshotSig([
+    cleanOwnerName,
+    cleanName,
+    cleanOcc,
+    cleanAge,
+    cleanFolder,
+    cleanPrivacy,
+    mainPayloadJson,
+  ]);
+  const cachedShare = lastShareItemSigCache.get(itemPath);
+  if (mode === 'auto' && cachedShare && cachedShare.sig === itemSig) {
+    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, cachedShare.hadOffloaded);
+    return;
+  }
+
+  let exists = mode === 'update' || Boolean(cachedShare && mode === 'auto');
+  let hadPriorOffloadedMedia = Boolean(cachedShare?.hadOffloaded);
+  if (mode === 'update' || (mode === 'auto' && !cachedShare)) {
+    const snap = await withFirestoreTimeout(getDoc(ref), 15_000, 'checking shared character');
     exists = snap.exists();
     if (exists) {
       hadPriorOffloadedMedia = String(snap.data()?.payloadJson || '').includes(CLOUD_MEDIA_PREFIX);
@@ -2140,38 +2389,45 @@ async function upsertSingleCharShareItem(
   }
 
   try {
+    const updateBody = {
+      ownerName: cleanOwnerName,
+      name: cleanName,
+      occupation: cleanOcc,
+      age: cleanAge,
+      folder: cleanFolder,
+      presencePrivacy: cleanPrivacy,
+      payloadJson: mainPayloadJson,
+      updatedAt: serverTimestamp(),
+    };
     if (exists) {
-      await updateDoc(ref, {
-        ownerName: cleanOwnerName,
-        name: cleanName,
-        occupation: cleanOcc,
-        age: cleanAge,
-        folder: cleanFolder,
-        presencePrivacy: cleanPrivacy,
-        payloadJson: mainPayloadJson,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await withFirestoreTimeout(updateDoc(ref, updateBody), 20_000, 'updating shared character');
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : String(updateErr).toLowerCase();
+        if (msg.includes('not-found') || msg.includes('no document to update')) {
+          exists = false;
+          hadPriorOffloadedMedia = false;
+          await withFirestoreTimeout(
+            setDoc(ref, { id: safeCharId, shareId: shareCode, ownerId: uid, ...updateBody, createdAt: serverTimestamp() }),
+            20_000,
+            'creating shared character'
+          );
+        } else {
+          throw updateErr;
+        }
+      }
     } else {
-      await setDoc(ref, {
-        id: safeCharId,
-        shareId: shareCode,
-        ownerId: uid,
-        ownerName: cleanOwnerName,
-        name: cleanName,
-        occupation: cleanOcc,
-        age: cleanAge,
-        folder: cleanFolder,
-        presencePrivacy: cleanPrivacy,
-        payloadJson: mainPayloadJson,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreTimeout(
+        setDoc(ref, { id: safeCharId, shareId: shareCode, ownerId: uid, ...updateBody, createdAt: serverTimestamp() }),
+        20_000,
+        'creating shared character'
+      );
     }
-    await syncCharacterMediaSubcollection(
-      { kind: 'char_share', shareCode, uid, charId: safeCharId },
-      offloadedMedia,
-      hadPriorOffloadedMedia
-    );
+    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, hadPriorOffloadedMedia);
+    lastShareItemSigCache.set(itemPath, {
+      sig: itemSig,
+      hadOffloaded: offloadedMedia.length > 0,
+    });
   } catch (error) {
     handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, itemPath);
   }
@@ -2314,6 +2570,7 @@ export async function deleteCharShare(uid: string, shareCode: string): Promise<v
     const itemsQ = query(collection(db, 'char_shares', shareCode, 'items'), where('shareId', '==', shareCode), limit(100));
     const itemsSnap = await getDocs(itemsQ);
     for (const d of itemsSnap.docs) {
+      lastShareItemSigCache.delete(`char_shares/${shareCode}/items/${d.id}`);
       await deleteCharacterMediaSubcollection({ kind: 'char_share', shareCode, uid, charId: d.id });
       await deleteDoc(doc(db, 'char_shares', shareCode, 'items', d.id));
     }
@@ -2925,41 +3182,68 @@ export async function linkCharacterToParty(
   const cleanFolder = sanitizeCharFolder(rec.folder);
   const cleanPrivacy = sanitizePresencePrivacy(rec.presencePrivacy);
 
+  const partyScope: CloudMediaScope = { kind: 'party_member', partyCode, uid, charId: safeCharId };
+  const memberSig = computeDocSnapshotSig([
+    cleanOwnerName,
+    cleanName,
+    cleanOcc,
+    cleanAge,
+    cleanFolder,
+    cleanPrivacy,
+    mainPayloadJson,
+  ]);
+  const cachedMember = lastPartyMemberSigCache.get(path);
+  if (cachedMember && cachedMember.sig === memberSig) {
+    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, cachedMember.hadOffloaded);
+    return;
+  }
+
   try {
-    const snap = await getDoc(ref);
-    const hadPriorOffloadedMedia = snap.exists() && String(snap.data()?.payloadJson || '').includes(CLOUD_MEDIA_PREFIX);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        ownerName: cleanOwnerName,
-        name: cleanName,
-        occupation: cleanOcc,
-        age: cleanAge,
-        folder: cleanFolder,
-        presencePrivacy: cleanPrivacy,
-        payloadJson: mainPayloadJson,
-        updatedAt: serverTimestamp(),
-      });
+    const updateBody = {
+      ownerName: cleanOwnerName,
+      name: cleanName,
+      occupation: cleanOcc,
+      age: cleanAge,
+      folder: cleanFolder,
+      presencePrivacy: cleanPrivacy,
+      payloadJson: mainPayloadJson,
+      updatedAt: serverTimestamp(),
+    };
+    let hadPriorOffloadedMedia = Boolean(cachedMember?.hadOffloaded);
+    if (cachedMember) {
+      try {
+        await withFirestoreTimeout(updateDoc(ref, updateBody), 20_000, 'updating party character');
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : String(updateErr).toLowerCase();
+        if (msg.includes('not-found') || msg.includes('no document to update')) {
+          hadPriorOffloadedMedia = false;
+          await withFirestoreTimeout(
+            setDoc(ref, { id: safeCharId, partyId: partyCode, ownerId: uid, ...updateBody, createdAt: serverTimestamp() }),
+            20_000,
+            'linking party character'
+          );
+        } else {
+          throw updateErr;
+        }
+      }
     } else {
-      await setDoc(ref, {
-        id: safeCharId,
-        partyId: partyCode,
-        ownerId: uid,
-        ownerName: cleanOwnerName,
-        name: cleanName,
-        occupation: cleanOcc,
-        age: cleanAge,
-        folder: cleanFolder,
-        presencePrivacy: cleanPrivacy,
-        payloadJson: mainPayloadJson,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const snap = await withFirestoreTimeout(getDoc(ref), 15_000, 'checking party character');
+      hadPriorOffloadedMedia = snap.exists() && String(snap.data()?.payloadJson || '').includes(CLOUD_MEDIA_PREFIX);
+      if (snap.exists()) {
+        await withFirestoreTimeout(updateDoc(ref, updateBody), 20_000, 'updating party character');
+      } else {
+        await withFirestoreTimeout(
+          setDoc(ref, { id: safeCharId, partyId: partyCode, ownerId: uid, ...updateBody, createdAt: serverTimestamp() }),
+          20_000,
+          'linking party character'
+        );
+      }
     }
-    await syncCharacterMediaSubcollection(
-      { kind: 'party_member', partyCode, uid, charId: safeCharId },
-      offloadedMedia,
-      hadPriorOffloadedMedia
-    );
+    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, hadPriorOffloadedMedia);
+    lastPartyMemberSigCache.set(path, {
+      sig: memberSig,
+      hadOffloaded: offloadedMedia.length > 0,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2967,6 +3251,7 @@ export async function linkCharacterToParty(
 
 export async function unlinkCharacterFromParty(partyCode: string, charId: string): Promise<void> {
   const path = `parties/${partyCode}/members/${charId}`;
+  lastPartyMemberSigCache.delete(path);
   try {
     await deleteCharacterMediaSubcollection({
       kind: 'party_member',

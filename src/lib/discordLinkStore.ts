@@ -34,6 +34,9 @@ export const DISCORD_SYNC_UPDATED_EVENT = 'corps-discord-sync-updated';
 
 const userConfigCache = new Map<string, { fetchedAt: number; record: UserDiscordConfigRecord | null }>();
 const CONFIG_CACHE_TTL_MS = 60_000;
+const verifiedLinkCache = new Map<string, { verifiedAt: number; username: string }>();
+const VERIFIED_LINK_TTL_MS = 10 * 60_000;
+const lastDiscordSyncPayloadSigCache = new Map<string, string>();
 
 function emitDiscordSyncUpdated(cfg: UserDiscordConfigRecord | null): void {
   if (typeof window === 'undefined') return;
@@ -86,6 +89,19 @@ function stripEmbedTimestamp(embed: unknown): unknown {
   return copy;
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
 function isSyncedCharacterDocUnchanged(
   existing: Record<string, unknown> | undefined,
   nextPayload: Record<string, unknown>,
@@ -99,12 +115,12 @@ function isSyncedCharacterDocUnchanged(
   if ((existing.photoDataUrl || '') !== (nextPayload.photoDataUrl || '')) return false;
   if ((existing.corpsStateJson || '') !== (nextPayload.corpsStateJson || '')) return false;
   if (
-    JSON.stringify(stripEmbedTimestamp(existing.embed)) !==
-    JSON.stringify(stripEmbedTimestamp(nextPayload.embed))
+    canonicalJson(stripEmbedTimestamp(existing.embed)) !==
+    canonicalJson(stripEmbedTimestamp(nextPayload.embed))
   ) {
     return false;
   }
-  if (JSON.stringify(existing.rollables || []) !== JSON.stringify(nextPayload.rollables || [])) {
+  if (canonicalJson(existing.rollables || []) !== canonicalJson(nextPayload.rollables || [])) {
     return false;
   }
   return true;
@@ -295,53 +311,94 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   const cleanUsername = clampUtf8((params.discordUsername || 'DiscordUser').trim(), 64) || 'DiscordUser';
   const linkPath = `discord_links/${linkKey}`;
 
+  const verifyCacheKey = `${uid}:${linkKey}`;
+  const rosterSig = canonicalJson({
+    discordId,
+    cleanUsername,
+    characters: characters.slice(0, MAX_SYNC_CHARS).map((item) => ({
+      id: item.id,
+      name: item.name,
+      system: item.system,
+      discordText: item.discordText || '',
+      embed: stripEmbedTimestamp(item.embed),
+      rollables: item.rollables || [],
+      photoUrl: item.photoUrl || '',
+      photoCaption: item.photoCaption || '',
+      photoDataUrlLen: item.photoDataUrl ? item.photoDataUrl.length : 0,
+      photoDataUrlHead: item.photoDataUrl ? item.photoDataUrl.slice(0, 64) : '',
+      photoDataUrlTail: item.photoDataUrl ? item.photoDataUrl.slice(-64) : '',
+      corpsStateJson: item.corpsStateJson || '',
+    })),
+    builds: Array.isArray(builds)
+      ? builds.slice(0, 200).filter((b) => b && b.category !== 'power')
+      : null,
+  });
+
+  if (!force && lastDiscordSyncPayloadSigCache.get(verifyCacheKey) === rosterSig) {
+    const cachedCfg = userConfigCache.get(uid)?.record;
+    return {
+      syncedCount: cachedCfg?.syncedCount ?? Math.min(characters.length, MAX_SYNC_CHARS),
+      writtenCount: 0,
+      deletedCount: 0,
+    };
+  }
+
   try {
-    // 1. Create or verify master gate document /discord_links/{linkKey}
+    // 1. Create or verify master gate document /discord_links/{linkKey} (cached 10m when !force)
     const linkRef = doc(db, 'discord_links', linkKey);
-    const existingLink = await withFirestoreTimeout(
-      getDoc(linkRef),
-      15_000,
-      'checking Discord link'
-    );
-    if (existingLink.exists()) {
-      const existingData = existingLink.data();
-      if (existingData.ownerId && existingData.ownerId !== uid) {
-        throw new Error(
-          'This Discord account is currently linked to another Google account. Unlink it from that account first.'
-        );
-      }
-      if (
-        force ||
-        existingData.active !== true ||
-        existingData.discordUsername !== cleanUsername ||
-        existingData.ownerId !== uid
-      ) {
+    const cachedVerified = verifiedLinkCache.get(verifyCacheKey);
+    const skipLinkCheck =
+      !force &&
+      cachedVerified &&
+      Date.now() - cachedVerified.verifiedAt < VERIFIED_LINK_TTL_MS &&
+      cachedVerified.username === cleanUsername;
+    if (!skipLinkCheck) {
+      const existingLink = await withFirestoreTimeout(
+        getDoc(linkRef),
+        15_000,
+        'checking Discord link'
+      );
+      if (existingLink.exists()) {
+        const existingData = existingLink.data();
+        if (existingData.ownerId && existingData.ownerId !== uid) {
+          throw new Error(
+            'This Discord account is currently linked to another Google account. Unlink it from that account first.'
+          );
+        }
+        if (
+          force ||
+          existingData.active !== true ||
+          existingData.discordUsername !== cleanUsername ||
+          existingData.ownerId !== uid
+        ) {
+          await withFirestoreTimeout(
+            setDoc(linkRef, {
+              id: linkKey,
+              ownerId: uid,
+              discordUsername: cleanUsername,
+              active: true,
+              createdAt: existingData.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            20_000,
+            'updating Discord link'
+          );
+        }
+      } else {
         await withFirestoreTimeout(
           setDoc(linkRef, {
             id: linkKey,
             ownerId: uid,
             discordUsername: cleanUsername,
             active: true,
-            createdAt: existingData.createdAt || serverTimestamp(),
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }),
           20_000,
-          'updating Discord link'
+          'creating Discord link'
         );
       }
-    } else {
-      await withFirestoreTimeout(
-        setDoc(linkRef, {
-          id: linkKey,
-          ownerId: uid,
-          discordUsername: cleanUsername,
-          active: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        20_000,
-        'creating Discord link'
-      );
+      verifiedLinkCache.set(verifyCacheKey, { verifiedAt: Date.now(), username: cleanUsername });
     }
 
     // 2. Inspect existing synced character docs so we only write changed docs and prune deleted docs
@@ -565,40 +622,55 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
     const totalCount = keptIds.size;
 
     // 4. Upsert private owner-only config /users/{uid}/discord_config/main when anything changed or on force
-    const cfgRef = doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID);
-    const existingCfg = await withFirestoreTimeout(
-      getDoc(cfgRef),
-      15_000,
-      'checking Discord config'
-    );
-    const existingCfgData = existingCfg.exists() ? existingCfg.data() : null;
-    const configChanged =
-      force ||
-      !existingCfgData ||
-      existingCfgData.linkKey !== linkKey ||
-      existingCfgData.discordId !== discordId ||
-      existingCfgData.discordUsername !== cleanUsername ||
-      existingCfgData.syncedCount !== totalCount ||
+    const anyDocMutated =
       changedWrites.length > 0 ||
       staleIds.length > 0 ||
       buildsWrittenCount > 0 ||
       buildsDeletedCount > 0;
+    const cachedCfgRec = userConfigCache.get(uid)?.record;
+    const cachedCfgMatches =
+      !force &&
+      !anyDocMutated &&
+      Boolean(cachedCfgRec) &&
+      cachedCfgRec?.linkKey === linkKey &&
+      cachedCfgRec?.discordId === discordId &&
+      cachedCfgRec?.discordUsername === cleanUsername &&
+      cachedCfgRec?.syncedCount === totalCount;
 
-    if (configChanged) {
-      await withFirestoreTimeout(
-        setDoc(cfgRef, {
-          id: DISCORD_CONFIG_DOC_ID,
-          ownerId: uid,
-          linkKey,
-          discordId,
-          discordUsername: cleanUsername,
-          syncedCount: totalCount,
-          createdAt: existingCfgData?.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        20_000,
-        'updating Discord config'
+    let configChanged = false;
+    if (!cachedCfgMatches) {
+      const cfgRef = doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID);
+      const existingCfg = await withFirestoreTimeout(
+        getDoc(cfgRef),
+        15_000,
+        'checking Discord config'
       );
+      const existingCfgData = existingCfg.exists() ? existingCfg.data() : null;
+      configChanged =
+        force ||
+        !existingCfgData ||
+        existingCfgData.linkKey !== linkKey ||
+        existingCfgData.discordId !== discordId ||
+        existingCfgData.discordUsername !== cleanUsername ||
+        existingCfgData.syncedCount !== totalCount ||
+        anyDocMutated;
+
+      if (configChanged) {
+        await withFirestoreTimeout(
+          setDoc(cfgRef, {
+            id: DISCORD_CONFIG_DOC_ID,
+            ownerId: uid,
+            linkKey,
+            discordId,
+            discordUsername: cleanUsername,
+            syncedCount: totalCount,
+            createdAt: existingCfgData?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          20_000,
+          'updating Discord config'
+        );
+      }
     }
 
     const updatedRecord: UserDiscordConfigRecord = {
@@ -609,6 +681,7 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       updatedAtMs: Date.now(),
     };
     userConfigCache.set(uid, { fetchedAt: Date.now(), record: updatedRecord });
+    lastDiscordSyncPayloadSigCache.set(verifyCacheKey, rosterSig);
     if (configChanged) {
       emitDiscordSyncUpdated(updatedRecord);
     }
@@ -657,6 +730,10 @@ export async function unlinkDiscordAccount(uid: string, linkKey: string): Promis
     if (uid) {
       await deleteDoc(doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID)).catch(() => {});
       userConfigCache.set(uid, { fetchedAt: Date.now(), record: null });
+      if (linkKey) {
+        verifiedLinkCache.delete(`${uid}:${linkKey}`);
+        lastDiscordSyncPayloadSigCache.delete(`${uid}:${linkKey}`);
+      }
       emitDiscordSyncUpdated(null);
     }
   } catch (err) {

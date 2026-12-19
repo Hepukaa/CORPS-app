@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import { CLOUD_MEDIA_PREFIX, isRenderableMediaUrl } from '../lib/localMediaStore';
 import {
   ArrowRightLeft,
   Backpack,
@@ -139,6 +139,7 @@ import {
   deletePartyCarry,
   makeSafeId,
   readImagePreservingGif,
+  resolveCloudCharacterThumbnail,
   sanitizeCharFolder,
   sanitizePresencePrivacy,
   upsertPartyCarry,
@@ -655,9 +656,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [collapsedPrimaries, setCollapsedPrimaries] = useState<Record<string, boolean>>({});
   const [collapsedSecondaries, setCollapsedSecondaries] = useState<Record<string, boolean>>({});
 
-  // Memoize thumbnail extraction for Roster cards
-  const rosterThumbByKey = useMemo(() => {
+  // Memoize thumbnail extraction for Roster cards (never feed raw cloudmedia:// / idbmedia:// pointers to <img>)
+  const [resolvedRosterThumbs, setResolvedRosterThumbs] = useState<Record<string, string>>({});
+  const { rosterThumbByKey, pendingCloudThumbs } = useMemo(() => {
     const map: Record<string, string> = {};
+    const pending: Array<{ recKey: string; uid: string; charId: string; mediaId: string }> = [];
     for (const rec of savedCharacters) {
       const key = `${rec.storage}:${rec.id}`;
       try {
@@ -665,15 +668,42 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         const photos = Array.isArray(parsed.photos) ? parsed.photos : [];
         if (photos.length > 0) {
           const idx = Math.max(0, Math.min(Number(parsed.activePhotoIdx) || 0, photos.length - 1));
-          const img = photos[idx]?.imageData || photos[0]?.imageData || '';
-          if (img) map[key] = img;
+          const img = String(photos[idx]?.imageData || photos[0]?.imageData || '');
+          if (img.startsWith(CLOUD_MEDIA_PREFIX)) {
+            if (rec.storage === 'cloud' && rec.ownerId) {
+              const mediaId = img.slice(CLOUD_MEDIA_PREFIX.length);
+              if (resolvedRosterThumbs[`${key}:${mediaId}`]) {
+                map[key] = resolvedRosterThumbs[`${key}:${mediaId}`];
+              } else if (mediaId) {
+                pending.push({ recKey: `${key}:${mediaId}`, uid: rec.ownerId, charId: rec.id, mediaId });
+              }
+            }
+          } else if (isRenderableMediaUrl(img)) {
+            map[key] = img;
+          }
         }
       } catch {
         // ignore invalid payload
       }
     }
-    return map;
-  }, [savedCharacters]);
+    return { rosterThumbByKey: map, pendingCloudThumbs: pending };
+  }, [savedCharacters, resolvedRosterThumbs]);
+
+  useEffect(() => {
+    if (subTab !== 'roster' || pendingCloudThumbs.length === 0) return;
+    let cancelled = false;
+    for (const item of pendingCloudThumbs) {
+      void resolveCloudCharacterThumbnail(item.uid, item.charId, item.mediaId).then((url) => {
+        if (cancelled || !url) return;
+        setResolvedRosterThumbs((prev) =>
+          prev[item.recKey] === url ? prev : { ...prev, [item.recKey]: url }
+        );
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, pendingCloudThumbs]);
 
   const [customCharFolders, setCustomCharFolders] = useState<string[]>(() => {
     try {

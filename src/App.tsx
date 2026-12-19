@@ -25,6 +25,7 @@ import {
   Calculator,
   Sparkles,
   Menu,
+  Shield,
   User as UserIcon,
 } from 'lucide-react';
 import {
@@ -369,6 +370,19 @@ import { CampaignGmView } from './components/CampaignGmView';
 import { RightWorkbenchSidebar, SidebarPanelId } from './components/RightWorkbenchSidebar';
 import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { AccountProfileModal } from './components/AccountProfileModal';
+import { AdminConsoleModal } from './components/AdminConsoleModal';
+import {
+  emptyAdminContext,
+  formatTimeoutRemaining,
+  hasAnyActiveRestriction,
+  isDmsBlocked,
+  isTimeoutActive,
+  loadMyAdminContext,
+  loadMyRestriction,
+  syncMyDirectoryEntry,
+  type AdminRoleContext,
+  type UserRestrictionRecord,
+} from './lib/adminStore';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { STForgeCatalogPanel } from './components/STForgeCatalogPanel';
@@ -1027,6 +1041,9 @@ function WorkbenchApp() {
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
   const [partyInvites, setPartyInvites] = useState<PartyInviteRecord[]>([]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [myAdminCtx, setMyAdminCtx] = useState<AdminRoleContext>(() => emptyAdminContext());
+  const [myRestriction, setMyRestriction] = useState<UserRestrictionRecord | null>(null);
   const [profileModalTab, setProfileModalTab] = useState<
     'profile' | 'friends' | 'requests' | 'discord' | 'blocked'
   >('profile');
@@ -1243,6 +1260,15 @@ function WorkbenchApp() {
     const unsub = subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
+      if (u) {
+        void syncMyDirectoryEntry(u);
+        void loadMyAdminContext(u).then(setMyAdminCtx);
+        void loadMyRestriction(u.uid).then(setMyRestriction);
+      } else {
+        setMyAdminCtx(emptyAdminContext());
+        setMyRestriction(null);
+        setAdminModalOpen(false);
+      }
     });
     return unsub;
   }, []);
@@ -1604,7 +1630,7 @@ function WorkbenchApp() {
       } catch (err) {
         console.warn('Background Discord sync failed:', err);
       }
-    }, 600);
+    }, 2500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -2296,6 +2322,13 @@ function WorkbenchApp() {
 
   const handleOpenDmWithUser = (uid: string, displayName: string) => {
     if (!uid) return;
+    if (!myAdminCtx.isSuperAdmin && isDmsBlocked(myRestriction)) {
+      const rem = isTimeoutActive(myRestriction)
+        ? ` (${formatTimeoutRemaining(myRestriction!.timeoutUntilMs)})`
+        : '';
+      showToast(`Direct messages are currently restricted on your account${rem}.`);
+      return;
+    }
     setDmExtraPeers((prev) =>
       prev.some((p) => p.uid === uid) ? prev : [{ uid, displayName: displayName || 'Player' }, ...prev]
     );
@@ -3910,6 +3943,11 @@ function WorkbenchApp() {
       };
       if (mode === 'cloud') {
         if (!user) throw new Error('Sign in with Google first to save operatives to Cloud.');
+        if (!myAdminCtx.isSuperAdmin && myRestriction?.blockCloudUploads) {
+          throw new Error(
+            'Cloud uploads are blocked on your account by an administrator. Use Save Local — all offline options still work.'
+          );
+        }
         const isExistingCloudDoc = !saveAsNew && cloudChars.some((c) => c.id === recId);
         const saved = await saveCloudCharacter(user.uid, rec, isExistingCloudDoc);
         setCloudChars((prev) =>
@@ -4920,6 +4958,18 @@ function WorkbenchApp() {
               </button>
             )}
 
+            {user && myAdminCtx.isStaff && (
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(true)}
+                title={`Open Admin & Moderation Console (${myAdminCtx.roleLabel})`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--accent)] bg-[var(--accent)]/15 hover:bg-[var(--accent)]/25 text-[var(--accent)] cursor-pointer whitespace-nowrap"
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
+
             {user && (
               <button
                 type="button"
@@ -5058,6 +5108,35 @@ function WorkbenchApp() {
             </button>
           </div>
         </div>
+
+        {/* Account Restriction Notice (if restricted by moderator/admin) */}
+        {user && !myAdminCtx.isSuperAdmin && hasAnyActiveRestriction(myRestriction) && (
+          <div className="border-t border-amber-500/40 bg-amber-500/15 px-3 sm:px-5 py-1.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+              <span className="font-semibold">Account restriction active:</span>
+              <span>
+                {[
+                  isTimeoutActive(myRestriction)
+                    ? `Timeout (${formatTimeoutRemaining(myRestriction!.timeoutUntilMs)})`
+                    : null,
+                  myRestriction?.blockMessages ? 'Party Chat blocked' : null,
+                  myRestriction?.blockDms ? 'DMs blocked' : null,
+                  myRestriction?.blockParties ? 'Parties restricted' : null,
+                  myRestriction?.blockViewSheets ? 'Other players’ sheets hidden' : null,
+                  myRestriction?.blockCloudUploads
+                    ? 'Cloud uploads blocked (Save Local & offline tools still work)'
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              {myRestriction?.reason && (
+                <span className="text-amber-300/90">— Reason: {myRestriction.reason}</span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Forge Section Navigation — Wrapped so Hex Map & all 9 tabs remain visible without horizontal scrolling */}
         {workspaceMode === 'forge' && (
@@ -6579,6 +6658,22 @@ function WorkbenchApp() {
         pendingDiscordLinkToken={pendingDiscordLinkToken}
         onClearPendingDiscordLinkToken={() => setPendingDiscordLinkToken(null)}
       />
+
+      {user && myAdminCtx.isStaff && (
+        <AdminConsoleModal
+          open={adminModalOpen}
+          onClose={() => setAdminModalOpen(false)}
+          user={user}
+          userDisplayName={
+            myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Staff'
+          }
+          adminCtx={myAdminCtx}
+          onToast={(msg) => showToast(msg)}
+          onMyRestrictionChanged={() => {
+            if (user) void loadMyRestriction(user.uid).then(setMyRestriction);
+          }}
+        />
+      )}
 
       {/* Floating Compact Square Campaign Activity & Dice Log (Only when Campaign Started) */}
       <CampaignLogWidget
