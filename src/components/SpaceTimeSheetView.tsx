@@ -159,6 +159,7 @@ interface SpaceTimeSheetViewProps {
   cloudSavedRecords?: (SavedSpaceTimeRecord & { storage?: 'cloud' })[];
   cloudSaving?: boolean;
   cloudSaveStatus?: string;
+  cloudSaveIsError?: boolean;
   onSaveToCloud?: (ch: SpaceTimeCharacter) => Promise<void>;
   onDeleteCloudRecord?: (id: string) => Promise<void>;
   onRequestSignIn?: () => void;
@@ -399,6 +400,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   cloudSavedRecords = [],
   cloudSaving = false,
   cloudSaveStatus = '',
+  cloudSaveIsError = false,
   onSaveToCloud,
   onDeleteCloudRecord,
   onRequestSignIn,
@@ -1711,10 +1713,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
           {(cloudSaveStatus || isInCloud) && (
             <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)] whitespace-nowrap"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border whitespace-nowrap ${
+                cloudSaveIsError
+                  ? 'border-[var(--danger)]/50 bg-[var(--danger)]/10 text-[var(--danger)]'
+                  : 'border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]'
+              }`}
               title="Cloud sync status"
             >
-              <Check className="w-3 h-3" />
+              {!cloudSaveIsError && <Check className="w-3 h-3" />}
               {cloudSaveStatus || 'Synced in Cloud'}
             </span>
           )}

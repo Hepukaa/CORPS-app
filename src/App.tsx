@@ -892,10 +892,12 @@ function WorkbenchApp() {
   const [cloudSpaceTimeChars, setCloudSpaceTimeChars] = useState<(SavedSpaceTimeRecord & { storage: 'cloud' })[]>([]);
   const [stCloudSaving, setStCloudSaving] = useState(false);
   const [stCloudSaveStatus, setStCloudSaveStatus] = useState('');
+  const [stCloudSaveError, setStCloudSaveError] = useState(false);
   const [localEabaChars, setLocalEabaChars] = useState<SavedEabaRecord[]>(() => loadLocalEabaChars());
   const [cloudEabaChars, setCloudEabaChars] = useState<SavedEabaRecord[]>([]);
   const [charSaving, setCharSaving] = useState(false);
   const [charSaveStatus, setCharSaveStatus] = useState('');
+  const [charSaveError, setCharSaveError] = useState(false);
 
   const allEabaRecords = useMemo(() => {
     const map = new Map<string, SavedEabaRecord>();
@@ -1343,17 +1345,21 @@ function WorkbenchApp() {
       });
       setStCharTabs((prev) =>
         prev.map((t) =>
-          t.tabId === activeStTab.tabId
+          t.character.id === saved.id || t.recordId === saved.id
             ? { ...t, recordId: saved.id, storage: 'cloud', dirty: false }
             : t
         )
       );
       const hhmm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setStCloudSaveError(false);
       setStCloudSaveStatus(`Saved to Cloud ${hhmm}`);
       showToast(`Saved "${saved.name}" to Firebase Cloud!`);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save SpaceTime character to Cloud.';
       console.error('Failed saving SpaceTime character to cloud:', err);
-      showToast(err instanceof Error ? err.message : 'Failed to save SpaceTime character to Cloud.');
+      setStCloudSaveError(true);
+      setStCloudSaveStatus(msg);
+      showToast(msg);
     } finally {
       setStCloudSaving(false);
     }
@@ -1595,8 +1601,8 @@ function WorkbenchApp() {
             }).catch(() => {});
           }
         }
-      } catch {
-        // silent background sync
+      } catch (err) {
+        console.warn('Background Discord sync failed:', err);
       }
     }, 600);
     return () => {
@@ -1668,6 +1674,10 @@ function WorkbenchApp() {
           };
         };
 
+        const latestCloudById = new Map(cloudChars.map((c) => [c.id, c]));
+        const latestLocalById = new Map(localChars.map((c) => [c.id, c]));
+        const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+
         for (const u of updates) {
           if (!u?.mutationId || !u?.charId || !u?.corpsStateJson) continue;
           const dedupeKey = `${u.charId}:${u.mutationId}`;
@@ -1686,8 +1696,8 @@ function WorkbenchApp() {
             continue;
           }
 
-          appliedDiscordMutationKeysRef.current.add(dedupeKey);
           const botState = parsedBot;
+          let persisted = true;
 
           // 1. Update any open own tab for this CORPS character
           setCharTabs((prev) =>
@@ -1699,7 +1709,7 @@ function WorkbenchApp() {
           );
 
           // 2. Persist back to saved cloud record if present
-          const existingCloud = cloudChars.find((c) => c.id === u.charId);
+          const existingCloud = latestCloudById.get(u.charId);
           if (existingCloud) {
             try {
               const prevParsed = JSON.parse(existingCloud.payloadJson || '{}') as CorpsCharacter;
@@ -1710,12 +1720,28 @@ function WorkbenchApp() {
                 updatedAtMs: Date.now(),
               };
               const saved = await saveCloudCharacter(user.uid, nextRec, true);
+              latestCloudById.set(saved.id, saved);
               setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
-            } catch {
-              // non-fatal
+              if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+                void syncCharacterToMySharesAndParties(
+                  user.uid,
+                  ownerAlias,
+                  saved,
+                  myCharShares,
+                  joinedPartyCodes
+                ).catch((err) => console.warn('Discord update share/party sync warning:', err));
+              }
+            } catch (err) {
+              persisted = false;
+              console.error('Failed persisting Discord character update to Cloud:', err);
+              showToast(
+                err instanceof Error
+                  ? `Discord update for ${u.charName || 'character'} failed to save to Cloud: ${err.message}`
+                  : 'Discord character update failed to save to Cloud.'
+              );
             }
           } else {
-            const existingLocal = localChars.find((c) => c.id === u.charId);
+            const existingLocal = latestLocalById.get(u.charId);
             if (existingLocal) {
               try {
                 const prevParsed = JSON.parse(existingLocal.payloadJson || '{}') as CorpsCharacter;
@@ -1726,13 +1752,19 @@ function WorkbenchApp() {
                   updatedAtMs: Date.now(),
                 };
                 const nextLocal = await upsertLocalCharacterAsync(nextRec);
+                latestLocalById.set(nextRec.id, nextRec);
                 setLocalChars(nextLocal);
-              } catch {
-                // non-fatal
+              } catch (err) {
+                persisted = false;
+                console.error('Failed persisting Discord character update locally:', err);
               }
             }
           }
-          ackIds.push(u.mutationId);
+
+          if (persisted) {
+            appliedDiscordMutationKeysRef.current.add(dedupeKey);
+            ackIds.push(u.mutationId);
+          }
         }
 
         if (ackIds.length > 0 && !cancelled) {
@@ -1765,7 +1797,7 @@ function WorkbenchApp() {
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [user?.uid, cloudRosterReady, cloudChars, localChars]);
+  }, [user?.uid, cloudRosterReady, cloudChars, localChars, myCharShares, joinedPartyCodes]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -3847,6 +3879,7 @@ function WorkbenchApp() {
     const targetTab = charTabs.find((t) => t.tabId === tabId);
     if (!targetTab || targetTab.kind === 'shared') return;
     setCharSaving(true);
+    setCharSaveError(false);
     setCharSaveStatus('');
     try {
       const srcChar = targetTab.character;
@@ -3886,11 +3919,17 @@ function WorkbenchApp() {
         );
         suppressEditMarkRef.current = true;
         setCharTabs((prev) =>
-          prev.map((t) =>
-            t.tabId === tabId
-              ? { ...t, character: charPayload, recordId: saved.id, storage: 'cloud', dirty: false }
-              : t
-          )
+          prev.map((t) => {
+            if (t.tabId !== tabId) return t;
+            const editedDuringSave = t.character !== srcChar;
+            return {
+              ...t,
+              character: editedDuringSave ? { ...t.character, id: saved.id } : charPayload,
+              recordId: saved.id,
+              storage: 'cloud',
+              dirty: editedDuringSave,
+            };
+          })
         );
         // Auto-mirror updated character snapshot to all active Character Shares & joined Parties
         const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
@@ -3901,13 +3940,21 @@ function WorkbenchApp() {
             saved,
             myCharShares,
             joinedPartyCodes
-          ).catch((err) => console.error('Live char share/party sync error:', err));
+          ).catch((err) => {
+            console.error('Live char share/party sync error:', err);
+            showToast(
+              err instanceof Error
+                ? `Saved to Cloud, but Share/Party sync failed: ${err.message}`
+                : 'Saved to Cloud, but Share/Party sync failed.'
+            );
+          });
         }
         const msg = saveAsNew
           ? `Saved new copy "${saved.name}" to Cloud.`
           : isExistingCloudDoc
             ? `Updated "${saved.name}" in Cloud.`
             : `Saved "${saved.name}" to Cloud.`;
+        setCharSaveError(false);
         setCharSaveStatus(msg);
         showToast(msg);
       } else {
@@ -3915,20 +3962,29 @@ function WorkbenchApp() {
         setLocalChars(next);
         suppressEditMarkRef.current = true;
         setCharTabs((prev) =>
-          prev.map((t) =>
-            t.tabId === tabId
-              ? { ...t, character: charPayload, recordId: rec.id, storage: 'local', dirty: false }
-              : t
-          )
+          prev.map((t) => {
+            if (t.tabId !== tabId) return t;
+            const editedDuringSave = t.character !== srcChar;
+            return {
+              ...t,
+              character: editedDuringSave ? { ...t.character, id: rec.id } : charPayload,
+              recordId: rec.id,
+              storage: 'local',
+              dirty: editedDuringSave,
+            };
+          })
         );
         const msg = saveAsNew
           ? `Saved new copy "${rec.name}" to Browser storage.`
           : `Saved "${rec.name}" to Browser storage.`;
+        setCharSaveError(false);
         setCharSaveStatus(msg);
         showToast(msg);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save operative.';
+      console.error('Failed saving character:', err);
+      setCharSaveError(true);
       setCharSaveStatus(msg);
       showToast(msg);
     } finally {
@@ -3942,6 +3998,7 @@ function WorkbenchApp() {
       return;
     }
     setCharSaving(true);
+    setCharSaveError(false);
     try {
       const alreadyInCloud = cloudChars.some((c) => c.id === rec.id);
       const saved = await saveCloudCharacter(
@@ -3971,11 +4028,21 @@ function WorkbenchApp() {
           saved,
           myCharShares,
           joinedPartyCodes
-        ).catch((err) => console.error('Live char share/party sync error:', err));
+        ).catch((err) => {
+          console.error('Live char share/party sync error:', err);
+          showToast('Synced to Cloud, but Share/Party sync failed.');
+        });
       }
-      showToast(`Synced "${saved.name}" to Cloud.`);
+      const msg = `Synced "${saved.name}" to Cloud.`;
+      setCharSaveError(false);
+      setCharSaveStatus(msg);
+      showToast(msg);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to sync character to Cloud.');
+      const msg = err instanceof Error ? err.message : 'Failed to sync character to Cloud.';
+      console.error('Failed syncing local character to Cloud:', err);
+      setCharSaveError(true);
+      setCharSaveStatus(msg);
+      showToast(msg);
     } finally {
       setCharSaving(false);
     }
@@ -5183,6 +5250,7 @@ function WorkbenchApp() {
             }}
             savingBusy={charSaving}
             saveStatus={charSaveStatus}
+            saveStatusIsError={charSaveError}
             onSaveEabaCharacter={handleSaveEabaCharacter}
             dossierViewers={dossierViewers}
           />
@@ -5195,6 +5263,7 @@ function WorkbenchApp() {
             onSelectStTab={(tabId) => {
               setActiveStTabId(tabId);
               setStCloudSaveStatus('');
+              setStCloudSaveError(false);
             }}
             onNewStTab={handleNewStTab}
             onCloseStTab={handleCloseStTab}
@@ -5225,6 +5294,7 @@ function WorkbenchApp() {
             cloudSavedRecords={cloudSpaceTimeChars}
             cloudSaving={stCloudSaving}
             cloudSaveStatus={stCloudSaveStatus}
+            cloudSaveIsError={stCloudSaveError}
             onSaveToCloud={handleSaveSpaceTimeToCloud}
             onDeleteCloudRecord={handleDeleteCloudSpaceTime}
             onRequestSignIn={() => void handleSignIn()}

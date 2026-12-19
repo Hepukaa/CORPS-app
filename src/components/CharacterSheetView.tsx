@@ -261,6 +261,7 @@ interface CharacterSheetViewProps {
   onOpenPartyInSidebar?: (partyCode?: string) => void;
   savingBusy: boolean;
   saveStatus: string;
+  saveStatusIsError?: boolean;
   onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
   dossierViewers?: {
     accounts: Array<{
@@ -524,6 +525,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onOpenPartyInSidebar,
   savingBusy,
   saveStatus,
+  saveStatusIsError = false,
   onSaveEabaCharacter,
   dossierViewers = null,
 }) => {
@@ -3524,7 +3526,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           {(saveStatus || liveNotice) && (
             <span
               aria-live="polite"
-              className="text-[11px] font-mono-num text-[var(--ok)] mr-1"
+              className={`text-[11px] font-mono-num mr-1 ${
+                !liveNotice && saveStatusIsError ? 'text-[var(--danger)] font-semibold' : 'text-[var(--ok)]'
+              }`}
             >
               {liveNotice || saveStatus}
             </span>

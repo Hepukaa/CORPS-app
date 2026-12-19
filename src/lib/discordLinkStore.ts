@@ -51,6 +51,26 @@ function tsToMs(value: unknown): number {
   return Date.now();
 }
 
+const DISCORD_UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(str: string): number {
+  return DISCORD_UTF8_ENCODER.encode(str).byteLength;
+}
+
+function clampUtf8(str: unknown, maxBytes: number): string {
+  const s = String(str ?? '');
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let bytes = 0;
+  let out = '';
+  for (const ch of s) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 export function sanitizeCharDocId(rawId: string, idx = 0): string {
   const cleaned = String(rawId || '')
     .trim()
@@ -272,7 +292,7 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   force?: boolean;
 }): Promise<{ syncedCount: number; writtenCount: number; deletedCount: number }> {
   const { uid, linkKey, discordId, characters, builds, force = false } = params;
-  const cleanUsername = (params.discordUsername || 'DiscordUser').trim().slice(0, 64) || 'DiscordUser';
+  const cleanUsername = clampUtf8((params.discordUsername || 'DiscordUser').trim(), 64) || 'DiscordUser';
   const linkPath = `discord_links/${linkKey}`;
 
   try {
@@ -334,38 +354,40 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       }
       keptIds.add(docId);
 
-      const cleanName = (item.name || 'Unnamed Character').trim().slice(0, 100) || 'Unnamed Character';
+      const cleanName = clampUtf8((item.name || 'Unnamed Character').trim(), 100) || 'Unnamed Character';
       const system: 'CORPS' | 'SpaceTime' = item.system === 'CORPS' ? 'CORPS' : 'SpaceTime';
-      const discordText = String(item.discordText || '').slice(0, 1950);
+      const discordText = clampUtf8(item.discordText || '', 1950);
       const embed = sanitizeEmbedForFirestore(item.embed, cleanName);
       const rollables = sanitizeRollablesForFirestore(item.rollables);
       const photoUrl =
-        typeof item.photoUrl === 'string' && /^https:\/\//i.test(item.photoUrl) && item.photoUrl.length <= 2048
+        typeof item.photoUrl === 'string' && /^https:\/\//i.test(item.photoUrl) && utf8ByteLength(item.photoUrl) <= 2048
           ? item.photoUrl
           : '';
-      const photoCaption = String(item.photoCaption || '').trim().slice(0, 160);
+      const photoCaption = clampUtf8((item.photoCaption || '').trim(), 160);
 
       let photoDataUrl =
         typeof item.photoDataUrl === 'string' &&
         item.photoDataUrl.startsWith('data:image/') &&
-        item.photoDataUrl.length <= MAX_PHOTO_DATA_URL_LEN
+        utf8ByteLength(item.photoDataUrl) <= MAX_PHOTO_DATA_URL_LEN
           ? item.photoDataUrl
           : '';
 
       const corpsStateJson =
-        system === 'CORPS' && typeof item.corpsStateJson === 'string' && item.corpsStateJson.length <= 178_000
+        system === 'CORPS' &&
+        typeof item.corpsStateJson === 'string' &&
+        utf8ByteLength(item.corpsStateJson) <= 178_000
           ? item.corpsStateJson
           : '';
 
       // Stay well below Firestore's 1 MiB document size limit
       const baseOverhead =
-        discordText.length +
-        JSON.stringify(embed).length +
-        JSON.stringify(rollables).length +
-        photoUrl.length +
-        photoCaption.length +
-        corpsStateJson.length;
-      if (photoDataUrl && baseOverhead + photoDataUrl.length > 860_000) {
+        utf8ByteLength(discordText) +
+        utf8ByteLength(JSON.stringify(embed)) +
+        utf8ByteLength(JSON.stringify(rollables)) +
+        utf8ByteLength(photoUrl) +
+        utf8ByteLength(photoCaption) +
+        utf8ByteLength(corpsStateJson);
+      if (photoDataUrl && baseOverhead + utf8ByteLength(photoDataUrl) > 860_000) {
         photoDataUrl = '';
       }
 
@@ -441,19 +463,19 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
           id: docId,
           linkKey,
           ownerId: uid,
-          name: String(b.name || 'Unnamed Build').trim().slice(0, 120) || 'Unnamed Build',
-          category: String(b.category || 'equipment').trim().slice(0, 40) || 'equipment',
-          subTab: String(b.subTab || '').trim().slice(0, 40),
+          name: clampUtf8(String(b.name || 'Unnamed Build').trim(), 120) || 'Unnamed Build',
+          category: clampUtf8(String(b.category || 'equipment').trim(), 40) || 'equipment',
+          subTab: clampUtf8(String(b.subTab || '').trim(), 40),
           tl: Number.isFinite(Number(b.tl)) ? Math.max(0, Math.min(50, Number(b.tl))) : 10,
-          dv: String(b.dv || '—').slice(0, 64),
-          init: String(b.init || '0').slice(0, 32),
-          rm: String(b.rm || '—').slice(0, 32),
-          av: String(b.av || '—').slice(0, 64),
+          dv: clampUtf8(b.dv || '—', 64),
+          init: clampUtf8(b.init || '0', 32),
+          rm: clampUtf8(b.rm || '—', 32),
+          av: clampUtf8(b.av || '—', 64),
           massKg: Number.isFinite(Number(b.massKg)) ? Math.max(0, Math.min(100_000_000, Number(b.massKg))) : 0,
           size: Number.isFinite(Number(b.size)) ? Math.max(-50, Math.min(100, Number(b.size))) : 0,
           costCr: Number.isFinite(Number(b.costCr)) ? Math.max(0, Math.min(1_000_000_000_000, Number(b.costCr))) : 0,
-          notes: String(b.notes || '').slice(0, 1200),
-          equipJson: String(b.equipJson || '').slice(0, 20_000),
+          notes: clampUtf8(b.notes || '', 1200),
+          equipJson: utf8ByteLength(String(b.equipJson || '')) <= 20_000 ? String(b.equipJson || '') : '',
           createdAt: existingBuild?.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         };

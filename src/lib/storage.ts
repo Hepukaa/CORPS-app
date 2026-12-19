@@ -167,8 +167,25 @@ export function makeSafeId(prefix = 'b'): string {
   return raw.slice(0, 64);
 }
 
-function clampStr(v: unknown, max: number): string {
-  return String(v ?? '').trim().slice(0, max);
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(str: string): number {
+  return UTF8_ENCODER.encode(str).byteLength;
+}
+
+/** Trim and clamp a string so its UTF-8 byte size never exceeds Firestore rule limits. */
+function clampStr(v: unknown, maxBytes: number): string {
+  const s = String(v ?? '').trim();
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let bytes = 0;
+  let out = '';
+  for (const ch of s) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out.trimEnd();
 }
 
 const VALID_CATEGORIES = new Set<BuildCategory>([
@@ -1311,7 +1328,8 @@ function splitCharacterPayloadForCloud(
   maxInlineBytes = MAX_CLOUD_INLINE_BYTES
 ): { mainPayloadJson: string; offloadedMedia: OffloadedMediaItem[] } {
   const raw = String(payloadJson || '{}');
-  if (raw.length <= maxInlineBytes && !raw.includes(CLOUD_MEDIA_PREFIX)) {
+  const rawBytes = utf8ByteLength(raw);
+  if (rawBytes <= maxInlineBytes && !raw.includes(CLOUD_MEDIA_PREFIX)) {
     return { mainPayloadJson: raw, offloadedMedia: [] };
   }
   try {
@@ -1339,12 +1357,12 @@ function splitCharacterPayloadForCloud(
     }
     order.push(activeIdx);
 
-    let approxSize = raw.length;
+    let approxSize = rawBytes;
     for (const idx of order) {
       if (approxSize <= maxInlineBytes) break;
       const ph = nextPhotos[idx];
       if (!ph || typeof ph.imageData !== 'string' || !ph.imageData.startsWith('data:')) continue;
-      if (ph.imageData.length > MAX_SINGLE_MEDIA_DOC_BYTES) {
+      if (utf8ByteLength(ph.imageData) > MAX_SINGLE_MEDIA_DOC_BYTES) {
         throw new Error(
           `Media item "${ph.caption || `#${idx + 1}`}" exceeds the 750 KB single-file cloud limit. Use a direct https:// URL or a smaller clip.`
         );
@@ -1360,7 +1378,7 @@ function splitCharacterPayloadForCloud(
         ph.mediaType === 'video' || ph.imageData.startsWith('data:video/') ? 'video' : 'image';
       offloadedMedia.push({ mediaId, imageData: ph.imageData, mediaType });
       const pointer = `${CLOUD_MEDIA_PREFIX}${mediaId}`;
-      approxSize -= Math.max(0, ph.imageData.length - pointer.length);
+      approxSize -= Math.max(0, utf8ByteLength(ph.imageData) - utf8ByteLength(pointer));
       ph.imageData = pointer;
     }
 
@@ -1440,7 +1458,16 @@ async function syncCharacterMediaSubcollection(
       continue;
     }
     const ref = getMediaDocRef(scope, m.mediaId);
-    if (prev) {
+    let docExists = Boolean(prev);
+    if (!docExists) {
+      try {
+        const mediaSnap = await getDoc(ref);
+        docExists = mediaSnap.exists();
+      } catch {
+        // Proceed with create attempt if existence check fails
+      }
+    }
+    if (docExists) {
       await updateDoc(ref, {
         imageData: m.imageData,
         mediaType: m.mediaType,
@@ -1546,7 +1573,7 @@ export async function listCloudCharacters(uid: string): Promise<SavedCharacterRe
     const q = query(
       collection(db, 'users', uid, 'characters'),
       where('ownerId', '==', uid),
-      limit(60)
+      limit(200)
     );
     const snap = await getDocs(q);
     return snap.docs
@@ -1611,8 +1638,10 @@ export async function saveCloudCharacter(
   const userScope: CloudMediaScope = { kind: 'user', uid, charId: safeId };
   const fullPayload = await hydrateCharacterPayloadMedia(String(rec.payloadJson || '{}'), userScope);
   const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(fullPayload);
-  if (mainPayloadJson.length > 790000) {
-    throw new Error('Character sheet text/equipment data exceeds 790 KB cloud limit.');
+  if (utf8ByteLength(mainPayloadJson) > 790000) {
+    throw new Error(
+      'Character sheet text/equipment images exceed the 790 KB cloud limit. Try removing or replacing large item thumbnails with https:// URLs.'
+    );
   }
 
   let exists = Boolean(_isExistingCloudDoc);
@@ -2047,7 +2076,7 @@ async function upsertSingleCharShareItem(
     rec.storage === 'cloud' ? { kind: 'user', uid, charId: safeCharId } : undefined
   );
   const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(hydratedPayload);
-  if (mainPayloadJson.length > 790000) {
+  if (utf8ByteLength(mainPayloadJson) > 790000) {
     throw new Error(`Character "${cleanName}" exceeds 790 KB limit for live sharing even after offloading photos.`);
   }
 
@@ -2835,7 +2864,7 @@ export async function linkCharacterToParty(
     rec.storage === 'cloud' ? { kind: 'user', uid, charId: safeCharId } : undefined
   );
   const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(hydratedPayload);
-  if (mainPayloadJson.length > 790000) {
+  if (utf8ByteLength(mainPayloadJson) > 790000) {
     throw new Error('Character dossier exceeds 790 KB cloud limit even after offloading photos.');
   }
   const ref = doc(db, 'parties', partyCode, 'members', safeCharId);
