@@ -89,7 +89,9 @@ import {
   ST_NATIVE_LANGUAGES,
   ST_SKILL_CATALOG,
   ST_TRAITS_CATALOG,
+  STSkillCategory,
   STTraitCatalogEntry,
+  resolveSkillForSystem,
 } from '../data/spacetimeCatalog';
 import {
   CharEquipmentItem,
@@ -412,6 +414,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   // Skill catalog picker, folding, sorting & drag-to-reorder state
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
   const [skillCatalogSearch, setSkillCatalogSearch] = useState('');
+  const [skillCatalogCatFilter, setSkillCatalogCatFilter] = useState<'all' | STSkillCategory>('all');
+  const [skillCatalogSourceFilter, setSkillCatalogSourceFilter] = useState<'active' | 'all'>('active');
   const [skillSort, setSkillSort] = useState<'custom' | 'name' | 'level' | 'cost' | 'attr'>('custom');
   const [collapsedSkillIds, setCollapsedSkillIds] = useState<Record<string, boolean>>({});
   const [dragSkillId, setDragSkillId] = useState<string | null>(null);
@@ -458,12 +462,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [traitCatalogOpen, setTraitCatalogOpen] = useState(false);
   const [traitSearch, setTraitSearch] = useState('');
   const [traitCatFilter, setTraitCatFilter] = useState<'all' | STDisadCategory>('all');
-  const [traitSourceFilter, setTraitSourceFilter] = useState<'all' | 'spacetime' | 'timelords'>('all');
+  const [traitSourceFilter, setTraitSourceFilter] = useState<'active' | 'all' | 'spacetime' | 'timelords'>('active');
   const [traitPoolOverride, setTraitPoolOverride] = useState<'auto' | STPoolType>('auto');
   const [dragTrait, setDragTrait] = useState<STTraitCatalogEntry | null>(null);
   const [traitDropOver, setTraitDropOver] = useState(false);
   const [customAttrMaxKey, setCustomAttrMaxKey] = useState<STAttrKey>('STR');
-  const [customAttrMaxCap, setCustomAttrMaxCap] = useState<number>(14);
+  const [customAttrMaxCap, setCustomAttrMaxCap] = useState<number>(15);
 
   // Custom item quick-add state
   const [customKind, setCustomKind] = useState<'ranged' | 'hth' | 'armor' | 'gear' | 'enh'>('gear');
@@ -473,6 +477,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [customDv, setCustomDv] = useState(12);
   const [customAv, setCustomAv] = useState(8);
 
+  const activeRuleset: 'spacetime' | 'timelords' =
+    character.skillCostMode === 'timelords_2e' ? 'timelords' : 'spacetime';
+  const isTimeLords = activeRuleset === 'timelords';
+
+  const getDisadCategoryCap = (cat: STDisadCategory): number | null => {
+    if (cat === 'advantage' || cat === 'other') return null;
+    if (cat === 'weight') return 10;
+    if (cat === 'attr_max') return isTimeLords ? 10 : 20;
+    if (cat === 'friends') return 40;
+    return 20;
+  };
+
   const derived = useMemo(() => calcSpaceTimeCharacter(character), [character]);
   const locked = Boolean(character.locked);
 
@@ -480,18 +496,47 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     const q = traitSearch.trim().toLowerCase();
     return ST_TRAITS_CATALOG.filter((entry) => {
       if (traitCatFilter !== 'all' && entry.category !== traitCatFilter) return false;
-      if (traitSourceFilter !== 'all' && entry.source !== traitSourceFilter) return false;
+      if (traitSourceFilter === 'active') {
+        if (entry.source !== 'both' && entry.source !== activeRuleset) return false;
+      } else if (traitSourceFilter !== 'all') {
+        if (entry.source !== 'both' && entry.source !== traitSourceFilter) return false;
+      }
       if (!q) return true;
       return (
         entry.name.toLowerCase().includes(q) ||
         entry.summary.toLowerCase().includes(q) ||
+        entry.pageRef.toLowerCase().includes(q) ||
         ST_DISAD_CATEGORY_INFO[entry.category].label.toLowerCase().includes(q)
       );
     });
-  }, [traitSearch, traitCatFilter, traitSourceFilter]);
+  }, [traitSearch, traitCatFilter, traitSourceFilter, activeRuleset]);
 
   const handleAddCatalogTrait = (entry: STTraitCatalogEntry) => {
-    const chosenPool: STPoolType = traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
+    const chosenPool: STPoolType = entry.apOnly
+      ? 'A'
+      : traitPoolOverride === 'auto'
+        ? entry.defaultPool
+        : traitPoolOverride;
+
+    // Illiterate (ST p. 37) syncs directly with character.illiterate / illiteratePool
+    if (entry.togglesIlliterate) {
+      updateChar((p) => {
+        const nextIllit = !p.illiterate;
+        onNotify(
+          nextIllit
+            ? `Enabled Illiterate (ST p. 37 — refunds 50% of level-14 base language into ${
+                chosenPool === 'A' ? 'AP' : 'SP'
+              }).`
+            : 'Cleared Illiterate disadvantage.'
+        );
+        return {
+          ...p,
+          illiterate: nextIllit,
+          illiteratePool: chosenPool,
+        };
+      });
+      return;
+    }
 
     // Weight catalog traits directly control the Weight box (weightMod / weightPool) so actual kg,
     // Body/Bruise Points, and permanent encumbrance update without double-counting points.
@@ -528,6 +573,36 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           }))
         : undefined;
 
+    // Paired AP + SP entry (e.g. TimeLords 2e Age, TL p. 39: +4 AP & +30 SP per year over 16)
+    if (entry.pairedSpValue !== undefined) {
+      updateChar((p) => {
+        const apRow = {
+          id: makeStId('tr'),
+          name: `${entry.name} [AP]`,
+          value: entry.defaultValue,
+          pool: 'A' as STPoolType,
+          category: entry.category,
+          note: entry.summary,
+          ...(mods ? { modifiers: mods } : {}),
+          ...(entry.highlightColor ? { highlightColor: entry.highlightColor } : {}),
+        };
+        const spRow = {
+          id: makeStId('tr'),
+          name: `${entry.name} [SP]`,
+          value: entry.pairedSpValue!,
+          pool: 'S' as STPoolType,
+          category: entry.category,
+          note: entry.summary,
+          ...(entry.highlightColor ? { highlightColor: entry.highlightColor } : {}),
+        };
+        const apStr = entry.defaultValue > 0 ? `+${entry.defaultValue}` : `${entry.defaultValue}`;
+        const spStr = entry.pairedSpValue! > 0 ? `+${entry.pairedSpValue}` : `${entry.pairedSpValue}`;
+        onNotify(`Added "${entry.name}" (${apStr} AP & ${spStr} SP).`);
+        return { ...p, traits: [...p.traits, apRow, spRow] };
+      });
+      return;
+    }
+
     updateChar((p) => {
       const nextTraits = [
         ...p.traits,
@@ -542,29 +617,34 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           ...(entry.highlightColor ? { highlightColor: entry.highlightColor } : {}),
         },
       ];
-      if (entry.defaultValue < 0 && entry.category !== 'advantage') {
+      const cap = getDisadCategoryCap(entry.category);
+      if (entry.defaultValue < 0 && cap !== null) {
         const weightBase = entry.category === 'weight' ? Math.abs(p.weightMod || 0) * 5 : 0;
         const sumCat =
           weightBase +
           nextTraits
             .filter((x) => (x.category || 'other') === entry.category && x.value < 0)
             .reduce((acc, x) => acc + Math.abs(x.value), 0);
-        if (sumCat > 20) {
+        if (sumCat > cap) {
           onNotify(
-            `Added "${entry.name}" — Warning: ${ST_DISAD_CATEGORY_INFO[entry.category].label} now totals ${sumCat} pts (SpaceTime cap is 20 AP/SP per type).`
+            `Added "${entry.name}" — Warning: ${ST_DISAD_CATEGORY_INFO[entry.category].label} now totals ${sumCat} pts (cap is ${cap} AP/SP).`
           );
           return { ...p, traits: nextTraits };
         }
       }
       const valStr = entry.defaultValue > 0 ? `+${entry.defaultValue}` : `${entry.defaultValue}`;
-      onNotify(`Added "${entry.name}" (${valStr} ${chosenPool === 'A' ? 'AP' : 'SP'}).`);
+      onNotify(
+        `Added "${entry.name}" (${valStr} ${chosenPool === 'A' ? 'AP' : 'SP'}${entry.apOnly ? ' — AP ONLY' : ''}).`
+      );
       return { ...p, traits: nextTraits };
     });
   };
 
   const handleAddCustomAttrMax = () => {
-    const cap = Math.max(5, Math.min(19, Math.round(customAttrMaxCap)));
-    const pts = -(20 - cap); // SpaceTime p. 22: 1 AP or SP per -1 below normal human max of 20
+    const minCap = isTimeLords ? 10 : 10;
+    const cap = Math.max(minCap, Math.min(19, Math.round(customAttrMaxCap)));
+    const pts = -((20 - cap) * 2); // ST p. 22 / TL p. 39: +2 AP/SP per point below normal human max of 20
+    const attrMaxCap = isTimeLords ? 10 : 20;
     const chosenPool: STPoolType = traitPoolOverride === 'auto' ? 'A' : traitPoolOverride;
     const name = `${customAttrMaxKey} Maximum ${cap}`;
     updateChar((p) => {
@@ -576,20 +656,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           value: pts,
           pool: chosenPool,
           category: 'attr_max' as STDisadCategory,
-          note: `SpaceTime p. 22: 1 AP/SP per −1 below normal max 20 (${customAttrMaxKey} cannot exceed ${cap}).`,
+          note: `${isTimeLords ? 'TL p. 39' : 'ST p. 22'}: +2 AP/SP per −1 below normal max 20 (${customAttrMaxKey} cannot exceed ${cap}, also caps augmented max; cap ${attrMaxCap} AP/SP).`,
         },
       ];
       const sumCat = nextTraits
         .filter((x) => (x.category || 'other') === 'attr_max' && x.value < 0)
         .reduce((acc, x) => acc + Math.abs(x.value), 0);
       const curBase = p.attrs[customAttrMaxKey]?.base ?? 10;
-      if (curBase > cap) {
+      const curAug = curBase + (p.attrs[customAttrMaxKey]?.adj ?? 0);
+      if (curBase > cap || curAug > cap) {
         onNotify(
-          `Added "${name}" (${pts} ${chosenPool === 'A' ? 'AP' : 'SP'}) — Note: current ${customAttrMaxKey} is ${curBase} (exceeds max ${cap}).`
+          `Added "${name}" (${pts} ${chosenPool === 'A' ? 'AP' : 'SP'}) — Note: current ${customAttrMaxKey} is ${curBase}${curAug !== curBase ? ` (aug ${curAug})` : ''} (exceeds max ${cap}).`
         );
-      } else if (sumCat > 20) {
+      } else if (sumCat > attrMaxCap) {
         onNotify(
-          `Added "${name}" — Warning: Attribute Maximums now total ${sumCat} pts (SpaceTime cap is 20 AP/SP).`
+          `Added "${name}" — Warning: Attribute Maximums now total ${sumCat} pts (${isTimeLords ? 'TimeLords 2E' : 'SpaceTime'} cap is ${attrMaxCap} AP/SP).`
         );
       } else {
         onNotify(`Added "${name}" (${pts} ${chosenPool === 'A' ? 'AP' : 'SP'}).`);
@@ -1095,16 +1176,31 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   // ── FILTERED SKILL CATALOG & FORGE BUILDS ──────────────────────────────────
 
+  const skillCatalogCategories = useMemo(
+    () => Array.from(new Set(ST_SKILL_CATALOG.map((s) => s.category))),
+    []
+  );
+
   const filteredSkillCatalog = useMemo(() => {
     const q = skillCatalogSearch.trim().toLowerCase();
-    if (!q) return ST_SKILL_CATALOG;
-    return ST_SKILL_CATALOG.filter(
-      (s) =>
+    return ST_SKILL_CATALOG.filter((s) => {
+      const res = resolveSkillForSystem(s, activeRuleset);
+      if (skillCatalogSourceFilter === 'active' && !res.availableInSystem) return false;
+      if (skillCatalogCatFilter !== 'all' && s.category !== skillCatalogCatFilter) return false;
+      if (!q) return true;
+      return (
         s.name.toLowerCase().includes(q) ||
+        s.abbr.toLowerCase().includes(q) ||
+        (res.abbr || '').toLowerCase().includes(q) ||
+        (s.spacetime?.abbr || '').toLowerCase().includes(q) ||
+        (s.timelords?.abbr || '').toLowerCase().includes(q) ||
         s.category.toLowerCase().includes(q) ||
-        (s.attrs || [s.attr]).join('/').toLowerCase().includes(q)
-    );
-  }, [skillCatalogSearch]);
+        s.pageRef.toLowerCase().includes(q) ||
+        (res.attrs.length > 0 ? res.attrs.join('/') : 'no attr').toLowerCase().includes(q) ||
+        (res.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [skillCatalogSearch, skillCatalogCatFilter, skillCatalogSourceFilter, activeRuleset]);
 
   const filteredForgeBuilds = useMemo(() => {
     const q = equipDockSearch.trim().toLowerCase();
@@ -2343,7 +2439,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   className="text-xs font-bold text-[var(--ink-main)]"
                   title="Max 20 AP/SP bonus per disadvantage category (SpaceTime pp. 22–23)"
                 >
-                  Traits &amp; Disads <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">(20 cap/type)</span>
+                  Traits &amp; Disads{' '}
+                  <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">
+                    ({isTimeLords ? 'TL 2E' : 'ST 1988'})
+                  </span>
                 </span>
                 {!locked && (
                   <div className="flex items-center gap-1">
@@ -2385,7 +2484,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       type="text"
                       value={traitSearch}
                       onChange={(e) => setTraitSearch(e.target.value)}
-                      placeholder={`Search ${ST_TRAITS_CATALOG.length} SpaceTime & TimeLords ads/disads…`}
+                      placeholder={`Search ${ST_TRAITS_CATALOG.length} SpaceTime & TimeLords ads/disads (name, page)…`}
                       className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
                     />
                     {traitSearch && (
@@ -2406,21 +2505,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
                     >
                       <option value="all">All Types ({ST_TRAITS_CATALOG.length})</option>
-                      <option value="advantage">Advantages (+)</option>
+                      <option value="advantage">Advantages (TL AP)</option>
                       <option value="psych">Psych / Phobias</option>
-                      <option value="handicap">Handicaps</option>
+                      <option value="handicap">Handicaps (ST)</option>
                       <option value="attr_max">Attribute Max</option>
                       <option value="enemy">Enemies / Hunted</option>
+                      <option value="friends">Friends / Oblig. (TL)</option>
                       <option value="weight">Weight &amp; Build</option>
-                      <option value="other">Other Disads</option>
+                      <option value="other">Age / Illit. / Vuln.</option>
                     </select>
                     <select
                       value={traitSourceFilter}
                       onChange={(e) =>
-                        setTraitSourceFilter(e.target.value as 'all' | 'spacetime' | 'timelords')
+                        setTraitSourceFilter(e.target.value as 'active' | 'all' | 'spacetime' | 'timelords')
                       }
                       className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
                     >
+                      <option value="active">Active ({isTimeLords ? 'TL 2E' : 'ST 1988'})</option>
                       <option value="all">All Books</option>
                       <option value="spacetime">SpaceTime (1988)</option>
                       <option value="timelords">TimeLords 2E</option>
@@ -2428,7 +2529,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <select
                       value={traitPoolOverride}
                       onChange={(e) => setTraitPoolOverride(e.target.value as 'auto' | STPoolType)}
-                      title="Choose whether added catalog traits use their default pool or go directly into AP or SP"
+                      title="Choose whether added catalog traits use their default pool or go directly into AP or SP (TL 2E Advantages are always AP ONLY)"
                       className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
                     >
                       <option value="auto">Pool: Default</option>
@@ -2437,16 +2538,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </select>
                   </div>
 
-                  {/* Active Disadvantage 20-pt Category Cap Tracker */}
-                  {(['psych', 'handicap', 'attr_max', 'enemy', 'weight', 'other'] as STDisadCategory[]).some(
+                  {/* Active Disadvantage Ruleset Category Cap Tracker */}
+                  {(['psych', 'handicap', 'attr_max', 'enemy', 'friends', 'weight', 'other'] as STDisadCategory[]).some(
                     (c) => (derived.disadCategoryTotals[c] || 0) > 0
                   ) && (
                     <div className="flex flex-wrap items-center gap-1 text-[9.5px] font-mono-num">
-                      {(['psych', 'handicap', 'attr_max', 'enemy', 'weight', 'other'] as STDisadCategory[])
+                      {(['psych', 'handicap', 'attr_max', 'enemy', 'friends', 'weight', 'other'] as STDisadCategory[])
                         .filter((c) => (derived.disadCategoryTotals[c] || 0) > 0)
                         .map((c) => {
                           const tot = derived.disadCategoryTotals[c] || 0;
-                          const over = tot > 20;
+                          const cap = getDisadCategoryCap(c);
+                          const over = cap !== null && tot > cap;
                           return (
                             <span
                               key={c}
@@ -2456,19 +2558,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
                               }`}
                             >
-                              {ST_DISAD_CATEGORY_INFO[c].label.split(' ')[0]} {tot}/20
+                              {ST_DISAD_CATEGORY_INFO[c].label.split(' ')[0]} {tot}
+                              {cap !== null ? `/${cap}` : ''}
                             </span>
                           );
                         })}
                     </div>
                   )}
 
-                  {/* Custom Attribute Maximum Builder (SpaceTime p. 22: 1 AP/SP per -1 below normal max 20) */}
+                  {/* Custom Attribute Maximum Builder (ST p. 22 / TL p. 39: +2 AP/SP per -1 below normal max 20) */}
                   {traitCatFilter === 'attr_max' && (
                     <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] space-y-1">
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="font-bold text-[var(--ink-main)]">Custom Attribute Max</span>
-                        <span className="text-[var(--ink-muted)] font-mono-num">1 pt per −1 below 20</span>
+                        <span className="text-[var(--ink-muted)] font-mono-num">
+                          +2 pts per −1 below 20 (cap {isTimeLords ? '10 TL' : '20 ST'})
+                        </span>
                       </div>
                       <div className="flex items-center gap-1 text-[10.5px]">
                         <select
@@ -2489,9 +2594,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           onChange={(e) => setCustomAttrMaxCap(Number(e.target.value))}
                           className="px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono-num cursor-pointer"
                         >
-                          {Array.from({ length: 15 }, (_, idx) => 19 - idx).map((capVal) => (
+                          {Array.from({ length: 10 }, (_, idx) => 19 - idx).map((capVal) => (
                             <option key={capVal} value={capVal}>
-                              Max {capVal} (−{20 - capVal})
+                              Max {capVal} (−{(20 - capVal) * 2})
                             </option>
                           ))}
                         </select>
@@ -2500,7 +2605,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           onClick={handleAddCustomAttrMax}
                           className="ml-auto px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer shrink-0"
                         >
-                          + −{20 - customAttrMaxCap}
+                          + −{(20 - customAttrMaxCap) * 2}
                           {traitPoolOverride === 'auto' ? 'A' : traitPoolOverride}
                         </button>
                       </div>
@@ -2514,13 +2619,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       </div>
                     ) : (
                       filteredTraitCatalog.map((entry) => {
-                        const targetPool: STPoolType =
-                          traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
-                        const isAdv = entry.defaultValue > 0;
-                        const valLabel = `${isAdv ? '+' : ''}${entry.defaultValue}${targetPool}`;
+                        const targetPool: STPoolType = entry.apOnly
+                          ? 'A'
+                          : traitPoolOverride === 'auto'
+                            ? entry.defaultPool
+                            : traitPoolOverride;
+                        const isAdv = entry.kind === 'advantage' || entry.defaultValue > 0;
+                        const valLabel =
+                          entry.pairedSpValue !== undefined
+                            ? `${entry.defaultValue > 0 ? '+' : ''}${entry.defaultValue}A/${entry.pairedSpValue > 0 ? '+' : ''}${entry.pairedSpValue}S`
+                            : `${entry.defaultValue > 0 ? '+' : ''}${entry.defaultValue}${targetPool}`;
                         const isWeightLinked = entry.weightShiftCols !== undefined;
                         const isWeightActive =
                           isWeightLinked && derived.clampedWeightMod === entry.weightShiftCols;
+                        const isIllitLinked = Boolean(entry.togglesIlliterate);
+                        const isIllitActive = isIllitLinked && Boolean(character.illiterate);
+                        const isSpecialActive = isWeightActive || isIllitActive;
                         return (
                           <div
                             key={entry.id}
@@ -2532,7 +2646,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             }}
                             title={entry.summary}
                             className={`px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-grab active:cursor-grabbing hover:bg-[var(--bg-well)] ${
-                              isWeightActive ? 'bg-[var(--accent)]/10' : ''
+                              isSpecialActive ? 'bg-[var(--accent)]/10' : ''
                             }`}
                           >
                             <div className="min-w-0 flex-1">
@@ -2551,8 +2665,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     ? 'ADV'
                                     : entry.category === 'attr_max'
                                       ? 'ATTR MAX'
-                                      : entry.category.toUpperCase()}
+                                      : entry.category === 'friends'
+                                        ? 'FRIENDS'
+                                        : entry.category.toUpperCase()}
                                 </span>
+                                {entry.apOnly && (
+                                  <span
+                                    className="text-[9px] font-mono-num px-1 border border-emerald-500/50 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 shrink-0"
+                                    title="TimeLords 2E p. 38: Advantages must be bought with Attribute Points (AP) ONLY"
+                                  >
+                                    AP ONLY
+                                  </span>
+                                )}
                                 {isWeightLinked && (
                                   <span
                                     className={`text-[9px] font-mono-num px-1 border shrink-0 ${
@@ -2565,11 +2689,31 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     {isWeightActive ? 'ACTIVE' : 'WEIGHT BOX'}
                                   </span>
                                 )}
+                                {isIllitLinked && (
+                                  <span
+                                    className={`text-[9px] font-mono-num px-1 border shrink-0 ${
+                                      isIllitActive
+                                        ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok)]/10 font-bold'
+                                        : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-canvas)]'
+                                    }`}
+                                    title="Synced with the Illiterate checkbox (ST p. 37)"
+                                  >
+                                    {isIllitActive ? 'ACTIVE' : 'ILLITERATE'}
+                                  </span>
+                                )}
                                 {entry.source === 'timelords' && (
                                   <span className="text-[9px] font-mono-num px-1 border border-[var(--accent)]/50 text-[var(--accent)] bg-[var(--accent)]/10 shrink-0">
                                     TL2E
                                   </span>
                                 )}
+                                {entry.source === 'spacetime' && (
+                                  <span className="text-[9px] font-mono-num px-1 border border-[var(--warn)]/50 text-[var(--warn)] bg-[var(--warn)]/10 shrink-0">
+                                    ST88
+                                  </span>
+                                )}
+                                <span className="text-[9px] font-mono-num text-[var(--ink-muted)] shrink-0">
+                                  {entry.pageRef}
+                                </span>
                               </div>
                               <div className="text-[10px] text-[var(--ink-muted)] truncate">
                                 {entry.summary}
@@ -2579,21 +2723,33 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               type="button"
                               onClick={() => handleAddCatalogTrait(entry)}
                               className={`px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border shrink-0 cursor-pointer hover:border-[var(--accent)] ${
-                                isWeightActive
+                                isSpecialActive
                                   ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]'
                                   : isAdv
                                     ? 'border-emerald-500/50 bg-[var(--bg-well)] text-emerald-500'
                                     : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)]'
                               }`}
                               title={
-                                isWeightLinked
-                                  ? isWeightActive
-                                    ? 'Currently active in Weight box — click to reset Weight to 0 (Std)'
-                                    : `Sets Weight Disadvantage to ${entry.weightShiftCols! > 0 ? `+${entry.weightShiftCols}` : entry.weightShiftCols} STR col (${valLabel}) and updates character weight`
-                                  : `Click or drag to add (${valLabel})`
+                                isIllitLinked
+                                  ? isIllitActive
+                                    ? 'Illiterate is currently enabled — click to turn off'
+                                    : 'Enable Illiterate (ST p. 37 — refunds 50% of level-14 base language)'
+                                  : isWeightLinked
+                                    ? isWeightActive
+                                      ? 'Currently active in Weight box — click to reset Weight to 0 (Std)'
+                                      : `Sets Weight Disadvantage to ${entry.weightShiftCols! > 0 ? `+${entry.weightShiftCols}` : entry.weightShiftCols} STR col (${valLabel}) and updates character weight`
+                                    : `Click or drag to add (${valLabel})`
                               }
                             >
-                              {isWeightActive ? `✓ ${valLabel}` : isWeightLinked ? `Set ${valLabel}` : `+ ${valLabel}`}
+                              {isIllitLinked
+                                ? isIllitActive
+                                  ? '✓ Active'
+                                  : 'Toggle'
+                                : isWeightActive
+                                  ? `✓ ${valLabel}`
+                                  : isWeightLinked
+                                    ? `Set ${valLabel}`
+                                    : `+ ${valLabel}`}
                             </button>
                           </div>
                         );
@@ -2777,6 +2933,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               <option value="attr_max">AttrMax</option>
                               <option value="handicap">Handicap</option>
                               <option value="enemy">Enemy</option>
+                              <option value="friends">Friends</option>
                               <option value="weight">Weight</option>
                               <option value="other">Other</option>
                               <option value="advantage">Adv (+)</option>
@@ -2793,16 +2950,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   const nextTraits = p.traits.map((x) =>
                                     x.id === tr.id ? { ...x, value: nextVal } : x
                                   );
-                                  if (nextVal < 0 && cat !== 'advantage') {
+                                  const cap = getDisadCategoryCap(cat);
+                                  if (nextVal < 0 && cap !== null) {
                                     const weightBase = cat === 'weight' ? Math.abs(p.weightMod || 0) * 5 : 0;
                                     const sumCat =
                                       weightBase +
                                       nextTraits
                                         .filter((x) => (x.category || 'other') === cat && x.value < 0)
                                         .reduce((acc, x) => acc + Math.abs(x.value), 0);
-                                    if (sumCat > 20) {
+                                    if (sumCat > cap) {
                                       onNotify(
-                                        `Warning: ${ST_DISAD_CATEGORY_INFO[cat].label} totals ${sumCat} pts (SpaceTime p. 22–23 cap is 20 AP/SP per type).`
+                                        `Warning: ${ST_DISAD_CATEGORY_INFO[cat].label} totals ${sumCat} pts (cap is ${cap} AP/SP).`
                                       );
                                     }
                                   }
@@ -3383,17 +3541,39 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               </div>
 
-              {/* Searchable SpaceTime Skill Catalog Drawer */}
+              {/* Searchable SpaceTime & TimeLords Skill Catalog Drawer */}
               {skillCatalogOpen && !locked && (
                 <div className="p-2.5 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] space-y-1.5">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
                       value={skillCatalogSearch}
                       onChange={(e) => setSkillCatalogSearch(e.target.value)}
-                      placeholder="Filter SpaceTime skills (Pistol, Martial Arts, Vacc Suit, Computer...)"
-                      className="flex-1 px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      placeholder={`Filter ${filteredSkillCatalog.length} ${isTimeLords ? 'TimeLords 2E' : 'SpaceTime'} skills (name, abbr like PIST/SWRD/WOUN, attr, page)…`}
+                      className="flex-1 min-w-[180px] px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
                     />
+                    <select
+                      aria-label="Filter skill catalog category"
+                      value={skillCatalogCatFilter}
+                      onChange={(e) => setSkillCatalogCatFilter(e.target.value as 'all' | STSkillCategory)}
+                      className="px-1.5 py-1 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <option value="all">All Categories</option>
+                      {skillCatalogCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter skill catalog ruleset"
+                      value={skillCatalogSourceFilter}
+                      onChange={(e) => setSkillCatalogSourceFilter(e.target.value as 'active' | 'all')}
+                      className="px-1.5 py-1 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <option value="active">{isTimeLords ? 'TimeLords 2E Only' : 'SpaceTime 1988 Only'}</option>
+                      <option value="all">All Books ({ST_SKILL_CATALOG.length})</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => setSkillCatalogOpen(false)}
@@ -3402,52 +3582,88 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="max-h-52 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {filteredSkillCatalog.map((entry) => {
-                      const govList = entry.attrs && entry.attrs.length > 0 ? entry.attrs : [entry.attr];
-                      const attrTag = govList.join('/');
+                      const res = resolveSkillForSystem(entry, activeRuleset);
+                      const attrTag = entry.noGovAttr ? 'No Attr' : res.attrs.join('/');
+                      const diffTag = entry.noGovAttr ? '—' : res.diff >= 0 ? `+${res.diff}` : `${res.diff}`;
                       const blockedByIlliterate = Boolean(character.illiterate && entry.requiresReading);
                       return (
                         <button
-                          key={entry.name}
+                          key={entry.id}
                           type="button"
                           disabled={blockedByIlliterate}
                           title={
                             blockedByIlliterate
-                              ? `${entry.name} requires literacy (blocked by Illiterate disadvantage, p. 37)`
-                              : `${entry.name} (${attrTag})(${entry.diff >= 0 ? `+${entry.diff}` : entry.diff})`
+                              ? `${entry.name} requires literacy (blocked by Illiterate disadvantage, ST p. 37)`
+                              : `${res.formattedName} · ${res.page}${res.note ? ` — ${res.note}` : ''}`
                           }
                           onClick={() => {
-                            const sign = entry.diff >= 0 ? `+${entry.diff}` : `${entry.diff}`;
-                            const maxApt = Math.max(...govList.map((a) => derived.aptitudes[a] || 0));
+                            const maxApt =
+                              entry.noAptitude || entry.noGovAttr || res.attrs.length === 0
+                                ? 0
+                                : Math.max(...res.attrs.map((a) => derived.aptitudes[a] || 0));
+                            const startLvl = entry.noAptitude || entry.noGovAttr ? 4 : Math.max(maxApt + 4, 10);
                             const sk: STSkill = {
                               id: makeStId('sk'),
-                              name: `${entry.name} (${attrTag})(${sign})`,
-                              attr: govList[0],
-                              attrs: govList.length > 1 ? govList : undefined,
-                              level: Math.max(maxApt + 4, 10),
-                              skillDiff: entry.diff,
+                              name: res.formattedName,
+                              abbr: res.abbr || undefined,
+                              attr: res.attrs[0] || 'INT',
+                              attrs: entry.noGovAttr
+                                ? []
+                                : res.attrs.length > 1
+                                  ? res.attrs
+                                  : undefined,
+                              level: startLvl,
+                              skillDiff: res.diff,
                               bank: 0,
                               isCatalog: true,
                               requiresReading: Boolean(entry.requiresReading),
+                              noAptitude: Boolean(entry.noAptitude),
+                              noGovAttr: Boolean(entry.noGovAttr),
+                              note: res.note ? `${res.page}: ${res.note}` : res.page,
                             };
                             updateChar((p) => ({ ...p, skills: [...p.skills, sk] }));
-                            onNotify(`Added ${entry.name} (${attrTag}).`);
+                            onNotify(
+                              `Added ${entry.name}${res.abbr ? ` [${res.abbr}]` : ''} (${attrTag} ${diffTag}, ${res.page}).`
+                            );
                           }}
-                          className={`text-left px-2 py-1 text-[11px] border flex items-center justify-between gap-1 ${
+                          className={`text-left px-2 py-1 text-[11px] border flex items-center justify-between gap-1.5 ${
                             blockedByIlliterate
                               ? 'border-[var(--border-line)] bg-[var(--bg-well)] opacity-50 cursor-not-allowed'
                               : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer'
                           }`}
                         >
-                          <span className="truncate font-medium text-[var(--ink-main)]">
-                            {entry.name}
-                            {blockedByIlliterate && (
-                              <span className="ml-1 text-[9.5px] text-[var(--danger)]">[Lit]</span>
-                            )}
-                          </span>
-                          <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
-                            {attrTag} {entry.diff >= 0 ? `+${entry.diff}` : entry.diff}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate font-medium text-[var(--ink-main)]">
+                                {entry.name}
+                              </span>
+                              {res.abbr && (
+                                <span className="text-[9px] font-mono-num px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] shrink-0">
+                                  {res.abbr}
+                                </span>
+                              )}
+                              {!res.availableInSystem && (
+                                <span className="text-[8.5px] font-mono-num px-1 border border-[var(--warn)]/50 bg-[var(--warn)]/10 text-[var(--warn)] shrink-0">
+                                  {res.sourceSystem === 'timelords' ? 'TL ONLY' : 'ST ONLY'}
+                                </span>
+                              )}
+                              {(entry.noAptitude || entry.noGovAttr) && (
+                                <span
+                                  className="text-[8.5px] font-mono-num px-1 border border-[var(--accent)]/50 bg-[var(--accent)]/10 text-[var(--accent)] shrink-0"
+                                  title="No Aptitude — always bought from 0"
+                                >
+                                  NO APT
+                                </span>
+                              )}
+                              {blockedByIlliterate && (
+                                <span className="text-[9.5px] text-[var(--danger)] shrink-0">[Lit]</span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0 whitespace-nowrap">
+                            {attrTag} {diffTag} · {res.page}
                           </span>
                         </button>
                       );
@@ -3493,7 +3709,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         const isInitDriver = character.initSkillId === sk.id;
                         const isCatalogLocked = Boolean(sk.isCatalog && !sk.isSpecific);
                         const govAttrs = sb?.govAttrs || getSkillGovAttrs(sk);
-                        const attrDisplay = govAttrs.join('/');
+                        const isNoGovAttr = Boolean(sk.noGovAttr || govAttrs.length === 0);
+                        const isNoApt = Boolean(sk.noAptitude || isNoGovAttr);
+                        const attrDisplay = isNoGovAttr ? 'NONE' : govAttrs.join('/');
                         const maxSpecLevel = parent ? Math.max(0, Math.min(parent.level, 40 - parent.level)) : 99;
                         const isCollapsed = Boolean(collapsedSkillIds[sk.id]);
                         const isLang = Boolean(sk.isFreeNative || isLanguageSkillName(sk.name));
@@ -3674,10 +3892,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                             {/* Attr Cell */}
                             <td className="p-0 border-l border-[var(--border-line)] text-center align-middle">
-                              {isCatalogLocked || sk.isSpecific ? (
+                              {isCatalogLocked || sk.isSpecific || isNoGovAttr ? (
                                 <span
                                   className="px-1 py-1 text-[10.5px] font-mono-num text-[var(--ink-muted)] block select-none whitespace-nowrap"
-                                  title={`Governing attribute(s): ${attrDisplay}`}
+                                  title={
+                                    isNoGovAttr
+                                      ? 'No Governing Attribute (TimeLords p. 11)'
+                                      : `Governing attribute(s): ${attrDisplay}`
+                                  }
                                 >
                                   {sk.isSpecific ? 'SPEC' : attrDisplay}
                                 </span>
@@ -3736,8 +3958,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               className="px-1.5 py-1 text-right font-mono-num text-[var(--ink-muted)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none align-middle"
                               title={
                                 sk.isSpecific
-                                  ? 'Specific Skill Aptitude = 0 (SpaceTime p. 29)'
-                                  : `Highest Aptitude across ${attrDisplay}: ${sb?.apt ?? 0}`
+                                  ? 'Specific Skill Aptitude = 0 (SpaceTime p. 29 / TimeLords p. 17)'
+                                  : isNoApt
+                                    ? 'No Aptitude — always bought from 0 (Wounding / Matrix Operation)'
+                                    : `Highest Aptitude across ${attrDisplay}: ${sb?.apt ?? 0}`
                               }
                             >
                               {sb?.apt ?? 0}
@@ -3749,10 +3973,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               title={
                                 sk.isSpecific
                                   ? `Specific Skill: Cost = Level² (${sb?.spCost ?? 0} SP)`
-                                  : `Skill Diff (${sk.skillDiff >= 0 ? `+${sk.skillDiff}` : sk.skillDiff}) + Attr Cost Mod (${sb?.attrCostMod ?? 0}) = ${sb?.totalDiff ?? 0} · SP Cost: ${sb?.spCost ?? 0}`
+                                  : isNoGovAttr
+                                    ? `No Governing Attribute / No Difficulty (TL p. 11) · Cost = Level² (${sb?.spCost ?? 0} SP)`
+                                    : `Skill Diff (${sk.skillDiff >= 0 ? `+${sk.skillDiff}` : sk.skillDiff}) + Attr Cost Mod (${sb?.attrCostMod ?? 0}) = ${sb?.totalDiff ?? 0} · SP Cost: ${sb?.spCost ?? 0}`
                               }
                             >
-                              {!isCatalogLocked && !sk.isSpecific && !locked ? (
+                              {!isCatalogLocked && !sk.isSpecific && !isNoGovAttr && !locked ? (
                                 <CompactNumInput
                                   showZero
                                   ariaLabel={`Skill difficulty for ${sk.name}`}
@@ -3769,7 +3995,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 />
                               ) : (
                                 <div className="px-1.5 py-1 text-right font-mono-num select-none text-[var(--ink-main)]">
-                                  {sb?.totalDiff ?? 0}
+                                  {isNoGovAttr ? '—' : (sb?.totalDiff ?? 0)}
                                 </div>
                               )}
                             </td>

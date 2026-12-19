@@ -128,6 +128,7 @@ export type STDisadCategory =
   | 'handicap'
   | 'psych'
   | 'enemy'
+  | 'friends'
   | 'advantage'
   | 'other';
 
@@ -135,13 +136,46 @@ export const ST_DISAD_CATEGORY_INFO: Record<
   STDisadCategory,
   { label: string; cap: number | null; note: string }
 > = {
-  weight: { label: 'Weight', cap: 20, note: 'SpaceTime p. 22: Weight shifts (−2..+2 STR col = 5 AP/SP per col, synced with Weight box), max 20 AP/SP' },
-  attr_max: { label: 'Attribute Maximums', cap: 20, note: 'SpaceTime p. 22: 1 AP/SP per −1 below normal human max 20 (e.g. Max 15 = −5, Max 12 = −8), max 20 AP/SP total' },
-  handicap: { label: 'Physical Handicap', cap: 20, note: 'SpaceTime p. 22: Missing limb, sensory impairment, etc., max 20 AP/SP' },
-  psych: { label: 'Phobias / Psychological', cap: 20, note: 'SpaceTime p. 23: Requires Willpower roll (WIL - severity) when triggered, max 20 AP/SP' },
-  enemy: { label: 'Enemies / Hunted', cap: 20, note: 'SpaceTime p. 23: Hostile faction/nemesis, max 20 AP/SP' },
-  advantage: { label: 'Advantage (Cost)', cap: null, note: 'Positive AP/SP cost advantages' },
-  other: { label: 'Other Disadvantage', cap: 20, note: 'Miscellaneous disadvantage, max 20 AP/SP' },
+  weight: {
+    label: 'Weight',
+    cap: 10,
+    note: 'ST p. 22 / TL p. 39: +5 AP/SP per STR column shift (±1 or ±2 cols, max 10; synced with Weight box)',
+  },
+  attr_max: {
+    label: 'Attribute Maximums',
+    cap: 20,
+    note: 'ST p. 22 / TL p. 39: +2 AP/SP per point below 20 (max 20 AP/SP in SpaceTime, max 10 AP/SP in TimeLords 2e); permanent cap',
+  },
+  handicap: {
+    label: 'Handicap',
+    cap: 20,
+    note: 'ST p. 22: +10 AP/SP permanent physical impairment (missing eye, limp, partial deafness, etc.), max 20 AP/SP',
+  },
+  psych: {
+    label: 'Phobias / Psychological',
+    cap: 20,
+    note: 'ST pp. 22–23 / TL p. 39: Variable +1 to +20 AP/SP (-points to WIL rolls, 20 always fails; TL Time Patrol max -5 & max 2 traits)',
+  },
+  enemy: {
+    label: 'Enemies',
+    cap: 20,
+    note: 'ST p. 23 / TL pp. 39–40: +5 single, +10 small group, +20 large group/corp/police (max 20 AP/SP; TL Time Patrol org enemies = 0)',
+  },
+  friends: {
+    label: 'Friends / Obligations',
+    cap: 40,
+    note: 'TL p. 40: +5 minor/local, +10 large/regional, +20 owe life/widespread; Permanent = 2× (+10 / +20 / +40 AP/SP)',
+  },
+  advantage: {
+    label: 'Advantage (Cost)',
+    cap: null,
+    note: 'TL p. 38: Advantages are bought with AP ONLY',
+  },
+  other: {
+    label: 'Other / Age / Vulnerability',
+    cap: 20,
+    note: 'ST p. 37 Illiterate (50% lvl-14 language refund) · TL pp. 38–39 Vulnerability (+5 AP/SP) & Age (+4 AP / +30 SP per yr >16)',
+  },
 };
 
 export type STCarryState = 'equipped' | 'carried' | 'stowed';
@@ -413,12 +447,14 @@ export interface STTrait {
 export interface STSkill {
   id: string;
   name: string;
-  /** Primary governing attribute (always populated for backward compatibility) */
+  /** Official rulebook abbreviation (e.g., PIST, SWRD, WOUN) */
+  abbr?: string;
+  /** Primary governing attribute (always populated for backward compatibility; ignored when noGovAttr is true) */
   attr: STAttrKey;
   /** Optional list of governing attributes for multi-attribute skills (SpaceTime pp. 21, 30) */
   attrs?: STAttrKey[];
   level: number;
-  /** Skill-inherent difficulty rating from SpaceTime p. 30 (e.g. +0, +2, +4, +6, -5) */
+  /** Skill-inherent difficulty rating from SpaceTime p. 30 / TimeLords pp. 18–28 (e.g. +0, +2, +4, +6, -5) */
   skillDiff: number;
   /** Optional override for Apt column (e.g. Closely Related skill starting higher, or 0 for Specific Skills) */
   customApt?: number | null;
@@ -426,7 +462,7 @@ export interface STSkill {
   bank: number;
   /** SpaceTime p. 21/37: Native language starts at 14 for free (0 SP) */
   isFreeNative?: boolean;
-  /** Specific skills (p. 29) attach to a parent skill, start at 0 with 0 Apt subtraction */
+  /** Specific skills (ST p. 29 / TL p. 17) attach to a parent skill, start at 0 with 0 Apt subtraction */
   isSpecific?: boolean;
   /** Parent skill ID when isSpecific is true */
   parentSkillId?: string | null;
@@ -434,6 +470,10 @@ export interface STSkill {
   isCatalog?: boolean;
   /** Flagged when skill requires literacy (blocked/warned when character is Illiterate, p. 37) */
   requiresReading?: boolean;
+  /** Wounding (WOUN) & Matrix Operation: NO Aptitude (always bought from 0) */
+  noAptitude?: boolean;
+  /** Matrix Operation (TL p. 11): NO Governing Attribute, NO Difficulty, and NO Aptitude */
+  noGovAttr?: boolean;
   note?: string;
 }
 
@@ -1039,8 +1079,11 @@ export function makeStId(prefix = 'st'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** Parse governing attributes from skill.attrs or fallback to [skill.attr] */
-export function getSkillGovAttrs(skill: Pick<STSkill, 'attr' | 'attrs'>): STAttrKey[] {
+/** Parse governing attributes from skill.attrs or fallback to [skill.attr]; returns [] for noGovAttr skills (Matrix Operation) */
+export function getSkillGovAttrs(skill: Pick<STSkill, 'attr' | 'attrs' | 'noGovAttr' | 'name'>): STAttrKey[] {
+  if (skill.noGovAttr || /\bmatrix operation\b/i.test(skill.name || '')) {
+    return [];
+  }
   if (Array.isArray(skill.attrs) && skill.attrs.length > 0) {
     const valid = skill.attrs.filter((a): a is STAttrKey => ST_ATTR_KEYS.includes(a));
     if (valid.length > 0) return valid;
@@ -1208,25 +1251,31 @@ export function normalizeSpaceTimeCharacter(
 
   const rawSkills = Array.isArray(raw.skills) ? raw.skills : blank.skills;
   const normalizedSkills: STSkill[] = rawSkills.map((sk) => {
+    const nameStr = typeof sk.name === 'string' ? sk.name : 'Unnamed Skill';
+    const isMatrixOp = Boolean(sk.noGovAttr) || /\bmatrix operation\b/i.test(nameStr);
+    const isWounding = Boolean(sk.noAptitude) || /\bwounding\b|\(woun\)|\[woun\]/i.test(nameStr);
     const primaryAttr: STAttrKey = ST_ATTR_KEYS.includes(sk.attr) ? sk.attr : 'DEX';
-    const attrsList = getSkillGovAttrs({ attr: primaryAttr, attrs: sk.attrs });
+    const attrsList = isMatrixOp ? [] : getSkillGovAttrs({ attr: primaryAttr, attrs: sk.attrs, name: nameStr });
     const isCatalog = Boolean(sk.isCatalog);
     return {
       ...sk,
       id: typeof sk.id === 'string' && sk.id.trim() ? sk.id : makeStId('sk'),
-      name: typeof sk.name === 'string' ? sk.name : 'Unnamed Skill',
-      attr: attrsList[0],
-      attrs: attrsList,
+      name: nameStr,
+      abbr: typeof sk.abbr === 'string' ? sk.abbr : undefined,
+      attr: attrsList[0] || primaryAttr,
+      attrs: isMatrixOp ? [] : attrsList,
       level: Math.max(0, Math.round(Number(sk.level) || 0)),
-      skillDiff: Math.round(Number(sk.skillDiff) || 0),
+      skillDiff: isMatrixOp ? 0 : Math.round(Number(sk.skillDiff) || 0),
       // Catalog skills always compute Apt from governing attributes (never stale customApt)
-      customApt: isCatalog ? undefined : sk.customApt,
+      customApt: isCatalog || isMatrixOp || isWounding ? undefined : sk.customApt,
       bank: Math.max(0, Math.round(Number(sk.bank) || 0)),
       isFreeNative: Boolean(sk.isFreeNative),
       isSpecific: Boolean(sk.isSpecific),
       parentSkillId: sk.parentSkillId || null,
       isCatalog,
       requiresReading: Boolean(sk.requiresReading),
+      noAptitude: isMatrixOp || isWounding,
+      noGovAttr: isMatrixOp,
     };
   });
 
@@ -1342,48 +1391,68 @@ export function calcSpaceTimeSkillCost(
   parentSkill?: STSkill | null,
   illiterate = false
 ): STDerivedSkill {
-  const govAttrs = getSkillGovAttrs(skill);
+  const isNoGovAttr = Boolean(skill.noGovAttr) || /\bmatrix operation\b/i.test(skill.name || '');
+  const isNoAptitude =
+    isNoGovAttr ||
+    Boolean(skill.noAptitude) ||
+    /\bwounding\b|\(woun\)|\[woun\]/i.test(skill.name || '');
+  const govAttrs = isNoGovAttr ? [] : getSkillGovAttrs(skill);
   const getAttrVal = (a: STAttrKey): number =>
     typeof effectiveAttrsOrVal === 'number'
       ? effectiveAttrsOrVal
       : (effectiveAttrsOrVal[a] ?? 10);
 
+  const bank = Math.max(0, Math.round(Number(skill.bank) || 0));
+  const lvl = Math.max(0, Math.round(Number(skill.level) || 0));
+  const illiterateBlocked = Boolean(illiterate && skill.requiresReading);
+
+  // Matrix Operation (TimeLords p. 11): NO Governing Attribute, NO Difficulty, NO Aptitude.
+  if (isNoGovAttr && !skill.isSpecific) {
+    return {
+      id: skill.id,
+      govAttrs: [],
+      apt: 0,
+      attrCostMod: 0,
+      totalDiff: 0,
+      effLevel: lvl,
+      spCost: lvl * lvl + bank,
+      illiterateBlocked,
+    };
+  }
+
   // Highest Aptitude among governing attributes (SpaceTime p. 21).
-  // Catalog skills ALWAYS derive Aptitude strictly from governing attributes (ignore customApt).
-  const baseApt = skill.isSpecific
-    ? 0
-    : Math.max(...govAttrs.map((a) => stAptitude(getAttrVal(a))));
+  // Specific skills, Wounding (WOUN), and Matrix Operation have NO Aptitude (always bought from 0).
+  const baseApt =
+    skill.isSpecific || isNoAptitude || govAttrs.length === 0
+      ? 0
+      : Math.max(...govAttrs.map((a) => stAptitude(getAttrVal(a))));
   const apt =
-    skill.isSpecific
+    skill.isSpecific || isNoAptitude
       ? 0
       : !skill.isCatalog && skill.customApt !== undefined && skill.customApt !== null
         ? Math.max(0, Math.round(skill.customApt))
         : baseApt;
 
-  // Sum governing attribute cost modifiers across ALL listed attributes (p. 30)
+  // Sum governing attribute cost modifiers across ALL listed attributes (ST p. 30)
   const attrCostMod = useOptionalDiff
     ? govAttrs.reduce((sum, a) => sum + stAttrCostMod(getAttrVal(a)), 0)
     : 0;
   const totalDiff = useOptionalDiff
     ? Math.round((Number(skill.skillDiff) || 0) + attrCostMod)
     : 0;
-  const bank = Math.max(0, Math.round(Number(skill.bank) || 0));
-  const lvl = Math.max(0, Math.round(Number(skill.level) || 0));
   const effLevel = useOptionalDiff ? Math.max(0, lvl + totalDiff) : lvl;
 
-  const illiterateBlocked = Boolean(illiterate && skill.requiresReading);
-
-  // Specific skill validation (p. 29)
+  // Specific skill validation (ST p. 29 / TL p. 17)
   let specificError: string | undefined;
   if (skill.isSpecific && parentSkill) {
     if (lvl > parentSkill.level) {
       specificError = `Specific level (${lvl}) exceeds parent ${parentSkill.name} (${parentSkill.level})`;
     } else if (parentSkill.level + lvl > 40) {
-      specificError = `Combined level (${parentSkill.level + lvl}) exceeds SpaceTime cap of 40`;
+      specificError = `Combined level (${parentSkill.level + lvl}) exceeds cap of 40`;
     }
   }
 
-  // Specific skill cost: level^2 (0 Aptitude subtraction, p. 29)
+  // Specific skill cost: level^2 (0 Aptitude subtraction, ST p. 29 / TL p. 17)
   if (skill.isSpecific) {
     return {
       id: skill.id,
@@ -1421,6 +1490,9 @@ export function calcSpaceTimeSkillCost(
     const mult = useOptionalDiff ? Math.max(0.1, 1 + totalDiff * 0.05) : 1;
     const raw = Math.floor((lvl * lvl) / 2);
     spCost = Math.ceil(raw * mult) + bank;
+  } else if (isNoAptitude) {
+    // Wounding (ST p. 38 / TL p. 28): NO Aptitude; bought from 0 with its difficulty & INT modifier
+    spCost = effLevel * effLevel + bank;
   } else {
     // Official SpaceTime (1988) pp. 21 & 30 & TimeLords 2E RAW:
     // effLevel = max(0, level + skillDiff + sum(attrCostMod)); SP = max(0, effLevel^2 - Apt^2) + bank
@@ -1723,7 +1795,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     9 - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
   );
 
-  // 7. Traits & Disadvantage 20 AP/SP Category Cap Tracking (SpaceTime pp. 22-23)
+  // 7. Traits & Disadvantage Category Cap Tracking (ST pp. 22-23 / TL pp. 38-40)
   let apSpentTraits = 0;
   let spSpentTraits = 0;
   const disadCategoryTotals: Record<STDisadCategory, number> = {
@@ -1732,6 +1804,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     handicap: 0,
     psych: 0,
     enemy: 0,
+    friends: 0,
     advantage: 0,
     other: 0,
   };
@@ -1763,29 +1836,58 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
         penalty,
         wilValue: effectiveAttrs.WIL,
         targetRoll: Math.max(1, effectiveAttrs.WIL - penalty),
-        ruleNote: 'Roll 1d20 ≤ target (20 always fails, p. 22)',
+        ruleNote: 'Roll 1d20 ≤ target (20 always fails, ST p. 22 / TL p. 39)',
       });
     }
   }
+  const isTimeLords = ch.skillCostMode === 'timelords_2e';
   const disadCapViolations: string[] = [];
-  (['weight', 'attr_max', 'handicap', 'psych', 'enemy', 'other'] as STDisadCategory[]).forEach((cat) => {
-    if (disadCategoryTotals[cat] > 20) {
+  const capForCat = (cat: STDisadCategory): number | null => {
+    if (cat === 'advantage') return null;
+    if (cat === 'weight') return 10; // ±2 cols × 5 (ST p. 22 / TL p. 39)
+    if (cat === 'attr_max') return isTimeLords ? 10 : 20; // TL p. 39 max 10 AP/SP; ST p. 22 max 20 AP/SP
+    if (cat === 'friends') return 40; // TL p. 40 Permanent 2× max 40 AP/SP
+    if (cat === 'other') return null; // Age in TL can grant up to +56 AP / +420 SP
+    return 20;
+  };
+  (['weight', 'attr_max', 'handicap', 'psych', 'enemy', 'friends', 'other'] as STDisadCategory[]).forEach((cat) => {
+    const cap = capForCat(cat);
+    if (cap !== null && disadCategoryTotals[cat] > cap) {
       disadCapViolations.push(
-        `${ST_DISAD_CATEGORY_INFO[cat].label}: ${disadCategoryTotals[cat]} pts (exceeds SpaceTime 20 AP/SP cap)`
+        `${ST_DISAD_CATEGORY_INFO[cat].label}: ${disadCategoryTotals[cat]} pts (exceeds ${
+          isTimeLords ? 'TimeLords 2e' : 'SpaceTime'
+        } ${cap} AP/SP cap)`
       );
     }
   });
-  const ATTR_CAP_RE = /\b(STR|DEX|CON|INT|WIL|BRV|PER|APP|STA|POW)\b[^0-9]*max(?:imum)?\s*[:=]?\s*(\d+)/i;
+  // TimeLords 2e p. 38: Advantages must be bought with AP ONLY
+  if (isTimeLords) {
+    for (const tr of ch.traits || []) {
+      if (tr.value > 0 && tr.pool === 'S') {
+        disadCapViolations.push(
+          `"${tr.name || 'Advantage'}" uses SP — TimeLords 2e Advantages (p. 38) must be bought with AP ONLY`
+        );
+      }
+    }
+  }
+  const ATTR_CAP_RE_A = /\b(STR|DEX|CON|INT|WIL|BRV|PER|APP|STA|POW)\b[^0-9]*max(?:imum)?\s*[:=]?\s*(\d+)/i;
+  const ATTR_CAP_RE_B = /(\d+)\s*max(?:imum)?\s*(?:on|for)?\s*\b(STR|DEX|CON|INT|WIL|BRV|PER|APP|STA|POW)\b/i;
   for (const tr of ch.traits || []) {
     if ((tr.category || 'other') === 'attr_max' && tr.value < 0) {
-      const m = ATTR_CAP_RE.exec(tr.name || '');
-      if (m) {
-        const ak = m[1].toUpperCase() as STAttrKey;
-        const capNum = Number(m[2]);
+      const mA = ATTR_CAP_RE_A.exec(tr.name || '');
+      const mB = !mA ? ATTR_CAP_RE_B.exec(tr.name || '') : null;
+      const ak = (mA ? mA[1] : mB ? mB[2] : '')?.toUpperCase() as STAttrKey;
+      const capNum = Number(mA ? mA[2] : mB ? mB[1] : NaN);
+      if (ak && ST_ATTR_KEYS.includes(ak) && Number.isFinite(capNum)) {
         const curBase = ch.attrs[ak]?.base ?? 0;
-        if (Number.isFinite(capNum) && curBase > capNum) {
+        const curAug = basePlusAdjAttrs[ak] ?? curBase;
+        if (curBase > capNum) {
           disadCapViolations.push(
             `${ak} Base (${curBase}) exceeds Attribute Max cap (${capNum}) from "${tr.name}"`
+          );
+        } else if (curAug > capNum) {
+          disadCapViolations.push(
+            `${ak} Augmented (${curAug}) exceeds permanent Attribute Max cap (${capNum}) from "${tr.name}"`
           );
         }
       }

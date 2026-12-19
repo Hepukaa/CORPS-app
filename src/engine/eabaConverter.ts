@@ -10,6 +10,7 @@ import {
   getSkillGovAttrs,
   makeStId,
 } from './spacetimeMath';
+import { findSkillCatalogEntry, resolveSkillForSystem } from '../data/spacetimeCatalog';
 
 // ── EABA CONVERSION ENGINE (Conversions 1, p. 1.1) ───────────────────────────
 
@@ -814,38 +815,59 @@ export function convertCorpsToEaba(
   };
 }
 
-/** Convert between SpaceTime (1988) and TimeLords 2E conventions (Martial Arts diff/attrs & skillCostMode) */
+/** Convert between SpaceTime (1988) and TimeLords 2E conventions across all catalog skills & skillCostMode */
 export function convertSpaceTimeTimeLordsMode(
   ch: SpaceTimeCharacter,
   targetMode: 'spacetime_raw' | 'timelords_2e'
 ): { converted: SpaceTimeCharacter; changes: string[] } {
   const changes: string[] = [];
+  const targetSystem: 'spacetime' | 'timelords' =
+    targetMode === 'timelords_2e' ? 'timelords' : 'spacetime';
   if (ch.skillCostMode !== targetMode) {
     changes.push(
       `Skill ruleset switched: ${ch.skillCostMode} → ${targetMode}`
     );
   }
   const nextSkills = (ch.skills || []).map((sk) => {
-    const clean = (sk.name || '').toLowerCase();
-    if (clean.includes('martial art') && !sk.isSpecific) {
-      if (targetMode === 'timelords_2e') {
-        changes.push('Martial Arts adapted to TimeLords 2E: (STR/DEX)(+2)');
-        return {
-          ...sk,
-          name: 'Martial Arts (STR/DEX)(+2)',
-          attr: 'STR' as STAttrKey,
-          attrs: ['STR', 'DEX'] as STAttrKey[],
-          skillDiff: 2,
-          customApt: undefined,
-        };
-      }
-      changes.push('Martial Arts adapted to SpaceTime (1988): (DEX)(+6)');
+    if (sk.isSpecific) return sk;
+    const cat = findSkillCatalogEntry(sk.name, sk.abbr);
+    if (!cat) return sk;
+
+    const res = resolveSkillForSystem(cat, targetSystem);
+    const nextAttr: STAttrKey = res.attrs[0] || sk.attr || 'INT';
+    const nextAttrs: STAttrKey[] | undefined = cat.noGovAttr
+      ? []
+      : res.attrs.length > 1
+        ? res.attrs
+        : undefined;
+    const prevAttrs = getSkillGovAttrs(sk).join('/');
+    const nextAttrsStr = cat.noGovAttr ? 'No Attr' : res.attrs.join('/');
+    const nextName = sk.isFreeNative ? sk.name : res.formattedName;
+
+    const changed =
+      prevAttrs !== nextAttrsStr ||
+      sk.skillDiff !== res.diff ||
+      (sk.abbr || '') !== (res.abbr || '') ||
+      Boolean(sk.noAptitude) !== Boolean(cat.noAptitude) ||
+      Boolean(sk.noGovAttr) !== Boolean(cat.noGovAttr) ||
+      (sk.isCatalog && sk.name !== nextName);
+
+    if (changed) {
+      const sign = res.diff >= 0 ? `+${res.diff}` : `${res.diff}`;
+      changes.push(
+        `${cat.name}${res.abbr ? ` [${res.abbr}]` : ''} → ${
+          targetSystem === 'timelords' ? 'TL 2E' : 'ST 1988'
+        }: (${nextAttrsStr})(${cat.noGovAttr ? '—' : sign})`
+      );
       return {
         ...sk,
-        name: 'Martial Arts (DEX)(+6)',
-        attr: 'DEX' as STAttrKey,
-        attrs: ['DEX'] as STAttrKey[],
-        skillDiff: 6,
+        name: nextName,
+        abbr: res.abbr || undefined,
+        attr: nextAttr,
+        attrs: nextAttrs,
+        skillDiff: res.diff,
+        noAptitude: Boolean(cat.noAptitude),
+        noGovAttr: Boolean(cat.noGovAttr),
         customApt: undefined,
       };
     }

@@ -1027,8 +1027,9 @@ export function calcUnboughtSkillDefault(
   effectiveAttrs: Record<STAttrKey, number>,
   catalogGroupLookup?: (name: string) => STCloseGroup | undefined
 ): STSkillDefaultResult {
-  const apt = Math.max(...targetAttrs.map((a) => stAptitude(effectiveAttrs[a] ?? 10)));
-  const cleanTarget = targetName.replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  const noApt = targetAttrs.length === 0 || /\b(wounding|matrix operation)\b|\(woun\)|\[woun\]/i.test(targetName);
+  const apt = noApt ? 0 : Math.max(...targetAttrs.map((a) => stAptitude(effectiveAttrs[a] ?? 10)));
+  const cleanTarget = targetName.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
 
   const exactOwned = ownedSkills.find(
     (s) => !s.isSpecific && s.name.replace(/\([^)]*\)/g, '').trim().toLowerCase() === cleanTarget

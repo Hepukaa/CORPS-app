@@ -43,7 +43,7 @@ import {
   stCalcUmcTaskTarget,
   stCompetenceTier,
 } from '../engine/spacetimeRulesEngine';
-import { ST_SKILL_CATALOG, lookupCatalogCloseGroup } from '../data/spacetimeCatalog';
+import { ST_SKILL_CATALOG, lookupCatalogCloseGroup, resolveSkillForSystem } from '../data/spacetimeCatalog';
 
 interface SpaceTimePlayHelpersPanelProps {
   character: SpaceTimeCharacter;
@@ -61,6 +61,8 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
   onNotify,
 }) => {
   const [section, setSection] = useState<HelperSubSection>('combat');
+  const activeRuleset: 'spacetime' | 'timelords' =
+    character.skillCostMode === 'timelords_2e' ? 'timelords' : 'spacetime';
 
   // Combat Initiative toggles
   const [initHolding, setInitHolding] = useState(false);
@@ -233,22 +235,36 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
   // Skill Relations computed defaults across full catalog
   const catalogDefaults = useMemo(() => {
     const q = relationsSearch.trim().toLowerCase();
-    return ST_SKILL_CATALOG.filter((e) => {
-      if (relationsCategory !== 'ALL' && e.category !== relationsCategory) return false;
-      if (q && !e.name.toLowerCase().includes(q) && !e.category.toLowerCase().includes(q)) return false;
-      return true;
-    }).map((entry) => ({
+    return ST_SKILL_CATALOG.map((entry) => ({
       entry,
-      def: calcUnboughtSkillDefault(
-        entry.name,
-        entry.attrs && entry.attrs.length > 0 ? entry.attrs : [entry.attr],
-        entry.closeGroup,
-        character.skills,
-        derived.effectiveAttrs,
-        lookupCatalogCloseGroup
-      ),
-    }));
-  }, [character.skills, derived.effectiveAttrs, relationsSearch, relationsCategory]);
+      res: resolveSkillForSystem(entry, activeRuleset),
+    }))
+      .filter(({ entry, res }) => {
+        if (relationsCategory !== 'ALL' && entry.category !== relationsCategory) return false;
+        if (
+          q &&
+          !entry.name.toLowerCase().includes(q) &&
+          !entry.category.toLowerCase().includes(q) &&
+          !(res.abbr || '').toLowerCase().includes(q) &&
+          !entry.pageRef.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map(({ entry, res }) => ({
+        entry,
+        res,
+        def: calcUnboughtSkillDefault(
+          entry.name,
+          res.attrs,
+          entry.closeGroup,
+          character.skills,
+          derived.effectiveAttrs,
+          lookupCatalogCloseGroup
+        ),
+      }));
+  }, [character.skills, derived.effectiveAttrs, relationsSearch, relationsCategory, activeRuleset]);
 
   // Active UMC Roller base calculation
   const umcSelection = useMemo(() => {
@@ -265,15 +281,16 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     } else if (umcMode === 'unbought_default') {
       const cat = ST_SKILL_CATALOG.find((c) => c.name === selectedCatalogName) || ST_SKILL_CATALOG[0];
       if (cat) {
+        const res = resolveSkillForSystem(cat, activeRuleset);
         const d = calcUnboughtSkillDefault(
           cat.name,
-          cat.attrs || [cat.attr],
+          res.attrs,
           cat.closeGroup,
           character.skills,
           derived.effectiveAttrs,
           lookupCatalogCloseGroup
         );
-        label = `${cat.name} [${d.basis.replace('_', ' ')}]`;
+        label = `${cat.name}${res.abbr ? ` [${res.abbr}]` : ''} [${d.basis.replace('_', ' ')}]`;
         baseLevel = d.defaultLevel;
         penalty = applySheetPenalties ? derived.totalSkillPenalty : 0;
       }
@@ -295,6 +312,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     applySheetPenalties,
     umcMod,
     nonCombat2x,
+    activeRuleset,
   ]);
 
   const handleRollUmc = () => {
@@ -858,11 +876,16 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                       onChange={(e) => setSelectedCatalogName(e.target.value)}
                       className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-[var(--ink-main)]"
                     >
-                      {ST_SKILL_CATALOG.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name} [{c.category} · {(c.attrs || [c.attr]).join('/')}]
-                        </option>
-                      ))}
+                      {ST_SKILL_CATALOG.map((c) => {
+                        const res = resolveSkillForSystem(c, activeRuleset);
+                        return (
+                          <option key={c.id} value={c.name}>
+                            {c.name}
+                            {res.abbr ? ` [${res.abbr}]` : ''} [{c.category} ·{' '}
+                            {c.noGovAttr ? 'No Attr' : res.attrs.join('/')}]
+                          </option>
+                        );
+                      })}
                     </select>
                   </label>
                 )}
@@ -1039,14 +1062,20 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                   </tr>
                 </thead>
                 <tbody>
-                  {catalogDefaults.map(({ entry, def }) => (
-                    <tr key={`${entry.category}_${entry.name}`} className="border-b border-[var(--border-line)] hover:bg-[var(--bg-well)]">
-                      <td className="py-1 px-2 font-semibold text-[var(--ink-main)]">{entry.name}</td>
+                  {catalogDefaults.map(({ entry, res, def }) => (
+                    <tr key={entry.id} className="border-b border-[var(--border-line)] hover:bg-[var(--bg-well)]">
+                      <td className="py-1 px-2 font-semibold text-[var(--ink-main)]">
+                        {entry.name}
+                        {res.abbr && (
+                          <span className="ml-1 text-[10px] font-mono text-[var(--ink-muted)]">[{res.abbr}]</span>
+                        )}
+                      </td>
                       <td className="py-1 px-2 text-[11px] text-[var(--ink-muted)]">
-                        {entry.category} · <span className="text-[var(--ink-muted)]">{ST_CLOSE_GROUP_LABELS[entry.closeGroup]}</span>
+                        {entry.category} · <span className="text-[var(--ink-muted)]">{ST_CLOSE_GROUP_LABELS[entry.closeGroup]}</span> ·{' '}
+                        <span className="font-mono text-[10px]">{res.page}</span>
                       </td>
                       <td className="py-1 px-1 text-center font-mono text-[var(--ink-main)]">
-                        {(entry.attrs || [entry.attr]).join('/')}
+                        {entry.noGovAttr ? 'No Attr' : res.attrs.join('/')}
                       </td>
                       <td className="py-1 px-1 text-center font-mono text-[var(--ink-muted)]">{def.apt}</td>
                       <td className="py-1 px-1 text-center font-mono font-bold text-[var(--warn)]">
