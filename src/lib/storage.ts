@@ -6036,6 +6036,19 @@ export function loadLocalSpaceTimeChars(): SavedSpaceTimeRecord[] {
   }
 }
 
+export const LOCAL_ST_CHARS_CHANGED_EVENT = 'corps-local-spacetime-changed';
+
+function emitLocalSpaceTimeChanged(action: 'upsert' | 'delete', id: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(LOCAL_ST_CHARS_CHANGED_EVENT, { detail: { action, id } })
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function upsertLocalSpaceTimeCharAsync(
   rec: SavedSpaceTimeRecord
 ): Promise<SavedSpaceTimeRecord[]> {
@@ -6059,6 +6072,7 @@ export async function upsertLocalSpaceTimeCharAsync(
     );
     localStorage.setItem(LOCAL_ST_CHARS_KEY, JSON.stringify(next));
   }
+  emitLocalSpaceTimeChanged('upsert', cleanRec.id);
   return next;
 }
 
@@ -6066,6 +6080,7 @@ export function deleteLocalSpaceTimeChar(id: string): SavedSpaceTimeRecord[] {
   const next = loadLocalSpaceTimeChars().filter((c) => c.id !== id);
   localStorage.setItem(LOCAL_ST_CHARS_KEY, JSON.stringify(next));
   void deleteLocalMediaByPrefix(`st_${id}`);
+  emitLocalSpaceTimeChanged('delete', id);
   return next;
 }
 

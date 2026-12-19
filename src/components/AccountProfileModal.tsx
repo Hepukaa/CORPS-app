@@ -45,6 +45,7 @@ import { SpaceTimeCharacter } from '../engine/spacetimeMath';
 import { SavedSpaceTimeRecord, loadLocalSpaceTimeChars } from '../lib/storage';
 import { buildSyncedDiscordCharactersPayload } from '../lib/discordFoundation';
 import {
+  DISCORD_SYNC_UPDATED_EVENT,
   UserDiscordConfigRecord,
   loadUserDiscordConfig,
   saveDiscordLinkAndSyncCharacters,
@@ -352,7 +353,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const refreshDiscordLinkConfig = async (uid: string) => {
     setDiscordLinkLoading(true);
     try {
-      const cfg = await loadUserDiscordConfig(uid);
+      const cfg = await loadUserDiscordConfig(uid, true);
       setDiscordLinkConfig(cfg);
       return cfg;
     } catch {
@@ -371,6 +372,22 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       setDiscordLinkConfig(null);
     }
   }, [open, user?.uid]);
+
+  useEffect(() => {
+    const onSyncUpdated = (evt: Event) => {
+      const cfg = (evt as CustomEvent<UserDiscordConfigRecord | null>).detail;
+      setDiscordLinkConfig(cfg ?? null);
+    };
+    window.addEventListener(DISCORD_SYNC_UPDATED_EVENT, onSyncUpdated);
+    return () => window.removeEventListener(DISCORD_SYNC_UPDATED_EVENT, onSyncUpdated);
+  }, []);
+
+  const readyRosterCount = useMemo(() => {
+    const corpsIds = new Set<string>(savedCharacters.map((c) => c.id));
+    const stIds = new Set<string>(savedSpaceTimeCharacters.map((c) => c.id));
+    for (const l of loadLocalSpaceTimeChars()) stIds.add(l.id);
+    return corpsIds.size + stIds.size;
+  }, [savedCharacters, savedSpaceTimeCharacters, open]);
 
   // Auto-complete 1-click /corps link URL handoff once user is signed in with Google
   useEffect(() => {
@@ -509,9 +526,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     return buildSyncedDiscordCharactersPayload({
       userUid: user?.uid,
       corpsRecords: savedCharacters,
-      activeCorpsChar: activeCharacter,
       spaceTimeRecords: Array.from(stMap.values()),
-      activeSpaceTimeChar: activeSpaceTimeCharacter,
+      includeUnsavedActive: false,
     });
   }
 
@@ -652,6 +668,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         discordId: discordLinkConfig.discordId,
         discordUsername: discordLinkConfig.discordUsername,
         characters: chars,
+        force: !silent,
       });
       await invalidateDiscordServerCache(discordLinkConfig.discordId, discordLinkConfig.linkKey);
       setDiscordLinkConfig((prev) =>
@@ -1775,12 +1792,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         Sync Roster to Cloud Firestore
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Synced characters: <strong>{discordLinkConfig?.syncedCount ?? 0}</strong> · CORPS + SpaceTime ready:{' '}
-                        <strong>
-                          {(savedCharacters.length || (activeCharacter ? 1 : 0)) +
-                            (savedSpaceTimeCharacters.length || (activeSpaceTimeCharacter ? 1 : 0))}
-                        </strong>
-                        . Stored persistently in Firestore so Discord commands keep working even across server restarts.
+                        Synced characters: <strong>{discordLinkConfig?.syncedCount ?? 0}</strong> · Saved CORPS + SpaceTime:{' '}
+                        <strong>{readyRosterCount}</strong>
+                        . Syncs automatically in real time whenever you save, edit, or delete characters.
                       </p>
                       <button
                         type="button"

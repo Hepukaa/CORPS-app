@@ -26,6 +26,19 @@ export interface UserDiscordConfigRecord {
 const DISCORD_CONFIG_DOC_ID = 'main';
 const MAX_SYNC_CHARS = 200;
 const MAX_PHOTO_DATA_URL_LEN = 750_000;
+export const DISCORD_SYNC_UPDATED_EVENT = 'corps-discord-sync-updated';
+
+const userConfigCache = new Map<string, { fetchedAt: number; record: UserDiscordConfigRecord | null }>();
+const CONFIG_CACHE_TTL_MS = 60_000;
+
+function emitDiscordSyncUpdated(cfg: UserDiscordConfigRecord | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(DISCORD_SYNC_UPDATED_EVENT, { detail: cfg }));
+  } catch {
+    // non-fatal
+  }
+}
 
 function tsToMs(value: unknown): number {
   if (value && typeof value === 'object' && 'toMillis' in value && typeof (value as Timestamp).toMillis === 'function') {
@@ -34,12 +47,42 @@ function tsToMs(value: unknown): number {
   return Date.now();
 }
 
-function sanitizeCharDocId(rawId: string, idx: number): string {
+export function sanitizeCharDocId(rawId: string, idx = 0): string {
   const cleaned = String(rawId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 64);
   return cleaned || `char_${idx + 1}`;
+}
+
+function stripEmbedTimestamp(embed: unknown): unknown {
+  if (!embed || typeof embed !== 'object' || Array.isArray(embed)) return embed ?? null;
+  const copy: Record<string, unknown> = { ...(embed as Record<string, unknown>) };
+  delete copy.timestamp;
+  return copy;
+}
+
+function isSyncedCharacterDocUnchanged(
+  existing: Record<string, unknown> | undefined,
+  nextPayload: Record<string, unknown>,
+): boolean {
+  if (!existing) return false;
+  if (existing.name !== nextPayload.name) return false;
+  if (existing.system !== nextPayload.system) return false;
+  if ((existing.discordText || '') !== (nextPayload.discordText || '')) return false;
+  if ((existing.photoUrl || '') !== (nextPayload.photoUrl || '')) return false;
+  if ((existing.photoCaption || '') !== (nextPayload.photoCaption || '')) return false;
+  if ((existing.photoDataUrl || '') !== (nextPayload.photoDataUrl || '')) return false;
+  if (
+    JSON.stringify(stripEmbedTimestamp(existing.embed)) !==
+    JSON.stringify(stripEmbedTimestamp(nextPayload.embed))
+  ) {
+    return false;
+  }
+  if (JSON.stringify(existing.rollables || []) !== JSON.stringify(nextPayload.rollables || [])) {
+    return false;
+  }
+  return true;
 }
 
 function sanitizeEmbedForFirestore(
@@ -126,26 +169,69 @@ function sanitizeRollablesForFirestore(
   return out;
 }
 
-export async function loadUserDiscordConfig(uid: string): Promise<UserDiscordConfigRecord | null> {
+export async function loadUserDiscordConfig(
+  uid: string,
+  forceRefresh = false,
+): Promise<UserDiscordConfigRecord | null> {
   if (!uid) return null;
+  if (!forceRefresh) {
+    const cached = userConfigCache.get(uid);
+    if (cached && Date.now() - cached.fetchedAt < CONFIG_CACHE_TTL_MS) {
+      return cached.record;
+    }
+  }
   const cfgPath = `users/${uid}/discord_config/${DISCORD_CONFIG_DOC_ID}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID));
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      userConfigCache.set(uid, { fetchedAt: Date.now(), record: null });
+      return null;
+    }
     const d = snap.data();
     const linkKey = typeof d.linkKey === 'string' ? d.linkKey : '';
     const discordId = typeof d.discordId === 'string' ? d.discordId : '';
     const discordUsername = typeof d.discordUsername === 'string' ? d.discordUsername : 'DiscordUser';
-    if (!linkKey || !discordId) return null;
-    return {
+    if (!linkKey || !discordId) {
+      userConfigCache.set(uid, { fetchedAt: Date.now(), record: null });
+      return null;
+    }
+    const record: UserDiscordConfigRecord = {
       linkKey,
       discordId,
       discordUsername,
       syncedCount: typeof d.syncedCount === 'number' ? d.syncedCount : 0,
       updatedAtMs: tsToMs(d.updatedAt),
     };
+    userConfigCache.set(uid, { fetchedAt: Date.now(), record });
+    return record;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, cfgPath);
+  }
+}
+
+export async function deleteDiscordSyncedCharacter(
+  uid: string,
+  rawCharId: string,
+): Promise<{ discordId: string; linkKey: string; syncedCount: number } | null> {
+  if (!uid || !rawCharId) return null;
+  const cfg = await loadUserDiscordConfig(uid);
+  if (!cfg) return null;
+
+  const docId = sanitizeCharDocId(rawCharId, 0);
+  const charPath = `discord_links/${cfg.linkKey}/characters/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'discord_links', cfg.linkKey, 'characters', docId));
+    const nextCount = Math.max(0, cfg.syncedCount - 1);
+    const nextCfg: UserDiscordConfigRecord = {
+      ...cfg,
+      syncedCount: nextCount,
+      updatedAtMs: Date.now(),
+    };
+    userConfigCache.set(uid, { fetchedAt: Date.now(), record: nextCfg });
+    emitDiscordSyncUpdated(nextCfg);
+    return { discordId: cfg.discordId, linkKey: cfg.linkKey, syncedCount: nextCount };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, charPath);
   }
 }
 
@@ -155,13 +241,14 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   discordId: string;
   discordUsername: string;
   characters: SyncedDiscordPayloadItem[];
-}): Promise<{ syncedCount: number }> {
-  const { uid, linkKey, discordId, characters } = params;
+  force?: boolean;
+}): Promise<{ syncedCount: number; writtenCount: number; deletedCount: number }> {
+  const { uid, linkKey, discordId, characters, force = false } = params;
   const cleanUsername = (params.discordUsername || 'DiscordUser').trim().slice(0, 64) || 'DiscordUser';
   const linkPath = `discord_links/${linkKey}`;
 
   try {
-    // 1. Create or update master gate document /discord_links/{linkKey}
+    // 1. Create or verify master gate document /discord_links/{linkKey}
     const linkRef = doc(db, 'discord_links', linkKey);
     const existingLink = await getDoc(linkRef);
     if (existingLink.exists()) {
@@ -171,14 +258,21 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
           'This Discord account is currently linked to another Google account. Unlink it from that account first.'
         );
       }
-      await setDoc(linkRef, {
-        id: linkKey,
-        ownerId: uid,
-        discordUsername: cleanUsername,
-        active: true,
-        createdAt: existingData.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (
+        force ||
+        existingData.active !== true ||
+        existingData.discordUsername !== cleanUsername ||
+        existingData.ownerId !== uid
+      ) {
+        await setDoc(linkRef, {
+          id: linkKey,
+          ownerId: uid,
+          discordUsername: cleanUsername,
+          active: true,
+          createdAt: existingData.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } else {
       await setDoc(linkRef, {
         id: linkKey,
@@ -190,19 +284,19 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       });
     }
 
-    // 2. Inspect existing synced character docs so updates preserve createdAt and removed chars get pruned
+    // 2. Inspect existing synced character docs so we only write changed docs and prune deleted docs
     const charsColRef = collection(db, 'discord_links', linkKey, 'characters');
     const existingSnap = await getDocs(
       query(charsColRef, where('linkKey', '==', linkKey), limit(250))
     );
-    const existingCreatedAt = new Map<string, unknown>();
+    const existingDataById = new Map<string, Record<string, unknown>>();
     for (const d of existingSnap.docs) {
-      existingCreatedAt.set(d.id, d.data().createdAt);
+      existingDataById.set(d.id, d.data());
     }
 
-    // 3. Upsert current character roster in batches
+    // 3. Diff current character roster against Firestore
     const keptIds = new Set<string>();
-    const toWrite: Array<{ docId: string; payload: Record<string, unknown> }> = [];
+    const changedWrites: Array<{ docId: string; payload: Record<string, unknown> }> = [];
     for (let i = 0; i < Math.min(characters.length, MAX_SYNC_CHARS); i++) {
       const item = characters[i];
       if (!item) continue;
@@ -241,32 +335,33 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
         photoDataUrl = '';
       }
 
-      const prevCreated = existingCreatedAt.get(docId);
-      toWrite.push({
-        docId,
-        payload: {
-          id: docId,
-          linkKey,
-          ownerId: uid,
-          name: cleanName,
-          system,
-          discordText,
-          embed,
-          rollables,
-          photoDataUrl,
-          photoUrl,
-          photoCaption,
-          createdAt: prevCreated || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-      });
+      const existingDoc = existingDataById.get(docId);
+      const payload: Record<string, unknown> = {
+        id: docId,
+        linkKey,
+        ownerId: uid,
+        name: cleanName,
+        system,
+        discordText,
+        embed,
+        rollables,
+        photoDataUrl,
+        photoUrl,
+        photoCaption,
+        createdAt: existingDoc?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (force || !isSyncedCharacterDocUnchanged(existingDoc, payload)) {
+        changedWrites.push({ docId, payload });
+      }
     }
 
-    // Write in chunks of 10 (each doc can have an embedded portrait up to ~750 KB; Firestore batch payload limit is 10 MB)
+    // Write only added/modified docs in chunks of 8 (each doc can have an embedded portrait up to ~750 KB)
     const WRITE_CHUNK = 8;
-    for (let i = 0; i < toWrite.length; i += WRITE_CHUNK) {
+    for (let i = 0; i < changedWrites.length; i += WRITE_CHUNK) {
       const batch = writeBatch(db);
-      for (const entry of toWrite.slice(i, i + WRITE_CHUNK)) {
+      for (const entry of changedWrites.slice(i, i + WRITE_CHUNK)) {
         batch.set(doc(db, 'discord_links', linkKey, 'characters', entry.docId), entry.payload);
       }
       await batch.commit();
@@ -282,21 +377,52 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       await batch.commit();
     }
 
-    // 4. Upsert private owner-only config /users/{uid}/discord_config/main
+    const totalCount = keptIds.size;
+
+    // 4. Upsert private owner-only config /users/{uid}/discord_config/main when anything changed or on force
     const cfgRef = doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID);
     const existingCfg = await getDoc(cfgRef);
-    await setDoc(cfgRef, {
-      id: DISCORD_CONFIG_DOC_ID,
-      ownerId: uid,
+    const existingCfgData = existingCfg.exists() ? existingCfg.data() : null;
+    const configChanged =
+      force ||
+      !existingCfgData ||
+      existingCfgData.linkKey !== linkKey ||
+      existingCfgData.discordId !== discordId ||
+      existingCfgData.discordUsername !== cleanUsername ||
+      existingCfgData.syncedCount !== totalCount ||
+      changedWrites.length > 0 ||
+      staleIds.length > 0;
+
+    if (configChanged) {
+      await setDoc(cfgRef, {
+        id: DISCORD_CONFIG_DOC_ID,
+        ownerId: uid,
+        linkKey,
+        discordId,
+        discordUsername: cleanUsername,
+        syncedCount: totalCount,
+        createdAt: existingCfgData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const updatedRecord: UserDiscordConfigRecord = {
       linkKey,
       discordId,
       discordUsername: cleanUsername,
-      syncedCount: toWrite.length,
-      createdAt: existingCfg.exists() ? existingCfg.data().createdAt || serverTimestamp() : serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+      syncedCount: totalCount,
+      updatedAtMs: Date.now(),
+    };
+    userConfigCache.set(uid, { fetchedAt: Date.now(), record: updatedRecord });
+    if (configChanged) {
+      emitDiscordSyncUpdated(updatedRecord);
+    }
 
-    return { syncedCount: toWrite.length };
+    return {
+      syncedCount: totalCount,
+      writtenCount: changedWrites.length,
+      deletedCount: staleIds.length,
+    };
   } catch (err) {
     if (err instanceof Error && err.message.includes('currently linked to another Google account')) {
       throw err;
@@ -324,6 +450,8 @@ export async function unlinkDiscordAccount(uid: string, linkKey: string): Promis
     }
     if (uid) {
       await deleteDoc(doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID)).catch(() => {});
+      userConfigCache.set(uid, { fetchedAt: Date.now(), record: null });
+      emitDiscordSyncUpdated(null);
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, linkPath);

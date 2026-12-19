@@ -2484,9 +2484,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               )}
 
               {/* Portrait Canvas */}
-              <div className="flex-1 p-2.5 bg-[var(--bg-canvas)] flex flex-col justify-center">
+              <div className="flex-1 min-h-0 p-2.5 bg-[var(--bg-canvas)] flex flex-col">
                 {validPhotos.length === 0 ? (
-                  <div className="flex-1 min-h-[260px] border border-dashed border-[var(--border-line)] flex flex-col items-center justify-center text-center p-4">
+                  <div className="flex-1 min-h-[280px] border border-dashed border-[var(--border-line)] flex flex-col items-center justify-center text-center p-4">
                     <ImageIcon className="w-8 h-8 text-[var(--ink-muted)] opacity-50 mb-2" />
                     <p className="text-xs text-[var(--ink-muted)]">No character pictures yet</p>
                     {!locked && (
@@ -2500,7 +2500,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     )}
                   </div>
                 ) : character.photoViewMode === 'grid' ? (
-                  <div className="grid grid-cols-2 gap-2 max-h-[460px] overflow-y-auto">
+                  <div className="relative flex-1 min-h-[320px]">
+                    <div className="absolute inset-0 overflow-y-auto grid grid-cols-2 gap-2 content-start pr-0.5">
                     {validPhotos.map((ph, idx) => (
                       <div
                         key={ph.id}
@@ -2576,10 +2577,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         </div>
                       </div>
                     ))}
+                    </div>
                   </div>
                 ) : (
-                  <div className="flex-1 flex flex-col justify-between">
-                    <div className="relative flex-1 min-h-[290px] max-h-[440px] flex items-center justify-center bg-[var(--bg-well)] border border-[var(--border-line)] overflow-hidden">
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    <div className="relative flex-1 min-h-[320px] bg-[var(--bg-well)] border border-[var(--border-line)] overflow-hidden">
                       {activePhoto && isRenderableMediaUrl(activePhoto.imageData) ? (
                         <img
                           src={activePhoto.imageData}
@@ -2588,10 +2590,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           onClick={() => setLightboxIdx(activePhotoIdx)}
                           title="Click to view fullscreen gallery"
                           onDragStart={(e) => e.preventDefault()}
-                          className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
+                          className={`absolute inset-0 w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
                         />
                       ) : (
-                        <span className="text-xs text-[var(--ink-muted)]">No preview</span>
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <span className="text-xs text-[var(--ink-muted)]">No preview</span>
+                        </div>
                       )}
                       {validPhotos.length > 1 && (
                         <>
@@ -2607,7 +2611,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 true
                               )
                             }
-                            className="absolute left-1.5 top-1/2 -translate-y-1/2 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                            className="absolute left-1.5 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
                             <ChevronLeft className="w-4 h-4" />
                           </button>
@@ -2620,7 +2624,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 true
                               )
                             }
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
                             <ChevronRight className="w-4 h-4" />
                           </button>
@@ -2628,7 +2632,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       )}
                     </div>
                     {activePhoto && (
-                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <div className="mt-2 shrink-0 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                         <input
                           type="text"
                           value={activePhoto.caption || ''}

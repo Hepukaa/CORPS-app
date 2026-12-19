@@ -11,6 +11,7 @@ import {
 import {
   createDiscordLinkToken,
   fetchDiscordCharactersFromFirestore,
+  getFirebaseAppletConfig,
   getPublicAppUrl,
 } from './discordFirestoreHelpers.ts';
 
@@ -736,13 +737,22 @@ function noSyncedCharsReply(isLinked = false): DiscordBotReply {
 
 export async function loadCharactersForDiscordUser(
   discordUserId: string,
-  bypassCache = false,
+  bypassCache = true,
 ): Promise<{ linked: boolean; characters: SyncedDiscordCharacter[] }> {
   const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
   if (botToken && /^\d{15,25}$/.test(discordUserId)) {
     const roster = await fetchDiscordCharactersFromFirestore(discordUserId, botToken, bypassCache);
     if (roster.linked) {
+      if (discordCharStore.has(discordUserId)) {
+        discordCharStore.delete(discordUserId);
+      }
       return { linked: true, characters: roster.characters };
+    }
+    if (getFirebaseAppletConfig()) {
+      if (discordCharStore.has(discordUserId)) {
+        discordCharStore.delete(discordUserId);
+      }
+      return { linked: false, characters: [] };
     }
   }
   const fallback = discordCharStore.get(discordUserId) || [];
@@ -757,7 +767,11 @@ function findChannelDefaultInRoster(
   const key = `${channelId}:${discordUserId}`;
   const charId = discordChannelDefaultStore.get(key);
   if (!charId) return null;
-  return chars.find((c) => c.id === charId) || null;
+  const found = chars.find((c) => c.id === charId) || null;
+  if (!found) {
+    discordChannelDefaultStore.delete(key);
+  }
+  return found;
 }
 
 function noCharMatchReply(query: string): DiscordBotReply {

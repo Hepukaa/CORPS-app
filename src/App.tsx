@@ -356,6 +356,7 @@ import {
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import { buildSyncedDiscordCharactersPayload } from './lib/discordFoundation';
 import {
+  deleteDiscordSyncedCharacter,
   loadUserDiscordConfig,
   saveDiscordLinkAndSyncCharacters,
 } from './lib/discordLinkStore';
@@ -1034,6 +1035,8 @@ function WorkbenchApp() {
       return null;
     }
   });
+  const [cloudRosterReady, setCloudRosterReady] = useState(false);
+  const [localStRevision, setLocalStRevision] = useState(0);
 
   useEffect(() => {
     if (!pendingDiscordLinkToken) return;
@@ -1277,6 +1280,8 @@ function WorkbenchApp() {
       setCloudSkillTrees(stList);
       if (charErrMsg) {
         showToast(charErrMsg);
+      } else {
+        setCloudRosterReady(true);
       }
       return { bList, mList, cList: corpsCloudList, sList, csList, pList, nList, stList };
     } catch (err) {
@@ -1291,8 +1296,10 @@ function WorkbenchApp() {
   useEffect(() => {
     if (!authReady) return;
     if (user?.uid) {
+      setCloudRosterReady(false);
       void refreshCloud(user.uid);
     } else {
+      setCloudRosterReady(false);
       setCloudBuilds([]);
       setCloudMaps([]);
       setCloudChars([]);
@@ -1354,6 +1361,10 @@ function WorkbenchApp() {
     try {
       await deleteCloudSpaceTimeChar(user.uid, id);
       setCloudSpaceTimeChars((prev) => prev.filter((x) => x.id !== id));
+      const stillInLocalSt = loadLocalSpaceTimeChars().some((c) => c.id === id);
+      if (!stillInLocalSt) {
+        void deleteDiscordSyncedCharacter(user.uid, id).catch(() => {});
+      }
       showToast('Deleted SpaceTime character from Cloud.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete Cloud SpaceTime character.');
@@ -1520,34 +1531,44 @@ function WorkbenchApp() {
     };
   }, [user?.uid]);
 
-  // Auto-sync saved CORPS + SpaceTime characters to Firestore Discord link when the signed-in user has linked Discord
+  // React immediately to local SpaceTime saves/deletes performed inside SpaceTimeSheetView
   useEffect(() => {
-    if (!user?.uid) return;
-    const localSt = loadLocalSpaceTimeChars();
-    if (!allChars.length && !cloudSpaceTimeChars.length && !localSt.length) {
-      return;
-    }
+    const onLocalStChanged = (evt: Event) => {
+      setLocalStRevision((n) => n + 1);
+      const detail = (evt as CustomEvent<{ action?: string; id?: string }>).detail;
+      if (detail?.action === 'delete' && detail?.id && user?.uid) {
+        const stillInCloud = cloudSpaceTimeChars.some((c) => c.id === detail.id);
+        if (!stillInCloud) {
+          void deleteDiscordSyncedCharacter(user.uid, detail.id).catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('corps-local-spacetime-changed', onLocalStChanged);
+    return () => window.removeEventListener('corps-local-spacetime-changed', onLocalStChanged);
+  }, [user?.uid, cloudSpaceTimeChars]);
+
+  // Real-time diff sync of saved CORPS + SpaceTime characters to Firestore Discord link (including empty rosters)
+  useEffect(() => {
+    if (!user?.uid || !cloudRosterReady) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const cfg = await loadUserDiscordConfig(user.uid);
         if (!cfg || cancelled) return;
 
+        const localSt = loadLocalSpaceTimeChars();
         const stMap = new Map(cloudSpaceTimeChars.map((c) => [c.id, c]));
         for (const l of localSt) if (!stMap.has(l.id)) stMap.set(l.id, { ...l, storage: 'cloud' });
 
         const payloadChars = await buildSyncedDiscordCharactersPayload({
           userUid: user.uid,
           corpsRecords: allChars,
-          activeCorpsChar: character,
-          activeCorpsRecordId: activeCharRecordId,
           spaceTimeRecords: Array.from(stMap.values()),
-          activeSpaceTimeChar: spaceTimeChar,
-          activeSpaceTimeRecordId: activeStTab?.recordId || null,
+          includeUnsavedActive: false,
         });
-        if (cancelled || payloadChars.length === 0) return;
+        if (cancelled) return;
 
-        await saveDiscordLinkAndSyncCharacters({
+        const syncRes = await saveDiscordLinkAndSyncCharacters({
           uid: user.uid,
           linkKey: cfg.linkKey,
           discordId: cfg.discordId,
@@ -1556,26 +1577,28 @@ function WorkbenchApp() {
         });
         if (cancelled) return;
 
-        const idToken = await user.getIdToken().catch(() => '');
-        if (idToken) {
-          await fetch('/api/discord/cache/invalidate', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({ discordId: cfg.discordId, linkKey: cfg.linkKey }),
-          }).catch(() => {});
+        if (syncRes.writtenCount > 0 || syncRes.deletedCount > 0) {
+          const idToken = await user.getIdToken().catch(() => '');
+          if (idToken) {
+            await fetch('/api/discord/cache/invalidate', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ discordId: cfg.discordId, linkKey: cfg.linkKey }),
+            }).catch(() => {});
+          }
         }
       } catch {
         // silent background sync
       }
-    }, 3500);
+    }, 600);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [allChars, cloudSpaceTimeChars, user?.uid]);
+  }, [allChars, cloudSpaceTimeChars, localStRevision, cloudRosterReady, user?.uid]);
 
   // Subscribe in real time to every open shared/party character tab without tearing down on tab switches
   const openSharedTabsKey = useMemo(
@@ -3957,6 +3980,11 @@ function WorkbenchApp() {
   };
 
   const handleDeleteCharacter = async (rec: SavedCharacterRecord) => {
+    const existsInOtherStorage =
+      rec.storage === 'cloud'
+        ? localChars.some((c) => c.id === rec.id)
+        : cloudChars.some((c) => c.id === rec.id);
+
     if (rec.storage === 'cloud' && user) {
       await deleteCloudCharacter(user.uid, rec.id);
       setCloudChars((prev) => prev.filter((c) => c.id !== rec.id));
@@ -3970,6 +3998,9 @@ function WorkbenchApp() {
       }
     } else {
       setLocalChars(deleteLocalCharacter(rec.id));
+    }
+    if (user?.uid && !existsInOtherStorage) {
+      void deleteDiscordSyncedCharacter(user.uid, rec.id).catch(() => {});
     }
     setCharTabs((prev) =>
       prev.map((t) =>

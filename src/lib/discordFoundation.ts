@@ -533,6 +533,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
   spaceTimeRecords: SavedSpaceTimeRecord[];
   activeSpaceTimeChar?: SpaceTimeCharacter;
   activeSpaceTimeRecordId?: string | null;
+  includeUnsavedActive?: boolean;
 }): Promise<SyncedDiscordPayloadItem[]> {
   const {
     userUid,
@@ -542,11 +543,13 @@ export async function buildSyncedDiscordCharactersPayload(params: {
     spaceTimeRecords,
     activeSpaceTimeChar,
     activeSpaceTimeRecordId,
+    includeUnsavedActive = false,
   } = params;
   const out: SyncedDiscordPayloadItem[] = [];
   const seenIds = new Set<string>();
 
-  for (const rec of corpsRecords.slice(0, 40)) {
+  for (const rec of corpsRecords.slice(0, 100)) {
+    if (seenIds.has(rec.id)) continue;
     try {
       const hydratedJson = await hydrateCharacterPayloadMedia(
         rec.payloadJson,
@@ -573,7 +576,11 @@ export async function buildSyncedDiscordCharactersPayload(params: {
     }
   }
 
-  if (activeCorpsChar && (!activeCorpsRecordId || !seenIds.has(activeCorpsRecordId))) {
+  if (
+    includeUnsavedActive &&
+    activeCorpsChar &&
+    (!activeCorpsRecordId || !seenIds.has(activeCorpsRecordId))
+  ) {
     const id = activeCorpsRecordId || activeCorpsChar.id || 'active_corps';
     const derived = calcCharacter(activeCorpsChar);
     const media = pickRenderablePhoto(activeCorpsChar.photos, activeCorpsChar.activePhotoIdx);
@@ -590,7 +597,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
     });
   }
 
-  for (const rec of spaceTimeRecords.slice(0, 40)) {
+  for (const rec of spaceTimeRecords.slice(0, 100)) {
     if (seenIds.has(rec.id)) continue;
     try {
       const hydratedJson = await hydrateCharacterPayloadMedia(
@@ -619,7 +626,7 @@ export async function buildSyncedDiscordCharactersPayload(params: {
     }
   }
 
-  if (activeSpaceTimeChar) {
+  if (includeUnsavedActive && activeSpaceTimeChar) {
     const id = activeSpaceTimeRecordId || activeSpaceTimeChar.id || 'active_spacetime';
     if (!seenIds.has(id)) {
       const derived = calcSpaceTimeCharacter(activeSpaceTimeChar);

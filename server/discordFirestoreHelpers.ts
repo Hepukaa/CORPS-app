@@ -9,8 +9,8 @@ const __dirname = path.dirname(__filename);
 
 export const DEFAULT_PUBLIC_APP_URL = 'https://corpscalculator.ai.studio';
 const LINK_TOKEN_TTL_MS = 15 * 60 * 1000;
-const LINKED_CACHE_TTL_MS = 20_000;
-const UNLINKED_CACHE_TTL_MS = 4_000;
+const LINKED_CACHE_TTL_MS = 0;
+const UNLINKED_CACHE_TTL_MS = 0;
 const MAX_CACHE_ENTRIES = 500;
 const DISCORD_SNOWFLAKE_RE = /^\d{15,25}$/;
 const LINK_KEY_RE = /^dl_[a-f0-9]{32}$/;
@@ -362,6 +362,10 @@ function parseSyncedCharacterDoc(docId: string, fields: Record<string, unknown>)
 }
 
 function setCachedRoster(discordUserId: string, data: DiscordFirestoreRoster, ttlMs: number): void {
+  if (ttlMs <= 0) {
+    discordFsCache.delete(discordUserId);
+    return;
+  }
   if (discordFsCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = discordFsCache.keys().next().value;
     if (oldest) discordFsCache.delete(oldest);
@@ -382,14 +386,14 @@ export function invalidateDiscordFirestoreCache(discordUserId: string): void {
 export async function fetchDiscordCharactersFromFirestore(
   discordUserId: string,
   botToken: string,
-  bypassCache = false,
+  bypassCache = true,
 ): Promise<DiscordFirestoreRoster> {
   const cleanId = String(discordUserId || '').trim();
   if (!DISCORD_SNOWFLAKE_RE.test(cleanId) || !botToken.trim()) {
     return { linked: false, characters: [] };
   }
 
-  if (!bypassCache) {
+  if (!bypassCache && LINKED_CACHE_TTL_MS > 0) {
     const cached = discordFsCache.get(cleanId);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
@@ -409,10 +413,10 @@ export async function fetchDiscordCharactersFromFirestore(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5500);
   try {
-    // 1. Check master link doc
+    // 1. Check master link doc (live read, no stale cache)
     const linkResp = await fetch(`${docsBase}/discord_links/${encodeURIComponent(linkKey)}`, {
       signal: controller.signal,
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
     });
     if (!linkResp.ok) {
       const result: DiscordFirestoreRoster = { linked: false, characters: [] };
@@ -439,6 +443,7 @@ export async function fetchDiscordCharactersFromFirestore(
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache',
       },
       body: JSON.stringify({
         structuredQuery: {
@@ -450,7 +455,7 @@ export async function fetchDiscordCharactersFromFirestore(
               value: { stringValue: linkKey },
             },
           },
-          limit: 200,
+          limit: 250,
         },
       }),
     });
