@@ -46,25 +46,19 @@ interface HitLocDamageState {
 
 interface BleedingWoundState {
   id: string;
-  location: CorpsHitLocKey;
-  ratePerMin: number;
-  minutesElapsed: number;
-  bandaged: boolean;
-  tourniquet?: boolean;
-  status: 'bleeding' | 'bandaged' | 'stabilized' | 'clotted';
-  note: string;
+  location: string;
+  damage: number;
+  evFatalTarget: number;
+  rollIntervalMin: number;
+  nextTickMin: number;
+  elapsedMin: number;
+  hltLost: number;
+  status: 'bleeding' | 'bandaged' | 'stitched';
+  brokenBone: boolean;
+  notes?: string;
 }
 
-interface InjuryEntryState {
-  id: string;
-  location: CorpsHitLocKey;
-  label: string;
-  severity: string;
-  lt?: number;
-  nl?: number;
-  imp?: number;
-  createdAt?: string;
-}
+type InjuryEntryState = string | Record<string, unknown>;
 
 interface AmmoState {
   enabled: boolean;
@@ -129,6 +123,8 @@ export interface CorpsBotState {
   hitLocs?: Partial<Record<CorpsHitLocKey, HitLocDamageState>>;
   bleedingWounds?: BleedingWoundState[];
   injuries?: InjuryEntryState[];
+  exertionUsed?: number;
+  disableAutoDamageEffects?: boolean;
   cumulativeLethalTaken?: number;
   equipment?: CharEquipmentState[];
   [key: string]: unknown;
@@ -358,47 +354,84 @@ function normStr(s: string): string {
     .trim();
 }
 
-function corpsRollTarget(statLevel: number, difficulty: number): { target: number | null; label: string } {
-  const diff = statLevel - difficulty;
-  if (diff >= 3) return { target: 0, label: 'Auto-Success' };
-  if (diff === 2) return { target: 5, label: '5 or less on 1d10' };
-  if (diff === 1) return { target: 7, label: '7 or less on 1d10' };
-  if (diff === 0) return { target: 8, label: '8 or less on 1d10' };
-  if (diff === -1) return { target: 9, label: '9 or less on 1d10' };
-  if (diff === -2) return { target: 10, label: '10 on 1d10' };
-  return { target: null, label: 'Impossible (Auto-Fail)' };
+function safeParseNum(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : fallback;
+  if (raw === null || raw === undefined) return fallback;
+  const cleaned = String(raw).replace(/[^0-9.-]/g, '');
+  if (!cleaned) return fallback;
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function parseToughnessAndPain(state: CorpsBotState): {
-  toughness: number;
-  painTolerance: number;
+function safeParseMassKg(raw: unknown): number {
+  return Math.max(0, safeParseNum(raw, 0));
+}
+
+function safeParseQty(it: CharEquipmentState): number {
+  const extra = it as unknown as { qty?: unknown; quantity?: unknown };
+  const q = safeParseNum(extra.qty ?? extra.quantity, 1);
+  return Math.max(1, Math.round(q));
+}
+
+function rollDie(sides = 10): number {
+  return crypto.randomInt(1, sides + 1);
+}
+
+/**
+ * Extract only valid CORPS combat modifiers from advantages/disadvantages (pp. 23-24):
+ * - Toughness / Frail damage multiplier (if explicitly present; 1.0 otherwise)
+ * - Pain Tolerance: ignores up to WIL Apt points of NON-LETHAL damage ONLY (never added to WIL!)
+ * - Explicit Stun/KO-WIL bonus trait only (max +2 total, non-cumulative), NEVER Pain Tolerance or Toughness
+ */
+function parseCorpsCombatTraits(state: CorpsBotState): {
+  toughnessMult: number;
+  hasPainTolerance: boolean;
+  stunWilMod: number;
+  stunWilModSource: string | null;
 } {
-  let toughness = 0;
-  let painTolerance = 0;
+  let toughnessMult = 1.0;
+  let hasPainTolerance = false;
+  let stunWilMod = 0;
+  let stunWilModSource: string | null = null;
+
   for (const trait of state.advDisads || []) {
-    const n = String(trait?.name || '').toLowerCase();
-    const ap = Number(trait?.ap) || 0;
-    if (/frail/.test(n)) {
-      const m = n.match(/([+-]?\d+)/);
-      toughness -= m ? Math.abs(parseInt(m[1], 10)) : Math.max(1, Math.abs(ap));
-    } else if (/tough/.test(n)) {
-      const m = n.match(/([+-]?\d+)/);
-      toughness += m ? Math.abs(parseInt(m[1], 10)) : Math.max(1, Math.abs(ap));
+    const rawName = String(trait?.name || '').trim();
+    const n = rawName.toLowerCase();
+    const notes = String(trait?.notes || '').toLowerCase();
+    const ap = safeParseNum(trait?.ap, 0);
+
+    if (/pain\s*tol/.test(n)) {
+      hasPainTolerance = true;
     }
-    if (/pain\s*tol|high\s*pain|iron\s*will/.test(n)) {
+
+    if (/\btough(?:ness)?\b/.test(n)) {
       const m = n.match(/([+-]?\d+)/);
-      painTolerance += m ? Math.abs(parseInt(m[1], 10)) : Math.max(1, Math.abs(ap));
-    } else if (/low\s*pain|pain\s*sens/.test(n)) {
+      const lvl = m ? Math.min(3, Math.max(1, Math.abs(parseInt(m[1], 10)))) : Math.min(3, Math.max(1, Math.abs(ap) || 1));
+      toughnessMult = Math.max(0.5, 1 - 0.1 * lvl);
+    } else if (/\bfrail\b/.test(n)) {
       const m = n.match(/([+-]?\d+)/);
-      painTolerance -= m ? Math.abs(parseInt(m[1], 10)) : Math.max(1, Math.abs(ap));
+      const lvl = m ? Math.min(3, Math.max(1, Math.abs(parseInt(m[1], 10)))) : Math.min(3, Math.max(1, Math.abs(ap) || 1));
+      toughnessMult = 1 + 0.1 * lvl;
+    }
+
+    // Never add Pain Tolerance, Toughness, or Physical Ads to WIL for Stun checks!
+    // Only recognize an explicit Stun/KO WIL resistance trait (non-cumulative, max +2 per p. 24).
+    if (
+      !/pain\s*tol|tough|physical\s*ad/.test(n) &&
+      (/\b(?:stun|ko|knockout)\s*(?:wil|will|resist|bonus|check)\b/.test(n) ||
+        /\bwil(?:l)?\s*(?:vs\.?|for)\s*(?:stun|ko|knockout)\b/.test(n) ||
+        /\+\s*[12]\s*wil\b.*\b(?:stun|ko)\b/.test(notes))
+    ) {
+      const m = n.match(/([+-]?\d+)/) || notes.match(/\+\s*(\d+)\s*wil/);
+      const bonus = m ? Math.min(2, Math.max(0, Math.abs(parseInt(m[1], 10)))) : 1;
+      if (bonus > stunWilMod) {
+        stunWilMod = bonus;
+        stunWilModSource = rawName || 'Stun Resistance';
+      }
     }
   }
-  return { toughness, painTolerance };
-}
 
-function getHitLocCap(loc: CorpsHitLocKey, toughness: number): number {
-  const base = loc === 'lArm' || loc === 'rArm' || loc === 'lLeg' || loc === 'rLeg' ? 6 : 8;
-  return Math.max(2, base + toughness);
+  return { toughnessMult, hasPainTolerance, stunWilMod, stunWilModSource };
 }
 
 function resolveReadiness(it: CharEquipmentState): CorpsEquipReadiness {
@@ -414,22 +447,24 @@ function inferEquipActiveSlot(it: CharEquipmentState): CorpsEquipSlot {
   if (it.slot && it.slot !== 'stowed' && it.slot !== 'carried') {
     return it.slot;
   }
-  const soakVal = it.soak !== undefined ? it.soak : it.av || 0;
-  const btVal = it.bt ?? 0;
-  const hasArmor = soakVal > 0 || btVal > 0 || Boolean(it.locArmor && Object.keys(it.locArmor).length > 0);
+  const soakVal = it.soak !== undefined ? safeParseNum(it.soak, 0) : safeParseNum(it.av, 0);
+  const btVal = safeParseNum(it.bt, 0);
+  const isArmorCat = Boolean(it.sourceCategory && /armor/i.test(it.sourceCategory));
+  const hasArmor = isArmorCat || soakVal > 0 || btVal > 0 || Boolean(it.locArmor && Object.keys(it.locArmor).length > 0);
   if (hasArmor) {
-    const n = String(it.name || '').toLowerCase();
+    const n = `${String(it.name || '')} ${String(it.notes || '')}`.toLowerCase();
     if (it.locArmor && Object.keys(it.locArmor).length > 2) return 'full_suit';
-    if (/suit|battlesuit|sealed|exo|power\s*armor|hazmat/.test(n)) return 'full_suit';
-    if (/helm|hood|visor|head|cap|hat/.test(n)) return 'head';
-    if (/gauntlet|glove|hand/.test(n)) return 'hands';
-    if (/sleeve|bracer|vambrace|arm|pauldron/.test(n)) return 'arms';
-    if (/boot|shoe|foot|feet/.test(n)) return 'feet';
-    if (/greave|pant|trouser|leg|shin|thigh/.test(n)) return 'legs';
+    if (/\(full\)|full\s*suit|full\s*body|battlesuit|sealed|exo|power\s*armor|hazmat/.test(n)) return 'full_suit';
+    if (/helm|hood|visor|headgear|helmet|cap|hat/.test(n)) return 'head';
+    if (/gauntlet|glove/.test(n)) return 'hands';
+    if (/sleeve|bracer|vambrace|pauldron|arm\s*guard/.test(n)) return 'arms';
+    if (/boot|shoe|greave.*foot/.test(n)) return 'feet';
+    if (/greave|leg\s*armor|pant|trouser|shin|thigh/.test(n)) return 'legs';
     return 'torso';
   }
   const isWeapon = Boolean(
-    it.dvSummary ||
+    (it.sourceCategory && /weapon/i.test(it.sourceCategory)) ||
+      it.dvSummary ||
       it.rm !== undefined ||
       it.rof ||
       it.meleeLength !== undefined ||
@@ -467,6 +502,30 @@ function applyReadinessState(
   };
 }
 
+const EQUIP_SLOT_LABELS: Record<CorpsEquipSlot, string> = {
+  head: 'Head',
+  torso: 'Torso',
+  arms: 'Arms',
+  legs: 'Legs',
+  hands: 'Hands',
+  feet: 'Feet',
+  full_suit: 'Full Suit',
+  weapon_hand: 'Weapon Hand',
+  carried: 'On Person',
+  stowed: 'Stowed',
+};
+
+function formatEquipStatusBadge(item: CharEquipmentState): string {
+  const r = resolveReadiness(item);
+  if (r === 'stowed') return 'Stowed';
+  if (r === 'carried') return 'Carried';
+  const slotLbl = EQUIP_SLOT_LABELS[item.slot];
+  if (!slotLbl || item.slot === 'carried' || item.slot === 'stowed') {
+    return 'Equipped';
+  }
+  return `Equipped · ${slotLbl}`;
+}
+
 function slotCoversLoc(slot: CorpsEquipSlot, loc: CorpsHitLocKey): boolean {
   if (slot === 'full_suit') return true;
   if (slot === 'head') return loc === 'head';
@@ -476,23 +535,52 @@ function slotCoversLoc(slot: CorpsEquipSlot, loc: CorpsHitLocKey): boolean {
   return false;
 }
 
-function computeActiveArmorForLoc(state: CorpsBotState, loc: CorpsHitLocKey): { soak: number; bt: number } {
+type CalledShot = 'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine';
+
+function armorExcludesFace(eq: CharEquipmentState): boolean {
+  const text = `${String(eq.name || '')} ${String(eq.summaryText || '')} ${String(eq.notes || '')}`.toLowerCase();
+  return /all\s*but\s*face|open\s*face|no\s*face|half\s*helm/.test(text);
+}
+
+function armorIsSealed(eq: CharEquipmentState): boolean {
+  if (armorExcludesFace(eq)) return false;
+  const text = `${String(eq.name || '')} ${String(eq.summaryText || '')} ${String(eq.notes || '')}`.toLowerCase();
+  return /\bsealed\b|vacc|space\s*suit|battle\s*dress|power\s*armor|hazmat|full\s*face|visor|enclosed/.test(text);
+}
+
+function computeActiveArmorForLoc(
+  state: CorpsBotState,
+  loc: CorpsHitLocKey,
+  calledShot: CalledShot = 'none',
+): { soak: number; bt: number } {
   const hl = state.hitLocs?.[loc];
-  let soak = (hl?.modSoak ?? 0) + (hl?.manualArmor ?? 0);
-  let bt = hl?.modBt ?? 0;
+  let soak = calledShot === 'eye' ? 0 : safeParseNum(hl?.modSoak, 0) + safeParseNum(hl?.manualArmor, 0);
+  let bt = calledShot === 'eye' ? 0 : safeParseNum(hl?.modBt, 0);
 
   for (const eq of state.equipment || []) {
     const r = resolveReadiness(eq);
     if (r !== 'drawn' || eq.slot === 'stowed' || eq.slot === 'carried') continue;
-    if (eq.locArmor && eq.locArmor[loc]) {
-      soak += eq.locArmor[loc]!.soak || 0;
-      bt += eq.locArmor[loc]!.bt || 0;
+
+    // Eye bypasses unsealed armor; Face bypasses "All but face" armor (CORPS p. 130)
+    if (loc === 'head') {
+      if (calledShot === 'eye' && !armorIsSealed(eq)) continue;
+      if (calledShot === 'face' && armorExcludesFace(eq)) continue;
+    }
+
+    if (eq.locArmor && Object.keys(eq.locArmor).length > 0) {
+      const specific =
+        eq.locArmor[loc] ??
+        (loc === 'wholeBody' && eq.slot === 'full_suit' ? eq.locArmor.torso : undefined);
+      if (specific) {
+        soak += safeParseNum(specific.soak, 0);
+        bt += safeParseNum(specific.bt, 0);
+      }
       continue;
     }
-    if (eq.locArmor && Object.keys(eq.locArmor).length > 0) continue;
+
     if (slotCoversLoc(eq.slot, loc)) {
-      const sVal = eq.soak !== undefined ? eq.soak : eq.av || 0;
-      const bVal = eq.bt ?? 0;
+      const sVal = eq.soak !== undefined ? safeParseNum(eq.soak, 0) : safeParseNum(eq.av, 0);
+      const bVal = safeParseNum(eq.bt, 0);
       if (sVal > 0 || bVal > 0) {
         soak += sVal;
         bt += bVal;
@@ -503,26 +591,55 @@ function computeActiveArmorForLoc(state: CorpsBotState, loc: CorpsHitLocKey): { 
   return { soak: Math.max(0, Math.round(soak)), bt: Math.max(0, Math.round(bt)) };
 }
 
+function formatActiveArmorSummary(state: CorpsBotState): string {
+  const head = computeActiveArmorForLoc(state, 'head');
+  const torso = computeActiveArmorForLoc(state, 'torso');
+  const lArm = computeActiveArmorForLoc(state, 'lArm');
+  const rArm = computeActiveArmorForLoc(state, 'rArm');
+  const lLeg = computeActiveArmorForLoc(state, 'lLeg');
+  const rLeg = computeActiveArmorForLoc(state, 'rLeg');
+  const armsStr =
+    lArm.soak === rArm.soak && lArm.bt === rArm.bt
+      ? `${rArm.soak}/${rArm.bt}`
+      : `R ${rArm.soak}/${rArm.bt}, L ${lArm.soak}/${lArm.bt}`;
+  const legsStr =
+    lLeg.soak === rLeg.soak && lLeg.bt === rLeg.bt
+      ? `${rLeg.soak}/${rLeg.bt}`
+      : `R ${rLeg.soak}/${rLeg.bt}, L ${lLeg.soak}/${lLeg.bt}`;
+  return `Head ${head.soak}/${head.bt}, Torso ${torso.soak}/${torso.bt}, Arms ${armsStr}, Legs ${legsStr}`;
+}
+
 function computeCarriedMassAndEnc(state: CorpsBotState): {
   carriedMassKg: number;
   encPenalty: number;
   totalImp: number;
   currentHlt: number;
   baseHlt: number;
+  bleedHltLost: number;
+  exertionHltLost: number;
 } {
   let carriedMassKg = 0;
   for (const eq of state.equipment || []) {
     if (resolveReadiness(eq) === 'stowed') continue;
-    let m = Number(eq.massKg) || 0;
+    const qty = safeParseQty(eq);
+    const rawMass = eq.massKg ?? (eq as unknown as { mass?: unknown }).mass;
+    let unitMass = safeParseMassKg(rawMass);
     if (eq.ammo?.enabled) {
-      m += (eq.ammo.extraMags || 0) * (eq.ammo.magMassKg || 0);
-      if (eq.ammo.looseRounds && eq.ammo.roundMassG) {
-        m += (eq.ammo.looseRounds * eq.ammo.roundMassG) / 1000;
+      const extraMags = Math.max(0, safeParseNum(eq.ammo.extraMags, 0));
+      const magMassKg = safeParseMassKg(eq.ammo.magMassKg);
+      unitMass += extraMags * magMassKg;
+      const looseRounds = Math.max(0, safeParseNum(eq.ammo.looseRounds, 0));
+      const roundMassG = safeParseMassKg(eq.ammo.roundMassG);
+      if (looseRounds > 0 && roundMassG > 0) {
+        unitMass += (looseRounds * roundMassG) / 1000;
       }
     }
-    carriedMassKg += Math.max(0, m);
+    const itemTotal = unitMass * qty;
+    if (Number.isFinite(itemTotal) && itemTotal > 0) {
+      carriedMassKg += itemTotal;
+    }
   }
-  const str = Number(state.attrs?.STR) || 5;
+  const str = Math.max(1, safeParseNum(state.attrs?.STR, 5));
   const freeCarryKg = Math.max(5, str * 3);
   let encPenalty = 0;
   if (carriedMassKg > freeCarryKg) {
@@ -532,16 +649,37 @@ function computeCarriedMassAndEnc(state: CorpsBotState): {
   let totalImp = 0;
   for (const k of HIT_LOC_KEYS) {
     const hl = state.hitLocs?.[k];
-    if (hl) totalImp += Math.max(0, Number(hl.imp) || 0);
+    if (hl) totalImp += Math.max(0, safeParseNum(hl.imp, 0));
   }
-  const baseHlt = Number(state.attrs?.HLT) || 5;
-  const currentHlt = Math.max(0, baseHlt - totalImp);
+
+  // CORPS pp. 47-49: Taking damage to hit locations does NOT subtract from HLT!
+  // HLT is only reduced by -1 per Bleeder tick (bleedHltLost) or exertion.
+  const baseHlt = Math.max(1, Math.round(safeParseNum(state.attrs?.HLT, 5)));
+  const exertionMax = Math.max(1, Math.round((baseHlt * (baseHlt + 1)) / 2));
+  const manualExertion = Math.max(0, Math.round(safeParseNum(state.exertionUsed, 0)));
+  const exertionRemaining = Math.max(0, exertionMax - manualExertion);
+  const exertionCurrentHlt =
+    exertionRemaining <= 0
+      ? 0
+      : Math.min(baseHlt, Math.ceil((-1 + Math.sqrt(1 + 8 * exertionRemaining)) / 2));
+  const exertionHltLost = Math.max(0, baseHlt - exertionCurrentHlt);
+
+  const autoDamageDisabled = Boolean(state.disableAutoDamageEffects);
+  const rawBleedHltLost = (state.bleedingWounds || []).reduce(
+    (sum, w) => sum + Math.max(0, Math.round(safeParseNum((w as { hltLost?: unknown }).hltLost, 0))),
+    0,
+  );
+  const bleedHltLost = autoDamageDisabled ? 0 : Math.min(baseHlt, rawBleedHltLost);
+  const currentHlt = Math.max(0, baseHlt - exertionHltLost - bleedHltLost);
+
   return {
-    carriedMassKg: Math.round(carriedMassKg * 100) / 100,
-    encPenalty,
-    totalImp,
+    carriedMassKg: Number.isFinite(carriedMassKg) ? Math.round(carriedMassKg * 100) / 100 : 0,
+    encPenalty: Number.isFinite(encPenalty) ? encPenalty : 0,
+    totalImp: Number.isFinite(totalImp) ? totalImp : 0,
     currentHlt,
     baseHlt,
+    bleedHltLost,
+    exertionHltLost,
   };
 }
 
@@ -691,7 +829,25 @@ function rebuildUpdatedCorpsEmbedAndText(
 
 type DamageType = 'non_lethal' | 'lethal' | 'combination';
 type DamageSpecial = 'none' | 'ap' | 'hp';
-type CalledShot = 'none' | 'eye' | 'throat' | 'groin' | 'spine';
+
+interface CorpsLocModifiers {
+  impMod: number;
+  efMod: number;
+  maxImpPerHit: number;
+  stunCap: number;
+  autokillMargin: number | null;
+}
+
+const CORPS_LOC_MODS: Record<CorpsHitLocKey, CorpsLocModifiers> = {
+  head: { impMod: -1, efMod: 1, maxImpPerHit: 10, stunCap: 12, autokillMargin: 3 },
+  torso: { impMod: 0, efMod: 0, maxImpPerHit: 5, stunCap: 10, autokillMargin: 5 },
+  abdomen: { impMod: 0, efMod: 0, maxImpPerHit: 5, stunCap: 10, autokillMargin: 7 },
+  wholeBody: { impMod: 0, efMod: 0, maxImpPerHit: 5, stunCap: 10, autokillMargin: 7 },
+  rArm: { impMod: 1, efMod: -1, maxImpPerHit: 5, stunCap: 8, autokillMargin: null },
+  lArm: { impMod: 1, efMod: -1, maxImpPerHit: 5, stunCap: 8, autokillMargin: null },
+  rLeg: { impMod: 1, efMod: -1, maxImpPerHit: 5, stunCap: 8, autokillMargin: null },
+  lLeg: { impMod: 1, efMod: -1, maxImpPerHit: 5, stunCap: 8, autokillMargin: null },
+};
 
 function parseDamageType(raw: string): DamageType | null {
   const t = raw.trim().toLowerCase().replace(/[_\s]+/g, '-');
@@ -717,8 +873,11 @@ function parseDamageLocation(raw: string): {
   if (s === '0' || s === 'all' || s === 'whole' || s === 'wholebody' || s === 'body') {
     return { loc: 'wholeBody', calledShot: 'none', label: 'Whole Body' };
   }
-  if (s === '1' || s === 'head' || s === 'skull' || s === 'face' || s === 'brain') {
+  if (s === '1' || s === 'head' || s === 'skull' || s === 'brain') {
     return { loc: 'head', calledShot: 'none', label: 'Head (1)' };
+  }
+  if (s === 'face') {
+    return { loc: 'head', calledShot: 'face', label: 'Head — Face (Called Shot)' };
   }
   if (s === 'eye' || s === 'eyes') {
     return { loc: 'head', calledShot: 'eye', label: 'Head — Eye (Called Shot)' };
@@ -784,7 +943,6 @@ function parseDamageArgs(rawArgs: string): {
     return { ok: false, error: `Invalid DV \`${tokens[0]}\`. Provide a positive number (e.g. \`10\`).` };
   }
 
-  // Handle "non lethal" (two tokens) cleanly
   let typeStr = tokens[1];
   let nextIdx = 2;
   if (typeStr.toLowerCase() === 'non' && tokens[2]?.toLowerCase() === 'lethal') {
@@ -803,7 +961,7 @@ function parseDamageArgs(rawArgs: string): {
   if (remaining.length === 0) {
     return {
       ok: false,
-      error: 'Missing hit location. Use `1`–`10`, `0`/`all`, `head`, `torso`, `abdomen`, `rarm`, `larm`, `rleg`, `lleg`, `eye`, `throat`, `groin`, or `spine`.',
+      error: 'Missing hit location. Use `1`–`10`, `0`/`all`, `head`, `face`, `torso`, `abdomen`, `rarm`, `larm`, `rleg`, `lleg`, `eye`, `throat`, `groin`, or `spine`.',
     };
   }
 
@@ -821,7 +979,7 @@ function parseDamageArgs(rawArgs: string): {
   if (!parsedLoc) {
     return {
       ok: false,
-      error: `Unknown hit location \`${locToken}\`. Use \`1\`–\`10\`, \`0\`/\`all\`, \`head\`, \`torso\`, \`abdomen\`, \`rarm\`, \`larm\`, \`rleg\`, \`lleg\`, \`eye\`, \`throat\`, \`groin\`, or \`spine\`.`,
+      error: `Unknown hit location \`${locToken}\`. Use \`1\`–\`10\`, \`0\`/\`all\`, \`head\`, \`face\`, \`torso\`, \`abdomen\`, \`rarm\`, \`larm\`, \`rleg\`, \`lleg\`, \`eye\`, \`throat\`, \`groin\`, or \`spine\`.`,
     };
   }
 
@@ -836,11 +994,102 @@ function parseDamageArgs(rawArgs: string): {
   };
 }
 
+function formatKoDuration(koSec: number): string {
+  if (koSec >= 3600) return `${(koSec / 3600).toFixed(1)} hr (${koSec}s)`;
+  if (koSec >= 60) return `${(koSec / 60).toFixed(1)} min (${koSec}s)`;
+  return `${koSec} sec`;
+}
+
+function resolveStunCheckRoll(params: {
+  effWil: number;
+  baseWil: number;
+  stunWilMod: number;
+  stunWilModSource: string | null;
+  stunDiff: number;
+  r1Override?: number;
+  r2Override?: number;
+}): {
+  line: string;
+  stunPenalty: number;
+  koDurationLabel: string | null;
+} {
+  const { effWil, baseWil, stunWilMod, stunWilModSource, stunDiff } = params;
+  const wilDisplay =
+    stunWilMod !== 0
+      ? `Base WIL ${baseWil} ${stunWilMod > 0 ? `+ ${stunWilMod}` : `− ${Math.abs(stunWilMod)}`} (${stunWilModSource || 'Stun Mod'}) = **${effWil}**`
+      : `Base WIL **${baseWil}** (Mod 0)`;
+
+  const delta = stunDiff - effWil;
+  if (delta <= 0) {
+    return {
+      line: `💫 **Stun / KO Check (p. 50):** ${wilDisplay} vs Diff **${stunDiff}** → **AUTO-PASS (Conscious)**`,
+      stunPenalty: 0,
+      koDurationLabel: null,
+    };
+  }
+
+  const r1 = params.r1Override ?? rollDie(10);
+  let failBy = 0;
+  let targetLabel = '';
+  let rollLabel = `Rolled **${r1}**`;
+
+  if (delta <= 5) {
+    const target = 11 - 2 * delta;
+    targetLabel = `≤ ${target}`;
+    failBy = r1 <= target ? 0 : r1 - target;
+  } else if (delta <= 10) {
+    const secondTarget = 11 - 2 * (delta - 5);
+    targetLabel = `Long Shot (1, then ≤ ${secondTarget})`;
+    if (r1 === 1) {
+      const r2 = params.r2Override ?? rollDie(10);
+      rollLabel = `Rolled **[1, ${r2}]**`;
+      failBy = r2 <= secondTarget ? 0 : r2 - secondTarget;
+    } else {
+      failBy = r1 - 1 + (delta - 5);
+    }
+  } else {
+    targetLabel = 'Impossible (Auto-Fail)';
+    failBy = Math.max(effWil + 1, delta + r1 - 1);
+  }
+
+  if (failBy <= 0) {
+    return {
+      line: `💫 **Stun / KO Check (p. 50):** ${wilDisplay} vs Diff **${stunDiff}** (${targetLabel}) → ${rollLabel} → **PASS (Conscious)**`,
+      stunPenalty: 0,
+      koDurationLabel: null,
+    };
+  }
+
+  if (failBy <= effWil) {
+    return {
+      line: `💫 **Stun / KO Check (p. 50):** ${wilDisplay} vs Diff **${stunDiff}** (${targetLabel}) → ${rollLabel} (missed by **${failBy}** ≤ WIL ${effWil}) → **STUNNED (+${failBy} to all actions through end of next turn)**`,
+      stunPenalty: failBy,
+      koDurationLabel: null,
+    };
+  }
+
+  const overWil = failBy - effWil;
+  const koSec = 10 * Math.pow(2, Math.min(20, overWil - 1));
+  const dur = formatKoDuration(koSec);
+  return {
+    line: `💫 **Stun / KO Check (p. 50):** ${wilDisplay} vs Diff **${stunDiff}** (${targetLabel}) → ${rollLabel} (missed by **${failBy}** > WIL ${effWil}) → **KNOCKED OUT for ${dur}**`,
+    stunPenalty: 0,
+    koDurationLabel: dur,
+  };
+}
+
+export interface DamageRollOverrides {
+  efRollOverride?: number;
+  stunRollOverride?: number;
+  stunRoll2Override?: number;
+}
+
 export function executeDiscordCorpsDamage(
   stateInput: CorpsBotState,
   rawArgs: string,
   prevEmbed?: Record<string, unknown>,
   prevDiscordText?: string,
+  overrides?: DamageRollOverrides,
 ): DiscordCorpsActionResult {
   const parsed = parseDamageArgs(rawArgs);
   if (!parsed.ok) {
@@ -856,9 +1105,16 @@ export function executeDiscordCorpsDamage(
 
   const state: CorpsBotState = JSON.parse(JSON.stringify(stateInput || {}));
   const charName = String(state.name || 'Unnamed Operative');
-  const { toughness, painTolerance } = parseToughnessAndPain(state);
+  const traits = parseCorpsCombatTraits(state);
+  const locCfg = CORPS_LOC_MODS[parsed.loc];
+  const isLimb =
+    parsed.loc === 'rArm' || parsed.loc === 'lArm' || parsed.loc === 'rLeg' || parsed.loc === 'lLeg';
 
-  const rawArmor = computeActiveArmorForLoc(state, parsed.loc);
+  const baseWil = Math.max(1, Math.round(safeParseNum(state.attrs?.WIL, 5)));
+  const wilApt = Math.max(1, Math.round(baseWil / 4));
+  const effWil = Math.max(1, baseWil + traits.stunWilMod);
+
+  const rawArmor = computeActiveArmorForLoc(state, parsed.loc, parsed.calledShot);
   let effSoak = rawArmor.soak;
   let effBt = rawArmor.bt;
   if (parsed.special === 'ap') {
@@ -873,33 +1129,47 @@ export function executeDiscordCorpsDamage(
   let rawNonLethal = 0;
   if (parsed.type === 'lethal') {
     const afterSoak = Math.max(0, parsed.dv - effSoak);
-    const bluntConverted = Math.min(effBt, afterSoak);
-    rawLethal = Math.max(0, afterSoak - bluntConverted);
+    const scaledPen = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
+    const bluntConverted = Math.min(effBt, scaledPen);
+    rawLethal = Math.max(0, scaledPen - bluntConverted);
     rawNonLethal = bluntConverted;
   } else if (parsed.type === 'non_lethal') {
-    const totalAv = effSoak + effBt;
-    rawNonLethal = Math.max(0, parsed.dv - totalAv);
+    const afterSoak = Math.max(0, parsed.dv - effSoak);
+    const scaledPen = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
+    rawNonLethal = Math.max(0, scaledPen - Math.min(scaledPen, effBt));
   } else {
     // Combination: half Lethal (round up) + half Non-Lethal (round down)
     const ltPart = Math.ceil(parsed.dv / 2);
     const nlPart = Math.floor(parsed.dv / 2);
     const afterSoak = Math.max(0, ltPart - effSoak);
-    const bluntConverted = Math.min(effBt, afterSoak);
-    rawLethal = Math.max(0, afterSoak - bluntConverted);
+    const scaledLt = Math.max(0, Math.round(afterSoak * traits.toughnessMult));
+    const bluntConverted = Math.min(effBt, scaledLt);
+    rawLethal = Math.max(0, scaledLt - bluntConverted);
     const remainingAvForNl = Math.max(0, effSoak - ltPart) + Math.max(0, effBt - bluntConverted);
-    rawNonLethal = bluntConverted + Math.max(0, nlPart - remainingAvForNl);
+    rawNonLethal = bluntConverted + Math.max(0, Math.round(Math.max(0, nlPart - remainingAvForNl) * traits.toughnessMult));
   }
 
-  // Hollow Point bonus (+1 to penetrating lethal damage when armor was penetrated or unarmored)
-  let hpBonusNote = '';
-  if (parsed.special === 'hp' && rawLethal > 0) {
-    rawLethal += 1;
-    hpBonusNote = ' (+1 HP penetration bonus)';
-  }
+  const lethalTaken = Math.max(0, Math.round(rawLethal));
+  const nlRaw = Math.max(0, Math.round(rawNonLethal));
 
-  const perHitCap = getHitLocCap(parsed.loc, toughness);
-  const appliedLt = Math.min(perHitCap, Math.round(rawLethal));
-  const appliedNl = Math.min(perHitCap, Math.round(rawNonLethal));
+  // Pain Tolerance (p. 23): ignores up to WIL Aptitude of Non-Lethal damage ONLY
+  const painIgnored = traits.hasPainTolerance ? Math.min(nlRaw, wilApt) : 0;
+  const nlEffective = Math.max(0, nlRaw - painIgnored);
+
+  // Attack-type Impairment & Eventually Fatal modifiers (p. 47)
+  const atkImpMod = parsed.special === 'ap' ? -2 : parsed.special === 'hp' ? 1 : 0;
+  const atkEfMod = parsed.special === 'ap' ? -1 : parsed.special === 'hp' ? 1 : 0;
+
+  // Impairment Formula (p. 47):
+  // - Lethal > 0: clamp(lethalTaken + impMod + atkImpMod, 1, maxImpPerHit)
+  // - NL > 0: +nlEffective for rest of current turn, Math.ceil(nlEffective / 10) lasting
+  const rawLethalImpUnclamped = lethalTaken > 0 ? lethalTaken + locCfg.impMod + atkImpMod : 0;
+  const hitLethalImp =
+    lethalTaken > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, rawLethalImpUnclamped)) : 0;
+  const nlLastingImp = nlEffective > 0 ? Math.min(locCfg.maxImpPerHit, Math.ceil(nlEffective / 10)) : 0;
+  const nlTurnShockExtra = nlEffective > 0 ? Math.max(0, nlEffective - nlLastingImp) : 0;
+  const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImp);
+  const hitTurnImp = lethalTaken > 0 || nlEffective > 0 ? hitLethalImp + nlEffective : 0;
 
   const hitLocs: Record<CorpsHitLocKey, HitLocDamageState> = {
     head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
@@ -913,46 +1183,43 @@ export function executeDiscordCorpsDamage(
   };
 
   const prevLoc = hitLocs[parsed.loc];
-  const isLimb =
-    parsed.loc === 'rArm' || parsed.loc === 'lArm' || parsed.loc === 'rLeg' || parsed.loc === 'lLeg';
+  const prevImp = Math.max(0, safeParseNum(prevLoc.imp, 0));
+  const prevLt = Math.max(0, safeParseNum(prevLoc.lt, 0));
+  const prevNl = Math.max(0, safeParseNum(prevLoc.nl, 0));
+  const prevMaxLt = Math.max(0, safeParseNum(prevLoc.maxLt, prevLt));
 
-  // CORPS 2E Hit Location Stacking (pp. 47–48):
-  // - Lethal: highest single Lethal hit + 1 per additional Lethal hit on same location
-  // - Non-Lethal: highest single NL hit + 1 per additional NL hit (or sum capped at location cap)
-  let nextLt = prevLoc.lt || 0;
-  let nextMaxLt = prevLoc.maxLt || prevLoc.lt || 0;
-  if (appliedLt > 0) {
-    if (prevLoc.lt <= 0) {
-      nextLt = appliedLt;
-      nextMaxLt = appliedLt;
-    } else if (appliedLt > nextMaxLt) {
-      const priorBonus = Math.max(0, prevLoc.lt - nextMaxLt);
-      nextMaxLt = appliedLt;
-      nextLt = Math.min(perHitCap + 4, appliedLt + priorBonus + 1);
+  let nextLt = prevLt;
+  let nextMaxLt = prevMaxLt;
+  let nextImp = prevImp;
+
+  if (lethalTaken > 0) {
+    if (prevLt <= 0 && prevImp <= 0) {
+      nextLt = lethalTaken;
+      nextMaxLt = lethalTaken;
+      nextImp = hitLastingImp;
+    } else if (lethalTaken > prevMaxLt) {
+      const priorExtra = Math.max(0, prevLt - prevMaxLt);
+      nextMaxLt = lethalTaken;
+      nextLt = lethalTaken + priorExtra + 1;
+      nextImp = Math.min(10, Math.max(prevImp + 1, hitLastingImp));
     } else {
-      nextLt = Math.min(perHitCap + 4, prevLoc.lt + 1);
+      nextLt = prevLt + 1;
+      nextImp = Math.min(10, prevImp + 1);
     }
   }
 
-  let nextNl = prevLoc.nl || 0;
-  let nextTurnShock = prevLoc.turnShock || 0;
-  if (appliedNl > 0) {
-    nextNl = Math.min(perHitCap + 4, prevLoc.nl <= 0 ? appliedNl : Math.max(prevLoc.nl, appliedNl) + 1);
-    nextTurnShock = Math.max(nextTurnShock, Math.ceil(appliedNl / (isLimb ? 2 : 1)));
+  let nextNl = prevNl;
+  if (nlLastingImp > 0) {
+    nextNl = Math.min(10, prevNl + nlLastingImp);
+    if (lethalTaken === 0) {
+      nextImp = Math.min(10, prevImp + nlLastingImp);
+    }
   }
 
-  // Impairment from Lethal + Non-Lethal trauma (limbs halve impairment rounded down; head/torso/abd full)
-  const ltImp = nextLt > 0 ? Math.max(1, Math.floor(nextLt / (isLimb ? 2 : 1))) : 0;
-  const nlImp = nextNl > 0 ? Math.floor(nextNl / (isLimb ? 3 : 2)) : 0;
-  let nextImp = Math.max(prevLoc.imp || 0, ltImp + nlImp);
-  if (parsed.calledShot === 'groin' && (appliedLt > 0 || appliedNl > 0)) {
-    nextImp += 2;
-  } else if (parsed.calledShot === 'eye' && (appliedLt > 0 || appliedNl > 0)) {
-    nextImp += 2;
-  } else if (parsed.calledShot === 'throat' && (appliedLt > 0 || appliedNl > 0)) {
-    nextImp += 2;
-  } else if (parsed.calledShot === 'spine' && appliedLt > 0) {
-    nextImp += 3;
+  const nextTurnShock = Math.min(20, Math.max(0, safeParseNum(prevLoc.turnShock, 0)) + nlTurnShockExtra);
+
+  if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlEffective > 0)) {
+    // Called shot notes preserved without distorting base location imp unless critical
   }
 
   hitLocs[parsed.loc] = {
@@ -964,14 +1231,14 @@ export function executeDiscordCorpsDamage(
     imp: nextImp,
   };
   state.hitLocs = hitLocs;
-  state.cumulativeLethalTaken = (Number(state.cumulativeLethalTaken) || 0) + appliedLt;
+  state.cumulativeLethalTaken = safeParseNum(state.cumulativeLethalTaken, 0) + lethalTaken;
 
   const details: string[] = [];
   const specLabel =
     parsed.special === 'ap'
-      ? 'AP (AV halved ↓)'
+      ? 'AP (AV halved ↓, −2 Imp, −1 EF)'
       : parsed.special === 'hp'
-      ? 'HP (AV ×1.5 ↑)'
+      ? 'HP (AV ×1.5 ↑, +1 Imp, +1 EF)'
       : 'Standard';
   const typeLabel =
     parsed.type === 'lethal'
@@ -986,86 +1253,117 @@ export function executeDiscordCorpsDamage(
   details.push(
     `**Armor:** Raw ${rawArmor.soak}/${rawArmor.bt} → Effective **${effSoak}/${effBt}** (Soak/BT)`,
   );
+  const impDetail =
+    nlEffective > 0
+      ? `Turn Imp **-${hitTurnImp}** → Lasting **-${hitLastingImp}**`
+      : `Hit Imp **-${hitLastingImp}**`;
   details.push(
-    `**Applied Trauma:** **${appliedLt}L** / **${appliedNl}NL**${hpBonusNote} → Loc now **${nextLt}L / ${nextNl}NL** (Imp **-${nextImp}**)`,
+    `**Applied Trauma:** **${lethalTaken}L** / **${nlEffective}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} NL)` : ''} · ${impDetail} → Loc now **${nextLt}L / ${nextNl}NL** (Imp **-${nextImp}**)`,
   );
 
-  // Bleeding wound & broken bone tracking
-  const bleeds = Array.isArray(state.bleedingWounds) ? [...state.bleedingWounds] : [];
-  const injuries = Array.isArray(state.injuries) ? [...state.injuries] : [];
+  const existingBleeds: BleedingWoundState[] = Array.isArray(state.bleedingWounds)
+    ? [...state.bleedingWounds]
+    : [];
+  // Reopen bandaged bleeders if hit again in the same location (matches CharacterSheetView)
+  const locFirstWord = HIT_LOC_LABELS[parsed.loc].toLowerCase().split(' ')[0];
+  const bleeds = existingBleeds.map((w) =>
+    w.status === 'bandaged' &&
+    (lethalTaken > 0 || nlEffective > 0) &&
+    String(w.location || '').toLowerCase().includes(locFirstWord)
+      ? { ...w, status: 'bleeding' as const }
+      : w,
+  );
+  const injuries: InjuryEntryState[] = Array.isArray(state.injuries) ? [...state.injuries] : [];
 
-  if (appliedLt >= 2) {
-    const rate = Math.max(1, Math.floor(appliedLt / 2));
-    bleeds.push({
-      id: makeId('bleed'),
-      location: parsed.loc,
-      ratePerMin: rate,
-      minutesElapsed: 0,
-      bandaged: false,
-      status: 'bleeding',
-      note: `Discord hit: DV ${parsed.dv} ${typeLabel} (${parsed.locLabel})`,
-    });
-    details.push(`🩸 **Bleeding Wound Added:** ${rate} pt/min on ${HIT_LOC_LABELS[parsed.loc]}`);
+  const brokenBone = lethalTaken > 0 && rawLethalImpUnclamped > locCfg.maxImpPerHit;
+  if (brokenBone) {
+    const label = isLimb
+      ? `Broken Bone / Crippled — ${parsed.locLabel} (DV ${parsed.dv})`
+      : `Severe Trauma — ${parsed.locLabel} (DV ${parsed.dv})`;
+    injuries.push(label);
+    details.push(`🦴 **Injury Logged:** ${label}`);
   }
 
-  if (appliedLt >= 4 || (isLimb && nextLt >= 4)) {
-    const label = isLimb ? `Broken Bone / Crippled (${parsed.locLabel})` : `Severe Trauma (${parsed.locLabel})`;
-    injuries.push({
-      id: makeId('inj'),
-      location: parsed.loc,
-      label,
-      severity: appliedLt >= 6 ? 'Critical' : 'Severe',
-      lt: appliedLt,
-      nl: appliedNl,
-      imp: nextImp,
-      createdAt: new Date().toISOString(),
-    });
-    details.push(`🦴 **Injury Logged:** ${label}`);
+  // Eventually Fatal, Autokill, & Doubling Bleeder Timer (CORPS p. 49) — ONLY when lethalTaken > 0
+  let instantAutokill = false;
+  if (lethalTaken > 0) {
+    const eventFatalTarget = Math.max(0, lethalTaken + locCfg.efMod + atkEfMod);
+    const efRoll = overrides?.efRollOverride ?? rollDie(10);
+    if (efRoll <= eventFatalTarget) {
+      const margin = eventFatalTarget - efRoll;
+      if (locCfg.autokillMargin !== null && margin >= locCfg.autokillMargin) {
+        instantAutokill = true;
+        injuries.push(`INSTANT AUTOKILL — ${parsed.locLabel} (DV ${parsed.dv}, EF Roll ${efRoll} vs ≤ ${eventFatalTarget})`);
+        details.push(
+          `☠️ **INSTANT AUTOKILL!** Rolled **${efRoll}** vs Ev. Fatal ≤ **${eventFatalTarget}** (Margin **${margin}** ≥ **${locCfg.autokillMargin}**)`,
+        );
+      } else {
+        bleeds.push({
+          id: makeId('bld'),
+          location: parsed.locLabel,
+          damage: lethalTaken,
+          evFatalTarget: eventFatalTarget,
+          rollIntervalMin: efRoll,
+          nextTickMin: efRoll,
+          elapsedMin: 0,
+          hltLost: 0,
+          status: 'bleeding',
+          brokenBone,
+          notes: `Discord hit: DV ${parsed.dv} ${typeLabel} (${specLabel})`,
+        });
+        details.push(
+          `🩸 **Eventually Fatal Bleed:** Rolled **${efRoll}** vs ≤ **${eventFatalTarget}** → Bleeding started (**−1 HLT** at **${efRoll}m** → **${efRoll * 2}m** → **${efRoll * 4}m** → **${efRoll * 8}m**…; 1st Aid Diff **${eventFatalTarget}**)`,
+        );
+      }
+    } else {
+      details.push(
+        `✅ **Eventually Fatal Check (1d10):** Rolled **${efRoll}** vs ≤ **${eventFatalTarget}** → No arterial bleed triggered`,
+      );
+    }
   }
 
   state.bleedingWounds = bleeds;
   state.injuries = injuries;
 
-  const vitals = computeCarriedMassAndEnc(state);
-  const wil = Number(state.attrs?.WIL) || 5;
-  const effectiveCheckStat = wil + toughness + painTolerance;
-
-  // KO / Stun check if significant trauma
-  if (appliedLt > 0 || appliedNl > 0) {
-    const koDiff = Math.max(1, appliedLt + Math.ceil(appliedNl / 2) + (parsed.loc === 'head' ? 2 : 0));
-    const koRes = corpsRollTarget(effectiveCheckStat, koDiff);
-    details.push(
-      `💫 **Stun / KO Check:** WIL+Traits (${effectiveCheckStat}) vs Diff ${koDiff} → **${koRes.label}**`,
-    );
-  }
-
-  // Eventually Fatal / Autokill check (CORPS 2E p. 48)
-  if (appliedLt >= 5 || nextLt >= 6 || (parsed.loc === 'head' && appliedLt >= 4)) {
-    const efRoll = crypto.randomInt(1, 11);
-    const efThreshold = Math.min(10, Math.max(1, nextLt - vitals.baseHlt + 4));
-    const fatalTriggered = efRoll <= efThreshold;
-    const autoKill = nextLt >= vitals.baseHlt + 4 || (parsed.loc === 'head' && appliedLt >= 8);
-    if (autoKill) {
-      details.push(`☠️ **AUTOKILL THRESHOLD REACHED** (Loc ${nextLt}L vs HLT ${vitals.baseHlt})`);
-    } else {
-      details.push(
-        `⚠️ **Eventually Fatal Check (1d10):** Rolled **${efRoll}** vs ≤${efThreshold} → **${fatalTriggered ? 'EVENTUALLY FATAL (Needs Urgent Medical Aid!)' : 'Stabilized / Not Immediately Fatal'}**`,
-      );
+  // Stun / Knockout Check (CORPS pp. 50, 23-24)
+  const largestDamage = Math.max(lethalTaken, nlEffective);
+  if (largestDamage > 0) {
+    const koLocMod = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 1 : isLimb ? -1 : 0;
+    const koStunCap = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 12 : isLimb ? 8 : 10;
+    const koAtkMod = lethalTaken >= nlEffective && lethalTaken > 0 ? atkEfMod : 0;
+    const stunDiff = Math.min(koStunCap, 2 * Math.max(0, largestDamage + koLocMod + koAtkMod));
+    if (stunDiff > 0) {
+      const stunResult = resolveStunCheckRoll({
+        effWil,
+        baseWil,
+        stunWilMod: traits.stunWilMod,
+        stunWilModSource: traits.stunWilModSource,
+        stunDiff,
+        r1Override: overrides?.stunRollOverride,
+        r2Override: overrides?.stunRoll2Override,
+      });
+      details.push(stunResult.line);
     }
   }
 
+  const vitals = computeCarriedMassAndEnc(state);
+  const activeBleedCount = bleeds.filter((b) => b.status === 'bleeding').length;
   details.push(
-    `**Current Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}** · Active Bleeds **${bleeds.filter((b) => b.status === 'bleeding').length}**`,
+    `**Current Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}** · Active Bleeds **${activeBleedCount}**`,
   );
 
   const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
   return {
     ok: true,
     mutated: true,
-    title: `💥 ${charName} — Damage Resolved (${parsed.locLabel})`,
-    summary: `Applied **${appliedLt}L / ${appliedNl}NL** to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
+    title: instantAutokill
+      ? `☠️ ${charName} — INSTANT AUTOKILL (${parsed.locLabel})`
+      : `💥 ${charName} — Damage Resolved (${parsed.locLabel})`,
+    summary: instantAutokill
+      ? `**INSTANT AUTOKILL** on **${parsed.locLabel}** (**${lethalTaken}L / ${nlEffective}NL**, Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`
+      : `Applied **${lethalTaken}L / ${nlEffective}NL** (Imp **-${hitLastingImp}**) to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
     details,
-    color: appliedLt > 0 ? 0xdc2626 : appliedNl > 0 ? 0xf59e0b : 0x10b981,
+    color: instantAutokill ? 0x991b1b : lethalTaken > 0 ? 0xdc2626 : nlEffective > 0 ? 0xf59e0b : 0x10b981,
     nextState: state,
     nextEmbed: rebuilt.embed,
     nextDiscordText: rebuilt.discordText,
@@ -1076,22 +1374,21 @@ export function executeDiscordCorpsDamage(
 
 function parseActionCountItem(rawArgs: string): {
   ok: true;
-  action: 'find' | 'equip' | 'carry' | 'stow';
+  action: 'list' | 'find' | 'equip' | 'carry' | 'stow';
   count: number;
   query: string;
 } | { ok: false; error: string } {
   const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) {
-    return {
-      ok: false,
-      error: 'Specify an action: `find`, `equip`, `carry`, or `stow` followed by an item name.',
-    };
+    return { ok: true, action: 'list', count: 1, query: '' };
   }
   const rawAction = tokens[0].toLowerCase();
-  const actionMap: Record<string, 'find' | 'equip' | 'carry' | 'stow'> = {
+  const actionMap: Record<string, 'list' | 'find' | 'equip' | 'carry' | 'stow'> = {
+    list: 'list',
+    all: 'list',
+    show: 'list',
     find: 'find',
     search: 'find',
-    list: 'find',
     lookup: 'find',
     equip: 'equip',
     draw: 'equip',
@@ -1108,20 +1405,20 @@ function parseActionCountItem(rawArgs: string): {
   if (!action) {
     return {
       ok: false,
-      error: `Unknown action \`${tokens[0]}\`. Use \`find\`, \`equip\`, \`carry\`, or \`stow\`.`,
+      error: `Unknown action \`${tokens[0]}\`. Use \`list\`, \`find\`, \`equip\`, \`carry\`, or \`stow\`.`,
     };
   }
 
   const rest = tokens.slice(1);
   if (rest.length === 0) {
-    if (action === 'find') {
-      return { ok: true, action, count: 1, query: '' };
+    if (action === 'list' || action === 'find') {
+      return { ok: true, action: 'list', count: 1, query: '' };
     }
     return { ok: false, error: `Specify an item name to \`${action}\` (e.g. \`${action} 2 knife\`).` };
   }
 
   let count = 1;
-  if (action !== 'find' && rest.length >= 2) {
+  if (action !== 'find' && action !== 'list' && rest.length >= 2) {
     if (/^\d+$/.test(rest[0])) {
       count = Math.max(1, Math.min(20, parseInt(rest[0], 10)));
       rest.shift();
@@ -1132,7 +1429,7 @@ function parseActionCountItem(rawArgs: string): {
   }
 
   const query = rest.join(' ').trim();
-  if (!query && action !== 'find') {
+  if (!query && action !== 'find' && action !== 'list') {
     return { ok: false, error: `Specify an item name to \`${action}\`.` };
   }
   return { ok: true, action, count, query };
@@ -1157,6 +1454,28 @@ function scoreNameMatch(name: string, query: string): number {
   return 0;
 }
 
+function formatEquipmentItemLine(item: CharEquipmentState): string {
+  const badge = formatEquipStatusBadge(item);
+  const qty = safeParseQty(item);
+  const massKg = safeParseMassKg(item.massKg ?? (item as unknown as { mass?: unknown }).mass);
+  const soakVal = safeParseNum(item.soak, 0);
+  const btVal = safeParseNum(item.bt, 0);
+  const avVal = safeParseNum(item.av, 0);
+
+  const stats: string[] = [];
+  if (item.dvSummary) stats.push(item.dvSummary);
+  if (soakVal > 0 || btVal > 0) {
+    stats.push(`AV ${soakVal}/${btVal}${item.hardened ? 'H' : ''}`);
+  } else if (avVal > 0) {
+    stats.push(`AV ${avVal}`);
+  }
+  if (item.rm !== undefined) stats.push(`RM ${item.rm}`);
+  if (massKg > 0) stats.push(`${massKg}kg${qty > 1 ? ` ×${qty}` : ''}`);
+  if (item.ammo?.enabled) stats.push(`Ammo ${item.ammo.loaded}/${item.ammo.capacity}`);
+  const qtyPrefix = qty > 1 ? `${qty}× ` : '';
+  return `• **${qtyPrefix}${item.name}** [${badge}]${stats.length ? ` — ${stats.join(' · ')}` : ''}`;
+}
+
 // ── INVENTORY COMMAND ────────────────────────────────────────────────────────
 
 export function executeDiscordCorpsInventory(
@@ -1171,7 +1490,7 @@ export function executeDiscordCorpsInventory(
       ok: false,
       mutated: false,
       title: 'CORPS Inventory — Invalid Syntax',
-      summary: `${parsed.error}\nExamples: \`!corps inv find knife\` · \`!corps inv equip 2 knife\` · \`!corps inv stow Kevlar\``,
+      summary: `${parsed.error}\nExamples: \`!corps inv\` · \`!corps inv find sword\` · \`!corps inv equip 2 knife\` · \`!corps inv stow Kevlar\``,
       details: [],
       color: 0xef4444,
     };
@@ -1181,28 +1500,28 @@ export function executeDiscordCorpsInventory(
   const charName = String(state.name || 'Unnamed Operative');
   const equipment: CharEquipmentState[] = Array.isArray(state.equipment) ? state.equipment : [];
 
-  if (parsed.action === 'find') {
-    const scored = equipment
-      .map((item, idx) => ({
-        item,
-        idx,
-        score: parsed.query
-          ? Math.max(
-              scoreNameMatch(item.name, parsed.query),
-              scoreNameMatch(item.summaryText || '', parsed.query) * 0.5,
-              scoreNameMatch(item.notes || '', parsed.query) * 0.3,
-            )
-          : 100 - idx * 0.1,
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score);
+  if (parsed.action === 'list' || parsed.action === 'find') {
+    const queryLower = parsed.query.toLowerCase();
+    const isListMode = parsed.action === 'list' || !queryLower;
 
-    if (scored.length === 0) {
+    const matched = isListMode
+      ? equipment.map((item, idx) => ({ item, idx, score: 100 - idx * 0.01 }))
+      : equipment
+          .map((item, idx) => ({
+            item,
+            idx,
+            nameMatch: String(item.name || '').toLowerCase().includes(queryLower),
+            score: scoreNameMatch(item.name, parsed.query),
+          }))
+          .filter((x) => x.nameMatch)
+          .sort((a, b) => b.score - a.score);
+
+    if (matched.length === 0) {
       return {
         ok: true,
         mutated: false,
         title: `🎒 ${charName} — Inventory Search`,
-        summary: parsed.query
+        summary: queryLower
           ? `No inventory items matching **"${parsed.query}"**.`
           : 'This character currently has no items in inventory.',
         details: [],
@@ -1211,27 +1530,22 @@ export function executeDiscordCorpsInventory(
     }
 
     const vitals = computeCarriedMassAndEnc(state);
-    const lines = scored.slice(0, 10).map(({ item }) => {
-      const r = resolveReadiness(item);
-      const badge = r === 'drawn' ? 'Equipped' : r === 'carried' ? 'Carried' : 'Stowed';
-      const stats: string[] = [];
-      if (item.dvSummary) stats.push(item.dvSummary);
-      if ((item.soak || 0) > 0 || (item.bt || 0) > 0) {
-        stats.push(`AV ${item.soak || 0}/${item.bt || 0}${item.hardened ? 'H' : ''}`);
-      } else if (item.av > 0) {
-        stats.push(`AV ${item.av}`);
-      }
-      if (item.rm !== undefined) stats.push(`RM ${item.rm}`);
-      if (item.massKg > 0) stats.push(`${item.massKg}kg`);
-      if (item.ammo?.enabled) stats.push(`Ammo ${item.ammo.loaded}/${item.ammo.capacity}`);
-      return `• **${item.name}** [${badge}/${item.slot}]${stats.length ? ` — ${stats.join(' · ')}` : ''}`;
-    });
+    const activeArmor = formatActiveArmorSummary(state);
+    const displayLimit = isListMode ? 20 : 12;
+    const lines = matched.slice(0, displayLimit).map(({ item }) => formatEquipmentItemLine(item));
+    if (matched.length > displayLimit) {
+      lines.push(`*…and ${matched.length - displayLimit} more. Use \`!corps inv find <name>\` to filter.*`);
+    }
+
+    const title = isListMode
+      ? `🎒 ${charName} — Full Inventory (${equipment.length} item${equipment.length === 1 ? '' : 's'})`
+      : `🎒 ${charName} — Inventory ("${parsed.query}") (${matched.length} match${matched.length === 1 ? '' : 'es'})`;
 
     return {
       ok: true,
       mutated: false,
-      title: `🎒 ${charName} — Inventory${parsed.query ? ` ("${parsed.query}")` : ''} (${scored.length} match${scored.length === 1 ? '' : 'es'})`,
-      summary: `Carried Mass: **${vitals.carriedMassKg.toFixed(1)}kg** (Enc **${vitals.encPenalty}**)`,
+      title,
+      summary: `Carried Mass: **${vitals.carriedMassKg.toFixed(1)}kg** (Enc **${vitals.encPenalty}**) · **Active Armor:** ${activeArmor}`,
       details: lines,
       color: 0x0284c7,
     };
@@ -1241,20 +1555,33 @@ export function executeDiscordCorpsInventory(
   const applyAction: 'equip' | 'carry' | 'stow' = parsed.action;
   const targetReadiness: CorpsEquipReadiness =
     applyAction === 'equip' ? 'drawn' : applyAction === 'carry' ? 'carried' : 'stowed';
+  const queryLower = parsed.query.toLowerCase();
 
-  const candidates = equipment
+  const exactSub = equipment
     .map((item, idx) => ({
       item,
       idx,
+      sub: String(item.name || '').toLowerCase().includes(queryLower),
       score: scoreNameMatch(item.name, parsed.query),
       alreadyTarget: resolveReadiness(item) === targetReadiness,
     }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => {
-      // Prefer items not yet in target readiness, then highest name match
-      if (a.alreadyTarget !== b.alreadyTarget) return a.alreadyTarget ? 1 : -1;
-      return b.score - a.score;
-    });
+    .filter((x) => x.sub);
+
+  const candidates = (exactSub.length > 0
+    ? exactSub
+    : equipment
+        .map((item, idx) => ({
+          item,
+          idx,
+          sub: false,
+          score: scoreNameMatch(item.name, parsed.query),
+          alreadyTarget: resolveReadiness(item) === targetReadiness,
+        }))
+        .filter((x) => x.score > 0)
+  ).sort((a, b) => {
+    if (a.alreadyTarget !== b.alreadyTarget) return a.alreadyTarget ? 1 : -1;
+    return b.score - a.score;
+  });
 
   if (candidates.length === 0) {
     return {
@@ -1274,13 +1601,12 @@ export function executeDiscordCorpsInventory(
   state.equipment = equipment.map((it, idx) => {
     if (!pickedIndices.has(idx)) return it;
     const next = applyReadinessState(it, applyAction);
-    updatedNames.push(`${next.name} → **${applyAction.toUpperCase()}** (${next.slot})`);
+    updatedNames.push(`**${next.name}** → **${formatEquipStatusBadge(next)}**`);
     return next;
   });
 
   const vitals = computeCarriedMassAndEnc(state);
-  const torsoArm = computeActiveArmorForLoc(state, 'torso');
-  const headArm = computeActiveArmorForLoc(state, 'head');
+  const activeArmor = formatActiveArmorSummary(state);
   const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
 
   return {
@@ -1290,7 +1616,7 @@ export function executeDiscordCorpsInventory(
     summary: `Updated **${picked.length}** item${picked.length === 1 ? '' : 's'} to **${parsed.action.toUpperCase()}**.`,
     details: [
       ...updatedNames.map((l) => `• ${l}`),
-      `**Load:** ${vitals.carriedMassKg.toFixed(1)}kg (Enc **${vitals.encPenalty}**) · **Active Armor:** Head ${headArm.soak}/${headArm.bt}, Torso ${torsoArm.soak}/${torsoArm.bt}`,
+      `**Load:** ${vitals.carriedMassKg.toFixed(1)}kg (Enc **${vitals.encPenalty}**) · **Active Armor:** ${activeArmor}`,
     ],
     color: 0x10b981,
     nextState: state,
@@ -1491,17 +1817,35 @@ export function executeDiscordCorpsForge(
   }
 
   const catalog = buildUnifiedForgeCatalog(syncedBuilds);
-  const scored = catalog
-    .map((entry) => {
-      const nameScore = scoreNameMatch(entry.name, parsed.query);
-      const notesScore = parsed.query ? scoreNameMatch(entry.notes, parsed.query) * 0.25 : 0;
-      const savedBonus = entry.kind === 'saved' && nameScore > 0 ? 40 : 0;
-      return { entry, score: Math.max(nameScore, notesScore) + savedBonus };
-    })
-    .filter((x) => (parsed.query ? x.score > 0 : true))
-    .sort((a, b) => b.score - a.score);
+  const queryLower = parsed.query.toLowerCase();
+  const isListMode = parsed.action === 'list' || !queryLower;
 
-  if (parsed.action === 'find') {
+  const exactMatches = isListMode
+    ? catalog.map((entry, idx) => ({ entry, score: 100 - idx * 0.001 }))
+    : catalog
+        .map((entry) => {
+          const nameLower = String(entry.name || '').toLowerCase();
+          if (!nameLower.includes(queryLower)) return null;
+          const nameScore = scoreNameMatch(entry.name, parsed.query);
+          const savedBonus = entry.kind === 'saved' ? 40 : 0;
+          return { entry, score: nameScore + savedBonus };
+        })
+        .filter((x): x is { entry: UnifiedForgeEntry; score: number } => x !== null)
+        .sort((a, b) => b.score - a.score);
+
+  const scored =
+    parsed.action === 'find' || isListMode || exactMatches.length > 0
+      ? exactMatches
+      : catalog
+          .map((entry) => {
+            const nameScore = scoreNameMatch(entry.name, parsed.query);
+            const savedBonus = entry.kind === 'saved' && nameScore > 0 ? 40 : 0;
+            return { entry, score: nameScore + savedBonus };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score);
+
+  if (parsed.action === 'find' || parsed.action === 'list') {
     if (scored.length === 0) {
       return {
         ok: true,
@@ -1513,14 +1857,14 @@ export function executeDiscordCorpsForge(
       };
     }
 
-    const lines = scored.slice(0, 6).map(({ entry }) => {
+    const lines = scored.slice(0, 8).map(({ entry }) => {
       const statLine = [
         `TL ${entry.tl}`,
         entry.dv !== '—' ? `DV ${entry.dv}` : null,
         entry.init !== '0' ? `Init ${entry.init}` : null,
         entry.rm !== '—' ? `RM ${entry.rm}` : null,
         entry.av !== '—' ? `AV ${entry.av}` : null,
-        `${entry.massKg}kg`,
+        `${safeParseMassKg(entry.massKg)}kg`,
         `Sz ${entry.size}`,
         `${entry.costCr.toLocaleString()} Cr`,
       ]
@@ -1530,11 +1874,15 @@ export function executeDiscordCorpsForge(
       return `• **${entry.name}** [${entry.sourceLabel}]\n  ${statLine}${shortNotes}`;
     });
 
+    const title = isListMode
+      ? `⚒️ CORPS Forge Catalog (${catalog.length} items)`
+      : `⚒️ CORPS Forge Search — "${parsed.query}" (${scored.length} match${scored.length === 1 ? '' : 'es'})`;
+
     return {
       ok: true,
       mutated: false,
-      title: `⚒️ CORPS Forge Search${parsed.query ? ` — "${parsed.query}"` : ''} (${scored.length} match${scored.length === 1 ? '' : 'es'})`,
-      summary: `Showing top ${Math.min(6, scored.length)} from **${syncedBuilds.length}** saved Forge builds & **${CORPS_CORE_ITEMS.length}** Core/Expansion items.`,
+      title,
+      summary: `Showing top ${Math.min(8, scored.length)} from **${syncedBuilds.length}** saved Forge builds & **${CORPS_CORE_ITEMS.length}** Core/Expansion items.`,
       details: lines,
       color: 0x0284c7,
     };
@@ -1580,8 +1928,8 @@ export function executeDiscordCorpsForge(
   state.equipment = existing;
 
   const vitals = computeCarriedMassAndEnc(state);
-  const torsoArm = computeActiveArmorForLoc(state, 'torso');
-  const headArm = computeActiveArmorForLoc(state, 'head');
+  const activeArmor = formatActiveArmorSummary(state);
+  const statusBadge = formatEquipStatusBadge(spawned[0]);
   const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
 
   const statBits = [
@@ -1590,7 +1938,7 @@ export function executeDiscordCorpsForge(
     best.init !== '0' ? `Init ${best.init}` : null,
     best.rm !== '—' ? `RM ${best.rm}` : null,
     best.av !== '—' ? `AV ${best.av}` : null,
-    `${best.massKg}kg`,
+    `${safeParseMassKg(best.massKg)}kg`,
     `Sz ${best.size}`,
     `${best.costCr.toLocaleString()} Cr`,
   ]
@@ -1601,10 +1949,10 @@ export function executeDiscordCorpsForge(
     ok: true,
     mutated: true,
     title: `⚒️ ${charName} — Added from CORPS Forge`,
-    summary: `Added **${parsed.count}× ${best.name}** (${best.sourceLabel}) as **${parsed.action.toUpperCase()}** (${spawned[0].slot}).`,
+    summary: `Added **${parsed.count}× ${best.name}** (${best.sourceLabel}) → **${statusBadge}**.`,
     details: [
       `**Stats:** ${statBits}`,
-      `**Load:** ${vitals.carriedMassKg.toFixed(1)}kg (Enc **${vitals.encPenalty}**) · **Active Armor:** Head ${headArm.soak}/${headArm.bt}, Torso ${torsoArm.soak}/${torsoArm.bt}`,
+      `**Load:** ${vitals.carriedMassKg.toFixed(1)}kg (Enc **${vitals.encPenalty}**) · **Active Armor:** ${activeArmor}`,
     ],
     color: 0x10b981,
     nextState: state,

@@ -86,7 +86,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
   const [attackType, setAttackType] = useState<'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal'>('normal');
   const [fabricArmor, setFabricArmor] = useState(false);
   const [locKey, setLocKey] = useState<HitLocKey>('torso');
-  const [calledShot, setCalledShot] = useState<'none' | 'eye' | 'throat' | 'groin' | 'spine'>('none');
+  const [calledShot, setCalledShot] = useState<'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine'>('none');
   const [koRollResult, setKoRollResult] = useState<string>('');
   const [hitManualEfRoll, setHitManualEfRoll] = useState<number>(0); // 0 = auto random 1d10, 1..10 = player-entered roll
 
@@ -117,6 +117,33 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
   }, [character.advDisads, derived.attrApt.WIL]);
 
   const locRow = derived.hitLocRows.find((r) => r.key === locKey) || derived.hitLocRows[1];
+  const { effHeadLocSoak, effHeadLocBt } = useMemo(() => {
+    let soak = locRow?.soak ?? 0;
+    let bt = locRow?.bt ?? 0;
+    if (locKey === 'head' && calledShot === 'face') {
+      for (const eq of character.equipment || []) {
+        const isActive =
+          eq.equipped &&
+          eq.readiness !== 'stowed' &&
+          eq.readiness !== 'carried' &&
+          eq.slot !== 'stowed' &&
+          eq.slot !== 'carried';
+        if (!isActive) continue;
+        const text = `${eq.name || ''} ${eq.summaryText || ''} ${eq.notes || ''}`.toLowerCase();
+        if (!/all\s*but\s*face|open\s*face|no\s*face|half\s*helm/.test(text)) continue;
+        if (eq.locArmor?.head) {
+          soak = Math.max(0, soak - (eq.locArmor.head.soak || 0));
+          bt = Math.max(0, bt - (eq.locArmor.head.bt || 0));
+        } else if (eq.slot === 'head' || eq.slot === 'full_suit') {
+          const sVal = eq.soak !== undefined ? eq.soak : eq.av || 0;
+          const bVal = eq.bt ?? 0;
+          soak = Math.max(0, soak - sVal);
+          bt = Math.max(0, bt - bVal);
+        }
+      }
+    }
+    return { effHeadLocSoak: soak, effHeadLocBt: bt };
+  }, [locRow, locKey, calledShot, character.equipment]);
   const hitRes = useMemo(
     () =>
       calcIncomingHit({
@@ -124,8 +151,8 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
         attackType,
         locationKey: locKey,
         calledShot,
-        soak: locRow?.soak ?? 0,
-        bt: locRow?.bt ?? 0,
+        soak: effHeadLocSoak,
+        bt: effHeadLocBt,
         hlt: derived.effectiveAttrs.HLT,
         wil: derived.effectiveAttrs.WIL,
         wilApt: derived.attrApt.WIL,
@@ -139,7 +166,8 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
       attackType,
       locKey,
       calledShot,
-      locRow,
+      effHeadLocSoak,
+      effHeadLocBt,
       derived.attrApt.WIL,
       derived.effectiveAttrs.HLT,
       derived.effectiveAttrs.WIL,
@@ -508,6 +536,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                 className="w-full px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
               >
                 <option value="none">None</option>
+                <option value="face">Face (bypasses &apos;All but face&apos; armor)</option>
                 <option value="eye">Eye (0 AV, BT @ DV 2)</option>
                 <option value="throat">Throat (Head +1 EF, BT @ DV 4)</option>
                 <option value="groin">Groin (Head KO Diff, BT @ DV 3)</option>

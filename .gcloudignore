@@ -1,0 +1,9 @@
+.git/
+node_modules/
+dev-dist/
+private-docs/
+.aistudio/
+coverage/
+*.log
+.env*
+!.env.example

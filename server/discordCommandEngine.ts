@@ -442,17 +442,17 @@ function buildHelpReply(): DiscordBotReply {
           {
             name: 'Damage (CORPS Only)',
             value:
-              '`!corps ["Mandy"] damage <DV> <L|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 L 3 ap` · `!corps dam 8 nl head hp`',
+              '`!corps ["Mandy"] damage <DV> <L|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 L 3 ap` · `!corps dam 8 nl head` · `!corps dam 7 L face`',
           },
           {
             name: 'Inventory (CORPS Only)',
             value:
-              '`!corps ["Mandy"] inventory <find|equip|carry|stow> [X] <item>` (alias `inv`)\nExamples: `!corps inv find knife` · `!corps inv equip 2 knife` · `!corps inv stow Kevlar`',
+              '`!corps ["Mandy"] inventory [list|find|equip|carry|stow] [X] [item]` (alias `inv`)\nExamples: `!corps inv` · `!corps inv find sword` · `!corps inv equip 2 knife` · `!corps inv stow Kevlar`',
           },
           {
             name: 'Forge & Catalog (CORPS Only)',
             value:
-              '`!corps ["Mandy"] forge <find|equip|carry|stow> [X] <item>`\nSearches your synced Forge builds & CORPS Core/Expansion gear.\nExamples: `!corps forge find Beretta` · `!corps forge equip 2 Beretta 92F`',
+              '`!corps ["Mandy"] forge [list|find|equip|carry|stow] [X] <item>`\nSearches your synced Forge builds & CORPS Core/Expansion gear.\nExamples: `!corps forge find Beretta` · `!corps forge equip 2 Beretta 92F`',
           },
         ],
         footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps & /co' },
@@ -977,13 +977,16 @@ export async function handleDiscordBotMessage(params: {
     const roster = await loadCharactersForDiscordUser(discordUserId);
     const userChars = roster.characters;
 
-    // `forge find <item>` works even without any synced or selected character!
+    // `forge` / `forge list` / `forge find <item>` works even without any synced or selected character!
     if (parsed.kind === 'forge') {
       const firstWord = parsed.args.trim().split(/\s+/)[0]?.toLowerCase() || '';
       if (
+        firstWord === '' ||
+        firstWord === 'list' ||
+        firstWord === 'all' ||
+        firstWord === 'show' ||
         firstWord === 'find' ||
         firstWord === 'search' ||
-        firstWord === 'list' ||
         firstWord === 'lookup'
       ) {
         const res = executeDiscordCorpsForge(null, roster.builds, parsed.args);
@@ -1360,7 +1363,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
           {
             type: 3, // STRING
             name: 'location',
-            description: 'Hit location (1-10, 0/all, head, torso, abdomen, rarm, larm, rleg, lleg, eye, throat, groin, spine)',
+            description: '1-10, 0/all, head, face, torso, abdomen, rarm/larm, rleg/lleg, eye, throat, groin, or spine',
             required: true,
           },
           {
@@ -1371,7 +1374,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
             choices: [
               { name: 'Normal', value: 'Normal' },
               { name: 'AP (Armor Piercing — AV halved)', value: 'AP' },
-              { name: 'HP (Hollow Point — AV x1.5, +1 penetrating)', value: 'HP' },
+              { name: 'HP (Hollow Point — AV x1.5)', value: 'HP' },
             ],
           },
           {
@@ -1385,7 +1388,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       {
         type: 1,
         name: 'inventory',
-        description: '[CORPS Only] Search, equip, carry, or stow items in your CORPS character inventory',
+        description: '[CORPS Only] List, search, equip, carry, or stow items in your CORPS character inventory',
         options: [
           {
             type: 3,
@@ -1393,6 +1396,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
             description: 'Action to perform on inventory items',
             required: true,
             choices: [
+              { name: 'list', value: 'list' },
               { name: 'find', value: 'find' },
               { name: 'equip', value: 'equip' },
               { name: 'carry', value: 'carry' },

@@ -4459,7 +4459,7 @@ export function calcIncomingHit(inp: {
   incomingDv: number;
   attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal';
   locationKey: HitLocKey;
-  calledShot: 'none' | 'eye' | 'throat' | 'groin' | 'spine';
+  calledShot: 'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine';
   soak: number;
   bt: number;
   hlt: number;
