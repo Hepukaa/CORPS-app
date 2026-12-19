@@ -1990,7 +1990,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <div className="flex items-center gap-1.5 font-mono-num">
                     <span
                       className="font-bold text-[var(--ink-main)]"
-                      title={`SpaceTime p. 21 / TimeLords p. 36 table: ${derived.heightCm} cm @ STR ${derived.effectiveAttrs.STR} = ${derived.baseWeightKg} kg base${derived.clampedWeightMod !== 0 ? ` (shifted ${derived.clampedWeightMod > 0 ? `+${derived.clampedWeightMod}` : derived.clampedWeightMod} STR cols → ${derived.weightKg} kg)` : ''}${character.customWeightKg ? ' [GM Override]' : ''}`}
+                      title={`SpaceTime p. 21 / TimeLords p. 36 table: ${derived.heightCm} cm @ STR ${character.attrs.STR?.base ?? 10} = ${derived.baseWeightKg} kg base${derived.clampedWeightMod !== 0 ? ` (shifted ${derived.clampedWeightMod > 0 ? `+${derived.clampedWeightMod}` : derived.clampedWeightMod} STR cols → ${derived.weightKg} kg)` : ''}${character.customWeightKg ? ' [GM Override]' : ''}`}
                     >
                       {derived.weightKg} kg
                     </span>
@@ -2210,9 +2210,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <tbody className="divide-y divide-[var(--border-line)]">
                     {ST_ATTR_KEYS.map((k) => {
                       const entry = character.attrs[k];
+                      const healthy = derived.healthyAttrs[k];
                       const eff = derived.effectiveAttrs[k];
                       const apt = derived.aptitudes[k];
                       const traitDelta = derived.traitAttrDeltas?.[k] || 0;
+                      const isImpaired = eff < healthy;
                       const aspects = derived.attrAspects?.[k] || [];
                       return (
                         <React.Fragment key={k}>
@@ -2221,15 +2223,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => executeRoll(`${ST_ATTR_LABELS[k]} Check`, eff, 0)}
-                                title={`Click to roll 1d20 vs ${ST_ATTR_LABELS[k]} (Eff ${eff}${traitDelta !== 0 ? `, includes ${traitDelta > 0 ? `+${traitDelta}` : traitDelta} from full-attribute Traits` : ''})`}
+                                title={`Click to roll 1d20 vs ${ST_ATTR_LABELS[k]} (Current ${eff}${isImpaired ? ` · Healthy ${healthy}, globally impaired` : ''}${traitDelta !== 0 ? `, includes ${traitDelta > 0 ? `+${traitDelta}` : traitDelta} from full-attribute Traits` : ''})`}
                                 className="text-left hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
                               >
                                 <span>{ST_ATTR_LABELS[k]}</span>
-                                {traitDelta !== 0 && (
+                                {isImpaired ? (
+                                  <span className="text-[9.5px] font-mono-num font-bold text-[var(--danger)]">
+                                    →{eff}
+                                  </span>
+                                ) : traitDelta !== 0 ? (
                                   <span className="text-[9.5px] font-mono-num font-bold text-[var(--accent)]">
                                     →{eff}
                                   </span>
-                                )}
+                                ) : null}
                               </button>
                             </td>
                             <td className="p-0 border-l border-[var(--border-line)]">
@@ -2356,29 +2362,51 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <div className="p-1.5 space-y-1 border-b border-[var(--border-strong)]">
                   <div
                     className="flex items-center justify-between gap-1"
-                    title={`Punch DV from eff STR ${derived.effStrForHth} (STR ${derived.effectiveAttrs.STR}${derived.martialArtsLevel > 0 ? ` + 2×MA Lv${derived.martialArtsLevel}` : ''})`}
+                    title={`Punch DV (Class IV): Healthy ${derived.healthyPunchDv}${derived.punchClass} (STR ${derived.healthyAttrs.STR}${derived.martialArtsLevel > 0 ? ` + 2×MA Lv${derived.martialArtsLevel}` : ''})${derived.punchDv !== derived.healthyPunchDv ? ` · Currently ${derived.punchDv}${derived.punchClass} (impaired STR ${derived.effectiveAttrs.STR})` : ''}`}
                   >
                     <span className="font-bold text-[var(--ink-main)]">HTH</span>
                     <span className="font-mono-num italic text-[var(--ink-main)]">
-                      {derived.punchDv}{derived.punchClass}
+                      {derived.healthyPunchDv}{derived.punchClass}
+                      {derived.punchDv !== derived.healthyPunchDv && (
+                        <span className="text-[9px] not-italic text-[var(--danger)] ml-0.5">({derived.punchDv})</span>
+                      )}
                     </span>
                   </div>
                   <div
                     className="flex items-center justify-between gap-1"
-                    title={`Kick DV from eff STR ${derived.effStrForHth} (Class IV)`}
+                    title={`Kick DV (Class IV): Healthy ${derived.healthyKickDv}${derived.kickClass}${derived.kickDv !== derived.healthyKickDv ? ` · Currently ${derived.kickDv}${derived.kickClass} (impaired STR ${derived.effectiveAttrs.STR})` : ''}`}
                   >
                     <span className="font-bold text-[var(--ink-main)]">Kick</span>
                     <span className="font-mono-num italic text-[var(--ink-main)]">
-                      {derived.kickDv}{derived.kickClass}
+                      {derived.healthyKickDv}{derived.kickClass}
+                      {derived.kickDv !== derived.healthyKickDv && (
+                        <span className="text-[9px] not-italic text-[var(--danger)] ml-0.5">({derived.kickDv})</span>
+                      )}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[var(--border-line)]">
+                  <div
+                    className="flex items-center justify-between gap-1 pt-0.5 border-t border-[var(--border-line)]"
+                    title={`Max Lift: Healthy ${derived.healthyMaxLiftKg}kg${derived.maxLiftKg !== derived.healthyMaxLiftKg ? ` · Currently ${derived.maxLiftKg}kg (impaired)` : ''}`}
+                  >
                     <span className="font-bold text-[var(--ink-main)]">Lift</span>
-                    <span className="font-mono-num text-[var(--ink-main)]">{derived.maxLiftKg}kg</span>
+                    <span className="font-mono-num text-[var(--ink-main)]">
+                      {derived.healthyMaxLiftKg}kg
+                      {derived.maxLiftKg !== derived.healthyMaxLiftKg && (
+                        <span className="text-[9px] text-[var(--danger)] ml-0.5">({derived.maxLiftKg})</span>
+                      )}
+                    </span>
                   </div>
-                  <div className="flex items-center justify-between gap-1">
+                  <div
+                    className="flex items-center justify-between gap-1"
+                    title={`Free Carry (10% Lift): Healthy ${derived.healthyFreeCarryKg}kg${derived.freeCarryKg !== derived.healthyFreeCarryKg ? ` · Currently ${derived.freeCarryKg}kg (impaired)` : ''}`}
+                  >
                     <span className="font-bold text-[var(--ink-muted)]">Free</span>
-                    <span className="font-mono-num text-[var(--ink-main)]">{derived.freeCarryKg}kg</span>
+                    <span className="font-mono-num text-[var(--ink-main)]">
+                      {derived.healthyFreeCarryKg}kg
+                      {derived.freeCarryKg !== derived.healthyFreeCarryKg && (
+                        <span className="text-[9px] text-[var(--danger)] ml-0.5">({derived.freeCarryKg})</span>
+                      )}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-bold text-[var(--ink-muted)]">Run</span>
@@ -2388,9 +2416,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <span className="text-[var(--ink-muted)]">Init</span>
                     <span
                       className="font-mono-num font-bold text-[var(--accent)] truncate"
-                      title={`round((Phys Speed ${derived.physicalSpeedEff} + ${derived.quickInitLabel}) / 2)`}
+                      title={`floor((Phys Speed + ${derived.quickInitLabel}) / 2): Healthy ${derived.quickInitHealthy}${derived.quickInitValue !== derived.quickInitHealthy ? ` · Currently ${derived.quickInitValue} (impaired)` : ''}`}
                     >
-                      {derived.quickInitValue} {derived.quickInitLabel}
+                      {derived.quickInitHealthy}
+                      {derived.quickInitValue !== derived.quickInitHealthy && (
+                        <span className="text-[9px] text-[var(--danger)]">→{derived.quickInitValue}</span>
+                      )}{' '}
+                      {derived.quickInitLabel}
                     </span>
                   </div>
                 </div>
@@ -4095,13 +4127,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                       ? `Roll 1d20 vs ${sk.name} (Combined ${parent.level + sk.level})`
                                       : `Roll 1d20 vs ${sk.name} (${sk.level})`
                                   }
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const baseSk = sk.isSpecific && parent ? parent.level + sk.level : sk.level;
+                                    const afterSta = Math.max(0, baseSk - (character.staminaLoss || 0));
                                     executeRoll(
                                       sk.name,
-                                      sk.isSpecific && parent ? parent.level + sk.level : sk.level,
-                                      derived.impairmentTotals.SKILL
-                                    )
-                                  }
+                                      afterSta,
+                                      derived.globalImpairments.SKILL - (character.drugImpairment || 0)
+                                    );
+                                  }}
                                   className="p-0.5 text-[var(--accent)] hover:opacity-80 cursor-pointer"
                                 >
                                   <Dices className="w-3.5 h-3.5" />
@@ -4254,12 +4288,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 <span>
                                   DV:{' '}
                                   <strong className="text-[var(--accent)]">
-                                    {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                                    {st ? `${st.healthyDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
                                   </strong>
+                                  {st && st.effectiveDv !== st.healthyDv && (
+                                    <span className="text-[var(--danger)] ml-0.5" title="Currently impaired">
+                                      (now {st.effectiveDv}{w.dmgClass})
+                                    </span>
+                                  )}
                                   {st?.isBow && (
-                                    <span title={`Bow rated STR ${st.ratedStr}, effective pull STR ${st.effBowStr}`}>
+                                    <span title={`Bow rated STR ${st.ratedStr}, pull STR ${st.healthyEffBowStr}${st.effBowStr !== st.healthyEffBowStr ? ` (now ${st.effBowStr})` : ''}`}>
                                       {' '}
-                                      (STR {st.effBowStr}/{st.ratedStr})
+                                      (STR {st.healthyEffBowStr}/{st.ratedStr})
                                     </span>
                                   )}
                                 </span>
@@ -4269,7 +4308,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 <span
                                   title={
                                     st
-                                      ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA`
+                                      ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (global skill impairment)` : ''}`
                                       : undefined
                                   }
                                 >
@@ -4280,29 +4319,41 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   {st && (
                                     <>
                                       {' '}
-                                      → Skl <strong className="text-[var(--ink-main)]">{st.effectiveAttackSkill}</strong>
+                                      → Skl <strong className="text-[var(--ink-main)]">{st.healthyAttackSkill}</strong>
+                                      {st.specificSkillBonus > 0 && (
+                                        <span className="text-[9px] text-[var(--accent)]"> (+{st.specificSkillBonus})</span>
+                                      )}
+                                      {st.effectiveAttackSkill !== st.healthyAttackSkill && (
+                                        <span className="text-[var(--danger)]"> ({st.effectiveAttackSkill})</span>
+                                      )}
                                     </>
                                   )}
                                 </span>
                                 <span
                                   title={
                                     st
-                                      ? `Live Init = ${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} wpn`
+                                      ? `Init = ${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} wpn · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit} (impaired)` : ''}`
                                       : undefined
                                   }
                                 >
                                   Init:{' '}
                                   <strong className="text-[var(--accent)]">
-                                    {st ? st.liveInit : w.init}
+                                    {st ? st.healthyInit : w.init}
                                   </strong>
+                                  {st && st.liveInit !== st.healthyInit && (
+                                    <span className="text-[var(--danger)]"> ({st.liveInit})</span>
+                                  )}
                                   <span className="opacity-75">
                                     ({w.init >= 0 ? `+${w.init}` : w.init})
                                   </span>
                                 </span>
                                 {st && !st.isArchaic && (
-                                  <span title="SpaceTime p. 48 Consecutive Shot Recoil penalty">
+                                  <span title={`SpaceTime p. 48 Consecutive Shot Recoil penalty (Healthy ${st.healthyRecoilMod}${st.recoilMod !== st.healthyRecoilMod ? `, currently ${st.recoilMod}` : ''})`}>
                                     Recoil:{' '}
-                                    <strong className="text-[var(--warn)]">{st.recoilMod}</strong>
+                                    <strong className="text-[var(--warn)]">{st.healthyRecoilMod}</strong>
+                                    {st.recoilMod !== st.healthyRecoilMod && (
+                                      <span className="text-[var(--danger)]"> ({st.recoilMod})</span>
+                                    )}
                                   </span>
                                 )}
                                 <span>
@@ -4446,23 +4497,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 <span
                                   title={
                                     st
-                                      ? `Base DV ${w.dv} + STR mod (${st.strBonus >= 0 ? '+' : ''}${st.strBonus})${st.gripMod !== 0 ? ` + Grip (${st.gripMod >= 0 ? '+' : ''}${st.gripMod})` : ''}`
+                                      ? `Base DV ${w.dv} + STR mod (${st.healthyStrBonus >= 0 ? '+' : ''}${st.healthyStrBonus})${st.gripMod !== 0 ? ` + Grip (${st.gripMod >= 0 ? '+' : ''}${st.gripMod})` : ''} = ${st.healthyDv}${w.dmgClass}${st.effectiveDv !== st.healthyDv ? ` · Currently ${st.effectiveDv}${w.dmgClass} due to global STR impairment` : ''}`
                                       : undefined
                                   }
                                 >
                                   DV: {w.dv}{w.dmgClass}
                                   {w.dvSecondary !== undefined ? `/${w.dvSecondary}${secClass}` : ''} →{' '}
                                   <strong className="text-[var(--accent)]">
-                                    {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
-                                    {st?.effectiveDvSecondary !== undefined
-                                      ? ` / ${st.effectiveDvSecondary}${secClass}`
+                                    {st ? `${st.healthyDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                                    {st?.healthyDvSecondary !== undefined
+                                      ? ` / ${st.healthyDvSecondary}${secClass}`
                                       : ''}
                                   </strong>
+                                  {st && st.effectiveDv !== st.healthyDv && (
+                                    <span className="text-[var(--danger)] ml-0.5" title="Currently impaired">
+                                      (now {st.effectiveDv}{w.dmgClass})
+                                    </span>
+                                  )}
                                 </span>
                                 <span
                                   title={
                                     st
-                                      ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA`
+                                      ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (global skill impairment)` : ''}`
                                       : undefined
                                   }
                                 >
@@ -4473,16 +4529,31 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   {st && (
                                     <>
                                       {' '}
-                                      → Skl <strong className="text-[var(--ink-main)]">{st.effectiveAttackSkill}</strong>
+                                      → Skl <strong className="text-[var(--ink-main)]">{st.healthyAttackSkill}</strong>
+                                      {st.specificSkillBonus > 0 && (
+                                        <span className="text-[9px] text-[var(--accent)]"> (+{st.specificSkillBonus})</span>
+                                      )}
+                                      {st.effectiveAttackSkill !== st.healthyAttackSkill && (
+                                        <span className="text-[var(--danger)]"> ({st.effectiveAttackSkill})</span>
+                                      )}
                                     </>
                                   )}
                                 </span>
-                                <span>
+                                <span
+                                  title={
+                                    st
+                                      ? `Init = floor((Skl+Spd)/2) ${w.init >= 0 ? '+' : ''}${w.init} wpn · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit} (impaired)` : ''}`
+                                      : undefined
+                                  }
+                                >
                                   Init:{' '}
                                   <strong className="text-[var(--accent)]">
-                                    {st ? st.liveInit : w.init}
-                                    {st?.liveInitSecondary !== undefined ? `/${st.liveInitSecondary}` : ''}
+                                    {st ? st.healthyInit : w.init}
+                                    {st?.healthyInitSecondary !== undefined ? `/${st.healthyInitSecondary}` : ''}
                                   </strong>
+                                  {st && st.liveInit !== st.healthyInit && (
+                                    <span className="text-[var(--danger)]"> ({st.liveInit})</span>
+                                  )}
                                   <span className="opacity-75">
                                     ({w.init >= 0 ? `+${w.init}` : w.init}
                                     {w.initSecondary !== undefined
@@ -4829,15 +4900,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         );
                       })}
                       <tr className="bg-[var(--bg-well)] font-bold">
-                        <td className="px-1 py-0.5 text-[var(--ink-main)]">TOTAL</td>
+                        <td
+                          className="px-1 py-0.5 text-[var(--ink-main)]"
+                          title="Global (Head/Torso/All) UMC modifiers applied to whole-body attributes & skills; limb wounds are localized"
+                        >
+                          GLOBAL
+                        </td>
                         {ST_IMPAIR_STATS.map((st) => (
                           <td
                             key={st}
                             className={`px-1 py-0.5 text-right border-l border-[var(--border-line)] ${
-                              derived.impairmentTotals[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'
+                              derived.globalImpairments[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'
                             }`}
+                            title={`Global (Head+Torso+All): ${derived.globalImpairments[st]} · All-region sum: ${derived.impairmentTotals[st]}`}
                           >
-                            {derived.impairmentTotals[st]}
+                            {derived.globalImpairments[st]}
                           </td>
                         ))}
                       </tr>
@@ -5653,11 +5730,16 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         <td className="px-1.5 py-1.5 text-center">{w.aimRc}/{w.dmgRc}</td>
                         <td className="px-1.5 py-1.5 text-center">
                           <div className="font-bold text-[var(--accent)]">
-                            {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                            {st ? `${st.healthyDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
                           </div>
+                          {st && st.effectiveDv !== st.healthyDv && (
+                            <div className="text-[9px] text-[var(--danger)]">
+                              now {st.effectiveDv}{w.dmgClass}
+                            </div>
+                          )}
                           {st?.isBow && (
                             <div className="text-[9.5px] text-[var(--ink-muted)] flex items-center justify-center gap-0.5 mt-0.5">
-                              <span>STR {st.effBowStr}/</span>
+                              <span>STR {st.healthyEffBowStr}/</span>
                               <CompactNumInput
                                 min={1}
                                 max={30}
@@ -5683,19 +5765,25 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           className="px-1.5 py-1.5 text-right whitespace-nowrap"
                           title={
                             st
-                              ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.effectiveAttackSkill}`
+                              ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (impaired)` : ''}`
                               : undefined
                           }
                         >
                           <div>
                             {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
                             <strong className="text-[var(--ink-main)]">
-                              {st ? st.effectiveAttackSkill : '—'}
+                              {st ? st.healthyAttackSkill : '—'}
                             </strong>
+                            {st && st.effectiveAttackSkill !== st.healthyAttackSkill && (
+                              <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
+                                ({st.effectiveAttackSkill})
+                              </span>
+                            )}
                           </div>
                           {st && (
                             <div className="text-[9px] font-sans text-[var(--ink-muted)]">
-                              {st.matchedSkillName} {st.matchedSkillLevel}
+                              {st.matchedSkillName} {st.healthySkillLevel}
+                              {st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus})` : ''}
                             </div>
                           )}
                         </td>
@@ -5703,11 +5791,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           className="px-1.5 py-1.5 text-right whitespace-nowrap"
                           title={
                             st
-                              ? `${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init}`
+                              ? `${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit}` : ''}`
                               : undefined
                           }
                         >
-                          <strong className="text-[var(--accent)]">{st ? st.liveInit : w.init}</strong>
+                          <strong className="text-[var(--accent)]">{st ? st.healthyInit : w.init}</strong>
+                          {st && st.liveInit !== st.healthyInit && (
+                            <span className="text-[9.5px] text-[var(--danger)] ml-0.5">({st.liveInit})</span>
+                          )}
                           <div className="text-[9px] text-[var(--ink-muted)]">
                             ({w.init >= 0 ? `+${w.init}` : w.init})
                           </div>
@@ -5717,9 +5808,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             <div className="inline-flex items-center gap-1">
                               <span
                                 className="font-bold text-[var(--warn)]"
-                                title="Consecutive Shot Recoil (SpaceTime p. 48)"
+                                title={`Consecutive Shot Recoil (SpaceTime p. 48) · Healthy ${st.healthyRecoilMod}${st.recoilMod !== st.healthyRecoilMod ? ` · Currently ${st.recoilMod}` : ''}`}
                               >
-                                {st.recoilMod}
+                                {st.healthyRecoilMod}
                               </span>
                               <button
                                 type="button"
@@ -5871,10 +5962,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
             <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between">
               <span className="text-xs font-bold text-[var(--ink-main)]">
-                HTH / Melee Weapons ({character.hthWeapons.length}) — STR {derived.effectiveAttrs.STR} Mod:{' '}
-                {(derived.effectiveAttrs.STR - 10) * 2 >= 0
-                  ? `+${(derived.effectiveAttrs.STR - 10) * 2}`
-                  : (derived.effectiveAttrs.STR - 10) * 2}
+                HTH / Melee Weapons ({character.hthWeapons.length}) — STR {derived.healthyAttrs.STR} Mod:{' '}
+                {(derived.healthyAttrs.STR - 10) * 2 >= 0
+                  ? `+${(derived.healthyAttrs.STR - 10) * 2}`
+                  : (derived.healthyAttrs.STR - 10) * 2}
+                {derived.effectiveAttrs.STR !== derived.healthyAttrs.STR && (
+                  <span className="ml-1.5 text-[var(--danger)] font-mono-num">
+                    (Injured STR {derived.effectiveAttrs.STR}: {(derived.effectiveAttrs.STR - 10) * 2})
+                  </span>
+                )}
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -5904,8 +6000,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   ) : (
                     character.hthWeapons.map((w) => {
                       const st = derived.hthWeaponStats[w.id];
-                      const withStr = st ? st.effectiveDv : w.dv;
-                      const withStrSec = st ? st.effectiveDvSecondary : w.dvSecondary;
+                      const withStr = st ? st.healthyDv : w.dv;
+                      const withStrSec = st ? st.healthyDvSecondary : w.dvSecondary;
                       const secClass = w.dmgClassSecondary || w.dmgClass;
                       const hUp = (w.hands || '1H').toUpperCase();
                       const canToggleGrip = hUp.includes('1H/2H') || hUp.includes('1/2') || hUp === '2H';
@@ -5947,35 +6043,55 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             {w.dv}{w.dmgClass}
                             {w.dvSecondary !== undefined ? ` / ${w.dvSecondary}${secClass}` : ''}
                           </td>
-                          <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
-                            {withStr}{w.dmgClass}
-                            {withStrSec !== undefined ? ` / ${withStrSec}${secClass}` : ''}
+                          <td className="px-1.5 py-1.5 text-center">
+                            <div className="font-bold text-[var(--accent)]">
+                              {withStr}{w.dmgClass}
+                              {withStrSec !== undefined ? ` / ${withStrSec}${secClass}` : ''}
+                            </div>
+                            {st && st.effectiveDv !== st.healthyDv && (
+                              <div className="text-[9px] text-[var(--danger)]">
+                                now {st.effectiveDv}{w.dmgClass}
+                              </div>
+                            )}
                           </td>
                           <td
                             className="px-1.5 py-1.5 text-right whitespace-nowrap"
                             title={
                               st
-                                ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.effectiveAttackSkill}`
+                                ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (impaired)` : ''}`
                                 : undefined
                             }
                           >
                             <div>
                               {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
                               <strong className="text-[var(--ink-main)]">
-                                {st ? st.effectiveAttackSkill : '—'}
+                                {st ? st.healthyAttackSkill : '—'}
                               </strong>
+                              {st && st.effectiveAttackSkill !== st.healthyAttackSkill && (
+                                <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
+                                  ({st.effectiveAttackSkill})
+                                </span>
+                              )}
                             </div>
                             {st && (
                               <div className="text-[9px] font-sans text-[var(--ink-muted)]">
-                                {st.matchedSkillName} {st.matchedSkillLevel}
+                                {st.matchedSkillName} {st.healthySkillLevel}
+                                {st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus})` : ''}
                               </div>
                             )}
                           </td>
                           <td className="px-1.5 py-1.5 text-right whitespace-nowrap">
-                            <strong className="text-[var(--accent)]">
-                              {st ? st.liveInit : w.init}
-                              {st?.liveInitSecondary !== undefined ? ` / ${st.liveInitSecondary}` : ''}
-                            </strong>
+                            <div>
+                              <strong className="text-[var(--accent)]">
+                                {st ? st.healthyInit : w.init}
+                                {st?.healthyInitSecondary !== undefined ? ` / ${st.healthyInitSecondary}` : ''}
+                              </strong>
+                              {st && st.liveInit !== st.healthyInit && (
+                                <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
+                                  ({st.liveInit})
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[9px] text-[var(--ink-muted)]">
                               ({w.init >= 0 ? `+${w.init}` : w.init}
                               {w.initSecondary !== undefined
@@ -6597,13 +6713,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 1. Convert Current SpaceTime Sheet → CORPS
               </div>
               <div className="text-[11px] font-mono-num text-[var(--ink-muted)] leading-relaxed">
-                STR {Math.max(1, Math.floor(derived.effectiveAttrs.STR / 2))} · AGL{' '}
-                {Math.max(1, Math.floor(derived.effectiveAttrs.DEX / 2))} · AWR{' '}
-                {Math.max(1, Math.floor((derived.effectiveAttrs.INT + derived.effectiveAttrs.PER) / 4))} · WIL{' '}
-                {Math.max(1, Math.floor((derived.effectiveAttrs.WIL + derived.effectiveAttrs.BRV) / 4))} · HLT{' '}
-                {Math.max(1, Math.floor((derived.effectiveAttrs.CON + derived.effectiveAttrs.STA) / 4))}
-                {derived.effectiveAttrs.POW > 0
-                  ? ` · POW ${Math.max(1, Math.floor(derived.effectiveAttrs.POW / 2))}`
+                STR {Math.max(1, Math.floor(derived.healthyAttrs.STR / 2))} · AGL{' '}
+                {Math.max(1, Math.floor(derived.healthyAttrs.DEX / 2))} · AWR{' '}
+                {Math.max(1, Math.floor((derived.healthyAttrs.INT + derived.healthyAttrs.PER) / 4))} · WIL{' '}
+                {Math.max(1, Math.floor((derived.healthyAttrs.WIL + derived.healthyAttrs.BRV) / 4))} · HLT{' '}
+                {Math.max(1, Math.floor((derived.healthyAttrs.CON + derived.healthyAttrs.STA) / 4))}
+                {derived.healthyAttrs.POW > 0
+                  ? ` · POW ${Math.max(1, Math.floor(derived.healthyAttrs.POW / 2))}`
                   : ''}
               </div>
               <button

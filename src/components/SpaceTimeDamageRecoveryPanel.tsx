@@ -322,17 +322,17 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               createdAt: nowStr,
             });
           }
-        }
-        if (eff.permanentDamageCheck) {
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'permanent_damage',
-            label: `Permanent Damage Check (${hitRes.location.name}, ${eff.impairment} Lethal)`,
-            location: region,
-            permRow: eff.effectiveRow,
-            durationNote: 'Single lethal hit ≤ -15: Roll 1d20 across same Damage Table row (-5 per TL > 10, p. 60)',
-            createdAt: nowStr,
-          });
+          if (eff.permanentDamageCheck) {
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'permanent_damage',
+              label: `Permanent Damage Check (${hitRes.location.name}, ${eff.impairment} Lethal)`,
+              location: region,
+              permRow: eff.effectiveRow,
+              durationNote: 'Single lethal hit ≤ -15: Roll 1d20 across same Damage Table row (-5 per TL > 10, p. 60)',
+              createdAt: nowStr,
+            });
+          }
         }
       };
 
@@ -383,22 +383,30 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
     }
     onUpdateInPlay((prev) => ({
       ...prev,
-      activeConditions: (prev.activeConditions || []).map((c) =>
-        c.id !== cond.id
-          ? c
-          : {
-              ...c,
-              efCol: res.newCol,
-              efCountdown: res.result.countdown,
-              efShaded: res.result.shaded,
-              efStabilized: res.result.stabilized,
-              durationNote: res.result.stabilized
-                ? 'Patient stabilized! No longer deteriorating.'
-                : res.result.shaded
-                  ? 'Still in SHADED zone — Medicine required.'
-                  : `Countdown extended to ${res.result.countdown} (Col E${res.result.col})`,
-            }
-      ),
+      activeConditions: (prev.activeConditions || []).map((c) => {
+        if (c.id !== cond.id) return c;
+        const locSuffix = /\(([^)]+)\)\s*$/.exec(c.label || '')?.[0] || '';
+        const nextLabel = res.result.stabilized
+          ? locSuffix
+            ? `Eventually Fatal — STABILIZED ${locSuffix}`
+            : 'Eventually Fatal — STABILIZED'
+          : locSuffix
+            ? `Eventually Fatal E${res.result.col} ${locSuffix}`
+            : (c.label || '').replace(/\bE\d+\b/, `E${res.result.col}`);
+        return {
+          ...c,
+          label: nextLabel,
+          efCol: res.newCol,
+          efCountdown: res.result.countdown,
+          efShaded: res.result.shaded,
+          efStabilized: res.result.stabilized,
+          durationNote: res.result.stabilized
+            ? 'Patient stabilized! No longer deteriorating.'
+            : res.result.shaded
+              ? 'Still in SHADED zone — Medicine required.'
+              : `Countdown extended to ${res.result.countdown} (Col E${res.result.col})`,
+        };
+      }),
     }));
     onNotify(
       res.result.stabilized
@@ -1231,19 +1239,28 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   );
                 })}
                 <tr className="bg-[var(--bg-well)] font-bold">
-                  <td className="py-1.5 px-1.5 text-[var(--ink-main)]">TOTAL MODS</td>
+                  <td
+                    className="py-1.5 px-1.5 text-[var(--ink-main)]"
+                    title="Head/Torso/All apply globally via UMC; Arm/Leg wounds are localized to actions using that limb (Legs also impair RUN)"
+                  >
+                    GLOBAL (H/T/A)
+                  </td>
                   {ST_IMPAIR_STATS.map((st) => (
                     <td
                       key={st}
                       className={`py-1.5 px-1 text-center font-mono ${
-                        derived.impairmentTotals[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
+                        derived.globalImpairments[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
                       }`}
+                      title={`Global (Head+Torso+All): ${derived.globalImpairments[st]} · All-region sum: ${derived.impairmentTotals[st]}`}
                     >
-                      {derived.impairmentTotals[st]}
+                      {derived.globalImpairments[st]}
                     </td>
                   ))}
-                  <td className="py-1.5 px-1 text-center text-[10px] text-[var(--ink-muted)]">
-                    Skill Net: <span className="font-mono text-[var(--danger)]">{derived.totalSkillPenalty}</span>
+                  <td
+                    className="py-1.5 px-1 text-center text-[10px] text-[var(--ink-muted)]"
+                    title="Global Skill UMC + Drug Impairment + Stamina Loss (localized limb wounds apply only to that limb)"
+                  >
+                    Global Skill: <span className="font-mono text-[var(--danger)]">{derived.totalSkillPenalty}</span>
                   </td>
                 </tr>
               </tbody>

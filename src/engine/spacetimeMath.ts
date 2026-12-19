@@ -864,17 +864,27 @@ export interface STPsychWilReminder {
 export interface STLiveHthStats {
   id: string;
   baseDv: number;
+  healthyDv: number;
   effectiveDv: number;
   baseDvSecondary?: number;
+  healthyDvSecondary?: number;
   effectiveDvSecondary?: number;
+  healthyStrBonus: number;
   strBonus: number;
   gripMod: number;
   matchedSkillName: string;
+  specificSkillBonus: number;
+  specificSkillName?: string;
+  healthySkillLevel: number;
   matchedSkillLevel: number;
   skillMatched: boolean;
+  healthyAttackSkill: number;
   effectiveAttackSkill: number;
+  healthyInit: number;
   liveInit: number;
+  healthyInitSecondary?: number;
   liveInitSecondary?: number;
+  isImpaired: boolean;
 }
 
 export interface STLiveRangedStats {
@@ -882,23 +892,40 @@ export interface STLiveRangedStats {
   isBow: boolean;
   isArchaic: boolean;
   ratedStr?: number;
+  healthyEffBowStr?: number;
   effBowStr?: number;
   baseDv: number;
+  healthyDv: number;
   effectiveDv: number;
   matchedSkillName: string;
+  specificSkillBonus: number;
+  specificSkillName?: string;
+  healthySkillLevel: number;
   matchedSkillLevel: number;
   skillMatched: boolean;
+  healthyAttackSkill: number;
   effectiveAttackSkill: number;
+  healthyInit: number;
   liveInit: number;
   isTwoHanded: boolean;
+  healthyRecoilMod: number;
   recoilMod: number;
+  isImpaired: boolean;
 }
 
 export interface STDerived {
+  /** Unimpaired character attributes (base + adj + full-attribute traits + cyber implant) */
+  healthyAttrs: Record<STAttrKey, number>;
+  /** Live attributes after Stamina Loss (-1/pt to STA/STR) and Global Impairments (head/torso/all via UMC) */
   effectiveAttrs: Record<STAttrKey, number>;
   aptitudes: Record<STAttrKey, number>;
   combinedImpairments: STImpairmentMatrix;
+  /** Column sum across all 7 rows (for Impairments Matrix footer display) */
   impairmentTotals: Record<STImpairStatKey, number>;
+  /** Sum of GLOBAL rows only (head + torso + all) applied to whole-body attributes & skills */
+  globalImpairments: Record<STImpairStatKey, number>;
+  /** Localized limb impairments (apply only to actions using that specific limb; legs affect RUN) */
+  limbImpairments: Record<'rArm' | 'lArm' | 'rLeg' | 'lLeg', Record<STImpairStatKey, number>>;
   unusableLocations: Record<STImpairLocKey, boolean>;
   staminaSkillPenalty: number;
   totalSkillPenalty: number;
@@ -930,6 +957,8 @@ export interface STDerived {
   mentalSpeed: number;
   activePhases: number[];
   offPhaseMod: number;
+  healthyMaxLiftKg: number;
+  healthyFreeCarryKg: number;
   maxLiftKg: number;
   freeCarryKg: number;
   wornArmorMassKg: number;
@@ -940,11 +969,15 @@ export interface STDerived {
   encumbranceSpeedPenalty: number;
   runningSpeedMs: number;
   martialArtsLevel: number;
+  healthyEffStrForHth: number;
   effStrForHth: number;
+  healthyPunchDv: number;
   punchDv: number;
   punchClass: STDamageClass;
+  healthyKickDv: number;
   kickDv: number;
   kickClass: STDamageClass;
+  quickInitHealthy: number;
   quickInitValue: number;
   quickInitLabel: string;
   apSpentAttrs: number;
@@ -1035,6 +1068,18 @@ export function stApplyUmc(baseVal: number, mod: number): number {
   if (m === 0) return b;
   const delta = stUmcDelta(b, m);
   return m < 0 ? Math.max(1, b - delta) : b + delta;
+}
+
+/**
+ * SpaceTime pp. 61, 122 Impairment UMC reduction:
+ * Impairments act as UMC modifiers (-1 = -5%, -10 = -50%, -20 or worse = -100% = unusable -> 0).
+ */
+export function stApplyImpairmentUmc(baseVal: number, impairMod: number): number {
+  const b = Math.max(0, Math.round(Number(baseVal) || 0));
+  const m = Number(impairMod) || 0;
+  if (b <= 0 || m >= 0) return b;
+  if (m <= -20) return 0;
+  return Math.max(0, b - stUmcDelta(b, Math.abs(m)));
 }
 
 /** SpaceTime p. 21 Height Table (rows 1..10 = <2..>9) */
@@ -1244,10 +1289,19 @@ function findMatchingWeaponSkill(
   weaponSkillLabel: string,
   weaponName: string,
   skills: STSkill[],
-  totalSkillPenalty: number,
+  staminaLoss: number,
+  globalSkillUmcImp: number,
+  healthyAttrs: Record<STAttrKey, number>,
   effectiveAttrs: Record<STAttrKey, number>,
   defaultAttr: STAttrKey = 'DEX'
-): { skillName: string; baseLevel: number; effectiveSkill: number; matched: boolean } {
+): {
+  skillName: string;
+  specificBonus: number;
+  specificName?: string;
+  healthyLevel: number;
+  effectiveSkill: number;
+  matched: boolean;
+} {
   const rawQuery = (weaponSkillLabel || '').trim();
   const cleanQuery = rawQuery
     .replace(/\([^)]*\)/g, '')
@@ -1300,51 +1354,98 @@ function findMatchingWeaponSkill(
     }
   }
 
+  const applyLiveSkillMods = (lvl: number): number => {
+    const afterSta = Math.max(0, lvl - Math.max(0, staminaLoss));
+    return stApplyImpairmentUmc(afterSta, globalSkillUmcImp);
+  };
+
   if (best) {
-    // Also check if character has a matching Specific skill whose name matches weaponName
+    // Also check if character has a matching Specific skill (e.g. "Sword [SWRD]: Longsword" matching "Katana / Longsword")
     let specBonus = 0;
+    let specLabel: string | undefined;
     if (weaponName) {
-      const lowW = weaponName.toLowerCase();
+      const lowW = weaponName
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\[[^\]]*\]/g, ' ')
+        .toLowerCase()
+        .trim();
+      const weaponTokens = lowW
+        .split(/[/,;()\-–—\s]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 3);
+
       for (const sp of skills || []) {
         if (sp.isSpecific && sp.parentSkillId === best.id && sp.level > 0) {
-          const spClean = sp.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
-          if (spClean.length >= 3 && (lowW.includes(spClean) || spClean.includes(lowW))) {
-            specBonus = Math.max(specBonus, sp.level);
+          // Extract specialty suffix after ":", "—", "–", or " - " if present
+          const delimMatch = /(?::|—|–|\s-\s)\s*(.+)$/.exec(sp.name || '');
+          const rawSpecDisplay = (delimMatch ? delimMatch[1] : sp.name || '')
+            .replace(/\([^)]*\)/g, '')
+            .replace(/\[[^\]]*\]/g, '')
+            .trim();
+          const spClean = rawSpecDisplay.toLowerCase();
+          if (spClean.length < 3) continue;
+          const spTokens = spClean
+            .split(/[/,;()\-–—\s]+/)
+            .map((t) => t.trim())
+            .filter((t) => t.length >= 3);
+
+          const isMatch =
+            lowW.includes(spClean) ||
+            spClean.includes(lowW) ||
+            spTokens.some((st) => weaponTokens.some((wt) => wt === st || wt.includes(st) || st.includes(wt)));
+
+          if (isMatch && sp.level > specBonus) {
+            specBonus = sp.level;
+            specLabel = rawSpecDisplay;
           }
         }
       }
     }
-    const baseLevel = Math.min(40, best.level + specBonus);
+    const healthyLevel = Math.min(40, best.level + specBonus);
     return {
       skillName: best.abbr || best.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim(),
-      baseLevel,
-      effectiveSkill: Math.max(0, baseLevel + totalSkillPenalty),
+      specificBonus: specBonus,
+      specificName: specLabel,
+      healthyLevel,
+      effectiveSkill: applyLiveSkillMods(healthyLevel),
       matched: true,
     };
   }
 
-  const fallbackApt = stAptitude(effectiveAttrs[defaultAttr] ?? 10);
+  const healthyApt = stAptitude(healthyAttrs[defaultAttr] ?? 10);
+  const liveApt = stAptitude(effectiveAttrs[defaultAttr] ?? 10);
   return {
     skillName: rawQuery || `${defaultAttr} Apt`,
-    baseLevel: fallbackApt,
-    effectiveSkill: Math.max(0, fallbackApt + totalSkillPenalty),
+    specificBonus: 0,
+    healthyLevel: healthyApt,
+    effectiveSkill: applyLiveSkillMods(liveApt),
     matched: false,
   };
 }
 
 export function calcSpaceTimeHthLiveStats(
   w: STHthWeapon,
+  healthyAttrs: Record<STAttrKey, number>,
   effectiveAttrs: Record<STAttrKey, number>,
+  physicalSpeedUnimpaired: number,
   physicalSpeedEff: number,
   initiativeMod: number,
   skills: STSkill[],
-  totalSkillPenalty: number
+  staminaLoss: number,
+  globalSkillUmcImp: number
 ): STLiveHthStats {
+  const healthyStrBonus = (Math.round(healthyAttrs.STR) - 10) * 2;
   const strBonus = (Math.round(effectiveAttrs.STR) - 10) * 2;
   const h = (w.hands || '1H').toUpperCase();
   let gripMod = 0;
   if (h.includes('1/2') && w.useTwoHanded) gripMod = 10;
   else if (h === '2H' && w.useTwoHanded === false) gripMod = -6;
+
+  const healthyDv = Math.max(1, Math.round(w.dv + healthyStrBonus + gripMod));
+  const healthyDvSecondary =
+    w.dvSecondary !== undefined
+      ? Math.max(1, Math.round(w.dvSecondary + healthyStrBonus + gripMod))
+      : undefined;
 
   const effectiveDv = Math.max(1, Math.round(w.dv + strBonus + gripMod));
   const effectiveDvSecondary =
@@ -1356,42 +1457,75 @@ export function calcSpaceTimeHthLiveStats(
     w.skill,
     w.name,
     skills,
-    totalSkillPenalty,
+    staminaLoss,
+    globalSkillUmcImp,
+    healthyAttrs,
     effectiveAttrs,
     'DEX'
   );
-  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + (Number(w.ia) || 0));
-  const baseInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
-  const liveInit = baseInit + (Number(w.init) || 0) + (Number(initiativeMod) || 0);
+  const iaVal = Number(w.ia) || 0;
+  const initVal = Number(w.init) || 0;
+  const initModVal = Number(initiativeMod) || 0;
+
+  const healthyAttackSkill = Math.max(0, skillInfo.healthyLevel + iaVal);
+  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + iaVal);
+
+  const healthyBaseInit = Math.floor((skillInfo.healthyLevel + physicalSpeedUnimpaired) / 2);
+  const healthyInit = healthyBaseInit + initVal + initModVal;
+  const healthyInitSecondary =
+    w.initSecondary !== undefined
+      ? healthyBaseInit + (Number(w.initSecondary) || 0) + initModVal
+      : undefined;
+
+  const liveBaseInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
+  const liveInit = liveBaseInit + initVal + initModVal;
   const liveInitSecondary =
     w.initSecondary !== undefined
-      ? baseInit + (Number(w.initSecondary) || 0) + (Number(initiativeMod) || 0)
+      ? liveBaseInit + (Number(w.initSecondary) || 0) + initModVal
       : undefined;
+
+  const isImpaired =
+    effectiveDv !== healthyDv ||
+    effectiveAttackSkill !== healthyAttackSkill ||
+    liveInit !== healthyInit;
 
   return {
     id: w.id,
     baseDv: w.dv,
+    healthyDv,
     effectiveDv,
     baseDvSecondary: w.dvSecondary,
+    healthyDvSecondary,
     effectiveDvSecondary,
+    healthyStrBonus,
     strBonus,
     gripMod,
     matchedSkillName: skillInfo.skillName,
+    specificSkillBonus: skillInfo.specificBonus,
+    specificSkillName: skillInfo.specificName,
+    healthySkillLevel: skillInfo.healthyLevel,
     matchedSkillLevel: skillInfo.effectiveSkill,
     skillMatched: skillInfo.matched,
+    healthyAttackSkill,
     effectiveAttackSkill,
+    healthyInit,
     liveInit,
+    healthyInitSecondary,
     liveInitSecondary,
+    isImpaired,
   };
 }
 
 export function calcSpaceTimeRangedLiveStats(
   w: STRangedWeapon,
+  healthyAttrs: Record<STAttrKey, number>,
   effectiveAttrs: Record<STAttrKey, number>,
+  physicalSpeedUnimpaired: number,
   physicalSpeedEff: number,
   initiativeMod: number,
   skills: STSkill[],
-  totalSkillPenalty: number
+  staminaLoss: number,
+  globalSkillUmcImp: number
 ): STLiveRangedStats {
   const text = `${w.name || ''} ${w.skill || ''} ${w.caliber || ''}`;
   const isCrossbow = /\bcrossbow\b|\bcbow\b/i.test(text);
@@ -1402,7 +1536,9 @@ export function calcSpaceTimeRangedLiveStats(
     /\bsling|throw|dart|shuriken|bola|spear|boomerang|blowgun|javelin|archaic\b/i.test(text);
 
   let ratedStr: number | undefined;
+  let healthyEffBowStr: number | undefined;
   let effBowStr: number | undefined;
+  let healthyDv = Math.max(0, Number(w.dv) || 0);
   let effectiveDv = Math.max(0, Number(w.dv) || 0);
 
   if (isBow) {
@@ -1411,6 +1547,8 @@ export function calcSpaceTimeRangedLiveStats(
       w.ratedStr && w.ratedStr > 0
         ? Math.round(w.ratedStr)
         : Math.max(6, Math.round(Math.sqrt(Math.max(1, w.dv) * 10)));
+    healthyEffBowStr = Math.max(1, Math.min(Math.round(healthyAttrs.STR), ratedStr));
+    healthyDv = Math.max(1, Math.round((healthyEffBowStr * healthyEffBowStr) / 10));
     effBowStr = Math.max(1, Math.min(Math.round(effectiveAttrs.STR), ratedStr));
     effectiveDv = Math.max(1, Math.round((effBowStr * effBowStr) / 10));
   }
@@ -1419,15 +1557,27 @@ export function calcSpaceTimeRangedLiveStats(
     w.skill,
     w.name,
     skills,
-    totalSkillPenalty,
+    staminaLoss,
+    globalSkillUmcImp,
+    healthyAttrs,
     effectiveAttrs,
     'DEX'
   );
-  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + (Number(w.ia) || 0));
-  const rawSpeedInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
+  const iaVal = Number(w.ia) || 0;
+  const initVal = Number(w.init) || 0;
+  const initModVal = Number(initiativeMod) || 0;
+
+  const healthyAttackSkill = Math.max(0, skillInfo.healthyLevel + iaVal);
+  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + iaVal);
+
+  const healthyRawInit = Math.floor((skillInfo.healthyLevel + physicalSpeedUnimpaired) / 2);
+  const healthyBaseInit = isArchaic ? healthyRawInit : Math.max(12, healthyRawInit);
+  const healthyInit = healthyBaseInit + initVal + initModVal;
+
+  const liveRawInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
   // Firearms floor at 12 before weapon Init mod (SpaceTime p. 47 / TimeLords); archaic weapons use raw floor
-  const baseInit = isArchaic ? rawSpeedInit : Math.max(12, rawSpeedInit);
-  const liveInit = baseInit + (Number(w.init) || 0) + (Number(initiativeMod) || 0);
+  const liveBaseInit = isArchaic ? liveRawInit : Math.max(12, liveRawInit);
+  const liveInit = liveBaseInit + initVal + initModVal;
 
   const handsUp = (w.hands || '').toUpperCase();
   const isTwoHanded =
@@ -1435,24 +1585,41 @@ export function calcSpaceTimeRangedLiveStats(
       ? Boolean(w.useTwoHanded)
       : handsUp.includes('2H') && !handsUp.includes('1/2');
   // SpaceTime p. 48 Consecutive Shot Recoil: -round(DV / (effectiveSTR + (twoHanded ? 10 : 0)))
+  const healthyRecoilDenom = Math.max(1, Math.round(healthyAttrs.STR) + (isTwoHanded ? 10 : 0));
+  const healthyRecoilMod = isArchaic || healthyDv <= 0 ? 0 : -Math.round(healthyDv / healthyRecoilDenom);
   const recoilDenom = Math.max(1, Math.round(effectiveAttrs.STR) + (isTwoHanded ? 10 : 0));
   const recoilMod = isArchaic || effectiveDv <= 0 ? 0 : -Math.round(effectiveDv / recoilDenom);
+
+  const isImpaired =
+    effectiveDv !== healthyDv ||
+    effectiveAttackSkill !== healthyAttackSkill ||
+    liveInit !== healthyInit ||
+    recoilMod !== healthyRecoilMod;
 
   return {
     id: w.id,
     isBow,
     isArchaic,
     ratedStr,
+    healthyEffBowStr,
     effBowStr,
     baseDv: w.dv,
+    healthyDv,
     effectiveDv,
     matchedSkillName: skillInfo.skillName,
+    specificSkillBonus: skillInfo.specificBonus,
+    specificSkillName: skillInfo.specificName,
+    healthySkillLevel: skillInfo.healthyLevel,
     matchedSkillLevel: skillInfo.effectiveSkill,
     skillMatched: skillInfo.matched,
+    healthyAttackSkill,
     effectiveAttackSkill,
+    healthyInit,
     liveInit,
     isTwoHanded,
+    healthyRecoilMod,
     recoilMod,
+    isImpaired,
   };
 }
 
@@ -1653,10 +1820,26 @@ export function normalizeSpaceTimeCharacter(
     all: Boolean(raw.brokenLocations?.all),
   };
   const activeConditions: STActiveCondition[] = Array.isArray(raw.activeConditions)
-    ? raw.activeConditions.map((c) => ({
-        ...c,
-        id: typeof c.id === 'string' && c.id ? c.id : makeStId('cond'),
-      }))
+    ? raw.activeConditions.map((c) => {
+        let label = typeof c.label === 'string' ? c.label : '';
+        if (c.kind === 'eventually_fatal') {
+          const locSuffix = /\(([^)]+)\)\s*$/.exec(label)?.[0] || '';
+          if (c.efStabilized) {
+            label = locSuffix
+              ? `Eventually Fatal — STABILIZED ${locSuffix}`
+              : 'Eventually Fatal — STABILIZED';
+          } else if (typeof c.efCol === 'number' && c.efCol > 0) {
+            label = locSuffix
+              ? `Eventually Fatal E${c.efCol} ${locSuffix}`
+              : label.replace(/\bE\d+\b/, `E${c.efCol}`);
+          }
+        }
+        return {
+          ...c,
+          id: typeof c.id === 'string' && c.id ? c.id : makeStId('cond'),
+          label,
+        };
+      })
     : [];
   const defaultCyb = createDefaultCyberspaceState();
   const rawCyb = raw.cyberspace && typeof raw.cyberspace === 'object' ? raw.cyberspace : null;
@@ -1770,7 +1953,19 @@ export function normalizeSpaceTimeCharacter(
       else migratedFailApCount += 1;
       continue;
     }
-    cleanedTraits.push(tr);
+    // Keep psych/phobia trait notes synced with actual trait penalty value & UMC wording
+    let normalizedTr = tr;
+    if ((tr.category === 'psych' || /phobia|psych\s*trait/i.test(nm)) && (Number(tr.value) || 0) < 0 && tr.note) {
+      const pen = Math.abs(Math.round(Number(tr.value) || 0));
+      const syncedNote = tr.note.replace(
+        /(?:UMC\s*)?[−\-]\d+(?:\s*(?:UMC modifier)?(?:\s*\([−\-]\d+%\))?)?\s*to\s+(?:Willpower|WIL)(\s+rolls)?/gi,
+        `UMC −${pen} (−${pen * 5}%) to Willpower rolls`
+      );
+      if (syncedNote !== tr.note) {
+        normalizedTr = { ...tr, note: syncedNote };
+      }
+    }
+    cleanedTraits.push(normalizedTr);
   }
   const migratedFailCount = Math.max(migratedFailApCount, migratedFailSpCount);
   const migratedRolls: STAgingRollEntry[] = [...existingAgingRolls];
@@ -1939,14 +2134,14 @@ export function calcSpaceTimeSkillCost(
     }
   }
 
-  // Specific skill cost: level^2 (0 Aptitude subtraction, ST p. 29 / TL p. 17)
+  // Specific skill cost: level^2 (0 Aptitude subtraction & no Optional Difficulty, ST p. 29 / TL p. 17)
   if (skill.isSpecific) {
     return {
       id: skill.id,
       govAttrs,
       apt: 0,
-      attrCostMod,
-      totalDiff,
+      attrCostMod: 0,
+      totalDiff: 0,
       effLevel: lvl,
       spCost: lvl * lvl + bank,
       specificError,
@@ -2053,7 +2248,7 @@ export function calcSpaceTimeArmorByLocation(armors: STArmorItem[]): Record<STAr
 
 /** Full SpaceTime / TimeLords Character Derived Calculation Engine */
 export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
-  // 1. Combine Lethal + Bruise Impairment Matrices & flag Unusable regions (<= -20, p. 61)
+  // 1. Combine Lethal + Bruise Impairment Matrices, separate Global (head/torso/all) vs Localized Limbs, & flag Unusable (<= -20, p. 61)
   const combinedImpairments = createEmptyImpairments();
   const impairmentTotals: Record<STImpairStatKey, number> = {
     INT: 0,
@@ -2063,6 +2258,15 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     RUN: 0,
     SKILL: 0,
   };
+  const globalImpairments: Record<STImpairStatKey, number> = {
+    INT: 0,
+    DEX: 0,
+    STR: 0,
+    STA: 0,
+    RUN: 0,
+    SKILL: 0,
+  };
+  const GLOBAL_IMPAIR_LOCS = new Set<STImpairLocKey>(['head', 'torso', 'all']);
   const unusableLocations: Record<STImpairLocKey, boolean> = {
     head: false,
     rArm: false,
@@ -2075,6 +2279,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const hasSeparateMatrices = Boolean(ch.lethalImpairments || ch.bruiseImpairments);
   for (const loc of ST_IMPAIR_LOCS) {
     let worstInRow = 0;
+    const isGlobalLoc = GLOBAL_IMPAIR_LOCS.has(loc.key);
     for (const st of ST_IMPAIR_STATS) {
       const val = hasSeparateMatrices
         ? (Number(ch.lethalImpairments?.[loc.key]?.[st]) || 0) +
@@ -2082,13 +2287,24 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
         : Number(ch.impairments?.[loc.key]?.[st]) || 0;
       combinedImpairments[loc.key][st] = val;
       impairmentTotals[st] += val;
+      if (isGlobalLoc) globalImpairments[st] += val;
       if (val < worstInRow) worstInRow = val;
     }
     unusableLocations[loc.key] = worstInRow <= -20;
   }
+  const limbImpairments: Record<'rArm' | 'lArm' | 'rLeg' | 'lLeg', Record<STImpairStatKey, number>> = {
+    rArm: { ...combinedImpairments.rArm },
+    lArm: { ...combinedImpairments.lArm },
+    rLeg: { ...combinedImpairments.rLeg },
+    lLeg: { ...combinedImpairments.lLeg },
+  };
+  // Running speed is impaired by global torso/all RUN wounds AND either leg's RUN wounds (SpaceTime p. 61)
+  const runningImpairment =
+    globalImpairments.RUN + combinedImpairments.rLeg.RUN + combinedImpairments.lLeg.RUN;
 
-  // 2. Effective attributes & aptitudes (Impairments + Stamina Loss p. 27 + Full-Attribute Trait modifiers)
+  // 2. Effective attributes & aptitudes (Global Impairments via UMC p. 61 + Stamina Loss p. 27 + Full-Attribute Trait modifiers)
   // NOTE: Specific Attribute Aspects (PER_sight, STR_custom, etc.) NEVER mutate effectiveAttrs or aptitudes.
+  const healthyAttrs = {} as Record<STAttrKey, number>;
   const effectiveAttrs = {} as Record<STAttrKey, number>;
   const aptitudes = {} as Record<STAttrKey, number>;
   const basePlusAdjAttrs = {} as Record<STAttrKey, number>;
@@ -2133,14 +2349,17 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     const entry = ch.attrs[k] || { base: 0, adj: 0, bank: 0 };
     const basePlusAdj = Math.max(0, Math.round(entry.base + entry.adj));
     basePlusAdjAttrs[k] = basePlusAdj;
-    const impMod =
-      k === 'INT' || k === 'DEX' || k === 'STR' || k === 'STA'
-        ? impairmentTotals[k]
-        : 0;
-    // SpaceTime p. 27: Each point of Stamina loss gives -1 to STA, STR, and all Skills
-    const staExert = k === 'STA' || k === 'STR' ? -staminaLoss : 0;
     const cyberBonus = k === 'INT' ? brainImplantBonus : 0;
-    const eff = Math.max(0, Math.round(basePlusAdj + (traitAttrDeltas[k] || 0) + cyberBonus + impMod + staExert));
+    const healthy = Math.max(0, Math.round(basePlusAdj + (traitAttrDeltas[k] || 0) + cyberBonus));
+    healthyAttrs[k] = healthy;
+    // SpaceTime p. 27: Each point of Stamina loss gives -1 directly to STA, STR, and all Skills
+    const afterStamina = Math.max(0, healthy - (k === 'STA' || k === 'STR' ? staminaLoss : 0));
+    // SpaceTime pp. 61, 122: Global impairments (head/torso/all) apply as UMC modifiers (-20+ = unusable -> 0)
+    const globalImpMod =
+      k === 'INT' || k === 'DEX' || k === 'STR' || k === 'STA'
+        ? globalImpairments[k]
+        : 0;
+    const eff = stApplyImpairmentUmc(afterStamina, globalImpMod);
     effectiveAttrs[k] = eff;
     aptitudes[k] = stAptitude(eff);
     apSpentAttrs += stAttrCost(entry.base) + Math.max(0, Math.round(entry.bank || 0));
@@ -2158,7 +2377,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     });
   }
   const staminaSkillPenalty = -staminaLoss;
-  const totalSkillPenalty = impairmentTotals.SKILL - staminaLoss - drugImp;
+  const globalSkillAndDrugImp = globalImpairments.SKILL - drugImp;
+  const totalSkillPenalty = globalSkillAndDrugImp - staminaLoss;
 
   // 3. Height & Weight (SpaceTime pp. 20-22 & TimeLords p. 36)
   const tableHw = stHeightWeightFromTable(
@@ -2205,8 +2425,10 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const bruisePoints = Math.max(1, baseBp + Math.round(Number(ch.brMod) || 0));
 
   // 5. Carried Mass & Encumbrance (SpaceTime pp. 22, 24, 69, 74)
-  const maxLiftKg = Math.max(1, effectiveAttrs.STR * effectiveAttrs.STR);
-  const freeCarryKg = Math.round(maxLiftKg * 0.1 * 10) / 10;
+  const healthyMaxLiftKg = Math.max(1, healthyAttrs.STR * healthyAttrs.STR);
+  const healthyFreeCarryKg = Math.round(healthyMaxLiftKg * 0.1 * 10) / 10;
+  const maxLiftKg = effectiveAttrs.STR > 0 ? effectiveAttrs.STR * effectiveAttrs.STR : 0;
+  const freeCarryKg = effectiveAttrs.STR > 0 ? Math.round(maxLiftKg * 0.1 * 10) / 10 : 0;
   let gearCarriedMassKg = 0;
   let wornArmorMassKg = 0;
   let totalEquipmentCostCr = 0;
@@ -2250,18 +2472,22 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   wornArmorMassKg = Math.round(wornArmorMassKg * 100) / 100;
   const carriedMassKg = Math.round((gearCarriedMassKg + permanentWeightEncumbranceKg) * 100) / 100;
 
-  const excessMass = Math.max(0, carriedMassKg - freeCarryKg);
-  const stepKg = Math.max(0.1, maxLiftKg * 0.1);
-  const encumbranceSteps = excessMass > 0 ? Math.ceil(excessMass / stepKg) : 0;
+  // When effective STR is 0 (globally incapacitated from torso/all -20+), avoid dividing by 0.1kg into fake -84 Speed penalties
+  const excessMass = maxLiftKg > 0 ? Math.max(0, carriedMassKg - freeCarryKg) : 0;
+  const stepKg = maxLiftKg > 0 ? Math.max(0.1, maxLiftKg * 0.1) : 1;
+  const encumbranceSteps = maxLiftKg > 0 && excessMass > 0 ? Math.ceil(excessMass / stepKg) : 0;
   // Optional Armor vs. Speed (p. 69): worn armor mass incurs -4 per 10%(u) instead of -2 (an extra -2 per 10%(u) of worn armor)
-  const armorSteps = ch.armorVsSpeedRule && wornArmorMassKg > 0 ? Math.ceil(wornArmorMassKg / stepKg) : 0;
+  const armorSteps =
+    maxLiftKg > 0 && ch.armorVsSpeedRule && wornArmorMassKg > 0
+      ? Math.ceil(wornArmorMassKg / stepKg)
+      : 0;
   const armorSpeedExtraPenalty = ch.armorVsSpeedRule ? armorSteps * 2 : 0;
   const encumbranceSpeedPenalty = encumbranceSteps * 2 + armorSpeedExtraPenalty;
 
   // 6. Speed & Actions (SpaceTime pp. 22, 42 — dynamically reflects Impairments, Encumbrance, & Exhaustion)
   const physicalSpeedUnimpaired = Math.max(
     1,
-    Math.floor((basePlusAdjAttrs.STR + basePlusAdjAttrs.DEX) / 2)
+    Math.floor((healthyAttrs.STR + healthyAttrs.DEX) / 2)
   );
   const physicalSpeedBase = Math.max(
     1,
@@ -2276,11 +2502,9 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   );
   const mentalSpeed = Math.max(1, effectiveAttrs.INT);
   const { phases: activePhases, offPhaseMod } = stActionsForSpeed(physicalSpeedEff);
-  // SpaceTime pp. 35, 70: Normal unencumbered human base running speed is 9 m/s (modified by encumbrance, exhaustion, and RUN impairments)
-  const runningSpeedMs = Math.max(
-    1,
-    9 - encumbranceSpeedPenalty - staminaSpeedPenalty + impairmentTotals.RUN
-  );
+  // SpaceTime pp. 35, 61, 70: Normal unencumbered human base running speed is 9 m/s, reduced by encumbrance/exhaustion and leg+global RUN UMC impairment
+  const runningSpeedBase = Math.max(0, 9 - encumbranceSpeedPenalty - staminaSpeedPenalty);
+  const runningSpeedMs = runningImpairment <= -20 ? 0 : Math.max(1, stApplyImpairmentUmc(runningSpeedBase, runningImpairment));
 
   // 7. Traits & Disadvantage Category Cap Tracking (ST pp. 22-23 / TL pp. 38-40)
   let apSpentTraits = 0;
@@ -2443,9 +2667,16 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
 
   const initSkill =
     (ch.initSkillId ? ch.skills.find((s) => s.id === ch.initSkillId) : null) || bestCombatSkill;
-  const quickInitValue = initSkill
-    ? Math.round((physicalSpeedEff + initSkill.level) / 2) + (ch.initiativeMod || 0)
-    : Math.round((physicalSpeedEff + aptitudes.DEX) / 2) + (ch.initiativeMod || 0);
+  const initSkillHealthy = initSkill ? initSkill.level : stAptitude(healthyAttrs.DEX);
+  const initSkillLive = stApplyImpairmentUmc(
+    Math.max(0, initSkillHealthy - staminaLoss),
+    globalSkillAndDrugImp
+  );
+  // SpaceTime p. 47 / TimeLords p. 57: Initiative = avg(d) = floor((Phys Speed + Skill) / 2) + mod
+  const quickInitHealthy =
+    Math.floor((physicalSpeedUnimpaired + initSkillHealthy) / 2) + (ch.initiativeMod || 0);
+  const quickInitValue =
+    Math.floor((physicalSpeedEff + initSkillLive) / 2) + (ch.initiativeMod || 0);
   const quickInitLabel = (() => {
     if (!initSkill) return 'BASE';
     if (initSkill.abbr && initSkill.abbr.trim()) {
@@ -2472,33 +2703,42 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
 
   // 9. Unarmed HTH (SpaceTime pp. 24, 33)
   // Martial Arts adds +2 effective STR per level for unarmed Punch/Kick DV; standard unarmed is Class IV.
+  const healthyEffStrForHth = healthyAttrs.STR + martialArtsLevel * 2;
+  const healthyPunchDv = Math.max(1, Math.floor(healthyEffStrForHth / 2));
+  const healthyKickDv = Math.max(1, healthyEffStrForHth);
   const effStrForHth = effectiveAttrs.STR + martialArtsLevel * 2;
-  const punchDv = Math.max(1, Math.floor(effStrForHth / 2));
-  const kickDv = Math.max(1, effStrForHth);
+  const punchDv = effectiveAttrs.STR > 0 || martialArtsLevel > 0 ? Math.max(1, Math.floor(effStrForHth / 2)) : 0;
+  const kickDv = effectiveAttrs.STR > 0 || martialArtsLevel > 0 ? Math.max(1, effStrForHth) : 0;
   const punchClass: STDamageClass = 'IV';
   const kickClass: STDamageClass = 'IV';
 
-  // 9b. Live Character-Modified Weapon Stats (Melee & Ranged)
+  // 9b. Live Character-Modified Weapon Stats (Melee & Ranged — exposing both Healthy and Impaired stats)
   const hthWeaponStats: Record<string, STLiveHthStats> = {};
   for (const w of ch.hthWeapons || []) {
     hthWeaponStats[w.id] = calcSpaceTimeHthLiveStats(
       w,
+      healthyAttrs,
       effectiveAttrs,
+      physicalSpeedUnimpaired,
       physicalSpeedEff,
       ch.initiativeMod || 0,
       ch.skills || [],
-      totalSkillPenalty
+      staminaLoss,
+      globalSkillAndDrugImp
     );
   }
   const rangedWeaponStats: Record<string, STLiveRangedStats> = {};
   for (const w of ch.rangedWeapons || []) {
     rangedWeaponStats[w.id] = calcSpaceTimeRangedLiveStats(
       w,
+      healthyAttrs,
       effectiveAttrs,
+      physicalSpeedUnimpaired,
       physicalSpeedEff,
       ch.initiativeMod || 0,
       ch.skills || [],
-      totalSkillPenalty
+      staminaLoss,
+      globalSkillAndDrugImp
     );
   }
 
@@ -2623,8 +2863,17 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
 
   // Renegade Dreams p. 34: No Speed chart in cyberspace — full effectiveness on all 10 phases when jacked in
   const meatMentalActions = stActionsForSpeed(mentalSpeed);
+  const isCustomDeck = Boolean(
+    cybState.deckName && cybState.deckName.trim() !== '' && cybState.deckName !== 'Standard Cyberdeck (INT 10)'
+  );
+  const hasDeck =
+    deckItems.length > 0 ||
+    jackedIn ||
+    Boolean(cybState.hasBrainImplant) ||
+    activeProgs.length > 0 ||
+    (isCustomDeck && deckInt > 0);
   const cyberspaceLoad: STCyberspaceLoad = {
-    hasDeck: deckItems.length > 0 || deckInt > 0,
+    hasDeck,
     hasDatajack,
     hasBrainImplant: Boolean(cybState.hasBrainImplant),
     jackedIn,
@@ -2652,10 +2901,13 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   };
 
   return {
+    healthyAttrs,
     effectiveAttrs,
     aptitudes,
     combinedImpairments,
     impairmentTotals,
+    globalImpairments,
+    limbImpairments,
     unusableLocations,
     staminaSkillPenalty,
     totalSkillPenalty,
@@ -2686,6 +2938,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     mentalSpeed,
     activePhases,
     offPhaseMod,
+    healthyMaxLiftKg,
+    healthyFreeCarryKg,
     maxLiftKg,
     freeCarryKg,
     wornArmorMassKg,
@@ -2696,11 +2950,15 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     encumbranceSpeedPenalty,
     runningSpeedMs,
     martialArtsLevel,
+    healthyEffStrForHth,
     effStrForHth,
+    healthyPunchDv,
     punchDv,
     punchClass,
+    healthyKickDv,
     kickDv,
     kickClass,
+    quickInitHealthy,
     quickInitValue,
     quickInitLabel,
     apSpentAttrs,
@@ -2749,8 +3007,12 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
     exportedAt: new Date().toISOString(),
     character: ch,
     debugCalculated: {
+      healthyAttrs: d.healthyAttrs,
       effectiveAttrs: d.effectiveAttrs,
       aptitudes: d.aptitudes,
+      globalImpairments: d.globalImpairments,
+      limbImpairments: d.limbImpairments,
+      unusableLocations: d.unusableLocations,
       impairmentTotals: d.impairmentTotals,
       age: {
         mechanicalAge: d.mechanicalAge,
@@ -2799,6 +3061,8 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
         gearCarriedMassKg: d.gearCarriedMassKg,
         permanentWeightEncumbranceKg: d.permanentWeightEncumbranceKg,
         carriedMassKg: d.carriedMassKg,
+        healthyFreeCarryKg: d.healthyFreeCarryKg,
+        healthyMaxLiftKg: d.healthyMaxLiftKg,
         freeCarryKg: d.freeCarryKg,
         maxLiftKg: d.maxLiftKg,
         encumbranceSteps: d.encumbranceSteps,
@@ -2806,13 +3070,17 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       },
       hth: {
         martialArtsLevel: d.martialArtsLevel,
+        healthyEffStrForHth: d.healthyEffStrForHth,
         effStrForHth: d.effStrForHth,
+        healthyPunchDv: d.healthyPunchDv,
         punchDv: d.punchDv,
         punchClass: d.punchClass,
+        healthyKickDv: d.healthyKickDv,
         kickDv: d.kickDv,
         kickClass: d.kickClass,
       },
       initiative: {
+        quickInitHealthy: d.quickInitHealthy,
         quickInitValue: d.quickInitValue,
         quickInitLabel: d.quickInitLabel,
         initiativeMod: ch.initiativeMod,
@@ -3657,7 +3925,7 @@ export function convertSpaceTimeToCorps(st: SpaceTimeCharacter): {
   report: string[];
 } {
   const d = calcSpaceTimeCharacter(st);
-  const eff = d.effectiveAttrs;
+  const eff = d.healthyAttrs;
   const report: string[] = [];
 
   // Attributes (CORPS TimeLords p. 106 — fractions round down, min 1)
