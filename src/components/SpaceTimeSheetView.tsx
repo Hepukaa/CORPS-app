@@ -462,6 +462,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [traitPoolOverride, setTraitPoolOverride] = useState<'auto' | STPoolType>('auto');
   const [dragTrait, setDragTrait] = useState<STTraitCatalogEntry | null>(null);
   const [traitDropOver, setTraitDropOver] = useState(false);
+  const [customAttrMaxKey, setCustomAttrMaxKey] = useState<STAttrKey>('STR');
+  const [customAttrMaxCap, setCustomAttrMaxCap] = useState<number>(14);
 
   // Custom item quick-add state
   const [customKind, setCustomKind] = useState<'ranged' | 'hth' | 'armor' | 'gear' | 'enh'>('gear');
@@ -490,6 +492,32 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   const handleAddCatalogTrait = (entry: STTraitCatalogEntry) => {
     const chosenPool: STPoolType = traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
+
+    // Weight catalog traits directly control the Weight box (weightMod / weightPool) so actual kg,
+    // Body/Bruise Points, and permanent encumbrance update without double-counting points.
+    if (entry.weightShiftCols !== undefined) {
+      const targetShift = entry.weightShiftCols;
+      updateChar((p) => {
+        const currentShift = Math.max(-2, Math.min(2, Math.round(p.weightMod || 0)));
+        if (currentShift === targetShift && p.weightPool === chosenPool) {
+          onNotify(`Cleared Weight Disadvantage "${entry.name}" (reset Weight to 0 / Std).`);
+          return { ...p, weightMod: 0, customWeightKg: null };
+        }
+        onNotify(
+          `Set Weight Disadvantage to "${entry.name}" (+${Math.abs(targetShift) * 5} ${
+            chosenPool === 'A' ? 'AP' : 'SP'
+          } — synced with Weight box).`
+        );
+        return {
+          ...p,
+          weightMod: targetShift,
+          weightPool: chosenPool,
+          customWeightKg: null,
+        };
+      });
+      return;
+    }
+
     const mods =
       entry.modifiers && entry.modifiers.length > 0
         ? entry.modifiers.map((m) => ({
@@ -530,6 +558,42 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       }
       const valStr = entry.defaultValue > 0 ? `+${entry.defaultValue}` : `${entry.defaultValue}`;
       onNotify(`Added "${entry.name}" (${valStr} ${chosenPool === 'A' ? 'AP' : 'SP'}).`);
+      return { ...p, traits: nextTraits };
+    });
+  };
+
+  const handleAddCustomAttrMax = () => {
+    const cap = Math.max(5, Math.min(19, Math.round(customAttrMaxCap)));
+    const pts = -(20 - cap); // SpaceTime p. 22: 1 AP or SP per -1 below normal human max of 20
+    const chosenPool: STPoolType = traitPoolOverride === 'auto' ? 'A' : traitPoolOverride;
+    const name = `${customAttrMaxKey} Maximum ${cap}`;
+    updateChar((p) => {
+      const nextTraits = [
+        ...p.traits,
+        {
+          id: makeStId('tr'),
+          name,
+          value: pts,
+          pool: chosenPool,
+          category: 'attr_max' as STDisadCategory,
+          note: `SpaceTime p. 22: 1 AP/SP per −1 below normal max 20 (${customAttrMaxKey} cannot exceed ${cap}).`,
+        },
+      ];
+      const sumCat = nextTraits
+        .filter((x) => (x.category || 'other') === 'attr_max' && x.value < 0)
+        .reduce((acc, x) => acc + Math.abs(x.value), 0);
+      const curBase = p.attrs[customAttrMaxKey]?.base ?? 10;
+      if (curBase > cap) {
+        onNotify(
+          `Added "${name}" (${pts} ${chosenPool === 'A' ? 'AP' : 'SP'}) — Note: current ${customAttrMaxKey} is ${curBase} (exceeds max ${cap}).`
+        );
+      } else if (sumCat > 20) {
+        onNotify(
+          `Added "${name}" — Warning: Attribute Maximums now total ${sumCat} pts (SpaceTime cap is 20 AP/SP).`
+        );
+      } else {
+        onNotify(`Added "${name}" (${pts} ${chosenPool === 'A' ? 'AP' : 'SP'}).`);
+      }
       return { ...p, traits: nextTraits };
     });
   };
@@ -2399,6 +2463,50 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </div>
                   )}
 
+                  {/* Custom Attribute Maximum Builder (SpaceTime p. 22: 1 AP/SP per -1 below normal max 20) */}
+                  {traitCatFilter === 'attr_max' && (
+                    <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-bold text-[var(--ink-main)]">Custom Attribute Max</span>
+                        <span className="text-[var(--ink-muted)] font-mono-num">1 pt per −1 below 20</span>
+                      </div>
+                      <div className="flex items-center gap-1 text-[10.5px]">
+                        <select
+                          aria-label="Attribute to cap"
+                          value={customAttrMaxKey}
+                          onChange={(e) => setCustomAttrMaxKey(e.target.value as STAttrKey)}
+                          className="px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                        >
+                          {ST_ATTR_KEYS.map((ak) => (
+                            <option key={ak} value={ak}>
+                              {ak} ({ST_ATTR_LABELS[ak]})
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Maximum attribute cap"
+                          value={customAttrMaxCap}
+                          onChange={(e) => setCustomAttrMaxCap(Number(e.target.value))}
+                          className="px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono-num cursor-pointer"
+                        >
+                          {Array.from({ length: 15 }, (_, idx) => 19 - idx).map((capVal) => (
+                            <option key={capVal} value={capVal}>
+                              Max {capVal} (−{20 - capVal})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomAttrMax}
+                          className="ml-auto px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+                        >
+                          + −{20 - customAttrMaxCap}
+                          {traitPoolOverride === 'auto' ? 'A' : traitPoolOverride}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
                     {filteredTraitCatalog.length === 0 ? (
                       <div className="px-2 py-3 text-[11px] text-[var(--ink-muted)] italic text-center">
@@ -2410,6 +2518,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
                         const isAdv = entry.defaultValue > 0;
                         const valLabel = `${isAdv ? '+' : ''}${entry.defaultValue}${targetPool}`;
+                        const isWeightLinked = entry.weightShiftCols !== undefined;
+                        const isWeightActive =
+                          isWeightLinked && derived.clampedWeightMod === entry.weightShiftCols;
                         return (
                           <div
                             key={entry.id}
@@ -2420,7 +2531,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               setTraitDropOver(false);
                             }}
                             title={entry.summary}
-                            className="px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-grab active:cursor-grabbing hover:bg-[var(--bg-well)]"
+                            className={`px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-grab active:cursor-grabbing hover:bg-[var(--bg-well)] ${
+                              isWeightActive ? 'bg-[var(--accent)]/10' : ''
+                            }`}
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1 flex-wrap">
@@ -2440,6 +2553,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                       ? 'ATTR MAX'
                                       : entry.category.toUpperCase()}
                                 </span>
+                                {isWeightLinked && (
+                                  <span
+                                    className={`text-[9px] font-mono-num px-1 border shrink-0 ${
+                                      isWeightActive
+                                        ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok)]/10 font-bold'
+                                        : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-canvas)]'
+                                    }`}
+                                    title="Directly updates the Weight box (kg, BP/BR & permanent encumbrance)"
+                                  >
+                                    {isWeightActive ? 'ACTIVE' : 'WEIGHT BOX'}
+                                  </span>
+                                )}
                                 {entry.source === 'timelords' && (
                                   <span className="text-[9px] font-mono-num px-1 border border-[var(--accent)]/50 text-[var(--accent)] bg-[var(--accent)]/10 shrink-0">
                                     TL2E
@@ -2453,14 +2578,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleAddCatalogTrait(entry)}
-                              className={`px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border bg-[var(--bg-well)] shrink-0 cursor-pointer hover:border-[var(--accent)] ${
-                                isAdv
-                                  ? 'border-emerald-500/50 text-emerald-500'
-                                  : 'border-[var(--border-line)] text-[var(--accent)]'
+                              className={`px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border shrink-0 cursor-pointer hover:border-[var(--accent)] ${
+                                isWeightActive
+                                  ? 'border-[var(--ok)] bg-[var(--ok)]/15 text-[var(--ok)]'
+                                  : isAdv
+                                    ? 'border-emerald-500/50 bg-[var(--bg-well)] text-emerald-500'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)]'
                               }`}
-                              title={`Click or drag to add (${valLabel})`}
+                              title={
+                                isWeightLinked
+                                  ? isWeightActive
+                                    ? 'Currently active in Weight box — click to reset Weight to 0 (Std)'
+                                    : `Sets Weight Disadvantage to ${entry.weightShiftCols! > 0 ? `+${entry.weightShiftCols}` : entry.weightShiftCols} STR col (${valLabel}) and updates character weight`
+                                  : `Click or drag to add (${valLabel})`
+                              }
                             >
-                              + {valLabel}
+                              {isWeightActive ? `✓ ${valLabel}` : isWeightLinked ? `Set ${valLabel}` : `+ ${valLabel}`}
                             </button>
                           </div>
                         );
@@ -2488,7 +2621,84 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-line)]">
-                  {character.traits.length === 0 ? (
+                  {/* Live-Synced Weight Disadvantage Row (linked 1:1 with the Weight box) */}
+                  {derived.clampedWeightMod !== 0 && (
+                    <tr className="bg-[var(--accent)]/5 hover:bg-[var(--bg-hover)]">
+                      <td className="px-1.5 py-1">
+                        <div className="font-semibold text-[var(--ink-main)] leading-tight">
+                          {derived.clampedWeightMod === -2
+                            ? 'Very Light / Frail (−2 STR cols)'
+                            : derived.clampedWeightMod === -1
+                              ? 'Underweight / Slight (−1 STR col)'
+                              : derived.clampedWeightMod === 1
+                                ? 'Heavy / Overweight (+1 STR col)'
+                                : 'Very Heavy / Obese (+2 STR cols)'}
+                        </div>
+                        <div className="text-[9.5px] font-mono-num text-[var(--ink-muted)] leading-tight">
+                          {derived.weightKg} kg (base {derived.baseWeightKg} kg
+                          {derived.permanentWeightEncumbranceKg > 0
+                            ? ` · +${derived.permanentWeightEncumbranceKg} kg perm. enc.`
+                            : ''}
+                          ) · synced w/ Weight box
+                        </div>
+                      </td>
+                      <td className="p-0 border-l border-[var(--border-line)]">
+                        <select
+                          aria-label="Weight disadvantage STR column shift"
+                          disabled={locked}
+                          value={derived.clampedWeightMod}
+                          onChange={(e) =>
+                            updateChar((p) => ({
+                              ...p,
+                              weightMod: Math.max(-2, Math.min(2, Number(e.target.value) || 0)),
+                              customWeightKg: null,
+                            }))
+                          }
+                          className="w-full px-0.5 py-1 text-[10px] font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none cursor-pointer disabled:opacity-75"
+                          title="Synced with the Weight Disadv dropdown"
+                        >
+                          <option value={-2}>Wt −2c</option>
+                          <option value={-1}>Wt −1c</option>
+                          <option value={0}>0 (Std)</option>
+                          <option value={1}>Wt +1c</option>
+                          <option value={2}>Wt +2c</option>
+                        </select>
+                      </td>
+                      <td className="px-1.5 py-1 border-l border-[var(--border-line)] text-right font-mono-num font-bold text-[var(--ink-main)]">
+                        −{Math.abs(derived.clampedWeightMod) * 5}
+                      </td>
+                      <td className="p-0 border-l border-[var(--border-line)]">
+                        <select
+                          aria-label="Weight disadvantage bonus pool"
+                          disabled={locked}
+                          value={character.weightPool}
+                          onChange={(e) =>
+                            updateChar((p) => ({ ...p, weightPool: e.target.value as STPoolType }))
+                          }
+                          className="w-full px-0.5 py-1 text-center font-mono-num bg-transparent text-[var(--ink-main)] focus:outline-none cursor-pointer disabled:opacity-75"
+                        >
+                          <option value="A">A</option>
+                          <option value="S">S</option>
+                        </select>
+                      </td>
+                      {!locked && (
+                        <td className="p-0 border-l border-[var(--border-line)] text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateChar((p) => ({ ...p, weightMod: 0, customWeightKg: null }));
+                              onNotify('Reset Weight Disadvantage to 0 (Std).');
+                            }}
+                            title="Reset Weight Disadvantage to 0 (Std)"
+                            className="p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  )}
+                  {character.traits.length === 0 && derived.clampedWeightMod === 0 ? (
                     <tr>
                       <td colSpan={locked ? 4 : 5} className="px-2 py-2 text-[11px] text-[var(--ink-muted)] italic">
                         {locked

@@ -135,8 +135,8 @@ export const ST_DISAD_CATEGORY_INFO: Record<
   STDisadCategory,
   { label: string; cap: number | null; note: string }
 > = {
-  weight: { label: 'Weight', cap: 20, note: 'SpaceTime p. 22: Weight shifts (-2..+2 STR col) + weight traits, max 20 AP/SP' },
-  attr_max: { label: 'Attribute Maximums', cap: 20, note: 'SpaceTime p. 22: Cap on an Attribute maximum, max 20 AP/SP total' },
+  weight: { label: 'Weight', cap: 20, note: 'SpaceTime p. 22: Weight shifts (−2..+2 STR col = 5 AP/SP per col, synced with Weight box), max 20 AP/SP' },
+  attr_max: { label: 'Attribute Maximums', cap: 20, note: 'SpaceTime p. 22: 1 AP/SP per −1 below normal human max 20 (e.g. Max 15 = −5, Max 12 = −8), max 20 AP/SP total' },
   handicap: { label: 'Physical Handicap', cap: 20, note: 'SpaceTime p. 22: Missing limb, sensory impairment, etc., max 20 AP/SP' },
   psych: { label: 'Phobias / Psychological', cap: 20, note: 'SpaceTime p. 23: Requires Willpower roll (WIL - severity) when triggered, max 20 AP/SP' },
   enemy: { label: 'Enemies / Hunted', cap: 20, note: 'SpaceTime p. 23: Hostile faction/nemesis, max 20 AP/SP' },
@@ -1775,6 +1775,22 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       );
     }
   });
+  const ATTR_CAP_RE = /\b(STR|DEX|CON|INT|WIL|BRV|PER|APP|STA|POW)\b[^0-9]*max(?:imum)?\s*[:=]?\s*(\d+)/i;
+  for (const tr of ch.traits || []) {
+    if ((tr.category || 'other') === 'attr_max' && tr.value < 0) {
+      const m = ATTR_CAP_RE.exec(tr.name || '');
+      if (m) {
+        const ak = m[1].toUpperCase() as STAttrKey;
+        const capNum = Number(m[2]);
+        const curBase = ch.attrs[ak]?.base ?? 0;
+        if (Number.isFinite(capNum) && curBase > capNum) {
+          disadCapViolations.push(
+            `${ak} Base (${curBase}) exceeds Attribute Max cap (${capNum}) from "${tr.name}"`
+          );
+        }
+      }
+    }
+  }
 
   // 8. Skills, Specific Skills, Illiterate refund, Martial Arts & Quick Init
   const skillById = new Map<string, STSkill>();
