@@ -48,6 +48,23 @@ service cloud.firestore {
       );
     }
 
+    function isActiveStaff(uid) {
+      return exists(adminAccountPath(uid)) &&
+        get(adminAccountPath(uid)).data.active == true;
+    }
+
+    function isTargetSuperAdminByDir(uid) {
+      return exists(/databases/$(database)/documents/user_directory/$(uid)) &&
+        isSuperAdminEmail(get(/databases/$(database)/documents/user_directory/$(uid)).data.email);
+    }
+
+    function canModerateTarget(targetUid, targetEmail) {
+      return targetUid != request.auth.uid &&
+        !isSuperAdminEmail(targetEmail) &&
+        !isTargetSuperAdminByDir(targetUid) &&
+        (isSuperAdmin() || !isActiveStaff(targetUid));
+    }
+
     function hasAdminPerm(perm) {
       return isSuperAdmin() || (
         isVerified() &&
@@ -1388,7 +1405,7 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create: if isValidId(uid)
         && isValidUserRestriction(incoming(), uid)
-        && !isSuperAdminEmail(incoming().email)
+        && canModerateTarget(uid, incoming().email)
         && incoming().updatedAt == request.time
         && (
           isSuperAdmin() ||
@@ -1400,7 +1417,7 @@ service cloud.firestore {
       allow update: if isValidId(uid)
         && isValidUserRestriction(incoming(), uid)
         && !isSuperAdminEmail(existing().email)
-        && !isSuperAdminEmail(incoming().email)
+        && canModerateTarget(uid, incoming().email)
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
         && (
@@ -1418,7 +1435,8 @@ service cloud.firestore {
           ]))
         );
       allow delete: if isValidId(uid)
-        && (isSuperAdmin() || (hasAdminPerm('canBanSocial') && hasAdminPerm('canBanCloudUploads')));
+        && uid != request.auth.uid
+        && (isSuperAdmin() || (hasAdminPerm('canBanSocial') && hasAdminPerm('canBanCloudUploads') && !isActiveStaff(uid)));
     }
 
     // Moderation warnings & flags (moderators create, admins review/dismiss)
@@ -1430,6 +1448,7 @@ service cloud.firestore {
         && isValidUserWarning(incoming(), warningId)
         && incoming().authorUid == request.auth.uid
         && incoming().status == 'open'
+        && canModerateTarget(incoming().targetUid, incoming().targetEmail)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidDocId(warningId)
@@ -2847,10 +2866,10 @@ service cloud.firestore {
       }
     }
 
-    // Non-PII User Profiles (single-doc lookup by UID only; no collection scraping)
+    // Non-PII User Profiles (single-doc lookup for regular users; list allowed only for authorized admins/super-admins)
     match /user_profiles/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
-      allow list: if false;
+      allow list: if isSuperAdmin() || hasAdminPerm('canViewAccounts');
       allow create: if isVerifiedOwner(uid)
         && isValidId(uid)
         && isValidUserProfile(incoming(), uid)

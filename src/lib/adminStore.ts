@@ -110,6 +110,8 @@ export interface UserDirectoryEntry {
   photoUrl: string;
   lastSeenAtMs: number;
   updatedAtMs: number;
+  discordUsername?: string;
+  sources?: string[];
 }
 
 export interface UserRestrictionRecord {
@@ -399,6 +401,127 @@ export async function listUserDirectory(): Promise<UserDirectoryEntry[]> {
   }
 }
 
+export async function discoverAllUsersForAdmin(includeFileOwners: boolean): Promise<UserDirectoryEntry[]> {
+  const byUid = new Map<string, UserDirectoryEntry>();
+  const touch = (uid: string, patch: Partial<UserDirectoryEntry>, source: string) => {
+    const cleanUid = clampStr(uid, 128);
+    if (!cleanUid) return;
+    const prev = byUid.get(cleanUid);
+    const sources = new Set(prev?.sources || []);
+    sources.add(source);
+    byUid.set(cleanUid, {
+      uid: cleanUid,
+      email: patch.email || prev?.email || '',
+      displayName:
+        (patch.displayName && patch.displayName !== 'Player' ? patch.displayName : '') ||
+        prev?.displayName ||
+        patch.displayName ||
+        'Player',
+      photoUrl: patch.photoUrl || prev?.photoUrl || '',
+      discordUsername: patch.discordUsername || prev?.discordUsername || '',
+      lastSeenAtMs: Math.max(prev?.lastSeenAtMs || 0, patch.lastSeenAtMs || 0),
+      updatedAtMs: Math.max(prev?.updatedAtMs || 0, patch.updatedAtMs || 0),
+      sources: Array.from(sources),
+    });
+  };
+
+  const tasks: Array<Promise<void>> = [
+    listUserDirectory()
+      .then((rows) => {
+        for (const r of rows) touch(r.uid, r, 'directory');
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'user_profiles'), limit(500))),
+      15_000,
+      'listing user profiles',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.id || d.id),
+            {
+              displayName: String(data.displayName || 'Player'),
+              photoUrl: String(data.avatarData || '').startsWith('https://') ? String(data.avatarData) : '',
+              discordUsername: String(data.discordUsername || ''),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'profile',
+          );
+        }
+      })
+      .catch(() => {}),
+  ];
+
+  if (includeFileOwners) {
+    tasks.push(
+      withFirestoreTimeout(
+        getDocs(query(collection(db, 'parties'), limit(300))),
+        15_000,
+        'scanning party owners',
+      )
+        .then((snap) => {
+          for (const d of snap.docs) {
+            const data = d.data();
+            touch(
+              String(data.ownerId || ''),
+              {
+                displayName: String(data.ownerName || 'Player'),
+                updatedAtMs: tsToMs(data.updatedAt),
+              },
+              'party',
+            );
+          }
+        })
+        .catch(() => {}),
+      withFirestoreTimeout(
+        getDocs(query(collection(db, 'char_shares'), limit(300))),
+        15_000,
+        'scanning share owners',
+      )
+        .then((snap) => {
+          for (const d of snap.docs) {
+            const data = d.data();
+            touch(
+              String(data.ownerId || ''),
+              {
+                displayName: String(data.ownerName || 'Player'),
+                updatedAtMs: tsToMs(data.updatedAt),
+              },
+              'share',
+            );
+          }
+        })
+        .catch(() => {}),
+      withFirestoreTimeout(
+        getDocs(query(collection(db, 'discord_links'), limit(300))),
+        15_000,
+        'scanning Discord link owners',
+      )
+        .then((snap) => {
+          for (const d of snap.docs) {
+            const data = d.data();
+            touch(
+              String(data.ownerId || ''),
+              {
+                discordUsername: String(data.discordUsername || ''),
+                updatedAtMs: tsToMs(data.updatedAt),
+              },
+              'discord',
+            );
+          }
+        })
+        .catch(() => {}),
+    );
+  }
+
+  await Promise.all(tasks);
+  return Array.from(byUid.values()).sort(
+    (a, b) => Math.max(b.lastSeenAtMs, b.updatedAtMs) - Math.max(a.lastSeenAtMs, a.updatedAtMs),
+  );
+}
+
 export async function listAdminAccounts(): Promise<AdminAccountRecord[]> {
   const path = 'admin_accounts';
   try {
@@ -531,8 +654,14 @@ export async function upsertUserRestriction(params: {
   if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) {
     throw new Error('Invalid target UID.');
   }
+  if (uid === params.actor.uid) {
+    throw new Error('You cannot restrict yourself.');
+  }
   if (isSuperAdminEmail(params.targetEmail)) {
     throw new Error('Super Admins cannot be restricted.');
+  }
+  if (!params.actorCtx.isSuperAdmin && params.targetUid) {
+    // Server rules also block non-super-admins from restricting any active staff member
   }
   const path = `user_restrictions/${uid}`;
   const ref = doc(db, 'user_restrictions', uid);
@@ -652,6 +781,12 @@ export async function createUserWarning(params: {
   const reason = clampStr(params.reason, 500);
   if (!targetUid || !/^[a-zA-Z0-9_-]+$/.test(targetUid)) {
     throw new Error('Invalid target UID.');
+  }
+  if (targetUid === params.actor.uid) {
+    throw new Error('You cannot flag yourself.');
+  }
+  if (isSuperAdminEmail(params.targetEmail)) {
+    throw new Error('Super Admins cannot be flagged.');
   }
   if (!reason) {
     throw new Error('Please enter a warning reason.');

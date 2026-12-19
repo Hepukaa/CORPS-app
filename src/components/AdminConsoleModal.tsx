@@ -41,7 +41,7 @@ import {
   isTimeoutActive,
   listAdminAccounts,
   listAllRestrictions,
-  listUserDirectory,
+  discoverAllUsersForAdmin,
   listUserWarnings,
   removeAdminAccount,
   updateUserWarningStatus,
@@ -105,6 +105,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   // Users tab state
   const [userSearch, setUserSearch] = useState('');
+  const [userFilter, setUserFilter] = useState<'all' | 'staff' | 'restricted' | 'flagged' | 'directory'>('all');
   const [manualUid, setManualUid] = useState('');
   const [selectedUid, setSelectedUid] = useState<string>('');
   const [warnSeverity, setWarnSeverity] = useState<WarningSeverity>('warning');
@@ -149,19 +150,51 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     return map;
   }, [directory]);
 
+  const staffByUid = useMemo(() => {
+    const map = new Map<string, AdminAccountRecord>();
+    for (const a of admins) {
+      if (a.active) map.set(a.uid, a);
+    }
+    return map;
+  }, [admins]);
+
+  const openWarningCountByUid = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const w of warnings) {
+      if (w.status === 'open' && w.targetUid) {
+        map.set(w.targetUid, (map.get(w.targetUid) || 0) + 1);
+      }
+    }
+    return map;
+  }, [warnings]);
+
+  const getTargetProtectionReason = (targetUid: string, targetEmail: string): string | null => {
+    if (!targetUid) return null;
+    if (targetUid === user.uid) {
+      return 'You cannot flag, time out, or restrict your own account.';
+    }
+    const resolvedEmail = targetEmail || directoryByUid.get(targetUid)?.email || '';
+    if (isSuperAdminEmail(resolvedEmail)) {
+      return 'Protected Super Admin account — flagging, timeouts, and restrictions are disabled.';
+    }
+    if (!adminCtx.isSuperAdmin && staffByUid.has(targetUid)) {
+      return 'Protected staff account — Admins and Moderators cannot flag, time out, or restrict each other.';
+    }
+    return null;
+  };
+
   const refreshCoreData = async () => {
     if (!open || !adminCtx.isStaff) return;
     setLoading(true);
     try {
       const tasks: Array<Promise<void>> = [];
       if (canViewAccounts) {
-        tasks.push(listUserDirectory().then(setDirectory).catch(() => {}));
+        tasks.push(discoverAllUsersForAdmin(canInspectFiles).then(setDirectory).catch(() => {}));
       }
       tasks.push(listAllRestrictions().then(setRestrictions).catch(() => {}));
       tasks.push(listUserWarnings().then(setWarnings).catch(() => {}));
-      if (adminCtx.isSuperAdmin) {
-        tasks.push(listAdminAccounts().then(setAdmins).catch(() => {}));
-      }
+      // All active staff may read admin_accounts so mods/admins can identify and protect peers
+      tasks.push(listAdminAccounts().then(setAdmins).catch(() => {}));
       await Promise.all(tasks);
     } finally {
       setLoading(false);
@@ -173,62 +206,161 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
       refreshCoreData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, adminCtx.isStaff, adminCtx.isSuperAdmin, canViewAccounts]);
+  }, [open, adminCtx.isStaff, adminCtx.isSuperAdmin, canViewAccounts, canInspectFiles]);
 
-  const knownUsers = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ uid: string; email: string; displayName: string; lastSeenAtMs: number }> = [];
+  const allKnownUsers = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        uid: string;
+        email: string;
+        displayName: string;
+        discordUsername: string;
+        lastSeenAtMs: number;
+        sources: string[];
+      }
+    >();
+    const mergeUser = (entry: {
+      uid: string;
+      email?: string;
+      displayName?: string;
+      discordUsername?: string;
+      lastSeenAtMs?: number;
+      sources?: string[];
+    }) => {
+      if (!entry.uid) return;
+      const prev = map.get(entry.uid);
+      const srcSet = new Set<string>(prev?.sources || []);
+      for (const s of entry.sources || []) srcSet.add(s);
+      map.set(entry.uid, {
+        uid: entry.uid,
+        email: canViewAccounts ? prev?.email || entry.email || '' : '',
+        displayName:
+          prev?.displayName && prev.displayName !== 'Player' && prev.displayName !== entry.uid
+            ? prev.displayName
+            : entry.displayName || prev?.displayName || 'Player',
+        discordUsername: prev?.discordUsername || entry.discordUsername || '',
+        lastSeenAtMs: Math.max(prev?.lastSeenAtMs || 0, entry.lastSeenAtMs || 0),
+        sources: Array.from(srcSet),
+      });
+    };
+
     for (const d of directory) {
-      seen.add(d.uid);
-      list.push({
+      mergeUser({
         uid: d.uid,
-        email: canViewAccounts ? d.email : '',
+        email: d.email,
         displayName: d.displayName || 'Player',
+        discordUsername: d.discordUsername || '',
         lastSeenAtMs: d.lastSeenAtMs,
+        sources: d.sources && d.sources.length > 0 ? d.sources : ['directory'],
+      });
+    }
+    for (const a of admins) {
+      mergeUser({
+        uid: a.uid,
+        email: a.email,
+        displayName: a.displayName || a.email || a.uid,
+        lastSeenAtMs: a.updatedAtMs,
+        sources: ['staff'],
       });
     }
     for (const r of restrictions) {
-      if (seen.has(r.uid)) continue;
-      seen.add(r.uid);
-      list.push({
+      mergeUser({
         uid: r.uid,
-        email: canViewAccounts ? r.email : '',
+        email: r.email,
         displayName: r.displayName || r.uid,
         lastSeenAtMs: r.updatedAtMs,
+        sources: ['restricted'],
       });
     }
     for (const w of warnings) {
-      if (!w.targetUid || seen.has(w.targetUid)) continue;
-      seen.add(w.targetUid);
-      list.push({
+      if (!w.targetUid) continue;
+      mergeUser({
         uid: w.targetUid,
-        email: canViewAccounts ? w.targetEmail : '',
+        email: w.targetEmail,
         displayName: w.targetName || w.targetUid,
         lastSeenAtMs: w.createdAtMs,
+        sources: ['flagged'],
       });
     }
+    return Array.from(map.values()).sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs);
+  }, [directory, admins, restrictions, warnings, canViewAccounts]);
+
+  const userFilterCounts = useMemo(() => {
+    let staff = 0;
+    let restricted = 0;
+    let flagged = 0;
+    let inDirectory = 0;
+    for (const u of allKnownUsers) {
+      if (isSuperAdminEmail(u.email) || staffByUid.has(u.uid)) staff += 1;
+      if (restrictionByUid.has(u.uid)) restricted += 1;
+      if ((openWarningCountByUid.get(u.uid) || 0) > 0) flagged += 1;
+      if (directoryByUid.has(u.uid)) inDirectory += 1;
+    }
+    return {
+      all: allKnownUsers.length,
+      staff,
+      restricted,
+      flagged,
+      directory: inDirectory,
+    };
+  }, [allKnownUsers, staffByUid, restrictionByUid, openWarningCountByUid, directoryByUid]);
+
+  const knownUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (u) =>
+    return allKnownUsers.filter((u) => {
+      if (userFilter === 'staff' && !(isSuperAdminEmail(u.email) || staffByUid.has(u.uid))) {
+        return false;
+      }
+      if (userFilter === 'restricted' && !restrictionByUid.has(u.uid)) {
+        return false;
+      }
+      if (userFilter === 'flagged' && (openWarningCountByUid.get(u.uid) || 0) === 0) {
+        return false;
+      }
+      if (userFilter === 'directory' && !directoryByUid.has(u.uid)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         u.displayName.toLowerCase().includes(q) ||
         u.uid.toLowerCase().includes(q) ||
-        (canViewAccounts && u.email.toLowerCase().includes(q)),
-    );
-  }, [directory, restrictions, warnings, userSearch, canViewAccounts]);
+        u.discordUsername.toLowerCase().includes(q) ||
+        (canViewAccounts && u.email.toLowerCase().includes(q))
+      );
+    });
+  }, [
+    allKnownUsers,
+    userFilter,
+    userSearch,
+    staffByUid,
+    restrictionByUid,
+    openWarningCountByUid,
+    directoryByUid,
+    canViewAccounts,
+  ]);
 
   const selectedTarget = useMemo(() => {
     if (!selectedUid) return null;
     const d = directoryByUid.get(selectedUid);
+    const a = staffByUid.get(selectedUid);
     const r = restrictionByUid.get(selectedUid);
     const w = warnings.find((x) => x.targetUid === selectedUid);
+    const email = d?.email || a?.email || r?.email || w?.targetEmail || '';
+    const displayName =
+      d?.displayName || a?.displayName || r?.displayName || w?.targetName || selectedUid;
     return {
       uid: selectedUid,
-      email: d?.email || r?.email || w?.targetEmail || '',
-      displayName: d?.displayName || r?.displayName || w?.targetName || selectedUid,
+      email,
+      displayName,
+      discordUsername: d?.discordUsername || '',
+      sources: d?.sources || [],
       restriction: r || null,
+      staffRecord: a || null,
+      protectionReason: getTargetProtectionReason(selectedUid, email),
     };
-  }, [selectedUid, directoryByUid, restrictionByUid, warnings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedUid, directoryByUid, staffByUid, restrictionByUid, warnings, adminCtx.isSuperAdmin, user.uid]);
 
   useEffect(() => {
     setRestrictReason(selectedTarget?.restriction?.reason || '');
@@ -300,6 +432,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   const handleWarnSubmit = async () => {
     if (!selectedTarget) return;
+    const protection = getTargetProtectionReason(selectedTarget.uid, selectedTarget.email);
+    if (protection) {
+      onToast(protection, 'err');
+      return;
+    }
     if (!warnReason.trim()) {
       onToast('Enter a reason for the warning flag.', 'err');
       return;
@@ -331,8 +468,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     nextVal: boolean,
   ) => {
     if (!selectedTarget) return;
-    if (isSuperAdminEmail(selectedTarget.email)) {
-      onToast('Super Admins cannot be restricted.', 'err');
+    const protection = getTargetProtectionReason(selectedTarget.uid, selectedTarget.email);
+    if (protection) {
+      onToast(protection, 'err');
       return;
     }
     setBusyMsg('Updating restriction…');
@@ -362,8 +500,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   const handleSetTimeout = async (durationMs: number) => {
     if (!selectedTarget) return;
-    if (isSuperAdminEmail(selectedTarget.email)) {
-      onToast('Super Admins cannot be timed out.', 'err');
+    const protection = getTargetProtectionReason(selectedTarget.uid, selectedTarget.email);
+    if (protection) {
+      onToast(protection, 'err');
       return;
     }
     setBusyMsg(durationMs > 0 ? 'Applying timeout…' : 'Clearing timeout…');
@@ -392,6 +531,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   const handleClearAllRestrictions = async () => {
     if (!selectedTarget) return;
+    const protection = getTargetProtectionReason(selectedTarget.uid, selectedTarget.email);
+    if (protection) {
+      onToast(protection, 'err');
+      return;
+    }
     setBusyMsg('Clearing restrictions…');
     try {
       await clearUserRestriction(selectedTarget.uid);
@@ -546,14 +690,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-2 sm:p-4"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Admin and Moderation Console"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[var(--border-line)] bg-[var(--bg-panel)] text-[var(--text-main)] shadow-2xl"
+        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -563,11 +707,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold uppercase tracking-wide">Admin &amp; Moderation Console</h2>
-                <span className="rounded bg-[var(--accent)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                   {adminCtx.roleLabel}
                 </span>
               </div>
-              <p className="truncate text-[11px] text-[var(--text-dim)]">
+              <p className="truncate text-[11px] text-[var(--ink-muted)]">
                 {userDisplayName} · Server-enforced permissions · Offline local saves always stay available
               </p>
             </div>
@@ -580,7 +724,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               type="button"
               onClick={refreshCoreData}
               disabled={loading}
-              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] p-1.5 text-[var(--text-dim)] hover:text-[var(--text-main)] disabled:opacity-50"
+              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] disabled:opacity-50"
               title="Refresh data"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -588,7 +732,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] p-1.5 text-[var(--text-dim)] hover:text-[var(--text-main)]"
+              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)]"
               title="Close"
             >
               <X className="h-4 w-4" />
@@ -597,14 +741,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-line)] bg-[var(--bg-well)]/60 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-line)] bg-[var(--bg-well)] px-3 py-2">
           <button
             type="button"
             onClick={() => setActiveTab('users')}
             className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
               activeTab === 'users'
-                ? 'bg-[var(--accent)] text-black'
-                : 'text-[var(--text-dim)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-main)]'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-main)]'
             }`}
           >
             <Users className="h-3.5 w-3.5" />
@@ -615,14 +759,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             onClick={() => setActiveTab('warnings')}
             className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
               activeTab === 'warnings'
-                ? 'bg-[var(--accent)] text-black'
-                : 'text-[var(--text-dim)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-main)]'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-main)]'
             }`}
           >
             <AlertTriangle className="h-3.5 w-3.5" />
             Warnings
             {openWarningsCount > 0 && (
-              <span className="rounded-full bg-amber-500 px-1.5 py-0 text-[10px] font-bold text-black">
+              <span className="rounded-full bg-amber-400 px-1.5 py-0 text-[10px] font-bold text-slate-950">
                 {openWarningsCount}
               </span>
             )}
@@ -633,8 +777,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               onClick={() => setActiveTab('files')}
               className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 activeTab === 'files'
-                  ? 'bg-[var(--accent)] text-black'
-                  : 'text-[var(--text-dim)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-main)]'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-main)]'
               }`}
             >
               <Database className="h-3.5 w-3.5" />
@@ -647,8 +791,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               onClick={() => setActiveTab('admins')}
               className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 activeTab === 'admins'
-                  ? 'bg-[var(--accent)] text-black'
-                  : 'text-[var(--text-dim)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-main)]'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-main)]'
               }`}
             >
               <UserCog className="h-3.5 w-3.5" />
@@ -664,15 +808,53 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               {/* Left: User list */}
               <div className="flex flex-col gap-2 lg:col-span-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                    App Users ({allKnownUsers.length})
+                  </span>
+                  {canViewAccounts && (
+                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                      {canInspectFiles ? 'Directory + Profiles + Owners' : 'Directory + Profiles'}
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-dim)]" />
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--ink-muted)]" />
                   <input
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder={canViewAccounts ? 'Search by name, email, or UID…' : 'Search by name or UID…'}
+                    placeholder={
+                      canViewAccounts ? 'Search by name, email, Discord, or UID…' : 'Search by name or UID…'
+                    }
                     className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-well)] py-1.5 pl-8 pr-2 text-xs outline-none focus:border-[var(--accent)]"
                   />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: userFilterCounts.all },
+                      { id: 'staff', label: 'Staff', count: userFilterCounts.staff },
+                      { id: 'restricted', label: 'Restricted', count: userFilterCounts.restricted },
+                      { id: 'flagged', label: 'Flagged', count: userFilterCounts.flagged },
+                      ...(canViewAccounts
+                        ? [{ id: 'directory' as const, label: 'Directory', count: userFilterCounts.directory }]
+                        : []),
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setUserFilter(f.id)}
+                      className={`rounded border px-2 py-0.5 text-[11px] font-medium transition ${
+                        userFilter === f.id
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-card)] text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-main)]'
+                      }`}
+                    >
+                      {f.label} ({f.count})
+                    </button>
+                  ))}
                 </div>
                 <div className="flex gap-1.5">
                   <input
@@ -688,25 +870,28 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       const clean = manualUid.trim();
                       if (clean) setSelectedUid(clean);
                     }}
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)]"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
                   >
                     Select
                   </button>
                 </div>
                 {!canViewAccounts && (
-                  <p className="rounded border border-[var(--border-line)] bg-[var(--bg-well)]/50 px-2.5 py-1.5 text-[11px] text-[var(--text-dim)]">
-                    Your role hides account emails. Select a flagged/restricted user below or paste a user UID.
+                  <p className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]">
+                    Your role hides account emails. Select a staff/flagged/restricted user below or paste a user UID.
                   </p>
                 )}
-                <div className="max-h-[52vh] space-y-1.5 overflow-y-auto pr-1">
+                <div className="max-h-[48vh] space-y-1.5 overflow-y-auto pr-1">
                   {knownUsers.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-[var(--text-dim)]">
-                      No matching accounts found yet. Users register automatically once they sign in.
+                    <p className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] py-6 text-center text-xs text-[var(--ink-muted)]">
+                      No matching accounts found for this filter.
                     </p>
                   ) : (
                     knownUsers.map((u) => {
                       const r = restrictionByUid.get(u.uid);
+                      const isSelf = u.uid === user.uid;
                       const isSA = isSuperAdminEmail(u.email);
+                      const staffRec = staffByUid.get(u.uid);
+                      const openFlags = openWarningCountByUid.get(u.uid) || 0;
                       const isActive = selectedUid === u.uid;
                       return (
                         <button
@@ -715,53 +900,86 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           onClick={() => setSelectedUid(u.uid)}
                           className={`w-full rounded-lg border p-2.5 text-left transition ${
                             isActive
-                              ? 'border-[var(--accent)] bg-[var(--accent)]/10'
-                              : 'border-[var(--border-line)] bg-[var(--bg-well)]/50 hover:border-[var(--accent)]/50'
+                              ? 'border-[var(--accent)] bg-[var(--bg-hover)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-card)] hover:border-[var(--accent)] hover:bg-[var(--bg-well)]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <span className="truncate text-xs font-semibold">{u.displayName}</span>
-                            {isSA && (
-                              <span className="shrink-0 rounded bg-[var(--accent)]/20 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
-                                Super Admin
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1">
+                              {isSelf && (
+                                <span className="shrink-0 rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-main)]">
+                                  You
+                                </span>
+                              )}
+                              {isSA ? (
+                                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                                  Super Admin
+                                </span>
+                              ) : staffRec ? (
+                                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium capitalize text-[var(--accent)]">
+                                  {staffRec.preset}
+                                </span>
+                              ) : null}
+                              {openFlags > 0 && (
+                                <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                                  {openFlags} flag{openFlags === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           {canViewAccounts && u.email && (
-                            <div className="truncate text-[11px] text-[var(--text-dim)]">{u.email}</div>
+                            <div className="truncate text-[11px] text-[var(--ink-muted)]">{u.email}</div>
                           )}
-                          <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-dim)]">
+                          {canViewAccounts && u.discordUsername && (
+                            <div className="truncate text-[11px] text-indigo-800 dark:text-indigo-200">
+                              Discord: {u.discordUsername}
+                            </div>
+                          )}
+                          <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--ink-muted)]">
                             UID: {u.uid}
                           </div>
+                          {canViewAccounts && u.sources.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {u.sources.map((src) => (
+                                <span
+                                  key={src}
+                                  className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-1.5 py-0 text-[9px] uppercase tracking-wide text-[var(--ink-muted)]"
+                                >
+                                  {src}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           {r && (
                             <div className="mt-1.5 flex flex-wrap gap-1">
                               {isTimeoutActive(r) && (
-                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-300">
                                   Timeout · {formatTimeoutRemaining(r.timeoutUntilMs)}
                                 </span>
                               )}
                               {r.blockMessages && (
-                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
                                   No Chat
                                 </span>
                               )}
                               {r.blockDms && (
-                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
                                   No DMs
                                 </span>
                               )}
                               {r.blockParties && (
-                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
                                   No Parties
                                 </span>
                               )}
                               {r.blockViewSheets && (
-                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
                                   No Sheet Viewing
                                 </span>
                               )}
                               {r.blockCloudUploads && (
-                                <span className="rounded bg-red-600/25 px-1.5 py-0.5 text-[10px] text-red-300">
+                                <span className="rounded bg-red-600/25 px-1.5 py-0.5 text-[10px] text-red-700 dark:text-red-300">
                                   No Cloud Uploads
                                 </span>
                               )}
@@ -775,20 +993,41 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               </div>
 
               {/* Right: Moderation actions for selected user */}
-              <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/40 p-3.5 lg:col-span-7">
+              <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)] p-3.5 lg:col-span-7">
                 {!selectedTarget ? (
-                  <div className="flex h-full min-h-[220px] items-center justify-center text-xs text-[var(--text-dim)]">
+                  <div className="flex h-full min-h-[220px] items-center justify-center text-xs text-[var(--ink-muted)]">
                     Select an account on the left to warn, time out, ban, or inspect.
                   </div>
                 ) : (
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-line)] pb-3">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold">{selectedTarget.displayName}</h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="text-sm font-semibold">{selectedTarget.displayName}</h3>
+                          {selectedTarget.uid === user.uid && (
+                            <span className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium">
+                              You
+                            </span>
+                          )}
+                          {isSuperAdminEmail(selectedTarget.email) ? (
+                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                              Super Admin
+                            </span>
+                          ) : selectedTarget.staffRecord ? (
+                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium capitalize text-[var(--accent)]">
+                              {selectedTarget.staffRecord.preset}
+                            </span>
+                          ) : null}
+                        </div>
                         {canViewAccounts && selectedTarget.email && (
-                          <p className="text-xs text-[var(--text-dim)]">{selectedTarget.email}</p>
+                          <p className="text-xs text-[var(--ink-muted)]">{selectedTarget.email}</p>
                         )}
-                        <p className="font-mono text-[11px] text-[var(--text-dim)]">UID: {selectedTarget.uid}</p>
+                        {canViewAccounts && selectedTarget.discordUsername && (
+                          <p className="text-xs text-indigo-800 dark:text-indigo-200">
+                            Discord: {selectedTarget.discordUsername}
+                          </p>
+                        )}
+                        <p className="font-mono text-[11px] text-[var(--ink-muted)]">UID: {selectedTarget.uid}</p>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {canInspectFiles && (
@@ -799,196 +1038,202 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               setActiveTab('files');
                               loadInspectorCollection(selectedTarget.uid, 'characters');
                             }}
-                            className="flex items-center gap-1 rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1 text-xs hover:border-[var(--accent)]"
+                            className="flex items-center gap-1 rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1 text-xs hover:border-[var(--accent)]"
                           >
                             <Database className="h-3.5 w-3.5" />
                             Inspect Files
                           </button>
                         )}
-                        {canFullClearRestriction && selectedTarget.restriction && (
-                          <button
-                            type="button"
-                            onClick={handleClearAllRestrictions}
-                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-emerald-300 hover:bg-emerald-500/25"
-                          >
-                            Clear All Restrictions
-                          </button>
-                        )}
+                        {canFullClearRestriction &&
+                          selectedTarget.restriction &&
+                          !selectedTarget.protectionReason && (
+                            <button
+                              type="button"
+                              onClick={handleClearAllRestrictions}
+                              className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/25"
+                            >
+                              Clear All Restrictions
+                            </button>
+                          )}
                       </div>
                     </div>
 
-                    {isSuperAdminEmail(selectedTarget.email) && (
-                      <div className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 py-2 text-xs text-[var(--accent)]">
-                        Protected Super Admin account — restrictions and timeouts are disabled.
-                      </div>
-                    )}
-
-                    {/* Reason input */}
-                    {(canTimeout || canBanSocial || canBanCloud) && (
-                      <div>
-                        <label className="mb-1 block text-[11px] font-medium text-[var(--text-dim)]">
-                          Restriction / Timeout Reason (shown to user if restricted)
-                        </label>
-                        <input
-                          type="text"
-                          value={restrictReason}
-                          onChange={(e) => setRestrictReason(e.target.value)}
-                          placeholder="e.g., Spamming party chat, repeated guideline violation…"
-                          className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-                    )}
-
-                    {/* Timeouts */}
-                    {(canTimeout || canBanSocial) && !isSuperAdminEmail(selectedTarget.email) && (
-                      <div>
-                        <div className="mb-1.5 flex items-center justify-between text-xs font-medium">
-                          <span>Temporary Timeout (mutes Party Chat &amp; DMs)</span>
-                          {isTimeoutActive(selectedTarget.restriction) && (
-                            <span className="text-[11px] text-amber-300">
-                              Active: {formatTimeoutRemaining(selectedTarget.restriction!.timeoutUntilMs)}
-                            </span>
-                          )}
+                    {selectedTarget.protectionReason ? (
+                      <div className="rounded-lg border border-[var(--accent)] bg-[var(--bg-card)] px-3 py-2.5 text-xs text-[var(--ink-main)]">
+                        <div className="flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+                          <Shield className="h-4 w-4 shrink-0" />
+                          Protected Account
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {[
-                            { label: '15m', ms: 15 * 60_000 },
-                            { label: '1h', ms: 60 * 60_000 },
-                            { label: '24h', ms: 24 * 60 * 60_000 },
-                            { label: '7d', ms: 7 * 24 * 60 * 60_000 },
-                          ].map((t) => (
-                            <button
-                              key={t.label}
-                              type="button"
-                              onClick={() => handleSetTimeout(t.ms)}
-                              className="rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
-                            >
-                              Timeout {t.label}
-                            </button>
-                          ))}
-                          {isTimeoutActive(selectedTarget.restriction) && (
-                            <button
-                              type="button"
-                              onClick={() => handleSetTimeout(0)}
-                              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-3 py-1 text-xs hover:border-[var(--accent)]"
-                            >
-                              Lift Timeout
-                            </button>
-                          )}
-                        </div>
+                        <p className="mt-1 text-[var(--ink-muted)]">{selectedTarget.protectionReason}</p>
                       </div>
-                    )}
+                    ) : (
+                      <>
+                        {/* Reason input */}
+                        {(canTimeout || canBanSocial || canBanCloud) && (
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
+                              Restriction / Timeout Reason (shown to user if restricted)
+                            </label>
+                            <input
+                              type="text"
+                              value={restrictReason}
+                              onChange={(e) => setRestrictReason(e.target.value)}
+                              placeholder="e.g., Spamming party chat, repeated guideline violation…"
+                              className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+                            />
+                          </div>
+                        )}
 
-                    {/* Granular bans/blocks */}
-                    {!isSuperAdminEmail(selectedTarget.email) && (
-                      <div>
-                        <div className="mb-1.5 text-xs font-medium">Server-Enforced Feature Blocks</div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {(
-                            [
-                              {
-                                key: 'blockMessages',
-                                label: 'Block Party Chat Messages',
-                                desc: 'Blocks sending new messages in party chat.',
-                                allowed: canTimeout || canBanSocial,
-                                icon: Ban,
-                              },
-                              {
-                                key: 'blockDms',
-                                label: 'Block Direct Messages (DMs)',
-                                desc: 'Blocks starting threads and sending DMs.',
-                                allowed: canTimeout || canBanSocial,
-                                icon: Ban,
-                              },
-                              {
-                                key: 'blockParties',
-                                label: 'Ban from Parties',
-                                desc: 'Blocks creating, joining, or syncing inside parties.',
-                                allowed: canBanSocial,
-                                icon: ShieldAlert,
-                              },
-                              {
-                                key: 'blockViewSheets',
-                                label: 'Block Viewing Other Sheets',
-                                desc: 'Blocks reading other players’ shared or party sheets.',
-                                allowed: canBanSocial,
-                                icon: ShieldAlert,
-                              },
-                              {
-                                key: 'blockCloudUploads',
-                                label: 'Ban Cloud Uploads',
-                                desc: 'Blocks uploading characters, builds, or maps. Offline/local saves keep working 100%.',
-                                allowed: canBanCloud,
-                                icon: CloudOff,
-                              },
-                            ] as const
-                          ).map((item) => {
-                            const Icon = item.icon;
-                            const checked = Boolean(selectedTarget.restriction?.[item.key]);
-                            return (
-                              <label
-                                key={item.key}
-                                className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs transition ${
-                                  checked
-                                    ? 'border-rose-500/60 bg-rose-500/15'
-                                    : 'border-[var(--border-line)] bg-[var(--bg-panel)]/70'
-                                } ${item.allowed ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={!item.allowed || Boolean(busyMsg)}
-                                  onChange={(e) => handleToggleRestriction(item.key, e.target.checked)}
-                                  className="mt-0.5 accent-rose-500"
-                                />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1 font-medium">
-                                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                                    {item.label}
+                        {/* Timeouts */}
+                        {(canTimeout || canBanSocial) && (
+                          <div>
+                            <div className="mb-1.5 flex items-center justify-between text-xs font-medium">
+                              <span>Temporary Timeout (mutes Party Chat &amp; DMs)</span>
+                              {isTimeoutActive(selectedTarget.restriction) && (
+                                <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                                  Active: {formatTimeoutRemaining(selectedTarget.restriction!.timeoutUntilMs)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { label: '15m', ms: 15 * 60_000 },
+                                { label: '1h', ms: 60 * 60_000 },
+                                { label: '24h', ms: 24 * 60 * 60_000 },
+                                { label: '7d', ms: 7 * 24 * 60 * 60_000 },
+                              ].map((t) => (
+                                <button
+                                  key={t.label}
+                                  type="button"
+                                  onClick={() => handleSetTimeout(t.ms)}
+                                  className="rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-500/25"
+                                >
+                                  Timeout {t.label}
+                                </button>
+                              ))}
+                              {isTimeoutActive(selectedTarget.restriction) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetTimeout(0)}
+                                  className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-3 py-1 text-xs hover:border-[var(--accent)]"
+                                >
+                                  Lift Timeout
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Granular bans/blocks */}
+                        <div>
+                          <div className="mb-1.5 text-xs font-medium">Server-Enforced Feature Blocks</div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {(
+                              [
+                                {
+                                  key: 'blockMessages',
+                                  label: 'Block Party Chat Messages',
+                                  desc: 'Blocks sending new messages in party chat.',
+                                  allowed: canTimeout || canBanSocial,
+                                  icon: Ban,
+                                },
+                                {
+                                  key: 'blockDms',
+                                  label: 'Block Direct Messages (DMs)',
+                                  desc: 'Blocks starting threads and sending DMs.',
+                                  allowed: canTimeout || canBanSocial,
+                                  icon: Ban,
+                                },
+                                {
+                                  key: 'blockParties',
+                                  label: 'Ban from Parties',
+                                  desc: 'Blocks creating, joining, or syncing inside parties.',
+                                  allowed: canBanSocial,
+                                  icon: ShieldAlert,
+                                },
+                                {
+                                  key: 'blockViewSheets',
+                                  label: 'Block Viewing Other Sheets',
+                                  desc: 'Blocks reading other players’ shared or party sheets.',
+                                  allowed: canBanSocial,
+                                  icon: ShieldAlert,
+                                },
+                                {
+                                  key: 'blockCloudUploads',
+                                  label: 'Ban Cloud Uploads',
+                                  desc: 'Blocks uploading characters, builds, or maps. Offline/local saves keep working 100%.',
+                                  allowed: canBanCloud,
+                                  icon: CloudOff,
+                                },
+                              ] as const
+                            ).map((item) => {
+                              const Icon = item.icon;
+                              const checked = Boolean(selectedTarget.restriction?.[item.key]);
+                              return (
+                                <label
+                                  key={item.key}
+                                  className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs transition ${
+                                    checked
+                                      ? 'border-rose-500/60 bg-rose-500/15'
+                                      : 'border-[var(--border-line)] bg-[var(--bg-card)]'
+                                  } ${item.allowed ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={!item.allowed || Boolean(busyMsg)}
+                                    onChange={(e) => handleToggleRestriction(item.key, e.target.checked)}
+                                    className="mt-0.5 accent-rose-500"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1 font-medium">
+                                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                                      {item.label}
+                                    </div>
+                                    <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">{item.desc}</p>
                                   </div>
-                                  <p className="mt-0.5 text-[11px] text-[var(--text-dim)]">{item.desc}</p>
-                                </div>
-                              </label>
-                            );
-                          })}
+                                </label>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    )}
 
-                    {/* Flag / Warning form */}
-                    {canWarn && (
-                      <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-panel)]/60 p-3">
-                        <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
-                          <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-                          Flag User with Warning (visible to Administrators)
-                        </div>
-                        <div className="flex flex-col gap-2 sm:flex-row">
-                          <select
-                            value={warnSeverity}
-                            onChange={(e) => setWarnSeverity(e.target.value as WarningSeverity)}
-                            className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1.5 text-xs"
-                          >
-                            <option value="info">Info</option>
-                            <option value="warning">Warning</option>
-                            <option value="urgent">Urgent</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={warnReason}
-                            onChange={(e) => setWarnReason(e.target.value)}
-                            placeholder="Describe the incident or reason for flagging…"
-                            className="min-w-0 flex-1 rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
-                          />
-                          <button
-                            type="button"
-                            onClick={handleWarnSubmit}
-                            disabled={Boolean(busyMsg)}
-                            className="rounded bg-amber-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-400 disabled:opacity-50"
-                          >
-                            Send Flag
-                          </button>
-                        </div>
-                      </div>
+                        {/* Flag / Warning form */}
+                        {canWarn && (
+                          <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-card)] p-3">
+                            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
+                              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                              Flag User with Warning (visible to Administrators)
+                            </div>
+                            <div className="flex flex-col gap-2 sm:flex-row">
+                              <select
+                                value={warnSeverity}
+                                onChange={(e) => setWarnSeverity(e.target.value as WarningSeverity)}
+                                className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1.5 text-xs"
+                              >
+                                <option value="info">Info</option>
+                                <option value="warning">Warning</option>
+                                <option value="urgent">Urgent</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={warnReason}
+                                onChange={(e) => setWarnReason(e.target.value)}
+                                placeholder="Describe the incident or reason for flagging…"
+                                className="min-w-0 flex-1 rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleWarnSubmit}
+                                disabled={Boolean(busyMsg)}
+                                className="rounded bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                              >
+                                Send Flag
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -1008,21 +1253,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       onClick={() => setWarningFilter(f)}
                       className={`rounded border px-2.5 py-1 text-xs capitalize ${
                         warningFilter === f
-                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
-                          : 'border-[var(--border-line)] text-[var(--text-dim)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-line)] text-[var(--ink-muted)]'
                       }`}
                     >
                       {f}
                     </button>
                   ))}
                 </div>
-                <span className="text-[11px] text-[var(--text-dim)]">
+                <span className="text-[11px] text-[var(--ink-muted)]">
                   {filteredWarnings.length} flag(s)
                 </span>
               </div>
 
               {filteredWarnings.length === 0 ? (
-                <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/40 py-10 text-center text-xs text-[var(--text-dim)]">
+                <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)] py-10 text-center text-xs text-[var(--ink-muted)]">
                   No warnings in this filter.
                 </div>
               ) : (
@@ -1030,7 +1275,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   {filteredWarnings.map((w) => (
                     <div
                       key={w.id}
-                      className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/50 p-3 text-xs"
+                      className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-card)] p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -1038,24 +1283,24 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                                 w.severity === 'urgent'
-                                  ? 'bg-red-600/25 text-red-300'
+                                  ? 'bg-red-600/25 text-red-700 dark:text-red-300'
                                   : w.severity === 'warning'
-                                    ? 'bg-amber-500/20 text-amber-300'
-                                    : 'bg-sky-500/20 text-sky-300'
+                                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                                    : 'bg-sky-500/20 text-sky-800 dark:text-sky-300'
                               }`}
                             >
                               {w.severity}
                             </span>
                             <span className="font-semibold">{w.targetName || w.targetUid}</span>
                             {canViewAccounts && w.targetEmail && (
-                              <span className="text-[11px] text-[var(--text-dim)]">{w.targetEmail}</span>
+                              <span className="text-[11px] text-[var(--ink-muted)]">{w.targetEmail}</span>
                             )}
-                            <span className="rounded border border-[var(--border-line)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-dim)]">
+                            <span className="rounded border border-[var(--border-line)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--ink-muted)]">
                               {w.status}
                             </span>
                           </div>
-                          <p className="mt-1.5 text-[var(--text-main)]">{w.reason}</p>
-                          <p className="mt-1 text-[11px] text-[var(--text-dim)]">
+                          <p className="mt-1.5 text-[var(--ink-main)]">{w.reason}</p>
+                          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
                             Flagged by {w.authorName} ({w.authorRole})
                             {w.targetUid ? ` · UID: ${w.targetUid}` : ''}
                             {w.reviewedByName ? ` · Reviewed by ${w.reviewedByName}` : ''}
@@ -1068,7 +1313,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               setSelectedUid(w.targetUid);
                               setActiveTab('users');
                             }}
-                            className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:border-[var(--accent)]"
+                            className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px] hover:border-[var(--accent)]"
                           >
                             Moderate
                           </button>
@@ -1085,7 +1330,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 setWarnings(await listUserWarnings());
                                 onToast('Warning marked reviewed.', 'ok');
                               }}
-                              className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-300"
+                              className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-800 dark:text-emerald-300"
                             >
                               <CheckCircle2 className="h-3 w-3" />
                               Review
@@ -1104,7 +1349,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 setWarnings(await listUserWarnings());
                                 onToast('Warning dismissed.', 'ok');
                               }}
-                              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-dim)]"
+                              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--ink-muted)]"
                             >
                               Dismiss
                             </button>
@@ -1117,7 +1362,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 setWarnings(await listUserWarnings());
                                 onToast('Warning deleted.', 'ok');
                               }}
-                              className="rounded border border-rose-500/40 bg-rose-500/15 p-1 text-rose-300"
+                              className="rounded border border-rose-500/40 bg-rose-500/15 p-1 text-rose-700 dark:text-rose-300"
                               title="Delete warning"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1136,7 +1381,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           {activeTab === 'files' && canInspectFiles && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                {canViewAccounts && directory.length > 0 && (
+                {canViewAccounts && allKnownUsers.length > 0 && (
                   <select
                     value={inspectorUid}
                     onChange={(e) => {
@@ -1146,10 +1391,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     }}
                     className="max-w-[260px] rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1.5 text-xs"
                   >
-                    <option value="">Pick user from directory…</option>
-                    {directory.map((d) => (
+                    <option value="">Pick user from discovered accounts…</option>
+                    {allKnownUsers.map((d) => (
                       <option key={d.uid} value={d.uid}>
-                        {d.displayName} ({d.email || d.uid})
+                        {d.displayName} ({d.email || d.discordUsername || d.uid})
                       </option>
                     ))}
                   </select>
@@ -1165,7 +1410,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   type="button"
                   onClick={() => loadInspectorCollection(inspectorUid, inspectorSub)}
                   disabled={loading}
-                  className="rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
+                  className="rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
                 >
                   Load Files
                 </button>
@@ -1183,8 +1428,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       }}
                       className={`rounded border px-2.5 py-1 text-xs capitalize ${
                         inspectorSub === sub
-                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
-                          : 'border-[var(--border-line)] text-[var(--text-dim)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-line)] text-[var(--ink-muted)]'
                       }`}
                     >
                       {sub}
@@ -1197,7 +1442,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 {/* Left: Docs list */}
                 <div className="max-h-[48vh] space-y-1.5 overflow-y-auto pr-1 lg:col-span-5">
                   {inspectorDocs.length === 0 ? (
-                    <div className="rounded border border-[var(--border-line)] bg-[var(--bg-well)]/40 py-8 text-center text-xs text-[var(--text-dim)]">
+                    <div className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] py-8 text-center text-xs text-[var(--ink-muted)]">
                       Load a user UID to browse Firestore documents.
                     </div>
                   ) : (
@@ -1209,8 +1454,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           key={docItem.id}
                           className={`rounded-lg border p-2.5 text-xs transition ${
                             active
-                              ? 'border-[var(--accent)] bg-[var(--accent)]/10'
-                              : 'border-[var(--border-line)] bg-[var(--bg-well)]/50'
+                              ? 'border-[var(--accent)] bg-[var(--bg-hover)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-card)]'
                           }`}
                         >
                           <button
@@ -1221,7 +1466,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <div className="truncate font-semibold">
                               {String(d.name || d.title || d.discordUsername || docItem.id)}
                             </div>
-                            <div className="truncate font-mono text-[10px] text-[var(--text-dim)]">
+                            <div className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
                               {docItem.path}
                             </div>
                             {inspectorSub === 'discord' && discordCharsByLink[docItem.id] && (
@@ -1236,7 +1481,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 type="button"
                                 onClick={() => handleForceSyncDiscord(docItem)}
                                 disabled={Boolean(busyMsg)}
-                                className="rounded border border-indigo-400/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] text-indigo-200 hover:bg-indigo-500/25"
+                                className="rounded border border-indigo-400/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] text-indigo-800 dark:text-indigo-200 hover:bg-indigo-500/25"
                               >
                                 Force-Sync Discord
                               </button>
@@ -1244,7 +1489,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 type="button"
                                 onClick={() => handleForceSyncSharesParties(docItem)}
                                 disabled={Boolean(busyMsg)}
-                                className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-200 hover:bg-emerald-500/25"
+                                className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/25"
                               >
                                 Force-Sync Shares/Parties
                               </button>
@@ -1257,9 +1502,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </div>
 
                 {/* Right: Inspector / Editor */}
-                <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/40 p-3 lg:col-span-7">
+                <div className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)] p-3 lg:col-span-7">
                   {!selectedDoc ? (
-                    <div className="flex h-full min-h-[200px] items-center justify-center text-xs text-[var(--text-dim)]">
+                    <div className="flex h-full min-h-[200px] items-center justify-center text-xs text-[var(--ink-muted)]">
                       Select a document to inspect or troubleshoot its JSON payload.
                     </div>
                   ) : (
@@ -1272,7 +1517,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           className={`text-[11px] ${
                             !jsonValid || payloadBytes > 790_000
                               ? 'text-rose-400'
-                              : 'text-[var(--text-dim)]'
+                              : 'text-[var(--ink-muted)]'
                           }`}
                         >
                           {(payloadBytes / 1024).toFixed(1)} KB · {jsonValid ? 'Valid JSON' : 'Invalid JSON'}
@@ -1287,7 +1532,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             disabled={!canEditFiles}
                             onChange={(e) => setEditName(e.target.value)}
                             placeholder="Name"
-                            className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-xs disabled:opacity-60"
+                            className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-xs disabled:opacity-60"
                           />
                           <input
                             type="text"
@@ -1295,7 +1540,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             disabled={!canEditFiles}
                             onChange={(e) => setEditFolder(e.target.value)}
                             placeholder="Folder"
-                            className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-xs disabled:opacity-60"
+                            className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-xs disabled:opacity-60"
                           />
                           {inspectorSub === 'characters' && (
                             <input
@@ -1304,7 +1549,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               disabled={!canEditFiles}
                               onChange={(e) => setEditOccupation(e.target.value)}
                               placeholder="Occupation"
-                              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-xs disabled:opacity-60 sm:col-span-2"
+                              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-xs disabled:opacity-60 sm:col-span-2"
                             />
                           )}
                           {inspectorSub === 'builds' && (
@@ -1314,7 +1559,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               disabled={!canEditFiles}
                               onChange={(e) => setEditNotes(e.target.value)}
                               placeholder="Notes"
-                              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-xs disabled:opacity-60 sm:col-span-2"
+                              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-xs disabled:opacity-60 sm:col-span-2"
                             />
                           )}
                         </div>
@@ -1335,7 +1580,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               type="button"
                               onClick={handleSaveDocChanges}
                               disabled={!jsonValid || Boolean(busyMsg)}
-                              className="rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
+                              className="rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
                             >
                               Save Changes
                             </button>
@@ -1345,7 +1590,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                   type="button"
                                   onClick={() => handleForceSyncDiscord(selectedDoc)}
                                   disabled={Boolean(busyMsg)}
-                                  className="rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs text-indigo-200"
+                                  className="rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs text-indigo-800 dark:text-indigo-200"
                                 >
                                   Sync Discord
                                 </button>
@@ -1353,7 +1598,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                   type="button"
                                   onClick={() => handleForceSyncSharesParties(selectedDoc)}
                                   disabled={Boolean(busyMsg)}
-                                  className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs text-emerald-200"
+                                  className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs text-emerald-800 dark:text-emerald-200"
                                 >
                                   Sync Shares/Parties
                                 </button>
@@ -1381,7 +1626,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteDocId(selectedDoc.id)}
-                              className="rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-300"
+                              className="rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-300"
                             >
                               Delete Doc
                             </button>
@@ -1399,7 +1644,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           {activeTab === 'admins' && adminCtx.isSuperAdmin && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="space-y-3 lg:col-span-5">
-                <div className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 p-3">
+                <div className="rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-hover)] p-3">
                   <div className="mb-1.5 text-xs font-semibold text-[var(--accent)]">
                     Hardcoded Super Admins (Permanent)
                   </div>
@@ -1407,7 +1652,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     {SUPER_ADMIN_EMAILS.map((em) => (
                       <div key={em} className="flex items-center justify-between text-xs">
                         <span className="font-mono">{em}</span>
-                        <span className="rounded bg-[var(--accent)]/20 px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                           Protected
                         </span>
                       </div>
@@ -1418,30 +1663,30 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 <div className="space-y-2">
                   <div className="text-xs font-semibold">Delegated Staff ({admins.length})</div>
                   {admins.length === 0 ? (
-                    <p className="rounded border border-[var(--border-line)] bg-[var(--bg-well)]/40 p-4 text-center text-xs text-[var(--text-dim)]">
+                    <p className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] p-4 text-center text-xs text-[var(--ink-muted)]">
                       No delegated admins or moderators added yet.
                     </p>
                   ) : (
                     admins.map((a) => (
                       <div
                         key={a.uid}
-                        className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/50 p-2.5 text-xs"
+                        className="rounded-lg border border-[var(--border-line)] bg-[var(--bg-card)] p-2.5 text-xs"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold">{a.displayName}</span>
-                              <span className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--accent)]">
+                              <span className="rounded bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--accent)]">
                                 {a.preset}
                               </span>
                               {!a.active && (
-                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
                                   Disabled
                                 </span>
                               )}
                             </div>
-                            <div className="truncate text-[11px] text-[var(--text-dim)]">{a.email}</div>
-                            <div className="truncate font-mono text-[10px] text-[var(--text-dim)]">
+                            <div className="truncate text-[11px] text-[var(--ink-muted)]">{a.email}</div>
+                            <div className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
                               UID: {a.uid}
                             </div>
                           </div>
@@ -1465,7 +1710,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                   canEditFiles: a.canEditFiles,
                                 });
                               }}
-                              className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:border-[var(--accent)]"
+                              className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px] hover:border-[var(--accent)]"
                             >
                               Edit
                             </button>
@@ -1481,7 +1726,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmRemoveAdminUid(a.uid)}
-                                className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] text-rose-300"
+                                className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] text-rose-700 dark:text-rose-300"
                               >
                                 Remove
                               </button>
@@ -1495,26 +1740,26 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               </div>
 
               {/* Add / Edit staff form */}
-              <div className="space-y-3 rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)]/40 p-3.5 lg:col-span-7">
+              <div className="space-y-3 rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)] p-3.5 lg:col-span-7">
                 <div className="text-xs font-semibold">Add or Edit Staff Permissions</div>
-                {directory.length > 0 && (
+                {allKnownUsers.length > 0 && (
                   <select
                     value=""
                     onChange={(e) => {
-                      const pick = directory.find((d) => d.uid === e.target.value);
+                      const pick = allKnownUsers.find((d) => d.uid === e.target.value);
                       if (!pick) return;
                       setAdminUidInput(pick.uid);
                       setAdminEmailInput(pick.email);
                       setAdminNameInput(pick.displayName);
                     }}
-                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2 py-1.5 text-xs"
+                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1.5 text-xs"
                   >
-                    <option value="">Quick-fill from signed-in users…</option>
-                    {directory
+                    <option value="">Quick-fill from discovered users…</option>
+                    {allKnownUsers
                       .filter((d) => !isSuperAdminEmail(d.email))
                       .map((d) => (
                         <option key={d.uid} value={d.uid}>
-                          {d.displayName} ({d.email})
+                          {d.displayName} ({d.email || d.discordUsername || d.uid})
                         </option>
                       ))}
                   </select>
@@ -1526,34 +1771,34 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     value={adminUidInput}
                     onChange={(e) => setAdminUidInput(e.target.value)}
                     placeholder="Firebase UID (required)"
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-xs"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-xs"
                   />
                   <input
                     type="email"
                     value={adminEmailInput}
                     onChange={(e) => setAdminEmailInput(e.target.value)}
                     placeholder="Gmail / Email"
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
                   />
                   <input
                     type="text"
                     value={adminNameInput}
                     onChange={(e) => setAdminNameInput(e.target.value)}
                     placeholder="Display Name"
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
                   />
                   <input
                     type="text"
                     value={adminNotesInput}
                     onChange={(e) => setAdminNotesInput(e.target.value)}
                     placeholder="Optional notes"
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
                   />
                 </div>
 
                 {/* Presets */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-medium text-[var(--text-dim)]">Preset:</span>
+                  <span className="text-[11px] font-medium text-[var(--ink-muted)]">Preset:</span>
                   {(
                     [
                       { id: 'moderator', label: 'Moderator' },
@@ -1572,8 +1817,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       }}
                       className={`rounded border px-3 py-1 text-xs font-medium ${
                         adminPreset === p.id
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-black'
-                          : 'border-[var(--border-line)] bg-[var(--bg-panel)] text-[var(--text-dim)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-card)] text-[var(--ink-muted)]'
                       }`}
                     >
                       {p.label}
@@ -1595,7 +1840,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   {ADMIN_PERM_LABELS.map((item) => (
                     <label
                       key={item.key}
-                      className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border-line)] bg-[var(--bg-panel)]/70 p-2 text-xs"
+                      className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border-line)] bg-[var(--bg-card)] p-2 text-xs"
                     >
                       <input
                         type="checkbox"
@@ -1611,7 +1856,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       />
                       <div className="min-w-0">
                         <div className="font-medium">{item.label}</div>
-                        <div className="text-[11px] text-[var(--text-dim)]">{item.desc}</div>
+                        <div className="text-[11px] text-[var(--ink-muted)]">{item.desc}</div>
                       </div>
                     </label>
                   ))}
@@ -1622,7 +1867,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     type="button"
                     onClick={handleSaveAdmin}
                     disabled={Boolean(busyMsg)}
-                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
                   >
                     Save Staff Account
                   </button>
@@ -1637,7 +1882,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       setAdminActive(true);
                       setAdminPermsInput({ ...EMPTY_ADMIN_PERMS, ...ADMIN_PRESETS.moderator });
                     }}
-                    className="rounded border border-[var(--border-line)] bg-[var(--bg-panel)] px-3 py-1.5 text-xs"
+                    className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-3 py-1.5 text-xs"
                   >
                     Reset Form
                   </button>
