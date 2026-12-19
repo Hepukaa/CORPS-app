@@ -12,7 +12,7 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType, withFirestoreTimeout } from './firebase';
 import type {
   SyncedDiscordBuildItem,
   SyncedDiscordPayloadItem,
@@ -298,7 +298,11 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   try {
     // 1. Create or verify master gate document /discord_links/{linkKey}
     const linkRef = doc(db, 'discord_links', linkKey);
-    const existingLink = await getDoc(linkRef);
+    const existingLink = await withFirestoreTimeout(
+      getDoc(linkRef),
+      15_000,
+      'checking Discord link'
+    );
     if (existingLink.exists()) {
       const existingData = existingLink.data();
       if (existingData.ownerId && existingData.ownerId !== uid) {
@@ -312,30 +316,40 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
         existingData.discordUsername !== cleanUsername ||
         existingData.ownerId !== uid
       ) {
-        await setDoc(linkRef, {
+        await withFirestoreTimeout(
+          setDoc(linkRef, {
+            id: linkKey,
+            ownerId: uid,
+            discordUsername: cleanUsername,
+            active: true,
+            createdAt: existingData.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          20_000,
+          'updating Discord link'
+        );
+      }
+    } else {
+      await withFirestoreTimeout(
+        setDoc(linkRef, {
           id: linkKey,
           ownerId: uid,
           discordUsername: cleanUsername,
           active: true,
-          createdAt: existingData.createdAt || serverTimestamp(),
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
-    } else {
-      await setDoc(linkRef, {
-        id: linkKey,
-        ownerId: uid,
-        discordUsername: cleanUsername,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        }),
+        20_000,
+        'creating Discord link'
+      );
     }
 
     // 2. Inspect existing synced character docs so we only write changed docs and prune deleted docs
     const charsColRef = collection(db, 'discord_links', linkKey, 'characters');
-    const existingSnap = await getDocs(
-      query(charsColRef, where('linkKey', '==', linkKey), limit(250))
+    const existingSnap = await withFirestoreTimeout(
+      getDocs(query(charsColRef, where('linkKey', '==', linkKey), limit(250))),
+      15_000,
+      'listing Discord-synced characters'
     );
     const existingDataById = new Map<string, Record<string, unknown>>();
     for (const d of existingSnap.docs) {
@@ -414,15 +428,42 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       }
     }
 
-    // Write only added/modified docs in chunks of 8 (each doc can have an embedded portrait up to ~750 KB)
-    const WRITE_CHUNK = 8;
-    for (let i = 0; i < changedWrites.length; i += WRITE_CHUNK) {
+    // Write only added/modified docs in small batches (max 2 docs or ~1.2 MB) so large portraits
+    // don't head-of-line block interactive character saves on Firestore's shared write stream
+    const WRITE_CHUNK = 2;
+    const MAX_BATCH_BYTES = 1_200_000;
+    let batchEntries: Array<{ docId: string; payload: Record<string, unknown> }> = [];
+    let batchBytes = 0;
+    const flushCharBatch = async () => {
+      if (batchEntries.length === 0) return;
       const batch = writeBatch(db);
-      for (const entry of changedWrites.slice(i, i + WRITE_CHUNK)) {
+      for (const entry of batchEntries) {
         batch.set(doc(db, 'discord_links', linkKey, 'characters', entry.docId), entry.payload);
       }
-      await batch.commit();
+      batchEntries = [];
+      batchBytes = 0;
+      await withFirestoreTimeout(
+        batch.commit(),
+        25_000,
+        'syncing characters to Discord'
+      );
+    };
+    for (const entry of changedWrites) {
+      const estBytes =
+        utf8ByteLength(String(entry.payload.photoDataUrl || '')) +
+        utf8ByteLength(String(entry.payload.corpsStateJson || '')) +
+        utf8ByteLength(String(entry.payload.discordText || '')) +
+        16_384;
+      if (
+        batchEntries.length >= WRITE_CHUNK ||
+        (batchEntries.length > 0 && batchBytes + estBytes > MAX_BATCH_BYTES)
+      ) {
+        await flushCharBatch();
+      }
+      batchEntries.push(entry);
+      batchBytes += estBytes;
     }
+    await flushCharBatch();
 
     // Delete any stale character docs that are no longer in the user's roster
     const staleIds = existingSnap.docs.map((d) => d.id).filter((id) => !keptIds.has(id));
@@ -431,7 +472,11 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       for (const id of staleIds.slice(i, i + 100)) {
         batch.delete(doc(db, 'discord_links', linkKey, 'characters', id));
       }
-      await batch.commit();
+      await withFirestoreTimeout(
+        batch.commit(),
+        20_000,
+        'pruning Discord-synced characters'
+      );
     }
 
     // 3b. Diff-sync CORPS Forge builds (excluding Powers) into /discord_links/{linkKey}/builds
@@ -439,8 +484,10 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
     let buildsDeletedCount = 0;
     if (Array.isArray(builds)) {
       const buildsColRef = collection(db, 'discord_links', linkKey, 'builds');
-      const existingBuildsSnap = await getDocs(
-        query(buildsColRef, where('linkKey', '==', linkKey), limit(250))
+      const existingBuildsSnap = await withFirestoreTimeout(
+        getDocs(query(buildsColRef, where('linkKey', '==', linkKey), limit(250))),
+        15_000,
+        'listing Discord-synced builds'
       );
       const existingBuildsById = new Map<string, Record<string, unknown>>();
       for (const d of existingBuildsSnap.docs) {
@@ -490,7 +537,11 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
         for (const entry of changedBuilds.slice(i, i + 25)) {
           batch.set(doc(db, 'discord_links', linkKey, 'builds', entry.docId), entry.payload);
         }
-        await batch.commit();
+        await withFirestoreTimeout(
+          batch.commit(),
+          20_000,
+          'syncing builds to Discord'
+        );
       }
       buildsWrittenCount = changedBuilds.length;
 
@@ -502,7 +553,11 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
         for (const id of staleBuildIds.slice(i, i + 100)) {
           batch.delete(doc(db, 'discord_links', linkKey, 'builds', id));
         }
-        await batch.commit();
+        await withFirestoreTimeout(
+          batch.commit(),
+          20_000,
+          'pruning Discord-synced builds'
+        );
       }
       buildsDeletedCount = staleBuildIds.length;
     }
@@ -511,7 +566,11 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
 
     // 4. Upsert private owner-only config /users/{uid}/discord_config/main when anything changed or on force
     const cfgRef = doc(db, 'users', uid, 'discord_config', DISCORD_CONFIG_DOC_ID);
-    const existingCfg = await getDoc(cfgRef);
+    const existingCfg = await withFirestoreTimeout(
+      getDoc(cfgRef),
+      15_000,
+      'checking Discord config'
+    );
     const existingCfgData = existingCfg.exists() ? existingCfg.data() : null;
     const configChanged =
       force ||
@@ -526,16 +585,20 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
       buildsDeletedCount > 0;
 
     if (configChanged) {
-      await setDoc(cfgRef, {
-        id: DISCORD_CONFIG_DOC_ID,
-        ownerId: uid,
-        linkKey,
-        discordId,
-        discordUsername: cleanUsername,
-        syncedCount: totalCount,
-        createdAt: existingCfgData?.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreTimeout(
+        setDoc(cfgRef, {
+          id: DISCORD_CONFIG_DOC_ID,
+          ownerId: uid,
+          linkKey,
+          discordId,
+          discordUsername: cleanUsername,
+          syncedCount: totalCount,
+          createdAt: existingCfgData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        20_000,
+        'updating Discord config'
+      );
     }
 
     const updatedRecord: UserDiscordConfigRecord = {

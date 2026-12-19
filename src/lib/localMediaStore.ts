@@ -26,9 +26,32 @@ export function isRenderableMediaUrl(url: unknown): url is string {
   return typeof url === 'string' && url.trim().length > 0 && !isMediaPointer(url);
 }
 
+const IDB_OPEN_TIMEOUT_MS = 4000;
+const IDB_TX_TIMEOUT_MS = 5000;
+
+function safeCloseDb(db: IDBDatabase | null) {
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // ignore close errors
+  }
+}
+
 function openVaultDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) {
+        safeCloseDb(db);
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = setTimeout(() => finish(null), IDB_OPEN_TIMEOUT_MS);
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -37,10 +60,11 @@ function openVaultDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -52,23 +76,26 @@ export async function putLocalMediaBlobs(
   const db = await openVaultDb();
   if (!db) return false;
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      safeCloseDb(db);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), IDB_TX_TIMEOUT_MS);
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       for (const e of entries) {
         store.put(e.dataUrl, e.key);
       }
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
+      tx.oncomplete = () => finish(true);
+      tx.onerror = () => finish(false);
+      tx.onabort = () => finish(false);
     } catch {
-      db.close();
-      resolve(false);
+      finish(false);
     }
   });
 }
@@ -80,33 +107,41 @@ export async function getLocalMediaBlobs(keys: string[]): Promise<Record<string,
   if (!db) return {};
   return new Promise((resolve) => {
     const out: Record<string, string> = {};
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      safeCloseDb(db);
+      resolve(out);
+    };
+    const timer = setTimeout(finish, IDB_TX_TIMEOUT_MS);
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
+      tx.onerror = finish;
+      tx.onabort = finish;
       const store = tx.objectStore(STORE_NAME);
       let remaining = uniqueKeys.length;
+      const markDone = () => {
+        remaining -= 1;
+        if (remaining <= 0) finish();
+      };
       for (const key of uniqueKeys) {
-        const req = store.get(key);
-        req.onsuccess = () => {
-          if (typeof req.result === 'string' && req.result.length > 0) {
-            out[key] = req.result;
-          }
-          remaining -= 1;
-          if (remaining === 0) {
-            db.close();
-            resolve(out);
-          }
-        };
-        req.onerror = () => {
-          remaining -= 1;
-          if (remaining === 0) {
-            db.close();
-            resolve(out);
-          }
-        };
+        try {
+          const req = store.get(key);
+          req.onsuccess = () => {
+            if (typeof req.result === 'string' && req.result.length > 0) {
+              out[key] = req.result;
+            }
+            markDone();
+          };
+          req.onerror = markDone;
+        } catch {
+          markDone();
+        }
       }
     } catch {
-      db.close();
-      resolve(out);
+      finish();
     }
   });
 }
@@ -117,6 +152,15 @@ export async function deleteLocalMediaByPrefix(charId: string): Promise<void> {
   if (!db) return;
   const prefix = `${charId}:`;
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      safeCloseDb(db);
+      resolve();
+    };
+    const timer = setTimeout(finish, IDB_TX_TIMEOUT_MS);
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
@@ -129,17 +173,12 @@ export async function deleteLocalMediaByPrefix(charId: string): Promise<void> {
         }
         cursor.continue();
       };
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
+      cursorReq.onerror = finish;
+      tx.oncomplete = finish;
+      tx.onerror = finish;
+      tx.onabort = finish;
     } catch {
-      db.close();
-      resolve();
+      finish();
     }
   });
 }

@@ -26,8 +26,7 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -35,6 +34,40 @@ export const db = (() => {
     return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 })();
+
+export function withFirestoreTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  stepLabel: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(
+          `Cloud request timed out while ${stepLabel}. Your connection to Firestore stalled — please try again.`
+        )
+      );
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {
   // fallback to Firebase default persistence if storage is restricted
@@ -93,6 +126,9 @@ export function handleFirestoreError(
   console.error('Firestore Error:', JSON.stringify(errInfo));
   const raw = errInfo.error || 'Unknown Firestore error';
   const lower = raw.toLowerCase();
+  if (lower.includes('timed out')) {
+    throw new Error(raw);
+  }
   if (auth.currentUser && auth.currentUser.emailVerified === false) {
     throw new Error('Your Google account email is not verified. Verify your email to save to Cloud Firestore.');
   }
