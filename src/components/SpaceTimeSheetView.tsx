@@ -121,7 +121,7 @@ import {
 } from '../utils/formatters';
 import { useStickyPortraitFitMode } from '../utils/portraitFit';
 import { PortraitLightboxModal } from './PortraitLightboxModal';
-import { SpaceTimeDamageRecoveryPanel } from './SpaceTimeDamageRecoveryPanel';
+import { SpaceTimeDamageRecoveryPanel, type STTargetCharacterOption } from './SpaceTimeDamageRecoveryPanel';
 import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
 import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
 import { SystemConverterModal } from './SystemConverterModal';
@@ -145,6 +145,7 @@ interface SpaceTimeSheetViewProps {
   onNewStTab?: () => void;
   onCloseStTab?: (tabId: string) => void;
   onReorderStTabs?: (fromTabId: string, toTabId: string, position: 'before' | 'after') => void;
+  onUpdateStTabCharacter?: (tabId: string, updater: (prev: SpaceTimeCharacter) => SpaceTimeCharacter) => void;
   onOpenRecordInTab?: (char: SpaceTimeCharacter, recordId: string | null, storage: 'local' | 'cloud' | null) => void;
   onMarkSaved?: (recordId: string, storage: 'local' | 'cloud') => void;
   savedBuilds: SavedBuild[];
@@ -385,6 +386,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   onNewStTab,
   onCloseStTab,
   onReorderStTabs,
+  onUpdateStTabCharacter,
   onOpenRecordInTab,
   onMarkSaved,
   savedBuilds,
@@ -1358,6 +1360,73 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
     return [...map.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }, [cloudSavedRecords, savedRecords]);
+
+  // Build deduplicated list of other SpaceTime / TimeLords characters for "Deal Damage (To Target)"
+  const damageTargetCharacters = useMemo<STTargetCharacterOption[]>(() => {
+    const seenIds = new Set<string>();
+    const list: STTargetCharacterOption[] = [];
+    for (const t of stTabs || []) {
+      if (t.tabId === activeStTabId) continue;
+      const cid = t.character.id || t.tabId;
+      seenIds.add(cid);
+      list.push({
+        id: cid,
+        name: t.character.name || 'Unnamed Operative',
+        source: 'tab',
+        tabId: t.tabId,
+        character: t.character,
+      });
+    }
+    for (const rec of combinedRosterRecords) {
+      if (rec.id === character.id || seenIds.has(rec.id)) continue;
+      try {
+        const parsed = normalizeSpaceTimeCharacter(JSON.parse(rec.payloadJson));
+        seenIds.add(rec.id);
+        list.push({
+          id: rec.id,
+          name: parsed.name || rec.name || 'Unnamed Operative',
+          source: rec.storage === 'cloud' ? 'cloud' : 'local',
+          character: parsed,
+        });
+      } catch {
+        // ignore malformed saved record
+      }
+    }
+    return list;
+  }, [stTabs, activeStTabId, combinedRosterRecords, character.id]);
+
+  const handleApplyHitToTargetCharacter = (
+    target: STTargetCharacterOption,
+    updater: (prev: SpaceTimeCharacter) => SpaceTimeCharacter
+  ) => {
+    const updated = updater(target.character);
+    // 1. Update open tab if this target is open in another SpaceTime tab
+    const matchingTab = (stTabs || []).find(
+      (t) => t.tabId === target.tabId || (t.character.id && t.character.id === target.id)
+    );
+    if (matchingTab && onUpdateStTabCharacter) {
+      onUpdateStTabCharacter(matchingTab.tabId, updater);
+    }
+    // 2. Persist to local storage if saved locally (or update local roster state)
+    const localRec = savedRecords.find((r) => r.id === updated.id);
+    if (localRec || target.source === 'local') {
+      const nextRec: SavedSpaceTimeRecord = {
+        id: updated.id,
+        name: updated.name || 'Unnamed Operative',
+        background: updated.background || '',
+        age: updated.age || '',
+        folder: updated.folder || 'SpaceTime',
+        payloadJson: JSON.stringify(updated),
+        createdAtMs: localRec?.createdAtMs || Date.now(),
+        updatedAtMs: Date.now(),
+      };
+      void upsertLocalSpaceTimeCharAsync(nextRec).then((list) => setSavedRecords(list)).catch(() => {});
+    }
+    // 3. Persist to cloud if it is a cloud character
+    if (target.source === 'cloud' && onSaveToCloud && isSignedIn) {
+      void onSaveToCloud(updated);
+    }
+  };
 
   // ── ADD FORGE / CATALOG / CORPS / CUSTOM ITEMS (SUPPORTS WALLET BUY!) ─────
 
@@ -6434,6 +6503,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           derived={derived}
           onUpdateInPlay={(updater) => updateChar(updater, true)}
           onNotify={onNotify}
+          targetCharacters={damageTargetCharacters}
+          onApplyHitToTargetCharacter={handleApplyHitToTargetCharacter}
         />
       </div>
 

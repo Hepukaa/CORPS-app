@@ -191,7 +191,15 @@ export type STImpairmentMatrix = Record<STImpairLocKey, Record<STImpairStatKey, 
 
 export interface STActiveCondition {
   id: string;
-  kind: 'stun' | 'daze' | 'unconscious' | 'out_of_it' | 'eventually_fatal' | 'fatal' | 'permanent_damage';
+  kind:
+    | 'stun'
+    | 'daze'
+    | 'unconscious'
+    | 'out_of_it'
+    | 'eventually_fatal'
+    | 'fatal'
+    | 'permanent_damage'
+    | 'possible_amputation';
   label: string;
   location: STImpairLocKey;
   wilPenalty?: number;

@@ -181,10 +181,15 @@ import { ItemSizeCalcModal } from './ItemSizeCalcModal';
 import { PowerBuilderPanel } from './PowerBuilderPanel';
 import { AttackFormulaModal } from './AttackFormulaModal';
 import { TraitModifierModal } from './TraitModifierModal';
+import { CorpsCommandBar } from './CorpsCommandBar';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
   setCharacter: React.Dispatch<React.SetStateAction<CorpsCharacter>>;
+  onUpdateCharTabCharacter?: (
+    tabId: string,
+    updater: (prev: CorpsCharacter) => CorpsCharacter
+  ) => void;
   charTabs: CharacterTabSession[];
   activeTab: CharacterTabSession;
   onSelectCharTab: (tabId: string) => void;
@@ -470,6 +475,7 @@ function inferEquipActiveSlot(item: CharEquipmentItem, excludeWeaponHand = false
 export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   character,
   setCharacter,
+  onUpdateCharTabCharacter,
   charTabs,
   activeTab,
   onSelectCharTab,
@@ -3905,6 +3911,29 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* ── CORPS-ONLY COMMAND BAR (damage/dam, inventory/inv, forge) ── */}
+      <CorpsCommandBar
+        activeCharacter={character}
+        activeTabId={activeTab.tabId}
+        activeIsLocked={isLocked}
+        openTargets={charTabs.map((t) => ({
+          tabId: t.tabId,
+          name: t.character.name || 'Unnamed',
+          character: t.tabId === activeTab.tabId ? character : t.character,
+          isLocked: t.kind === 'shared' || t.locked,
+          isActive: t.tabId === activeTab.tabId,
+        }))}
+        allBuilds={allBuilds}
+        onApplyCharacterUpdate={(targetTabId, updater) => {
+          if (targetTabId === activeTab.tabId) {
+            setCharacter(updater);
+          } else if (onUpdateCharTabCharacter) {
+            onUpdateCharTabCharacter(targetTabId, updater);
+          }
+        }}
+        onNotify={onNotify}
+      />
 
       {/* ── SUB-TAB 1: CORPS CHARACTER SHEET ── */}
       {subTab === 'sheet' && (

@@ -4895,6 +4895,15 @@ function WorkbenchApp() {
           <CharacterSheetView
             character={character}
             setCharacter={setCharacter}
+            onUpdateCharTabCharacter={(tabId, updater) => {
+              setCharTabs((prev) =>
+                prev.map((t) =>
+                  t.tabId === tabId && t.kind === 'own' && !t.locked
+                    ? { ...t, character: updater(t.character) }
+                    : t
+                )
+              );
+            }}
             charTabs={charTabs}
             activeTab={activeCharTab}
             onSelectCharTab={(tabId) => {
@@ -5032,6 +5041,15 @@ function WorkbenchApp() {
             onNewStTab={handleNewStTab}
             onCloseStTab={handleCloseStTab}
             onReorderStTabs={handleReorderStTabs}
+            onUpdateStTabCharacter={(tabId, updater) => {
+              setStCharTabs((prev) =>
+                prev.map((t) =>
+                  t.tabId === tabId
+                    ? { ...t, character: updater(t.character), dirty: true }
+                    : t
+                )
+              );
+            }}
             onOpenRecordInTab={(ch, recId, storage) => openSpaceTimeInTab(ch, recId, storage, false)}
             onMarkSaved={(recId, storage) => {
               setStCharTabs((prev) =>

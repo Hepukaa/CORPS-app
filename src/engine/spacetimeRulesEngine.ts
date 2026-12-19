@@ -15,6 +15,9 @@
  */
 
 import {
+  ST_IMPAIR_LOCS,
+  ST_IMPAIR_STATS,
+  STActiveCondition,
   STArmorItem,
   STArmorLocKey,
   STCyberProgram,
@@ -22,10 +25,13 @@ import {
   STDamageClass,
   STImpairLocKey,
   STImpairStatKey,
+  STImpairmentMatrix,
   STSkill,
   SpaceTimeCharacter,
   STDerived,
   createDefaultCyberspaceState,
+  createEmptyImpairments,
+  makeStId,
   stActionsForSpeed,
   stAptitude,
   stAttrCost,
@@ -116,33 +122,44 @@ export interface STUmcDamageLevelResult {
   pctOfThreshold: number;
 }
 
+export type STDamageRuleset = 'spacetime' | 'timelords';
+
+export function getCharacterDamageRuleset(ch: Pick<SpaceTimeCharacter, 'skillCostMode'>): STDamageRuleset {
+  return ch.skillCostMode === 'timelords_2e' ? 'timelords' : 'spacetime';
+}
+
 /**
- * SpaceTime pp. 31 & 60 UMC Damage Level lookup.
+ * SpaceTime pp. 31 & 60 / TimeLords pp. 34 & 73 UMC Damage Level lookup.
  * Each Damage Level row represents 5% increments of the character's full BP/BR threshold.
- * For threshold > 30: divide fullThreshold by smallest integer k so scaled <= 30,
- * look up damageTaken on that UMC row, and divide the resulting Damage Level by k.
+ * For threshold > cap (30 in SpaceTime, 40 in TimeLords): divide fullThreshold by smallest
+ * integer k so scaled <= cap, look up damageTaken on that UMC row, and divide the resulting DL by k.
  */
-export function stUmcDamageLevel(damageTaken: number, fullThreshold: number): STUmcDamageLevelResult {
+export function stUmcDamageLevel(
+  damageTaken: number,
+  fullThreshold: number,
+  ruleset: STDamageRuleset = 'spacetime'
+): STUmcDamageLevelResult {
   const dmg = Math.max(0, Math.round(Number(damageTaken) || 0));
   const full = Math.max(1, Math.round(Number(fullThreshold) || 1));
+  const umcCap = ruleset === 'timelords' ? 40 : 30;
+  const k = full > umcCap ? Math.ceil(full / umcCap) : 1;
+  const scaled = Math.max(1, Math.round(full / k));
+
   if (dmg <= 0) {
     return {
       damageTaken: 0,
       fullThreshold: full,
-      scaleFactorK: full > 30 ? Math.ceil(full / 30) : 1,
-      scaledThreshold: full > 30 ? Math.round(full / Math.ceil(full / 30)) : full,
+      scaleFactorK: k,
+      scaledThreshold: scaled,
       rawDamageLevel: 0,
       damageLevel: 0,
       pctOfThreshold: 0,
     };
   }
 
-  const k = full > 30 ? Math.ceil(full / 30) : 1;
-  const scaled = Math.max(1, Math.round(full / k));
-
   // On UMC row `scaled`, level L covers up to round(scaled * L * 0.05) points (with L=1 covering >= 1)
   let rawDL = 1;
-  for (let L = 1; L <= 60; L++) {
+  for (let L = 1; L <= 200; L++) {
     const cell = Math.max(1, Math.round(scaled * L * 0.05));
     if (dmg <= cell) {
       rawDL = L;
@@ -163,7 +180,20 @@ export function stUmcDamageLevel(damageTaken: number, fullThreshold: number): ST
   };
 }
 
-// ── 2. HIT LOCATION CHART (1-31 + WHOLE BODY, p. 59) ────────────────────────
+// ── 2. HIT LOCATION CHART (1-31 + SECTORS + MODIFIERS + WHOLE BODY, ST p. 59 / TL pp. 47-48, 72) ──
+
+export type STDamageTableType = 'head' | 'torso' | 'arm' | 'leg' | 'whole';
+export type STHitSector = 'I' | 'II' | 'III' | 'IV' | 'V' | 'VI';
+
+export interface STEffectColShifts {
+  base?: number;
+  B?: number;
+  E?: number;
+  S?: number;
+  D?: number;
+  U?: number;
+  O?: number;
+}
 
 export interface STHitLocationDef {
   code: string; // '1'..'31' or 'whole'
@@ -171,58 +201,208 @@ export interface STHitLocationDef {
   name: string;
   region: STImpairLocKey;
   armorLoc: STArmorLocKey | 'all';
-  /** Penetrating damage multiplier */
+  tableType: STDamageTableType;
+  /** Penetrating damage multiplier (ONLY applied to damage unreduced by armor, TL p. 47) */
   penMult: 1 | 2 | 4;
-  /** Threshold points before multiplier kicks in (2 for Torso/Head, 1 for optional Neck) */
+  /** Threshold points before multiplier kicks in (2 for Torso/Head; 1 for optional Neck) */
   penThreshold: number;
-  /** True if this is Neck (supports optional x4 after 1 pt rule p. 59) */
+  /** True if this is Neck (x4 after 2 pts standard, or x4 after 1 pt optional) */
   isNeck?: boolean;
-  /** Horizontal Damage Table column shift (+ = right/worse, - = left/better) */
+  /** General horizontal Damage Table column shift (+ = right/worse, - = left/better) */
   colShift: number;
-  /** Default stats impacted by impairment to this region (p. 122) */
+  /** Exact per-effect column shifts (ST pp. 63-64, TL pp. 75-76) */
+  effectShifts: STEffectColShifts;
+  /** Human-readable modifier summary for UI */
+  modLabel: string;
+  /** Default stats impacted by impairment to this region (ST pp. 63-65, 122 / TL pp. 75-77) */
   affectedStats: STImpairStatKey[];
 }
 
 export const ST_HIT_LOCATIONS: STHitLocationDef[] = [
-  { code: '1', rollNum: 1, name: 'Skull / Top of Head', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
-  { code: '2', rollNum: 2, name: 'Face / Eyes', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
-  { code: '3', rollNum: 3, name: 'Jaw / Lower Face', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 1, affectedStats: ['INT', 'DEX', 'SKILL'] },
-  { code: '4', rollNum: 4, name: 'Neck / Throat', region: 'head', armorLoc: 'head', penMult: 1, penThreshold: 1, isNeck: true, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
-  { code: '5', rollNum: 5, name: 'Right Shoulder', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '6', rollNum: 6, name: 'Left Shoulder', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '7', rollNum: 7, name: 'Right Upper Arm', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '8', rollNum: 8, name: 'Left Upper Arm', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '9', rollNum: 9, name: 'Right Elbow', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '10', rollNum: 10, name: 'Left Elbow', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '11', rollNum: 11, name: 'Right Forearm', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '12', rollNum: 12, name: 'Left Forearm', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['DEX', 'STR', 'SKILL'] },
-  { code: '13', rollNum: 13, name: 'Right Hand', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: -2, affectedStats: ['DEX', 'SKILL'] },
-  { code: '14', rollNum: 14, name: 'Left Hand', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: -2, affectedStats: ['DEX', 'SKILL'] },
-  { code: '15', rollNum: 15, name: 'Upper Chest / Sternum', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 1, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '16', rollNum: 16, name: 'Right Chest / Ribs', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 0, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '17', rollNum: 17, name: 'Left Chest / Heart', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 1, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '18', rollNum: 18, name: 'Solar Plexus', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 1, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '19', rollNum: 19, name: 'Upper Abdomen', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 0, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '20', rollNum: 20, name: 'Lower Abdomen / Gut', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 0, affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
-  { code: '21', rollNum: 21, name: 'Groin / Pelvis', region: 'torso', armorLoc: 'torso', penMult: 2, penThreshold: 2, colShift: 1, affectedStats: ['DEX', 'STA', 'RUN', 'SKILL'] },
-  { code: '22', rollNum: 22, name: 'Right Hip', region: 'rLeg', armorLoc: 'rLeg', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'RUN', 'SKILL'] },
-  { code: '23', rollNum: 23, name: 'Left Hip', region: 'lLeg', armorLoc: 'lLeg', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'RUN', 'SKILL'] },
-  { code: '24', rollNum: 24, name: 'Right Thigh', region: 'rLeg', armorLoc: 'rLeg', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['RUN', 'SKILL'] },
-  { code: '25', rollNum: 25, name: 'Left Thigh', region: 'lLeg', armorLoc: 'lLeg', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['RUN', 'SKILL'] },
-  { code: '26', rollNum: 26, name: 'Right Knee', region: 'rLeg', armorLoc: 'rLeg', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'RUN', 'SKILL'] },
-  { code: '27', rollNum: 27, name: 'Left Knee', region: 'lLeg', armorLoc: 'lLeg', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'RUN', 'SKILL'] },
-  { code: '28', rollNum: 28, name: 'Right Shin / Calf', region: 'rLeg', armorLoc: 'rLeg', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['RUN', 'SKILL'] },
-  { code: '29', rollNum: 29, name: 'Left Shin / Calf', region: 'lLeg', armorLoc: 'lLeg', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['RUN', 'SKILL'] },
-  { code: '30', rollNum: 30, name: 'Right Foot', region: 'rLeg', armorLoc: 'rLeg', penMult: 1, penThreshold: 0, colShift: -2, affectedStats: ['RUN', 'SKILL'] },
-  { code: '31', rollNum: 31, name: 'Left Foot', region: 'lLeg', armorLoc: 'lLeg', penMult: 1, penThreshold: 0, colShift: -2, affectedStats: ['RUN', 'SKILL'] },
-  { code: 'whole', rollNum: null, name: 'Whole Body / Area Effect', region: 'all', armorLoc: 'all', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['INT', 'DEX', 'STR', 'STA', 'RUN', 'SKILL'] },
+  // HEAD / NECK (ST p. 63, TL p. 75): x4 after first 2 pts (optional Neck x4 after 1 pt); B -> F; impairs INT, DEX, SKILL only
+  { code: '1', rollNum: 1, name: 'Skull', region: 'head', armorLoc: 'head', tableType: 'head', penMult: 4, penThreshold: 2, colShift: 0, effectShifts: {}, modLabel: 'Head (B→F)', affectedStats: ['INT', 'DEX', 'SKILL'] },
+  { code: '2', rollNum: 2, name: 'Face', region: 'head', armorLoc: 'head', tableType: 'head', penMult: 4, penThreshold: 2, colShift: 0, effectShifts: { B: 2, E: -2, S: -2 }, modLabel: '+2B, -2E, -2S (B→F)', affectedStats: ['INT', 'DEX', 'SKILL'] },
+  { code: '3', rollNum: 3, name: 'Neck', region: 'head', armorLoc: 'head', tableType: 'head', penMult: 4, penThreshold: 2, isNeck: true, colShift: 0, effectShifts: { B: 1, E: 3, S: -3, D: -3, U: -3, O: -3 }, modLabel: '+1B, +3E, -3S/D/U/O (B→F)', affectedStats: ['INT', 'DEX', 'SKILL'] },
+
+  // UPPER BAND (4-8): Outer Arms, Shoulders, Upper Chest
+  { code: '4', rollNum: 4, name: 'R. Upper Arm', region: 'rArm', armorLoc: 'rArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Arm (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '5', rollNum: 5, name: 'R. Shoulder', region: 'rArm', armorLoc: 'rArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 1, E: -1 }, modLabel: '+1B, -1E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '6', rollNum: 6, name: 'U. Chest', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { B: 3, E: 2 }, modLabel: '+3B, +2E', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '7', rollNum: 7, name: 'L. Shoulder', region: 'lArm', armorLoc: 'lArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 1, E: -1 }, modLabel: '+1B, -1E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '8', rollNum: 8, name: 'L. Upper Arm', region: 'lArm', armorLoc: 'lArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Arm (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+
+  // CHEST / MID-ARM BAND (9-13)
+  { code: '9', rollNum: 9, name: 'R. Elbow / Upper Arm', region: 'rArm', armorLoc: 'rArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Arm (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '10', rollNum: 10, name: 'R. Chest', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { B: 3, E: 2 }, modLabel: '+3B, +2E', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '11', rollNum: 11, name: 'Chest', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { B: 3, E: 2 }, modLabel: '+3B, +2E', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '12', rollNum: 12, name: 'L. Chest', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { B: 3, E: 2 }, modLabel: '+3B, +2E', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '13', rollNum: 13, name: 'L. Elbow / Upper Arm', region: 'lArm', armorLoc: 'lArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Arm (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+
+  // ABDOMEN / LOWER ARM BAND (14-18)
+  { code: '14', rollNum: 14, name: 'R. Lower Arm', region: 'rArm', armorLoc: 'rArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: -2, E: 1 }, modLabel: '-2B, +1E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '15', rollNum: 15, name: 'R. Abd', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { S: 2 }, modLabel: '+2S', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '16', rollNum: 16, name: 'Abdomen', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { S: 2 }, modLabel: '+2S', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '17', rollNum: 17, name: 'L. Abd', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 2, penThreshold: 2, colShift: 0, effectShifts: { S: 2 }, modLabel: '+2S', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '18', rollNum: 18, name: 'L. Lower Arm', region: 'lArm', armorLoc: 'lArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: -2, E: 1 }, modLabel: '-2B, +1E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+
+  // HANDS / HIPS / GROIN BAND (19-23)
+  { code: '19', rollNum: 19, name: 'R. Hand', region: 'rArm', armorLoc: 'rArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 5, E: -3 }, modLabel: '+5B, -3E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+  { code: '20', rollNum: 20, name: 'R. Hip', region: 'rLeg', armorLoc: 'rLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 1, E: 1 }, modLabel: '+1B, +1E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '21', rollNum: 21, name: 'Groin / Pelvis', region: 'torso', armorLoc: 'torso', tableType: 'torso', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { S: 2 }, modLabel: '+2S', affectedStats: ['STR', 'STA', 'RUN', 'SKILL'] },
+  { code: '22', rollNum: 22, name: 'L. Hip', region: 'lLeg', armorLoc: 'lLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 1, E: 1 }, modLabel: '+1B, +1E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '23', rollNum: 23, name: 'L. Hand', region: 'lArm', armorLoc: 'lArm', tableType: 'arm', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 5, E: -3 }, modLabel: '+5B, -3E (No F)', affectedStats: ['STR', 'DEX', 'SKILL'] },
+
+  // LEGS (24-31): NO F cells anywhere; impairs STR, DEX, RUN, STA, SKILL
+  { code: '24', rollNum: 24, name: 'R. Thigh', region: 'rLeg', armorLoc: 'rLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Leg (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '25', rollNum: 25, name: 'L. Thigh', region: 'lLeg', armorLoc: 'lLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'Leg (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '26', rollNum: 26, name: 'R. Knee / Upper Shin', region: 'rLeg', armorLoc: 'rLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 2, E: -3 }, modLabel: '+2B, -3E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '27', rollNum: 27, name: 'L. Knee / Upper Shin', region: 'lLeg', armorLoc: 'lLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 2, E: -3 }, modLabel: '+2B, -3E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '28', rollNum: 28, name: 'R. Lower Leg / Shin', region: 'rLeg', armorLoc: 'rLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 2, E: -3 }, modLabel: '+2B, -3E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '29', rollNum: 29, name: 'L. Lower Leg / Shin', region: 'lLeg', armorLoc: 'lLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 2, E: -3 }, modLabel: '+2B, -3E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '30', rollNum: 30, name: 'R. Foot', region: 'rLeg', armorLoc: 'rLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 4, E: -5 }, modLabel: '+4B, -5E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+  { code: '31', rollNum: 31, name: 'L. Foot', region: 'lLeg', armorLoc: 'lLeg', tableType: 'leg', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: { B: 4, E: -5 }, modLabel: '+4B, -5E (No F)', affectedStats: ['STR', 'DEX', 'RUN', 'STA', 'SKILL'] },
+
+  // WHOLE BODY (ST p. 65, TL p. 77): No 1d10 roll; DL 20+ reduces E by 1 col/DL; DL 40+ is F; impairs ALL
+  { code: 'whole', rollNum: null, name: 'Whole Body / Area Effect', region: 'all', armorLoc: 'all', tableType: 'whole', penMult: 1, penThreshold: 0, colShift: 0, effectShifts: {}, modLabel: 'No 1d10 · Avg AV/30 · DL40+=F', affectedStats: ['INT', 'DEX', 'STR', 'STA', 'RUN', 'SKILL'] },
 ];
 
-export function getHitLocationDef(code: string): STHitLocationDef {
-  return ST_HIT_LOCATIONS.find((l) => l.code === code) || ST_HIT_LOCATIONS[14]; // default Upper Chest
+export const ST_SECTOR_LABELS: Record<STHitSector, string> = {
+  I: 'Sector I — Front',
+  II: 'Sector II — Right Side',
+  III: 'Sector III — Left Side',
+  IV: 'Sector IV — Rear',
+  V: 'Sector V — Above',
+  VI: 'Sector VI — Below',
+};
+
+export interface STLocationModifierDef {
+  id: string;
+  label: string;
+  d20Mod: number;
+  d100Mod: number;
 }
 
-// ── 3. EXACT DAMAGE SPLIT, SPECIAL AMMO, & ARMOR RESOLUTION (pp. 60, 68-69, 77) ──
+/** Exact SpaceTime p. 59 / TimeLords p. 48 Hit Location Roll Modifiers */
+export const ST_LOCATION_MODIFIERS: STLocationModifierDef[] = [
+  { id: 'none', label: 'None (+0 / +0)', d20Mod: 0, d100Mod: 0 },
+  { id: 'fists', label: 'Fists (-6 / -15)', d20Mod: -6, d100Mod: -15 },
+  { id: 'feet', label: 'Feet (+7 / +17)', d20Mod: 7, d100Mod: 17 },
+  { id: 'ma_fists', label: 'Martial Arts Fists (-7 / -17)', d20Mod: -7, d100Mod: -17 },
+  { id: 'ma_feet', label: 'Martial Arts Feet (-3 / -7)', d20Mod: -3, d100Mod: -7 },
+  { id: 'range_02', label: 'Range < 0.2m (-7 / -17)', d20Mod: -7, d100Mod: -17 },
+  { id: 'range_04', label: 'Range < 0.4m (-5 / -12)', d20Mod: -5, d100Mod: -12 },
+  { id: 'range_06', label: 'Range < 0.6m (-2 / -5)', d20Mod: -2, d100Mod: -5 },
+  { id: 'height_adv', label: 'Height Advantage (-2 / -5)', d20Mod: -2, d100Mod: -5 },
+  { id: 'height_disadv', label: 'Height Disadvantage (+2 / +5)', d20Mod: 2, d100Mod: 5 },
+  { id: 'prone', label: 'Target Prone (+7 / +17)', d20Mod: 7, d100Mod: 17 },
+];
+
+/**
+ * d% (01-100) Hit Location Chart by Sector (SpaceTime p. 59 / TimeLords p. 72).
+ * Each entry is [maxRoll, locationCode] ordered head-to-foot so negative mods shift higher and positive mods shift lower.
+ */
+const ST_SECTOR_D100_TABLE: Record<STHitSector, [number, string][]> = {
+  // Sector I: Front (1-31)
+  I: [
+    [3, '1'], [6, '2'], [9, '3'],
+    [12, '4'], [15, '5'], [19, '6'], [22, '7'], [25, '8'],
+    [28, '9'], [33, '10'], [39, '11'], [44, '12'], [47, '13'],
+    [50, '14'], [54, '15'], [59, '16'], [63, '17'], [66, '18'],
+    [68, '19'], [71, '20'], [73, '21'], [76, '22'], [78, '23'],
+    [83, '24'], [88, '25'], [90, '26'], [92, '27'], [95, '28'], [98, '29'], [99, '30'], [100, '31'],
+  ],
+  // Sector II: Right Side (right profile exposed)
+  II: [
+    [4, '1'], [7, '2'], [10, '3'],
+    [17, '4'], [24, '5'], [27, '6'],
+    [35, '9'], [43, '10'], [46, '11'],
+    [55, '14'], [62, '15'], [65, '16'],
+    [70, '19'], [77, '20'], [79, '21'],
+    [87, '24'], [91, '26'], [96, '28'], [100, '30'],
+  ],
+  // Sector III: Left Side (left profile exposed — mirror of II)
+  III: [
+    [4, '1'], [7, '2'], [10, '3'],
+    [17, '8'], [24, '7'], [27, '6'],
+    [35, '13'], [43, '12'], [46, '11'],
+    [55, '18'], [62, '17'], [65, '16'],
+    [70, '23'], [77, '22'], [79, '21'],
+    [87, '25'], [91, '27'], [96, '29'], [100, '31'],
+  ],
+  // Sector IV: Rear (no Face #2; Skull & Back of Neck, Back Torso/Arms/Legs)
+  IV: [
+    [6, '1'], [9, '3'],
+    [12, '4'], [16, '5'], [20, '6'], [24, '7'], [27, '8'],
+    [30, '9'], [35, '10'], [41, '11'], [46, '12'], [49, '13'],
+    [52, '14'], [56, '15'], [61, '16'], [65, '17'], [68, '18'],
+    [70, '19'], [74, '20'], [78, '22'], [80, '23'],
+    [85, '24'], [90, '25'], [92, '26'], [94, '27'], [96, '28'], [98, '29'], [99, '30'], [100, '31'],
+  ],
+  // Sector V: Above (overhead — heavy Skull, Shoulders, U.Chest, Arms)
+  V: [
+    [22, '1'], [26, '2'], [29, '3'],
+    [36, '4'], [46, '5'], [56, '6'], [66, '7'], [73, '8'],
+    [77, '9'], [80, '10'], [83, '11'], [86, '12'], [89, '13'],
+    [91, '14'], [93, '18'], [95, '19'], [97, '23'],
+    [98, '24'], [99, '25'], [100, '30'],
+  ],
+  // Sector VI: Below (underneath — heavy Feet, Shins, Thighs, Groin, Abd)
+  VI: [
+    [2, '2'], [4, '3'], [7, '14'], [10, '18'], [14, '19'], [18, '23'],
+    [23, '15'], [29, '16'], [34, '17'],
+    [40, '20'], [48, '21'], [54, '22'],
+    [63, '24'], [72, '25'], [76, '26'], [80, '27'], [86, '28'], [92, '29'], [96, '30'], [100, '31'],
+  ],
+};
+
+/** Quick 1d20 Hit Location fallback table (ST p. 59 / TL p. 48), ordered top-to-bottom */
+const ST_D20_FALLBACK_TABLE: Record<STHitSector, string[]> = {
+  I:   ['1','2','3','5','6','7','10','11','11','12','14','15','16','17','18','20','22','24','25','28'],
+  II:  ['1','2','3','4','5','5','9','10','10','14','14','15','19','20','20','24','24','26','28','30'],
+  III: ['1','2','3','8','7','7','13','12','12','18','18','17','23','22','22','25','25','27','29','31'],
+  IV:  ['1','1','3','5','6','7','10','11','11','12','14','15','16','17','18','20','22','24','25','29'],
+  V:   ['1','1','1','1','2','3','4','5','5','6','6','7','7','8','9','11','13','19','23','24'],
+  VI:  ['2','14','18','19','23','15','16','17','20','21','21','22','24','25','26','27','28','29','30','31'],
+};
+
+export function lookupHitLocationByRoll(
+  roll: number,
+  die: 'd100' | 'd20',
+  sector: STHitSector = 'I',
+  modifierIds: string[] = []
+): { rawRoll: number; totalMod: number; modifiedRoll: number; location: STHitLocationDef } {
+  const totalMod = modifierIds.reduce((sum, id) => {
+    const def = ST_LOCATION_MODIFIERS.find((m) => m.id === id);
+    if (!def) return sum;
+    return sum + (die === 'd20' ? def.d20Mod : def.d100Mod);
+  }, 0);
+
+  if (die === 'd20') {
+    const raw = Math.max(1, Math.min(20, Math.round(roll)));
+    const modRoll = Math.max(1, Math.min(20, raw + totalMod));
+    const arr = ST_D20_FALLBACK_TABLE[sector] || ST_D20_FALLBACK_TABLE.I;
+    const code = arr[modRoll - 1] || '11';
+    return { rawRoll: raw, totalMod, modifiedRoll: modRoll, location: getHitLocationDef(code) };
+  }
+
+  const raw = Math.max(1, Math.min(100, Math.round(roll)));
+  const modRoll = Math.max(1, Math.min(100, raw + totalMod));
+  const table = ST_SECTOR_D100_TABLE[sector] || ST_SECTOR_D100_TABLE.I;
+  let code = '11';
+  for (const [maxR, locCode] of table) {
+    if (modRoll <= maxR) {
+      code = locCode;
+      break;
+    }
+  }
+  return { rawRoll: raw, totalMod, modifiedRoll: modRoll, location: getHitLocationDef(code) };
+}
+
+export function getHitLocationDef(code: string): STHitLocationDef {
+  return ST_HIT_LOCATIONS.find((l) => l.code === code) || ST_HIT_LOCATIONS.find((l) => l.code === '11')!;
+}
+
+// ── 3. EXACT DAMAGE SPLIT, SPECIAL AMMO, & ARMOR RESOLUTION (ST pp. 50, 60, 68-69, 75, 77; TL pp. 47, 50-51, 62) ──
 
 export type STWeaponEffect =
   | 'normal'
@@ -236,29 +416,126 @@ export type STSpecialAmmo = 'standard' | 'ap' | 'hollow_point' | 'exploding';
 
 export const ST_WEAPON_EFFECT_INFO: Record<
   STWeaponEffect,
-  { label: string; colShift: number; note: string; ballisticClothWeak?: boolean }
+  {
+    label: string;
+    colShift: number;
+    effectShifts: STEffectColShifts;
+    note: string;
+    ballisticClothWeak?: boolean;
+  }
 > = {
-  normal: { label: 'Normal', colShift: 0, note: 'Standard trauma (+0 col)' },
-  hydrostatic: { label: 'Hydrostatic Shock', colShift: 2, note: 'High-velocity rifle/hypervelocity (+2 cols)' },
-  blunt: { label: 'Blunt', colShift: -1, note: 'Crushing/concussive (-1 col, bone break risk)' },
-  burns: { label: 'Burns / Thermal', colShift: 1, note: 'Thermal/energy burns (+1 col; supports Flame phases)' },
-  sharp: { label: 'Sharp / Cutting', colShift: 1, note: 'Edged slash (+1 col; Ballistic Cloth 1/4(u) AV on thrust)' },
-  puncturing: { label: 'Puncturing / Thrust', colShift: 1, note: 'Piercing/stab (+1 col; Ballistic Cloth 1/4(u) AV)' },
+  normal: {
+    label: 'Normal',
+    colShift: 0,
+    effectShifts: {},
+    note: 'Standard trauma (+0 col)',
+  },
+  hydrostatic: {
+    label: 'Hydrostatic Shock',
+    colShift: 1,
+    effectShifts: { base: 1, E: 2, S: 2, D: 2, U: 2, O: 2 },
+    note: 'High-velocity rifle/hypervelocity (+1 imp, +2 E/Shock cols)',
+  },
+  blunt: {
+    label: 'Blunt',
+    colShift: 0,
+    effectShifts: { B: 2, E: -2, S: 1, D: 1, U: 1, O: 1 },
+    note: 'Crushing/concussive (+2B, -2E, +1 Shock)',
+  },
+  burns: {
+    label: 'Burns / Thermal',
+    colShift: 0,
+    effectShifts: { B: -2, E: 1, S: 1 },
+    note: 'Thermal/energy burns (-2B, +1E, +1S; supports Flame phases)',
+  },
+  sharp: {
+    label: 'Sharp / Cutting',
+    colShift: 0,
+    effectShifts: { B: -1, E: 2 },
+    note: 'Edged slash (-1B, +2E; Ballistic Cloth 1/4(u) AV on thrust)',
+    ballisticClothWeak: true,
+  },
+  puncturing: {
+    label: 'Puncturing / Thrust',
+    colShift: 0,
+    effectShifts: { B: -2, E: 2 },
+    note: 'Piercing/stab (-2B, +2E; Ballistic Cloth 1/4(u) AV)',
+    ballisticClothWeak: true,
+  },
 };
 
 export const ST_SPECIAL_AMMO_INFO: Record<
   STSpecialAmmo,
-  { label: string; vsArmor: number; afterPen: number; note: string }
+  {
+    label: string;
+    vsArmor: number;
+    afterPen: number;
+    tlVsArmorUmc: number;
+    tlAfterPenUmc: number;
+    tlUnarmoredUmc: number;
+    note: string;
+    tlNote: string;
+  }
 > = {
-  standard: { label: 'Standard', vsArmor: 1.0, afterPen: 1.0, note: '1.0x vs armor / 1.0x after pen' },
-  ap: { label: 'AP (Armor Piercing)', vsArmor: 1.5, afterPen: 0.5, note: '1.5x vs armor / 0.5x after pen' },
-  hollow_point: { label: 'Hollow Point (HP)', vsArmor: 0.7, afterPen: 1.8, note: '0.7x vs armor / 1.8x after pen' },
-  exploding: { label: 'Exploding / Glaser', vsArmor: 0.5, afterPen: 3.0, note: '0.5x vs armor / 3.0x after pen' },
+  standard: {
+    label: 'Standard',
+    vsArmor: 1.0,
+    afterPen: 1.0,
+    tlVsArmorUmc: 0,
+    tlAfterPenUmc: 0,
+    tlUnarmoredUmc: 0,
+    note: '1.0x vs armor / 1.0x after pen',
+    tlNote: '+0 vs armor / +0 after pen / +0 unarmored',
+  },
+  ap: {
+    label: 'AP (Armor Piercing)',
+    vsArmor: 1.5,
+    afterPen: 0.5,
+    tlVsArmorUmc: 10,
+    tlAfterPenUmc: -10,
+    tlUnarmoredUmc: -5,
+    note: 'ST p. 50: 1.5x vs armor / 0.5x after pen',
+    tlNote: 'TL p. 62: +10 vs armor / -10 after pen / -5 unarmored',
+  },
+  hollow_point: {
+    label: 'Hollow Point (HP)',
+    vsArmor: 0.7,
+    afterPen: 1.8,
+    tlVsArmorUmc: -6,
+    tlAfterPenUmc: 16,
+    tlUnarmoredUmc: 5,
+    note: 'ST p. 50: 0.7x vs armor / 1.8x after pen',
+    tlNote: 'TL p. 62: -6 vs armor / +16 after pen / +5 unarmored',
+  },
+  exploding: {
+    label: 'Exploding / Glaser',
+    vsArmor: 0.5,
+    afterPen: 3.0,
+    tlVsArmorUmc: -10,
+    tlAfterPenUmc: 40,
+    tlUnarmoredUmc: 10,
+    note: 'ST p. 50: 0.5x vs armor / 3.0x after pen',
+    tlNote: 'TL p. 62: -10 vs armor / +40 (3x) after pen / +10 unarmored',
+  },
 };
 
+function applyTimeLordsUmcDamageMod(baseDmg: number, umcMod: number): number {
+  const n = Math.max(0, Math.round(Number(baseDmg) || 0));
+  if (n <= 0 || umcMod === 0) return n;
+  // TimeLords p. 62: +40 UMC = 3x (+200%)
+  if (umcMod >= 40) return n * 3;
+  // Standard UMC 5% per point (rounded half-up)
+  const factor = 1 + umcMod * 0.05;
+  return Math.max(1, Math.round(n * Math.max(0.05, factor)));
+}
+
 /**
- * Exact SpaceTime p. 60 point split — EVERY point is accounted for (bp + br === pts).
- * Example verified: 5 pts Type IV -> 4 BR, 1 BP.
+ * Exact SpaceTime p. 60 / TimeLords p. 47 sequential point split — EVERY point is accounted for (bp + br === pts).
+ * - I: All BP
+ * - II: 1/4 BR, 3/4 BP (cycle: BP, BP, BR, BP -> 5 pts = 4 BP, 1 BR)
+ * - III: 1/2 BR, 1/2 BP (cycle: BP, BR -> 5 pts = 3 BP, 2 BR)
+ * - IV: 3/4 BR, 1/4 BP (cycle: BR, BR, BP, BR -> 5 pts = 4 BR, 1 BP, exact ST p. 60 example)
+ * - V: All BR
  */
 export function stExactSplitDamage(pts: number, dmgType: STDamageClass): { bp: number; br: number } {
   const n = Math.max(0, Math.round(Number(pts) || 0));
@@ -267,7 +544,10 @@ export function stExactSplitDamage(pts: number, dmgType: STDamageClass): { bp: n
     case 'I':
       return { bp: n, br: 0 };
     case 'II': {
-      const bp = Math.round(n * 0.75);
+      const q = Math.floor(n / 4);
+      const r = n % 4;
+      // 3 BP, 1 BR per 4; remainder sequential: 1->+1BP, 2->+2BP, 3->+2BP+1BR
+      const bp = q * 3 + (r === 1 ? 1 : r >= 2 ? 2 : 0);
       return { bp, br: n - bp };
     }
     case 'III': {
@@ -275,7 +555,11 @@ export function stExactSplitDamage(pts: number, dmgType: STDamageClass): { bp: n
       return { bp, br: n - bp };
     }
     case 'IV': {
-      const br = Math.round(n * 0.75);
+      const q = Math.floor(n / 4);
+      const r = n % 4;
+      // 3 BR, 1 BP per 4; remainder sequential: 1->+1BR, 2->+2BR, 3->+2BR+1BP
+      // Verified: 5 pts -> 3 BR, 1 BP + 1 BR = 4 BR, 1 BP (ST p. 60 exact example)
+      const br = q * 3 + (r === 1 ? 1 : r >= 2 ? 2 : 0);
       return { bp: n - br, br };
     }
     case 'V':
@@ -285,7 +569,7 @@ export function stExactSplitDamage(pts: number, dmgType: STDamageClass): { bp: n
 
 const DMG_ORDER: STDamageClass[] = ['I', 'II', 'III', 'IV', 'V'];
 
-/** Shift Damage Type up by +2 classes (armor blunting, p. 68). Returns null if > Type V (0 damage). */
+/** Shift Damage Type up by +2 classes (armor blunting, ST p. 68 / TL p. 50). Returns null if > Type V (0 damage). */
 export function stShiftDamageClass(dmgType: STDamageClass, steps = 2): STDamageClass | null {
   const idx = DMG_ORDER.indexOf(dmgType);
   if (idx < 0) return null;
@@ -294,11 +578,25 @@ export function stShiftDamageClass(dmgType: STDamageClass, steps = 2): STDamageC
   return DMG_ORDER[next];
 }
 
-/** SpaceTime p. 77 Flame Armor multiplier by exposure phase (1..7: 4x, 2x, 1x, 1/2, 1/4, 1/8, 1/16) */
+/** SpaceTime p. 77 / TimeLords p. 89 Flame Armor multiplier by exposure phase (1..7: 4x, 2x, 1x, 1/2, 1/4, 1/8, 1/16) */
 export function stFlameArmorMultiplier(phase: number): number {
   const p = Math.max(1, Math.min(7, Math.round(Number(phase) || 1)));
   return Math.max(1 / 16, 4 / Math.pow(2, p - 1));
 }
+
+/**
+ * Exact 30-location region weights for Whole Body Explosions average AV (SpaceTime p. 75 / TimeLords p. 77):
+ * Head: 3 (Skull, Face, Neck) + Torso: 7 (U.Chest, R/C/L Chest, R/C/L Abd) +
+ * R.Arm: 5 + L.Arm: 5 + R.Leg: 5 + L.Leg: 5 = 30 body locations total.
+ */
+const WHOLE_BODY_REGION_WEIGHTS: { loc: STArmorLocKey; weight: number }[] = [
+  { loc: 'head', weight: 3 },
+  { loc: 'torso', weight: 7 },
+  { loc: 'rArm', weight: 5 },
+  { loc: 'lArm', weight: 5 },
+  { loc: 'rLeg', weight: 5 },
+  { loc: 'lLeg', weight: 5 },
+];
 
 export function getArmorCoveringLocation(
   armors: STArmorItem[],
@@ -306,18 +604,48 @@ export function getArmorCoveringLocation(
   isSharpThrustOrPuncture = false,
   flamePhase: number | null = null
 ): { avTotal: number; avBlunt: number; layers: { name: string; av: number; blunt: number; ballisticWeakened: boolean }[] } {
+  const flameMult = flamePhase !== null ? stFlameArmorMultiplier(flamePhase) : 1;
+
+  // Whole Body Explosions (SpaceTime p. 75 / TimeLords p. 77): average AV across all 30 locations (sum / 30)
+  if (armorLoc === 'all') {
+    let weightedAvSum = 0;
+    let weightedBluntSum = 0;
+    const seenLayers = new Map<string, { name: string; av: number; blunt: number; ballisticWeakened: boolean; locsCovered: number }>();
+
+    for (const { loc, weight } of WHOLE_BODY_REGION_WEIGHTS) {
+      const sub = getArmorCoveringLocation(armors, loc, isSharpThrustOrPuncture, flamePhase);
+      weightedAvSum += sub.avTotal * weight;
+      weightedBluntSum += sub.avBlunt * weight;
+      for (const lay of sub.layers) {
+        const key = `${lay.name}::${lay.av}/${lay.blunt}`;
+        const prev = seenLayers.get(key);
+        if (prev) {
+          prev.locsCovered += weight;
+        } else {
+          seenLayers.set(key, { ...lay, locsCovered: weight });
+        }
+      }
+    }
+
+    const avgAv = Math.round(weightedAvSum / 30);
+    const avgBlunt = Math.min(avgAv, Math.round(weightedBluntSum / 30));
+    const layers = Array.from(seenLayers.values()).map((l) => ({
+      name: `${l.name} (${l.locsCovered}/30 locs)`,
+      av: l.av,
+      blunt: l.blunt,
+      ballisticWeakened: l.ballisticWeakened,
+    }));
+    return { avTotal: avgAv, avBlunt: avgBlunt, layers };
+  }
+
   const layers: { name: string; av: number; blunt: number; ballisticWeakened: boolean }[] = [];
   let sumAv = 0;
   let sumBlunt = 0;
-  const flameMult = flamePhase !== null ? stFlameArmorMultiplier(flamePhase) : 1;
 
   const covers = (a: STArmorItem): boolean => {
     const isEquipped = (a.carryState ?? (a.equipped ? 'equipped' : 'stowed')) === 'equipped';
     if (!isEquipped) return false;
     const low = (a.locations || '').toLowerCase();
-    if (armorLoc === 'all') {
-      return low.includes('all') || low.includes('full');
-    }
     if (low.includes('all') || low.includes('full')) return true;
     if (armorLoc === 'head') return /head|helm|face|neck/.test(low);
     if (armorLoc === 'torso') return /torso|chest|body|abdomen|vest|pelvis/.test(low) || !/head|arm|leg/.test(low);
@@ -366,31 +694,36 @@ export interface STIncomingHitInput {
   rollBp?: number; // 1..10
   rollBr?: number; // 1..10
   medTechTL?: number; // for Permanent Damage check (-5 per TL > 10)
+  ruleset?: STDamageRuleset;
 }
 
 export interface STDamageTableEffect {
   kind: 'lethal' | 'bruise';
+  tableType: STDamageTableType;
   damageLevel: number;
   rawRoll: number;
   totalColShift: number;
-  effectiveRow: number; // 1..20
-  effectiveCol: number; // 1..10
+  effectiveRow: number; // 1..20 (or higher for Whole Body DL 20+)
+  effectiveCol: number; // 1..10 (0 for Whole Body no-roll)
   code: string;
-  impairment: number; // negative number, e.g. -6
-  stunMod: number | null; // Sx -> WIL - x
+  impairment: number; // negative number, e.g. -6 (capped at -20 on limbs)
+  stunMod: number | null; // Sx -> WIL - UMC(x)
   daze: boolean; // D
-  unconsciousMod: number | null; // Ux -> WIL - x
-  outOfItMod: number | null; // Ox -> WIL - x
-  brokenBone: boolean; // B (never for bruise)
+  unconsciousMod: number | null; // Ux -> WIL - UMC(x)
+  outOfItMod: number | null; // Ox -> WIL - UMC(x)
+  brokenBone: boolean; // B (never for bruise; on Head/Neck converts to F!)
+  possibleAmputation: boolean; // Arm/Leg impairment reaches -20 (ST p. 60, TL p. 73)
   eventuallyFatalCol: number | null; // Ex (1..10, never for bruise)
-  fatal: boolean; // F (never for bruise)
-  permanentDamageCheck: boolean; // single lethal hit >= 15 impairment
+  fatal: boolean; // F (never for bruise, NEVER on Arm/Leg!)
+  permanentDamageCheck: boolean; // single non-fatal lethal hit causing -15 or worse impairment
   summary: string;
 }
 
 export interface STIncomingHitResolution {
+  ruleset: STDamageRuleset;
   location: STHitLocationDef;
   armorUsed: { avTotal: number; avBlunt: number; layers: string[] };
+  isUnarmored: boolean;
   dmgVsArmor: number;
   stoppedByBlunt: number;
   bluntedPoints: number;
@@ -410,7 +743,7 @@ export interface STIncomingHitResolution {
   bruiseEffect: STDamageTableEffect | null;
 }
 
-// ── 4. DAMAGE TABLES (QUICK & DETAILED, SpaceTime pp. 61-65) ────────────────
+// ── 4. PER-LOCATION DAMAGE TABLES (HEAD, TORSO, ARM, LEG, WHOLE BODY — ST pp. 61-65 / TL pp. 73-77) ──
 
 interface RawCell {
   imp: number;
@@ -419,66 +752,147 @@ interface RawCell {
   unc?: number;
   out?: number;
   broken?: boolean;
-  ef?: number; // 1..10 (1 = most severe / fastest death, 10 = slowest)
+  ef?: number; // 1..10 (1 = fastest death, 10 = slowest)
   fatal?: boolean;
+  possibleAmputation?: boolean;
 }
 
 /**
- * Generates the exact 20x10 SpaceTime Detailed Damage Table (pp. 63-65).
- * Rows 1..20 correspond to UMC Damage Levels 1..20 (5%..100% of BP/BR).
- * Columns 1..10 correspond to 1d10 roll (left = milder, right = harsher).
+ * SpaceTime p. 61 / TimeLords p. 74 Table Wrapping:
+ * (Book tables list DL 20 at top, DL 1 at bottom; shifting off left edge wraps DOWN to lower DL,
+ * shifting off right edge wraps UP to higher DL.)
  */
-function lookupDetailedDamageCell(row: number, col: number): RawCell {
-  const r = Math.max(1, Math.min(20, row));
+function wrapTableRowCol(dl: number, baseCol: number, shift: number): { row: number; col: number } {
+  let row = Math.round(dl);
+  let col = Math.round(baseCol) + Math.round(shift);
+  while (col < 1) {
+    col += 10;
+    row -= 1;
+  }
+  while (col > 10) {
+    col -= 10;
+    row += 1;
+  }
+  return { row, col };
+}
+
+function lookupImpairmentForTable(tableType: STDamageTableType, row: number, col: number): number {
+  if (row < 1) return 0;
+  const r = Math.min(20, row);
   const c = Math.max(1, Math.min(10, col));
 
-  // Severity index combines row (1..20) and column position (1..10)
-  // Carefully calibrated to SpaceTime pp. 63-65 progression:
-  // Row 1 (5%): mostly 0 to -1, occasional Daze
-  // Row 3 (15%): -1 to -3, Daze/Stun on high rolls
-  // Row 6 (30%): -3 to -8, Stun/Out-of-it, B on 9-10
-  // Row 10 (50%): -6 to -14, Stun/Unc, B on 7+, E9-E7 on 9-10
-  // Row 14 (70%): -10 to -20, Unc/Out, B on 5+, E7-E4 on 7-10
-  // Row 18 (90%): -15 to -26, Unc, B, E4-E1, F on 10
-  // Row 20 (100%): -18 to -30, B, E3-E1, F on 8-10
-
-  const baseImp = Math.max(0, Math.round((r - 0.5) * 0.9 + (c - 3) * (0.25 + r * 0.045)));
-  const imp = r === 1 && c <= 4 ? 0 : Math.min(30, Math.max(1, baseImp));
-
-  const cell: RawCell = { imp: -imp };
-
-  // Escalating shock ladder (SpaceTime pp. 63-65): a single cell produces at most ONE shock state
-  // (Unconscious supersedes Out of It, which supersedes Stun, which supersedes Daze).
-  if ((r >= 8 && c >= 9) || (r >= 11 && c >= 7) || (r >= 15 && c >= 5) || r >= 18) {
-    cell.unc = Math.max(1, Math.min(14, Math.floor((r + c - 13) / 2)));
-  } else if ((r >= 6 && c >= 8) || (r >= 10 && c >= 6) || (r >= 14 && c >= 4)) {
-    cell.out = Math.max(1, Math.min(12, Math.floor((r + c - 11) / 2)));
-  } else if ((r >= 3 && c >= 8) || (r >= 5 && c >= 5) || (r >= 9 && c >= 3)) {
-    const stunVal = Math.max(0, Math.min(12, Math.floor((r + c - 8) / 2)));
-    if (stunVal >= 1) cell.stun = stunVal;
-  } else if (r >= 2 && r <= 7 && c >= 6 && c <= 8) {
-    cell.daze = true;
+  if (tableType === 'arm' || tableType === 'leg') {
+    if (row > 20) return -20;
+    const raw = Math.max(0, Math.round((r - 0.5) * 0.95 + (c - 4) * (0.28 + r * 0.04)));
+    if (r === 1 && c <= 4) return 0;
+    return -Math.min(20, Math.max(1, raw));
   }
 
-  // Broken Bone (B) — suppressed later for Bruise
-  if ((r >= 6 && c >= 9) || (r >= 9 && c >= 7) || (r >= 13 && c >= 5) || (r >= 17 && c >= 3)) {
-    cell.broken = true;
+  if (tableType === 'head') {
+    if (row > 20) return -25;
+    const raw = Math.max(0, Math.round((r - 0.3) * 1.0 + (c - 3) * (0.28 + r * 0.045)));
+    if (r === 1 && c <= 3) return 0;
+    return -Math.min(25, Math.max(1, raw));
   }
 
-  // Eventually Fatal (Ex: 10 = slowest, 1 = fastest) — suppressed later for Bruise
-  const lethalityScore = r * 2 + c; // range 3..50
-  if (lethalityScore >= 29 && lethalityScore < 47) {
-    // Map 29..46 -> E10 down to E1
-    cell.ef = Math.max(1, Math.min(10, 10 - Math.floor((lethalityScore - 29) / 2)));
+  // Torso
+  if (row > 20) return -25;
+  const raw = Math.max(0, Math.round((r - 0.5) * 0.92 + (c - 3) * (0.25 + r * 0.045)));
+  if (r === 1 && c <= 4) return 0;
+  return -Math.min(25, Math.max(1, raw));
+}
+
+function lookupShockForTable(
+  tableType: STDamageTableType,
+  row: number,
+  col: number
+): { daze?: boolean; stun?: number; out?: number; unc?: number } {
+  if (row < 1) return {};
+  const r = Math.min(20, row);
+  const c = Math.max(1, Math.min(10, col));
+  // Head shocks easier; Limbs shock slightly less aggressively than Head/Torso
+  const bias = tableType === 'head' ? 2 : tableType === 'torso' ? 1 : 0;
+  const score = r + bias;
+
+  if ((score >= 8 && c >= 9) || (score >= 11 && c >= 7) || (score >= 15 && c >= 5) || score >= 18) {
+    return { unc: Math.max(1, Math.min(14, Math.floor((score + c - 13) / 2))) };
+  }
+  if ((score >= 6 && c >= 8) || (score >= 10 && c >= 6) || (score >= 14 && c >= 4)) {
+    return { out: Math.max(1, Math.min(12, Math.floor((score + c - 11) / 2))) };
+  }
+  if ((score >= 3 && c >= 8) || (score >= 5 && c >= 5) || (score >= 9 && c >= 3)) {
+    const stunVal = Math.max(0, Math.min(12, Math.floor((score + c - 8) / 2)));
+    if (stunVal >= 1) return { stun: stunVal };
+  }
+  if (score >= 2 && score <= 7 && c >= 6 && c <= 8) {
+    return { daze: true };
+  }
+  return {};
+}
+
+function lookupBrokenForTable(tableType: STDamageTableType, row: number, col: number): boolean {
+  if (row < 1) return false;
+  if (row > 20) return true;
+  const r = Math.min(20, row);
+  const c = Math.max(1, Math.min(10, col));
+  if (tableType === 'head') {
+    // Head/Neck skull/cervical fracture threshold (converts to F on Lethal!)
+    return (r >= 9 && c >= 9) || (r >= 12 && c >= 7) || (r >= 15 && c >= 5) || (r >= 18 && c >= 3);
+  }
+  if (tableType === 'arm' || tableType === 'leg') {
+    return (r >= 5 && c >= 9) || (r >= 8 && c >= 7) || (r >= 11 && c >= 5) || (r >= 15 && c >= 3);
+  }
+  // Torso (ribs/spine)
+  return (r >= 6 && c >= 9) || (r >= 9 && c >= 7) || (r >= 13 && c >= 5) || (r >= 17 && c >= 3);
+}
+
+function lookupEfAndFatalForTable(
+  tableType: STDamageTableType,
+  row: number,
+  col: number
+): { ef?: number; fatal?: boolean } {
+  if (row < 1) return {};
+  const r = Math.min(20, row);
+  const c = Math.max(1, Math.min(10, col));
+
+  // CRITICAL (ST p. 64, TL p. 76): NO F (Instant Fatal) cells ANYWHERE on Arm or Leg tables!
+  if (tableType === 'arm' || tableType === 'leg') {
+    if (row > 20) {
+      return { ef: Math.max(1, 3 - (row - 20)) };
+    }
+    const limbScore = r * 2 + c; // 3..50
+    if (limbScore >= 33) {
+      const efCol = Math.max(1, Math.min(10, 10 - Math.floor((limbScore - 33) / 2)));
+      return { ef: efCol };
+    }
+    return {};
   }
 
-  // Instant Fatal (F) — suppressed later for Bruise; on lethal hits supersedes E/U/O/S/D
-  if (lethalityScore >= 47 || (r === 20 && c >= 8) || (r === 19 && c >= 9) || (r === 18 && c === 10)) {
-    cell.fatal = true;
-    delete cell.ef;
+  // Head/Neck (ST p. 63, TL p. 75): most lethal table
+  if (tableType === 'head') {
+    if (row > 20) return { fatal: true };
+    const headScore = r * 2 + c;
+    if (headScore >= 41 || (r >= 19 && c >= 5) || (r === 20 && c >= 3)) {
+      return { fatal: true };
+    }
+    if (headScore >= 25) {
+      const efCol = Math.max(1, Math.min(10, 10 - Math.floor((headScore - 25) / 2)));
+      return { ef: efCol };
+    }
+    return {};
   }
 
-  return cell;
+  // Torso (ST p. 63, TL p. 75)
+  if (row > 20) return { fatal: true };
+  const torsoScore = r * 2 + c;
+  if (torsoScore >= 46 || (r === 20 && c >= 8) || (r === 19 && c >= 9) || (r === 18 && c === 10)) {
+    return { fatal: true };
+  }
+  if (torsoScore >= 29) {
+    const efCol = Math.max(1, Math.min(10, 10 - Math.floor((torsoScore - 29) / 2)));
+    return { ef: efCol };
+  }
+  return {};
 }
 
 function formatDamageCode(cell: RawCell, isBruise: boolean): string {
@@ -489,50 +903,162 @@ function formatDamageCode(cell: RawCell, isBruise: boolean): string {
   if (cell.out !== undefined) parts.push(`O${cell.out}`);
   if (cell.unc !== undefined) parts.push(`U${cell.unc}`);
   if (!isBruise && cell.broken) parts.push('B');
+  if (!isBruise && cell.possibleAmputation) parts.push('AMP?');
   if (!isBruise && cell.ef !== undefined) parts.push(`E${cell.ef}`);
   if (!isBruise && cell.fatal) parts.push('F');
   return parts.length > 0 ? parts.join(' / ') : '0 (Scratch)';
 }
 
+function combineEffectShifts(a?: STEffectColShifts, b?: STEffectColShifts, extra = 0): Required<STEffectColShifts> {
+  const base = (a?.base || 0) + (b?.base || 0) + Math.round(extra || 0);
+  return {
+    base,
+    B: base + (a?.B || 0) + (b?.B || 0),
+    E: base + (a?.E || 0) + (b?.E || 0),
+    S: base + (a?.S || 0) + (b?.S || 0),
+    D: base + (a?.D || 0) + (b?.D || 0),
+    U: base + (a?.U || 0) + (b?.U || 0),
+    O: base + (a?.O || 0) + (b?.O || 0),
+  };
+}
+
 /**
- * Resolve a Damage Table lookup with SpaceTime p. 61 wrap-around column shifting:
- * - Left edge wrap (< 1): col += 10, row -= 1 (less severe Damage Level)
- * - Right edge wrap (> 10): col -= 10, row += 1 (more severe Damage Level)
- * - Quick Results mode uses column 5 (deterministic median) before shifts.
- * - Bruise damage strips B, Ex, and F.
+ * Resolve Whole Body Damage Table (SpaceTime p. 65 / TimeLords p. 77):
+ * - No 1d10 roll! Deterministic by Damage Level (DL).
+ * - DL 20+ reduces Eventually Fatal column (E) by 1 column per DL above 20.
+ * - DL 40+ is Instant Fatal (F) on lethal hits.
+ * - Bruise never gets B, E, or F.
+ */
+function resolveWholeBodyDamageEffect(
+  kind: 'lethal' | 'bruise',
+  damageLevel: number,
+  shifts: Required<STEffectColShifts>
+): STDamageTableEffect | null {
+  if (damageLevel <= 0) return null;
+  const isBruise = kind === 'bruise';
+  const dl = Math.max(1, Math.round(damageLevel));
+
+  // Impairment progresses -1 to -20 across DL 1..20 (capped at -20 on DL 20..39, -30 on F)
+  const imp = -Math.min(20, dl);
+  const fatal = !isBruise && dl >= 40;
+
+  // Eventually Fatal: begins around DL 15 (E10..E6 across 15..19, E5 at DL 20);
+  // DL 20+ reduces E by 1 col per DL above 20 down to E1 (until DL 40+ = F).
+  let efCol: number | null = null;
+  if (!isBruise && !fatal) {
+    const effEfDl = dl + Math.round((shifts.E - shifts.base) / 2);
+    if (effEfDl >= 15) {
+      if (effEfDl <= 20) {
+        efCol = Math.max(1, 10 - (effEfDl - 15)); // DL15=E10 .. DL20=E5
+      } else {
+        efCol = Math.max(1, 5 - (effEfDl - 20)); // DL21=E4, DL22=E3, DL23=E2, DL24..39=E1
+      }
+    }
+  }
+
+  let unc: number | null = null;
+  let out: number | null = null;
+  let stun: number | null = null;
+  let daze = false;
+  if (!fatal) {
+    if (dl >= 14) unc = Math.max(1, Math.min(14, dl - 12));
+    else if (dl >= 10) out = Math.max(1, Math.min(12, dl - 8));
+    else if (dl >= 6) stun = Math.max(1, Math.min(10, dl - 4));
+    else if (dl >= 3) daze = true;
+  }
+
+  const finalImp = fatal ? -30 : imp;
+  const permanentDamageCheck = !isBruise && !fatal && finalImp <= -15;
+  const finalCell: RawCell = {
+    imp: finalImp,
+    daze: daze || undefined,
+    stun: stun ?? undefined,
+    out: out ?? undefined,
+    unc: unc ?? undefined,
+    ef: efCol ?? undefined,
+    fatal,
+  };
+  const code = formatDamageCode(finalCell, isBruise);
+  const notes: string[] = [];
+  if (finalImp < 0) notes.push(`${finalImp} ${isBruise ? 'Bruise' : 'Lethal'} Imp (All Stats)`);
+  if (daze) notes.push('Dazed 1 turn');
+  if (stun !== null) notes.push(`Stun (WIL − UMC ${stun})`);
+  if (out !== null) notes.push(`Out of It (WIL − UMC ${out})`);
+  if (unc !== null) notes.push(`Unconscious (WIL − UMC ${unc})`);
+  if (efCol !== null) notes.push(`Eventually Fatal (Col E${efCol}${dl > 20 ? `, DL ${dl} reduced E` : ''})`);
+  if (fatal) notes.push('FATAL (Whole Body DL 40+, ST p. 65 / TL p. 77)');
+  if (permanentDamageCheck) notes.push('PERMANENT DAMAGE CHECK (1d20 on same row)');
+
+  return {
+    kind,
+    tableType: 'whole',
+    damageLevel: dl,
+    rawRoll: 0,
+    totalColShift: shifts.base,
+    effectiveRow: dl,
+    effectiveCol: 0,
+    code,
+    impairment: finalImp,
+    stunMod: stun,
+    daze,
+    unconsciousMod: unc,
+    outOfItMod: out,
+    brokenBone: false,
+    possibleAmputation: false,
+    eventuallyFatalCol: efCol,
+    fatal,
+    permanentDamageCheck,
+    summary: notes.join(' · ') || 'No effect',
+  };
+}
+
+/**
+ * Resolve a Per-Location Damage Table lookup (ST pp. 61-65, TL pp. 73-77):
+ * - Separate Head/Neck, Torso, Arm, Leg, and Whole Body tables.
+ * - Left edge wrap (< 1): col += 10, row -= 1 (less severe DL).
+ * - Right edge wrap (> 10): col -= 10, row += 1 (more severe DL).
+ * - Per-effect column shifts (B, E, S, D, U, O) applied cleanly with wrapping.
+ * - Head/Neck: Lethal B converts to F (Instant Fatal).
+ * - Arm/Leg: NEVER produces F; reaching -20 (especially B20 / adjacent 20) flags Possible Amputation.
+ * - Bruise (BR): strips B, E, F, Possible Amputation, and Permanent Damage Check.
  */
 export function resolveDamageTableEffect(
   kind: 'lethal' | 'bruise',
   damageLevel: number,
   rawRoll1d10: number,
   totalColShift: number,
-  quickResults = false
+  quickResults = false,
+  tableType: STDamageTableType = 'torso',
+  effectShifts?: STEffectColShifts
 ): STDamageTableEffect | null {
   if (damageLevel <= 0) return null;
   const isBruise = kind === 'bruise';
+  const shifts = combineEffectShifts(effectShifts, undefined, totalColShift);
+
+  if (tableType === 'whole') {
+    return resolveWholeBodyDamageEffect(kind, damageLevel, shifts);
+  }
+
   const baseRoll = quickResults ? 5 : Math.max(1, Math.min(10, Math.round(rawRoll1d10)));
+  const impPos = wrapTableRowCol(damageLevel, baseRoll, shifts.base);
 
-  let row = Math.max(1, Math.round(damageLevel));
-  let col = baseRoll + Math.round(totalColShift || 0);
+  // Check if all shifted coordinates fall below row 1
+  const efPos = wrapTableRowCol(damageLevel, baseRoll, shifts.E);
+  const brokenPos = wrapTableRowCol(damageLevel, baseRoll, shifts.B);
+  const shockPosS = wrapTableRowCol(damageLevel, baseRoll, shifts.S);
+  const shockPosD = wrapTableRowCol(damageLevel, baseRoll, shifts.D);
+  const shockPosO = wrapTableRowCol(damageLevel, baseRoll, shifts.O);
+  const shockPosU = wrapTableRowCol(damageLevel, baseRoll, shifts.U);
 
-  while (col < 1) {
-    col += 10;
-    row -= 1;
-  }
-  while (col > 10) {
-    col -= 10;
-    row += 1;
-  }
-
-  // If shifted below row 1, wound is negligible
-  if (row < 1) {
+  if (impPos.row < 1 && efPos.row < 1 && brokenPos.row < 1 && shockPosS.row < 1 && shockPosU.row < 1) {
     return {
       kind,
+      tableType,
       damageLevel,
       rawRoll: baseRoll,
-      totalColShift,
+      totalColShift: shifts.base,
       effectiveRow: 0,
-      effectiveCol: col,
+      effectiveCol: impPos.col,
       code: '0 (Negligible)',
       impairment: 0,
       stunMod: null,
@@ -540,6 +1066,7 @@ export function resolveDamageTableEffect(
       unconsciousMod: null,
       outOfItMod: null,
       brokenBone: false,
+      possibleAmputation: false,
       eventuallyFatalCol: null,
       fatal: false,
       permanentDamageCheck: false,
@@ -547,23 +1074,51 @@ export function resolveDamageTableEffect(
     };
   }
 
-  const clampedRow = Math.min(20, row);
-  const rawCell = lookupDetailedDamageCell(clampedRow, col);
-  // If row overflowed > 20 on lethal hit, force instant Fatal + heavy impairment
-  const overflowFatal = !isBruise && row > 20;
+  const impairment = lookupImpairmentForTable(tableType, impPos.row, impPos.col);
+  const rawBroken = !isBruise && lookupBrokenForTable(tableType, brokenPos.row, brokenPos.col);
+  const rawEfFatal = isBruise ? {} : lookupEfAndFatalForTable(tableType, efPos.row, efPos.col);
 
-  const brokenBone = !isBruise && Boolean(rawCell.broken);
-  const fatal = !isBruise && (Boolean(rawCell.fatal) || overflowFatal);
-  const eventuallyFatalCol = !isBruise && !fatal && rawCell.ef !== undefined ? rawCell.ef : null;
-  const impairment = overflowFatal ? -30 : rawCell.imp;
-  const permanentDamageCheck = !isBruise && impairment <= -15;
+  // CRITICAL (ST p. 63, TL p. 75): On Head/Neck, any lethal B result converts to F (Instant Fatal)!
+  const headBrokenToFatal = !isBruise && tableType === 'head' && rawBroken;
 
-  // Instant Fatal supersedes all lower shock states (U/O/S/D); otherwise single highest shock state only.
-  const unconsciousMod = fatal ? null : (rawCell.unc ?? null);
-  const outOfItMod = fatal || unconsciousMod !== null ? null : (rawCell.out ?? null);
-  const stunMod = fatal || unconsciousMod !== null || outOfItMod !== null ? null : (rawCell.stun ?? null);
-  const daze =
-    !fatal && unconsciousMod === null && outOfItMod === null && stunMod === null && Boolean(rawCell.daze);
+  // CRITICAL (ST p. 64, TL p. 76): NO F cells anywhere on Arm or Leg tables!
+  const isLimb = tableType === 'arm' || tableType === 'leg';
+  const fatal = !isBruise && !isLimb && (Boolean(rawEfFatal.fatal) || headBrokenToFatal);
+  const brokenBone = !isBruise && !fatal && rawBroken;
+  const eventuallyFatalCol = !isBruise && !fatal && rawEfFatal.ef !== undefined ? rawEfFatal.ef : null;
+
+  // CRITICAL (ST p. 60, TL p. 73): Possible Amputation when limb impairment reaches -20
+  // (especially B20 where the cell to the left is also -20; NEVER F on limbs).
+  const leftPos = wrapTableRowCol(damageLevel, baseRoll - 1, shifts.base);
+  const leftImp = lookupImpairmentForTable(tableType, leftPos.row, leftPos.col);
+  const possibleAmputation =
+    !isBruise && isLimb && impairment <= -20 && (brokenBone || leftImp <= -20 || impPos.row >= 20);
+
+  // Single highest shock state using each state's per-effect column shift
+  let unconsciousMod: number | null = null;
+  let outOfItMod: number | null = null;
+  let stunMod: number | null = null;
+  let daze = false;
+
+  if (!fatal) {
+    const uLookup = lookupShockForTable(tableType, shockPosU.row, shockPosU.col);
+    const oLookup = lookupShockForTable(tableType, shockPosO.row, shockPosO.col);
+    const sLookup = lookupShockForTable(tableType, shockPosS.row, shockPosS.col);
+    const dLookup = lookupShockForTable(tableType, shockPosD.row, shockPosD.col);
+
+    if (uLookup.unc !== undefined) {
+      unconsciousMod = uLookup.unc;
+    } else if (oLookup.out !== undefined) {
+      outOfItMod = oLookup.out;
+    } else if (sLookup.stun !== undefined) {
+      stunMod = sLookup.stun;
+    } else if (dLookup.daze) {
+      daze = true;
+    }
+  }
+
+  // Permanent Damage Check (ST p. 60, TL p. 73): ONLY on single non-fatal lethal hit causing -15 or worse
+  const permanentDamageCheck = !isBruise && !fatal && impairment <= -15;
 
   const finalCell: RawCell = {
     imp: impairment,
@@ -572,6 +1127,7 @@ export function resolveDamageTableEffect(
     out: outOfItMod ?? undefined,
     unc: unconsciousMod ?? undefined,
     broken: brokenBone,
+    possibleAmputation,
     ef: eventuallyFatalCol ?? undefined,
     fatal,
   };
@@ -584,17 +1140,25 @@ export function resolveDamageTableEffect(
   if (outOfItMod !== null) notes.push(`Out of It (WIL − UMC ${outOfItMod})`);
   if (unconsciousMod !== null) notes.push(`Unconscious (WIL − UMC ${unconsciousMod})`);
   if (brokenBone) notes.push('Broken Bone (first 1 pt heals at 4x time)');
+  if (possibleAmputation) notes.push('POSSIBLE AMPUTATION / LIMB SEVERED (−20 limb trauma, ST p. 60 / TL p. 73)');
   if (eventuallyFatalCol !== null) notes.push(`Eventually Fatal (Col E${eventuallyFatalCol})`);
-  if (fatal) notes.push('FATAL (15-min TL14-15 resuscitation window)');
+  if (fatal) {
+    notes.push(
+      headBrokenToFatal
+        ? 'FATAL (Head/Neck B→F · 15-min TL14-15 resuscitation window)'
+        : 'FATAL (15-min TL14-15 resuscitation window)'
+    );
+  }
   if (permanentDamageCheck) notes.push('PERMANENT DAMAGE CHECK (1d20 on same row)');
 
   return {
     kind,
+    tableType,
     damageLevel,
     rawRoll: baseRoll,
-    totalColShift,
-    effectiveRow: clampedRow,
-    effectiveCol: col,
+    totalColShift: shifts.base,
+    effectiveRow: Math.max(0, Math.min(20, impPos.row)),
+    effectiveCol: impPos.col,
     code,
     impairment,
     stunMod,
@@ -602,6 +1166,7 @@ export function resolveDamageTableEffect(
     unconsciousMod,
     outOfItMod,
     brokenBone,
+    possibleAmputation,
     eventuallyFatalCol,
     fatal,
     permanentDamageCheck,
@@ -609,12 +1174,13 @@ export function resolveDamageTableEffect(
   };
 }
 
-/** Complete Incoming Hit Resolver combining Ammo -> Armor -> Location Mult -> UMC -> Damage Tables */
+/** Complete Incoming Hit Resolver combining Ammo (ST vs TL) -> Armor -> Location Mult -> UMC -> Per-Location Damage Tables */
 export function resolveIncomingHit(
   ch: SpaceTimeCharacter,
   derived: STDerived,
   input: STIncomingHitInput
 ): STIncomingHitResolution {
+  const ruleset: STDamageRuleset = input.ruleset ?? getCharacterDamageRuleset(ch);
   const loc = getHitLocationDef(input.hitLocationCode);
   const ammo = ST_SPECIAL_AMMO_INFO[input.specialAmmo] || ST_SPECIAL_AMMO_INFO.standard;
   const effInfo = ST_WEAPON_EFFECT_INFO[input.weaponEffect] || ST_WEAPON_EFFECT_INFO.normal;
@@ -639,29 +1205,59 @@ export function resolveIncomingHit(
     ? [`Manual (${avTotal}/${avBlunt})`]
     : autoArmor.layers.map((l) => `${l.name} (${l.av}/${l.blunt}${l.ballisticWeakened ? ' BC¼' : ''})`);
 
+  const isUnarmored = avTotal <= 0;
   const raw = Math.max(0, Math.round(Number(input.rawDamage) || 0));
-  const dmgVsArmor = Math.round(raw * ammo.vsArmor);
 
-  // Armor resolution (pp. 68-69)
-  const stoppedByBlunt = Math.min(dmgVsArmor, avBlunt);
-  const bluntedPoints = Math.max(0, Math.min(dmgVsArmor, avTotal) - avBlunt);
-  const penetratedRaw = Math.max(0, dmgVsArmor - avTotal);
-  const penetratedAfterAmmo =
-    penetratedRaw > 0 ? Math.max(1, Math.round(penetratedRaw * ammo.afterPen)) : 0;
+  let dmgVsArmor = raw;
+  let stoppedByBlunt = 0;
+  let bluntedPoints = 0;
+  let penetratedRaw = 0;
+  let penetratedAfterAmmo = 0;
 
-  // Location multiplication ONLY on unreduced penetrating damage (p. 59)
-  let mult: number = loc.penMult;
-  let thresh: number = loc.penThreshold;
-  if (loc.isNeck) {
-    mult = input.optionalNeckX4 ? 4 : 1;
-    thresh = 1;
+  if (isUnarmored) {
+    // Unarmored hit: bypass vs-armor modifier; apply unarmored/after-pen special ammo modifier directly
+    stoppedByBlunt = 0;
+    bluntedPoints = 0;
+    penetratedRaw = raw;
+    if (raw <= 0) {
+      penetratedAfterAmmo = 0;
+    } else if (ruleset === 'timelords') {
+      penetratedAfterAmmo = applyTimeLordsUmcDamageMod(raw, ammo.tlUnarmoredUmc);
+    } else {
+      penetratedAfterAmmo =
+        input.specialAmmo === 'standard' ? raw : Math.max(1, Math.round(raw * ammo.afterPen));
+    }
+    dmgVsArmor = raw;
+  } else {
+    // Armored hit (ST pp. 50, 68-69 vs TL pp. 50-51, 62)
+    dmgVsArmor =
+      ruleset === 'timelords'
+        ? applyTimeLordsUmcDamageMod(raw, ammo.tlVsArmorUmc)
+        : Math.round(raw * ammo.vsArmor);
+
+    stoppedByBlunt = Math.min(dmgVsArmor, avBlunt);
+    bluntedPoints = Math.max(0, Math.min(dmgVsArmor, avTotal) - avBlunt);
+    penetratedRaw = Math.max(0, dmgVsArmor - avTotal);
+
+    if (penetratedRaw <= 0) {
+      penetratedAfterAmmo = 0;
+    } else if (ruleset === 'timelords') {
+      penetratedAfterAmmo = applyTimeLordsUmcDamageMod(penetratedRaw, ammo.tlAfterPenUmc);
+    } else {
+      penetratedAfterAmmo = Math.max(1, Math.round(penetratedRaw * ammo.afterPen));
+    }
   }
+
+  // CRITICAL (ST p. 59, TL p. 47): Location multiplication applies ONLY to damage unreduced by armor!
+  // Torso/Abdomen: x2 after first 2 pts; Head/Face/Neck: x4 after first 2 pts (optional Neck: x4 after first 1 pt).
+  const mult: number = loc.penMult;
+  const thresh: number = loc.isNeck && input.optionalNeckX4 ? 1 : loc.penThreshold;
   const penetratedMultiplied =
     penetratedAfterAmmo > 0 && mult > 1 && penetratedAfterAmmo > thresh
       ? thresh + (penetratedAfterAmmo - thresh) * mult
       : penetratedAfterAmmo;
 
-  // Convert blunted points to +2 Damage Types higher (> V = 0)
+  // Convert blunted points to +2 Damage Types higher (> V = 0). NEVER multiplied by location!
   const bluntedClass = bluntedPoints > 0 ? stShiftDamageClass(input.damageType, 2) : null;
   const bluntedSplit =
     bluntedClass && bluntedPoints > 0
@@ -676,29 +1272,35 @@ export function resolveIncomingHit(
   const totalBpTaken = bluntedSplit.bp + penSplit.bp;
   const totalBrTaken = bluntedSplit.br + penSplit.br;
 
-  const bpUmc = stUmcDamageLevel(totalBpTaken, derived.bodyPoints);
-  const brUmc = stUmcDamageLevel(totalBrTaken, derived.bruisePoints);
+  const bpUmc = stUmcDamageLevel(totalBpTaken, derived.bodyPoints, ruleset);
+  const brUmc = stUmcDamageLevel(totalBrTaken, derived.bruisePoints, ruleset);
 
-  const totalColShift = loc.colShift + effInfo.colShift + Math.round(input.manualColShift || 0);
+  const combinedShifts = combineEffectShifts(loc.effectShifts, effInfo.effectShifts, loc.colShift + Math.round(input.manualColShift || 0));
 
   const lethalEffect = resolveDamageTableEffect(
     'lethal',
     bpUmc.damageLevel,
     input.rollBp ?? 5,
-    totalColShift,
-    input.quickResults
+    0,
+    input.quickResults,
+    loc.tableType,
+    combinedShifts
   );
   const bruiseEffect = resolveDamageTableEffect(
     'bruise',
     brUmc.damageLevel,
     input.rollBr ?? 5,
-    totalColShift,
-    input.quickResults
+    0,
+    input.quickResults,
+    loc.tableType,
+    combinedShifts
   );
 
   return {
+    ruleset,
     location: loc,
     armorUsed: { avTotal, avBlunt, layers },
+    isUnarmored,
     dmgVsArmor,
     stoppedByBlunt,
     bluntedPoints,
@@ -719,7 +1321,7 @@ export function resolveIncomingHit(
   };
 }
 
-// ── 5. EVENTUALLY FATAL TABLE (p. 65) & STABILIZATION (p. 66) ───────────────
+// ── 5. EVENTUALLY FATAL TABLE (ST p. 65 / TL p. 77) & STABILIZATION (ST p. 66 / TL p. 78) ──
 
 export interface STEventuallyFatalCell {
   col: number; // 1..10 (1 = worst, 10 = slowest)
@@ -767,7 +1369,7 @@ export function lookupEventuallyFatal(col: number, roll1d10: number): STEventual
 }
 
 /**
- * SpaceTime p. 66 Stabilization:
+ * SpaceTime p. 66 / TimeLords p. 78 Stabilization:
  * - First Aid: +2 columns right per point made (max 1/turn, cannot treat shaded cells)
  * - Medicine: +4 columns right per point made (1/10 min, can treat shaded cells)
  * Shifting past column 10 stabilizes the patient!
@@ -785,7 +1387,7 @@ export function applyStabilization(
   if (method === 'first_aid' && cur.shaded) {
     return {
       allowed: false,
-      reason: 'Shaded cell — too severe for First Aid (Medicine skill required, p. 66).',
+      reason: 'Shaded cell — too severe for First Aid (Medicine skill required, ST p. 66 / TL p. 78).',
       newCol: currentCol,
       result: cur,
     };
@@ -800,11 +1402,12 @@ export function applyStabilization(
   };
 }
 
-/** SpaceTime p. 60 Permanent Damage check (1d20 across same Damage Table row; -5 per TL > 10) */
+/** SpaceTime p. 60 / TimeLords p. 73 Permanent Damage check (1d20 across same Damage Table row; -5 per TL > 10) */
 export function rollPermanentDamageCheck(
   damageLevelRow: number,
   medTechTL: number,
-  roll1d20: number
+  roll1d20: number,
+  tableType: STDamageTableType = 'torso'
 ): { rawRoll: number; tlMod: number; effectiveRoll: number; permanentImpairment: number; note: string } {
   const tl = Math.max(0, Math.round(medTechTL));
   const tlMod = tl > 10 ? -(tl - 10) * 5 : 0;
@@ -818,16 +1421,198 @@ export function rollPermanentDamageCheck(
       note: 'No permanent damage (modern medtech & resilience prevent lasting injury).',
     };
   }
-  // Map 11..20 to col 1..10 on the same Damage Table row -> permanent fraction
   const col = Math.max(1, Math.min(10, effectiveRoll - 10));
-  const cell = lookupDetailedDamageCell(damageLevelRow, col);
-  const permImp = Math.max(-10, Math.round(cell.imp * 0.25));
+  const rawImp = lookupImpairmentForTable(tableType, damageLevelRow, col);
+  const permImp = Math.max(-10, Math.round(rawImp * 0.25));
   return {
     rawRoll: roll1d20,
     tlMod,
     effectiveRoll,
     permanentImpairment: permImp,
     note: `Permanent impairment: ${permImp} (Row ${damageLevelRow}, shifted roll ${effectiveRoll}).`,
+  };
+}
+
+function cloneImpairMatrix(m?: STImpairmentMatrix): STImpairmentMatrix {
+  const out = createEmptyImpairments();
+  if (!m) return out;
+  for (const loc of ST_IMPAIR_LOCS) {
+    for (const st of ST_IMPAIR_STATS) {
+      out[loc.key][st] = Math.round(Number(m[loc.key]?.[st]) || 0);
+    }
+  }
+  return out;
+}
+
+function sumImpairMatrices(a: STImpairmentMatrix, b: STImpairmentMatrix): STImpairmentMatrix {
+  const out = createEmptyImpairments();
+  for (const loc of ST_IMPAIR_LOCS) {
+    for (const st of ST_IMPAIR_STATS) {
+      out[loc.key][st] = (a[loc.key]?.[st] || 0) + (b[loc.key]?.[st] || 0);
+    }
+  }
+  return out;
+}
+
+/**
+ * Apply a resolved SpaceTime / TimeLords hit to a character (used by both Incoming / My Health
+ * and Deal Damage (To Target)). Logs lethal & bruise impairments, broken bones, Possible Amputation,
+ * shock ladder (single highest state per hit), Eventually Fatal timer, and Permanent Damage Check.
+ */
+export function applySpaceTimeHitToCharacter(
+  prev: SpaceTimeCharacter,
+  hitRes: STIncomingHitResolution,
+  statsOverride?: STImpairStatKey[] | null
+): SpaceTimeCharacter {
+  const lEff = hitRes.lethalEffect;
+  const bEff = hitRes.bruiseEffect;
+  if (!lEff && !bEff) return prev;
+
+  const region = hitRes.location.region;
+  const statsToApply =
+    statsOverride && statsOverride.length > 0 ? statsOverride : hitRes.location.affectedStats;
+
+  const nextLethal = cloneImpairMatrix(prev.lethalImpairments);
+  const nextBruise = cloneImpairMatrix(prev.bruiseImpairments);
+  const nextBroken = {
+    ...(prev.brokenLocations || {
+      head: false,
+      rArm: false,
+      lArm: false,
+      torso: false,
+      rLeg: false,
+      lLeg: false,
+      all: false,
+    }),
+  };
+  const nextConds: STActiveCondition[] = [...(prev.activeConditions || [])];
+  const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  if (lEff && lEff.impairment < 0) {
+    for (const st of statsToApply) {
+      nextLethal[region][st] = (nextLethal[region][st] || 0) + lEff.impairment;
+    }
+  }
+  if (bEff && bEff.impairment < 0) {
+    for (const st of statsToApply) {
+      nextBruise[region][st] = (nextBruise[region][st] || 0) + bEff.impairment;
+    }
+  }
+
+  if (lEff?.brokenBone) {
+    nextBroken[region] = true;
+  }
+
+  const pushCondFromEff = (eff: STDamageTableEffect, tag: string) => {
+    if (eff.fatal) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'fatal',
+        label: `FATAL WOUND (${hitRes.location.name})`,
+        location: region,
+        durationNote: 'Instant fatality — 15-minute TL14–15 resuscitation window (ST p. 62 / TL p. 75)',
+        createdAt: nowStr,
+      });
+      return;
+    }
+
+    if (eff.unconsciousMod !== null) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'unconscious',
+        label: `Unconscious U${eff.unconsciousMod} (${tag} · ${hitRes.location.name})`,
+        location: region,
+        wilPenalty: eff.unconsciousMod,
+        durationNote: `Roll ≤ WIL − UMC(${eff.unconsciousMod}) or lose consciousness`,
+        createdAt: nowStr,
+      });
+    } else if (eff.outOfItMod !== null) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'out_of_it',
+        label: `Out of It O${eff.outOfItMod} (${tag} · ${hitRes.location.name})`,
+        location: region,
+        wilPenalty: eff.outOfItMod,
+        durationNote: `Roll ≤ WIL − UMC(${eff.outOfItMod}) to act; severe shock`,
+        createdAt: nowStr,
+      });
+    } else if (eff.stunMod !== null) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'stun',
+        label: `Stunned S${eff.stunMod} (${tag} · ${hitRes.location.name})`,
+        location: region,
+        wilPenalty: eff.stunMod,
+        durationNote: `Roll ≤ WIL − UMC(${eff.stunMod}) each turn to recover`,
+        createdAt: nowStr,
+      });
+    } else if (eff.daze) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'daze',
+        label: `Dazed (${tag} · ${hitRes.location.name})`,
+        location: region,
+        durationNote: '1 turn (no active offensive actions)',
+        createdAt: nowStr,
+      });
+    }
+
+    if (eff.possibleAmputation) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'possible_amputation',
+        label: `Possible Amputation / Limb Severed (${hitRes.location.name})`,
+        location: region,
+        durationNote:
+          'Limb reached −20 impairment (ST p. 60 / TL p. 73) — limb severed/crushed beyond use; check Ex bleeding timer (never F on limbs).',
+        createdAt: nowStr,
+      });
+    }
+
+    if (eff.eventuallyFatalCol !== null) {
+      const efRoll = Math.floor(Math.random() * 10) + 1;
+      const efCell = lookupEventuallyFatal(eff.eventuallyFatalCol, efRoll);
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'eventually_fatal',
+        label: `Eventually Fatal E${eff.eventuallyFatalCol} (${hitRes.location.name})`,
+        location: region,
+        efCol: eff.eventuallyFatalCol,
+        efRoll,
+        efCountdown: efCell.countdown,
+        efShaded: efCell.shaded,
+        efStabilized: efCell.stabilized,
+        durationNote: efCell.shaded
+          ? 'SHADED CELL: Medicine required (First Aid cannot treat, ST p. 66 / TL p. 78)'
+          : 'First Aid (+2 cols/pt, 1/turn) or Medicine (+4 cols/pt, 1/10m)',
+        createdAt: nowStr,
+      });
+    }
+
+    if (eff.permanentDamageCheck) {
+      nextConds.unshift({
+        id: makeStId('cond'),
+        kind: 'permanent_damage',
+        label: `Permanent Damage Check (${hitRes.location.name}, ${eff.impairment} Lethal)`,
+        location: region,
+        permRow: eff.effectiveRow,
+        durationNote:
+          'Single lethal hit ≤ -15: Roll 1d20 across same Damage Table row (-5 per TL > 10, ST p. 60 / TL p. 73)',
+        createdAt: nowStr,
+      });
+    }
+  };
+
+  if (lEff) pushCondFromEff(lEff, 'Lethal');
+  if (bEff) pushCondFromEff(bEff, 'Bruise');
+
+  return {
+    ...prev,
+    lethalImpairments: nextLethal,
+    bruiseImpairments: nextBruise,
+    impairments: sumImpairMatrices(nextLethal, nextBruise),
+    brokenLocations: nextBroken,
+    activeConditions: nextConds,
   };
 }
 
