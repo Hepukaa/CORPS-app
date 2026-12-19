@@ -88,6 +88,8 @@ import {
   ST_CORE_RANGED,
   ST_NATIVE_LANGUAGES,
   ST_SKILL_CATALOG,
+  ST_TRAITS_CATALOG,
+  STTraitCatalogEntry,
 } from '../data/spacetimeCatalog';
 import {
   CharEquipmentItem,
@@ -453,6 +455,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   // Quick Sheet Roll log state
   const [rollLogs, setRollLogs] = useState<RollLogEntry[]>([]);
   const [traitModModalId, setTraitModModalId] = useState<string | null>(null);
+  const [traitCatalogOpen, setTraitCatalogOpen] = useState(false);
+  const [traitSearch, setTraitSearch] = useState('');
+  const [traitCatFilter, setTraitCatFilter] = useState<'all' | STDisadCategory>('all');
+  const [traitSourceFilter, setTraitSourceFilter] = useState<'all' | 'spacetime' | 'timelords'>('all');
+  const [traitPoolOverride, setTraitPoolOverride] = useState<'auto' | STPoolType>('auto');
+  const [dragTrait, setDragTrait] = useState<STTraitCatalogEntry | null>(null);
+  const [traitDropOver, setTraitDropOver] = useState(false);
 
   // Custom item quick-add state
   const [customKind, setCustomKind] = useState<'ranged' | 'hth' | 'armor' | 'gear' | 'enh'>('gear');
@@ -464,6 +473,66 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   const derived = useMemo(() => calcSpaceTimeCharacter(character), [character]);
   const locked = Boolean(character.locked);
+
+  const filteredTraitCatalog = useMemo(() => {
+    const q = traitSearch.trim().toLowerCase();
+    return ST_TRAITS_CATALOG.filter((entry) => {
+      if (traitCatFilter !== 'all' && entry.category !== traitCatFilter) return false;
+      if (traitSourceFilter !== 'all' && entry.source !== traitSourceFilter) return false;
+      if (!q) return true;
+      return (
+        entry.name.toLowerCase().includes(q) ||
+        entry.summary.toLowerCase().includes(q) ||
+        ST_DISAD_CATEGORY_INFO[entry.category].label.toLowerCase().includes(q)
+      );
+    });
+  }, [traitSearch, traitCatFilter, traitSourceFilter]);
+
+  const handleAddCatalogTrait = (entry: STTraitCatalogEntry) => {
+    const chosenPool: STPoolType = traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
+    const mods =
+      entry.modifiers && entry.modifiers.length > 0
+        ? entry.modifiers.map((m) => ({
+            id: makeStId('tmod'),
+            target: m.target,
+            delta: m.delta,
+            ...(m.customLabel ? { customLabel: m.customLabel } : {}),
+          }))
+        : undefined;
+
+    updateChar((p) => {
+      const nextTraits = [
+        ...p.traits,
+        {
+          id: makeStId('tr'),
+          name: entry.name,
+          value: entry.defaultValue,
+          pool: chosenPool,
+          category: entry.category,
+          note: entry.summary,
+          ...(mods ? { modifiers: mods } : {}),
+          ...(entry.highlightColor ? { highlightColor: entry.highlightColor } : {}),
+        },
+      ];
+      if (entry.defaultValue < 0 && entry.category !== 'advantage') {
+        const weightBase = entry.category === 'weight' ? Math.abs(p.weightMod || 0) * 5 : 0;
+        const sumCat =
+          weightBase +
+          nextTraits
+            .filter((x) => (x.category || 'other') === entry.category && x.value < 0)
+            .reduce((acc, x) => acc + Math.abs(x.value), 0);
+        if (sumCat > 20) {
+          onNotify(
+            `Added "${entry.name}" — Warning: ${ST_DISAD_CATEGORY_INFO[entry.category].label} now totals ${sumCat} pts (SpaceTime cap is 20 AP/SP per type).`
+          );
+          return { ...p, traits: nextTraits };
+        }
+      }
+      const valStr = entry.defaultValue > 0 ? `+${entry.defaultValue}` : `${entry.defaultValue}`;
+      onNotify(`Added "${entry.name}" (${valStr} ${chosenPool === 'A' ? 'AP' : 'SP'}).`);
+      return { ...p, traits: nextTraits };
+    });
+  };
 
   // Guarded character mutator that warns when locked
   const updateChar = (updater: (prev: SpaceTimeCharacter) => SpaceTimeCharacter, allowWhenLocked = false) => {
@@ -2184,30 +2253,223 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </div>
             </div>
 
-            {/* Bottom: Traits & Disadvantages Manager (SpaceTime pp. 22–23, 20 AP/SP cap per category) */}
-            <div className="flex-1 flex flex-col">
+            {/* Bottom: Traits & Disadvantages Manager + Catalog (SpaceTime pp. 22–24, 20 AP/SP cap per category) */}
+            <div
+              onDragOver={(e) => {
+                if (!locked && dragTrait) {
+                  e.preventDefault();
+                  setTraitDropOver(true);
+                }
+              }}
+              onDragLeave={() => setTraitDropOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setTraitDropOver(false);
+                if (!locked && dragTrait) {
+                  handleAddCatalogTrait(dragTrait);
+                  setDragTrait(null);
+                }
+              }}
+              className={`flex-1 flex flex-col transition-colors ${
+                traitDropOver ? 'bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent)]' : ''
+              }`}
+            >
               <div className="px-2 py-1 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1">
-                <span className="text-xs font-bold text-[var(--ink-main)]" title="Max 20 AP/SP bonus per disadvantage category (SpaceTime pp. 22–23)">
+                <span
+                  className="text-xs font-bold text-[var(--ink-main)]"
+                  title="Max 20 AP/SP bonus per disadvantage category (SpaceTime pp. 22–23)"
+                >
                   Traits &amp; Disads <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">(20 cap/type)</span>
                 </span>
                 {!locked && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateChar((p) => ({
-                        ...p,
-                        traits: [
-                          ...p.traits,
-                          { id: makeStId('tr'), name: '', value: -2, pool: 'A', category: 'psych' },
-                        ],
-                      }))
-                    }
-                    className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Add
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTraitCatalogOpen((o) => !o)}
+                      className={`px-1.5 py-0.5 border text-[10.5px] font-semibold cursor-pointer ${
+                        traitCatalogOpen
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {traitCatalogOpen ? 'Hide Catalog' : 'Catalog'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateChar((p) => ({
+                          ...p,
+                          traits: [
+                            ...p.traits,
+                            { id: makeStId('tr'), name: '', value: -2, pool: 'A', category: 'psych' },
+                          ],
+                        }))
+                      }
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10.5px] font-semibold text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Row
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {/* Collapsible Searchable SpaceTime & TimeLords Advantages / Disadvantages Catalog */}
+              {!locked && traitCatalogOpen && (
+                <div className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 space-y-1.5">
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={traitSearch}
+                      onChange={(e) => setTraitSearch(e.target.value)}
+                      placeholder={`Search ${ST_TRAITS_CATALOG.length} SpaceTime & TimeLords ads/disads…`}
+                      className="flex-1 min-w-0 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    {traitSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setTraitSearch('')}
+                        className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                        title="Clear search"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 text-[10.5px]">
+                    <select
+                      value={traitCatFilter}
+                      onChange={(e) => setTraitCatFilter(e.target.value as 'all' | STDisadCategory)}
+                      className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <option value="all">All Types ({ST_TRAITS_CATALOG.length})</option>
+                      <option value="advantage">Advantages (+)</option>
+                      <option value="psych">Psych / Phobias</option>
+                      <option value="handicap">Handicaps</option>
+                      <option value="attr_max">Attribute Max</option>
+                      <option value="enemy">Enemies / Hunted</option>
+                      <option value="weight">Weight &amp; Build</option>
+                      <option value="other">Other Disads</option>
+                    </select>
+                    <select
+                      value={traitSourceFilter}
+                      onChange={(e) =>
+                        setTraitSourceFilter(e.target.value as 'all' | 'spacetime' | 'timelords')
+                      }
+                      className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <option value="all">All Books</option>
+                      <option value="spacetime">SpaceTime (1988)</option>
+                      <option value="timelords">TimeLords 2E</option>
+                    </select>
+                    <select
+                      value={traitPoolOverride}
+                      onChange={(e) => setTraitPoolOverride(e.target.value as 'auto' | STPoolType)}
+                      title="Choose whether added catalog traits use their default pool or go directly into AP or SP"
+                      className="px-1 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    >
+                      <option value="auto">Pool: Default</option>
+                      <option value="A">Force AP (A)</option>
+                      <option value="S">Force SP (S)</option>
+                    </select>
+                  </div>
+
+                  {/* Active Disadvantage 20-pt Category Cap Tracker */}
+                  {(['psych', 'handicap', 'attr_max', 'enemy', 'weight', 'other'] as STDisadCategory[]).some(
+                    (c) => (derived.disadCategoryTotals[c] || 0) > 0
+                  ) && (
+                    <div className="flex flex-wrap items-center gap-1 text-[9.5px] font-mono-num">
+                      {(['psych', 'handicap', 'attr_max', 'enemy', 'weight', 'other'] as STDisadCategory[])
+                        .filter((c) => (derived.disadCategoryTotals[c] || 0) > 0)
+                        .map((c) => {
+                          const tot = derived.disadCategoryTotals[c] || 0;
+                          const over = tot > 20;
+                          return (
+                            <span
+                              key={c}
+                              className={`px-1 py-0.5 border ${
+                                over
+                                  ? 'border-[var(--danger)] bg-[var(--danger)]/15 text-[var(--danger)] font-bold'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              {ST_DISAD_CATEGORY_INFO[c].label.split(' ')[0]} {tot}/20
+                            </span>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                    {filteredTraitCatalog.length === 0 ? (
+                      <div className="px-2 py-3 text-[11px] text-[var(--ink-muted)] italic text-center">
+                        No matching advantages or disadvantages.
+                      </div>
+                    ) : (
+                      filteredTraitCatalog.map((entry) => {
+                        const targetPool: STPoolType =
+                          traitPoolOverride === 'auto' ? entry.defaultPool : traitPoolOverride;
+                        const isAdv = entry.defaultValue > 0;
+                        const valLabel = `${isAdv ? '+' : ''}${entry.defaultValue}${targetPool}`;
+                        return (
+                          <div
+                            key={entry.id}
+                            draggable
+                            onDragStart={() => setDragTrait(entry)}
+                            onDragEnd={() => {
+                              setDragTrait(null);
+                              setTraitDropOver(false);
+                            }}
+                            title={entry.summary}
+                            className="px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] cursor-grab active:cursor-grabbing hover:bg-[var(--bg-well)]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className="font-semibold text-[var(--ink-main)] truncate">
+                                  {entry.name}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-mono-num px-1 border shrink-0 ${
+                                    isAdv
+                                      ? 'border-emerald-500/50 text-emerald-500 bg-emerald-500/10'
+                                      : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-well)]'
+                                  }`}
+                                >
+                                  {entry.category === 'advantage'
+                                    ? 'ADV'
+                                    : entry.category === 'attr_max'
+                                      ? 'ATTR MAX'
+                                      : entry.category.toUpperCase()}
+                                </span>
+                                {entry.source === 'timelords' && (
+                                  <span className="text-[9px] font-mono-num px-1 border border-[var(--accent)]/50 text-[var(--accent)] bg-[var(--accent)]/10 shrink-0">
+                                    TL2E
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                                {entry.summary}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleAddCatalogTrait(entry)}
+                              className={`px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border bg-[var(--bg-well)] shrink-0 cursor-pointer hover:border-[var(--accent)] ${
+                                isAdv
+                                  ? 'border-emerald-500/50 text-emerald-500'
+                                  : 'border-[var(--border-line)] text-[var(--accent)]'
+                              }`}
+                              title={`Click or drag to add (${valLabel})`}
+                            >
+                              + {valLabel}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
               {derived.disadCapViolations.length > 0 && (
                 <div className="px-2 py-1 bg-[var(--danger)]/15 border-b border-[var(--danger)]/40 text-[10px] text-[var(--danger)] font-semibold">
                   {derived.disadCapViolations.map((v) => (
@@ -2229,7 +2491,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   {character.traits.length === 0 ? (
                     <tr>
                       <td colSpan={locked ? 4 : 5} className="px-2 py-2 text-[11px] text-[var(--ink-muted)] italic">
-                        No traits or disadvantages yet.
+                        {locked
+                          ? 'No traits or disadvantages recorded.'
+                          : 'Click "Catalog" to pick or drag SpaceTime / TimeLords ads & disads, or "+ Row".'}
                       </td>
                     </tr>
                   ) : (
@@ -2248,9 +2512,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               readOnly={locked}
                               placeholder="e.g. Stubborn-3"
                               title={
-                                isPsych
-                                  ? `Phobia/Psych Willpower check: Roll ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} WIL − ${Math.abs(tr.value)})`
-                                  : ST_DISAD_CATEGORY_INFO[cat]?.note
+                                tr.note
+                                  ? `${tr.note}${
+                                      isPsych
+                                        ? ` · WIL check ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} − ${Math.abs(tr.value)})`
+                                        : ''
+                                    }`
+                                  : isPsych
+                                    ? `Phobia/Psych Willpower check: Roll ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} WIL − ${Math.abs(tr.value)})`
+                                    : ST_DISAD_CATEGORY_INFO[cat]?.note
                               }
                               onChange={(e) =>
                                 updateChar((p) => ({
