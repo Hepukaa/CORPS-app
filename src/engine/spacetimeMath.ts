@@ -517,6 +517,10 @@ export interface STRangedWeapon {
   bp: number;
   equipped: boolean;
   carryState?: STCarryState;
+  /** Optional Bow rated STR cap (SpaceTime p. 49 / TimeLords p. 60: DV = round(effSTR^2 / 10)) */
+  ratedStr?: number;
+  /** Optional 1H/2H grip override for Consecutive Shot Recoil (SpaceTime p. 48) */
+  useTwoHanded?: boolean;
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -610,12 +614,129 @@ export interface STPsionicAbility {
   notes?: string;
 }
 
+export interface STAgingConfig {
+  /** When ON (TimeLords pp. 39, 134): +4 AP & +30 SP per yr over maturityAge up to maxBonusAge. When OFF (SpaceTime p. 20): 0 AP / 0 SP. */
+  countAgeForPoints: boolean;
+  maturityAge: number;
+  /** Cap age for positive Age bonuses (30 in TimeLords = max +56 AP / +420 SP; 0 = uncapped). */
+  maxBonusAge: number;
+  apPerYearOver: number;
+  spPerYearOver: number;
+  apLossPerYearUnder: number;
+  spLossPerYearUnder: number;
+  /** Optional manual Apparent / Physical Age override (cryo, anti-aging tech, Matrix travel). */
+  apparentAgeOverride: number | null;
+  ageScaleStart: number;
+  ageScaleNum: number;
+  ageScaleDen: number;
+  ageScaleRounding: 'round' | 'floor' | 'ceil' | 'exact';
+}
+
+export interface STAgingRollEntry {
+  id: string;
+  ageRolled: number;
+  roll: number;
+  passed: boolean;
+  apLost: number;
+  spLost: number;
+  note?: string;
+}
+
+export const DEFAULT_ST_AGING_CONFIG: STAgingConfig = {
+  countAgeForPoints: false,
+  maturityAge: 16,
+  maxBonusAge: 30,
+  apPerYearOver: 4,
+  spPerYearOver: 30,
+  apLossPerYearUnder: 0,
+  spLossPerYearUnder: 0,
+  apparentAgeOverride: null,
+  ageScaleStart: 16,
+  ageScaleNum: 1,
+  ageScaleDen: 1,
+  ageScaleRounding: 'round',
+};
+
+export const ST_AGING_PRESETS: { id: string; label: string; desc: string; config: STAgingConfig }[] = [
+  {
+    id: 'st_raw_off',
+    label: 'SpaceTime 1988 (Pts OFF)',
+    desc: 'SpaceTime p. 20: Age grants 0 AP and 0 SP.',
+    config: { ...DEFAULT_ST_AGING_CONFIG, countAgeForPoints: false },
+  },
+  {
+    id: 'tl_raw_on',
+    label: 'TimeLords 2e (+4 AP/+30 SP, cap 30)',
+    desc: 'TimeLords pp. 39, 134: +4 AP & +30 SP per year over 16 up to 30 (max +56 AP / +420 SP); aging rolls past 30 (p. 107).',
+    config: { ...DEFAULT_ST_AGING_CONFIG, countAgeForPoints: true },
+  },
+  {
+    id: 'slow_2_3',
+    label: 'Slow Aging (2/3 Physical Past 16)',
+    desc: 'Tracks full mechanical/chronological age while physical/apparent age advances at 2/3 rate past 16.',
+    config: {
+      ...DEFAULT_ST_AGING_CONFIG,
+      countAgeForPoints: true,
+      ageScaleStart: 16,
+      ageScaleNum: 2,
+      ageScaleDen: 3,
+      ageScaleRounding: 'round',
+    },
+  },
+];
+
+export function resolveSTAgingConfig(
+  raw?: Partial<STAgingConfig> | null,
+  skillCostMode: STSkillCostMode = 'spacetime_raw'
+): STAgingConfig {
+  const defaultOn = skillCostMode === 'timelords_2e';
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_ST_AGING_CONFIG, countAgeForPoints: defaultOn };
+  }
+  const num = (v: unknown, fb: number, minVal = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(minVal, n) : fb;
+  };
+  const rounding =
+    raw.ageScaleRounding === 'floor' ||
+    raw.ageScaleRounding === 'ceil' ||
+    raw.ageScaleRounding === 'exact'
+      ? raw.ageScaleRounding
+      : 'round';
+  const rawOverride = raw.apparentAgeOverride;
+  const apparentAgeOverride =
+    rawOverride === null || rawOverride === undefined || String(rawOverride).trim() === ''
+      ? null
+      : Number.isFinite(Number(rawOverride))
+        ? Math.max(0, Number(rawOverride))
+        : null;
+  return {
+    countAgeForPoints:
+      raw.countAgeForPoints !== undefined ? Boolean(raw.countAgeForPoints) : defaultOn,
+    maturityAge: num(raw.maturityAge, DEFAULT_ST_AGING_CONFIG.maturityAge, 0),
+    maxBonusAge: num(raw.maxBonusAge, DEFAULT_ST_AGING_CONFIG.maxBonusAge, 0),
+    apPerYearOver: num(raw.apPerYearOver, DEFAULT_ST_AGING_CONFIG.apPerYearOver, 0),
+    spPerYearOver: num(raw.spPerYearOver, DEFAULT_ST_AGING_CONFIG.spPerYearOver, 0),
+    apLossPerYearUnder: num(raw.apLossPerYearUnder, DEFAULT_ST_AGING_CONFIG.apLossPerYearUnder, 0),
+    spLossPerYearUnder: num(raw.spLossPerYearUnder, DEFAULT_ST_AGING_CONFIG.spLossPerYearUnder, 0),
+    apparentAgeOverride,
+    ageScaleStart: num(raw.ageScaleStart, DEFAULT_ST_AGING_CONFIG.ageScaleStart, 0),
+    ageScaleNum: num(raw.ageScaleNum, DEFAULT_ST_AGING_CONFIG.ageScaleNum, 0),
+    ageScaleDen: Math.max(1, num(raw.ageScaleDen, DEFAULT_ST_AGING_CONFIG.ageScaleDen, 1)),
+    ageScaleRounding: rounding,
+  };
+}
+
 export interface SpaceTimeCharacter {
   system: 'spacetime';
   id: string;
   name: string;
   background: string;
   age: string;
+  /** Mechanical vs. Apparent Age & TimeLords/SpaceTime Age Points toggle config */
+  agingConfig?: STAgingConfig;
+  /** TimeLords pp. 39, 107 Aging Rolls past age 30 (1d% <= age -> -10 AP, -40 SP) */
+  agingRolls?: STAgingRollEntry[];
   sex: STSex;
   origin: STOrigin;
   folder?: string;
@@ -653,8 +774,6 @@ export interface SpaceTimeCharacter {
   drugImpairment: number;
   /** Optional Armor vs. Speed rule (-4 per 10%(u) of worn armor mass, p. 69) */
   armorVsSpeedRule: boolean;
-  /** Wearing boots/shoes/gauntlets/knucks upgrades unarmed Punch/Kick from Class IV to Class III */
-  hthFootwearOrGauntlets: boolean;
   /** SpaceTime p. 122 combined 7x6 Impairments Matrix (kept in sync with lethal + bruise) */
   impairments: STImpairmentMatrix;
   /** Separate Lethal (BP) Impairments Matrix (heals in days, p. 67) */
@@ -736,9 +855,43 @@ export interface STPsychWilReminder {
   traitId: string;
   name: string;
   penalty: number;
+  umcDelta: number;
   wilValue: number;
   targetRoll: number;
   ruleNote: string;
+}
+
+export interface STLiveHthStats {
+  id: string;
+  baseDv: number;
+  effectiveDv: number;
+  baseDvSecondary?: number;
+  effectiveDvSecondary?: number;
+  strBonus: number;
+  gripMod: number;
+  matchedSkillName: string;
+  matchedSkillLevel: number;
+  skillMatched: boolean;
+  effectiveAttackSkill: number;
+  liveInit: number;
+  liveInitSecondary?: number;
+}
+
+export interface STLiveRangedStats {
+  id: string;
+  isBow: boolean;
+  isArchaic: boolean;
+  ratedStr?: number;
+  effBowStr?: number;
+  baseDv: number;
+  effectiveDv: number;
+  matchedSkillName: string;
+  matchedSkillLevel: number;
+  skillMatched: boolean;
+  effectiveAttackSkill: number;
+  liveInit: number;
+  isTwoHanded: boolean;
+  recoilMod: number;
 }
 
 export interface STDerived {
@@ -751,6 +904,13 @@ export interface STDerived {
   totalSkillPenalty: number;
   disadCategoryTotals: Record<STDisadCategory, number>;
   disadCapViolations: string[];
+  mechanicalAge: number;
+  apparentAge: number;
+  resolvedAgingConfig: STAgingConfig;
+  ageBonusAp: number;
+  ageBonusSp: number;
+  agingRollApLoss: number;
+  agingRollSpLoss: number;
   sexHeightMod: number;
   originHeightMod: number;
   effectiveHeightRoll: number;
@@ -785,9 +945,6 @@ export interface STDerived {
   punchClass: STDamageClass;
   kickDv: number;
   kickClass: STDamageClass;
-  autoFootwearActive: boolean;
-  autoGauntletActive: boolean;
-  footwearOrGauntletsActive: boolean;
   quickInitValue: number;
   quickInitLabel: string;
   apSpentAttrs: number;
@@ -818,6 +975,8 @@ export interface STDerived {
   psychWilReminders: STPsychWilReminder[];
   traitAttrDeltas: Record<STAttrKey, number>;
   attrAspects: Record<STAttrKey, STAttrAspectAttachment[]>;
+  hthWeaponStats: Record<string, STLiveHthStats>;
+  rangedWeaponStats: Record<string, STLiveRangedStats>;
 }
 
 // ── CORE RULEBOOK TABLES & MATH (SPACETIME 1988 / TIMELORDS 2E) ──────────────
@@ -856,10 +1015,26 @@ export function stAttrCostMod(attrVal: number): number {
   return -8;
 }
 
-/** SpaceTime p. 31 Universal Modifier Chart (UMC): each ±1 modifier = ±5% */
+/**
+ * SpaceTime p. 31 / TimeLords p. 34 Universal Modifier Chart (UMC) delta:
+ * Each modifier point = 5% of base value (rounded standard, 0.5 rounds up).
+ * Example: WIL 15 with -6 (30%) -> delta = round(4.5) = 5 -> 15 - 5 = 10.
+ * Example: WIL 15 with -4 (20%) -> delta = round(3.0) = 3 -> 15 - 3 = 12.
+ */
+export function stUmcDelta(baseVal: number, modSteps: number): number {
+  const b = Math.max(0, Number(baseVal) || 0);
+  const steps = Math.abs(Number(modSteps) || 0);
+  if (b <= 0 || steps <= 0) return 0;
+  return Math.floor(b * steps * 0.05 + 0.5);
+}
+
+/** SpaceTime p. 31 / TimeLords p. 34 Universal Modifier Chart (UMC): applies ±5% delta per mod point */
 export function stApplyUmc(baseVal: number, mod: number): number {
-  const mult = Math.max(0.05, 1 + (Number(mod) || 0) * 0.05);
-  return Math.round(baseVal * mult);
+  const b = Math.round(Number(baseVal) || 0);
+  const m = Number(mod) || 0;
+  if (m === 0) return b;
+  const delta = stUmcDelta(b, m);
+  return m < 0 ? Math.max(1, b - delta) : b + delta;
 }
 
 /** SpaceTime p. 21 Height Table (rows 1..10 = <2..>9) */
@@ -1021,7 +1196,7 @@ export function stPowerLevel(pow: number): number {
   return 4;
 }
 
-/** SpaceTime p. 55 Melee Weapon DV with Strength: baseDV + (STR - 10)*2 + (+10 if 2H bonus, -6 if 2H used 1H) */
+/** SpaceTime p. 55 / TimeLords p. 70 Melee Weapon DV with Strength: baseDV + (STR - 10)*2 + (+10 if 1/2H used 2H, -6 if 2H used 1H) */
 export function stMeleeWeaponWithStr(
   baseDv: number,
   strVal: number,
@@ -1034,6 +1209,251 @@ export function stMeleeWeaponWithStr(
   if (h.includes('1/2') && useTwoHanded) gripMod = 10;
   else if (h === '2H' && useTwoHanded === false) gripMod = -6;
   return Math.max(1, Math.round(baseDv + strBonus + gripMod));
+}
+
+const WEAPON_SKILL_ALIASES: Record<string, string[]> = {
+  pist: ['pistol', 'handgun', 'pist'],
+  rifl: ['rifle', 'shotgun', 'carbine', 'rifl'],
+  shot: ['shotgun', 'rifle', 'shot', 'rifl'],
+  autw: ['automatic weapon', 'auto', 'smg', 'autw'],
+  hmg: ['heavy machine gun', 'machine gun', 'hmg'],
+  lrkt: ['light rocket', 'rocket', 'lrkt'],
+  hrkt: ['heavy rocket', 'hrkt'],
+  glch: ['grenade launcher', 'glch'],
+  fthr: ['flamethrower', 'fthr'],
+  bow: ['bow', 'archery', 'longbow', 'shortbow'],
+  cbow: ['crossbow', 'cbow'],
+  slng: ['sling', 'slng'],
+  thkn: ['throwing knife', 'thrown knife', 'thkn'],
+  thax: ['throwing axe', 'thax'],
+  tspr: ['thrown spear', 'javelin', 'tspr'],
+  swrd: ['sword', 'swrd', 'swd', 'blade', 'rapier', 'katana'],
+  swd: ['sword', 'swrd', 'swd', 'blade'],
+  knfe: ['knife', 'dagger', 'knfe', 'knif'],
+  axe: ['axe', 'hatchet', 'tomahawk', 'axe'],
+  mace: ['mace', 'club', 'baton', 'hammer', 'mace'],
+  pole: ['polearm', 'spear', 'halberd', 'staff', 'quarterstaff', 'pole'],
+  flal: ['flail', 'nunchaku', 'chain', 'flal'],
+  shld: ['shield', 'buckler', 'shld'],
+  brwl: ['brawling', 'brawl', 'unarmed', 'hth', 'brwl'],
+  mart: ['martial arts', 'martial', 'karate', 'judo', 'ma'],
+  mele: ['melee', 'sword', 'knife', 'club', 'mace', 'axe', 'brawling'],
+};
+
+function findMatchingWeaponSkill(
+  weaponSkillLabel: string,
+  weaponName: string,
+  skills: STSkill[],
+  totalSkillPenalty: number,
+  effectiveAttrs: Record<STAttrKey, number>,
+  defaultAttr: STAttrKey = 'DEX'
+): { skillName: string; baseLevel: number; effectiveSkill: number; matched: boolean } {
+  const rawQuery = (weaponSkillLabel || '').trim();
+  const cleanQuery = rawQuery
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .trim()
+    .toLowerCase();
+  const bracketInQuery = /\[([^\]]+)\]/.exec(rawQuery)?.[1]?.trim().toLowerCase() || '';
+  const queryTokens = new Set<string>(
+    [cleanQuery, bracketInQuery].filter((s) => s.length > 0)
+  );
+  for (const key of Array.from(queryTokens)) {
+    const aliases = WEAPON_SKILL_ALIASES[key];
+    if (aliases) aliases.forEach((a) => queryTokens.add(a));
+  }
+  // If weaponSkillLabel was blank, infer hints from weaponName
+  if (queryTokens.size === 0 && weaponName) {
+    const lowName = weaponName.toLowerCase();
+    for (const [abbr, aliases] of Object.entries(WEAPON_SKILL_ALIASES)) {
+      if (aliases.some((a) => a.length >= 3 && lowName.includes(a))) {
+        queryTokens.add(abbr);
+        aliases.forEach((a) => queryTokens.add(a));
+      }
+    }
+  }
+
+  let best: STSkill | null = null;
+  let bestScore = 0;
+
+  for (const sk of skills || []) {
+    if (sk.isSpecific) continue;
+    const skAbbr = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toLowerCase();
+    const skClean = (sk.name || '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .trim()
+      .toLowerCase();
+    let score = 0;
+    if (skAbbr && queryTokens.has(skAbbr)) score = 100;
+    else if (skClean && queryTokens.has(skClean)) score = 95;
+    else {
+      for (const tok of queryTokens) {
+        if (tok.length >= 3 && (skClean.includes(tok) || (skClean.length >= 3 && tok.includes(skClean)))) {
+          score = Math.max(score, 75);
+        }
+      }
+    }
+    if (score > bestScore || (score > 0 && score === bestScore && (!best || sk.level > best.level))) {
+      bestScore = score;
+      best = sk;
+    }
+  }
+
+  if (best) {
+    // Also check if character has a matching Specific skill whose name matches weaponName
+    let specBonus = 0;
+    if (weaponName) {
+      const lowW = weaponName.toLowerCase();
+      for (const sp of skills || []) {
+        if (sp.isSpecific && sp.parentSkillId === best.id && sp.level > 0) {
+          const spClean = sp.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
+          if (spClean.length >= 3 && (lowW.includes(spClean) || spClean.includes(lowW))) {
+            specBonus = Math.max(specBonus, sp.level);
+          }
+        }
+      }
+    }
+    const baseLevel = Math.min(40, best.level + specBonus);
+    return {
+      skillName: best.abbr || best.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim(),
+      baseLevel,
+      effectiveSkill: Math.max(0, baseLevel + totalSkillPenalty),
+      matched: true,
+    };
+  }
+
+  const fallbackApt = stAptitude(effectiveAttrs[defaultAttr] ?? 10);
+  return {
+    skillName: rawQuery || `${defaultAttr} Apt`,
+    baseLevel: fallbackApt,
+    effectiveSkill: Math.max(0, fallbackApt + totalSkillPenalty),
+    matched: false,
+  };
+}
+
+export function calcSpaceTimeHthLiveStats(
+  w: STHthWeapon,
+  effectiveAttrs: Record<STAttrKey, number>,
+  physicalSpeedEff: number,
+  initiativeMod: number,
+  skills: STSkill[],
+  totalSkillPenalty: number
+): STLiveHthStats {
+  const strBonus = (Math.round(effectiveAttrs.STR) - 10) * 2;
+  const h = (w.hands || '1H').toUpperCase();
+  let gripMod = 0;
+  if (h.includes('1/2') && w.useTwoHanded) gripMod = 10;
+  else if (h === '2H' && w.useTwoHanded === false) gripMod = -6;
+
+  const effectiveDv = Math.max(1, Math.round(w.dv + strBonus + gripMod));
+  const effectiveDvSecondary =
+    w.dvSecondary !== undefined
+      ? Math.max(1, Math.round(w.dvSecondary + strBonus + gripMod))
+      : undefined;
+
+  const skillInfo = findMatchingWeaponSkill(
+    w.skill,
+    w.name,
+    skills,
+    totalSkillPenalty,
+    effectiveAttrs,
+    'DEX'
+  );
+  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + (Number(w.ia) || 0));
+  const baseInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
+  const liveInit = baseInit + (Number(w.init) || 0) + (Number(initiativeMod) || 0);
+  const liveInitSecondary =
+    w.initSecondary !== undefined
+      ? baseInit + (Number(w.initSecondary) || 0) + (Number(initiativeMod) || 0)
+      : undefined;
+
+  return {
+    id: w.id,
+    baseDv: w.dv,
+    effectiveDv,
+    baseDvSecondary: w.dvSecondary,
+    effectiveDvSecondary,
+    strBonus,
+    gripMod,
+    matchedSkillName: skillInfo.skillName,
+    matchedSkillLevel: skillInfo.effectiveSkill,
+    skillMatched: skillInfo.matched,
+    effectiveAttackSkill,
+    liveInit,
+    liveInitSecondary,
+  };
+}
+
+export function calcSpaceTimeRangedLiveStats(
+  w: STRangedWeapon,
+  effectiveAttrs: Record<STAttrKey, number>,
+  physicalSpeedEff: number,
+  initiativeMod: number,
+  skills: STSkill[],
+  totalSkillPenalty: number
+): STLiveRangedStats {
+  const text = `${w.name || ''} ${w.skill || ''} ${w.caliber || ''}`;
+  const isCrossbow = /\bcrossbow\b|\bcbow\b/i.test(text);
+  const isBow = !isCrossbow && /\bbow\b|longbow|shortbow|recurve|compound/i.test(text);
+  const isArchaic =
+    isBow ||
+    isCrossbow ||
+    /\bsling|throw|dart|shuriken|bola|spear|boomerang|blowgun|javelin|archaic\b/i.test(text);
+
+  let ratedStr: number | undefined;
+  let effBowStr: number | undefined;
+  let effectiveDv = Math.max(0, Number(w.dv) || 0);
+
+  if (isBow) {
+    // SpaceTime p. 49 / TimeLords p. 60: Bow DV = round(effSTR^2 / 10) capped by bow's rated STR
+    ratedStr =
+      w.ratedStr && w.ratedStr > 0
+        ? Math.round(w.ratedStr)
+        : Math.max(6, Math.round(Math.sqrt(Math.max(1, w.dv) * 10)));
+    effBowStr = Math.max(1, Math.min(Math.round(effectiveAttrs.STR), ratedStr));
+    effectiveDv = Math.max(1, Math.round((effBowStr * effBowStr) / 10));
+  }
+
+  const skillInfo = findMatchingWeaponSkill(
+    w.skill,
+    w.name,
+    skills,
+    totalSkillPenalty,
+    effectiveAttrs,
+    'DEX'
+  );
+  const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + (Number(w.ia) || 0));
+  const rawSpeedInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
+  // Firearms floor at 12 before weapon Init mod (SpaceTime p. 47 / TimeLords); archaic weapons use raw floor
+  const baseInit = isArchaic ? rawSpeedInit : Math.max(12, rawSpeedInit);
+  const liveInit = baseInit + (Number(w.init) || 0) + (Number(initiativeMod) || 0);
+
+  const handsUp = (w.hands || '').toUpperCase();
+  const isTwoHanded =
+    w.useTwoHanded !== undefined
+      ? Boolean(w.useTwoHanded)
+      : handsUp.includes('2H') && !handsUp.includes('1/2');
+  // SpaceTime p. 48 Consecutive Shot Recoil: -round(DV / (effectiveSTR + (twoHanded ? 10 : 0)))
+  const recoilDenom = Math.max(1, Math.round(effectiveAttrs.STR) + (isTwoHanded ? 10 : 0));
+  const recoilMod = isArchaic || effectiveDv <= 0 ? 0 : -Math.round(effectiveDv / recoilDenom);
+
+  return {
+    id: w.id,
+    isBow,
+    isArchaic,
+    ratedStr,
+    effBowStr,
+    baseDv: w.dv,
+    effectiveDv,
+    matchedSkillName: skillInfo.skillName,
+    matchedSkillLevel: skillInfo.effectiveSkill,
+    skillMatched: skillInfo.matched,
+    effectiveAttackSkill,
+    liveInit,
+    isTwoHanded,
+    recoilMod,
+  };
 }
 
 /** SpaceTime p. 60 Damage Type split into Body Points (BP) and Bruise Points (BR) */
@@ -1110,6 +1530,8 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     name: 'New Operative',
     background: '',
     age: '24',
+    agingConfig: { ...DEFAULT_ST_AGING_CONFIG, countAgeForPoints: false },
+    agingRolls: [],
     sex: 'unspecified',
     origin: 'earth',
     folder: 'General',
@@ -1135,7 +1557,6 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     staminaLoss: 0,
     drugImpairment: 0,
     armorVsSpeedRule: false,
-    hthFootwearOrGauntlets: false,
     impairments: createEmptyImpairments(),
     lethalImpairments: createEmptyImpairments(),
     bruiseImpairments: createEmptyImpairments(),
@@ -1304,10 +1725,75 @@ export function normalizeSpaceTimeCharacter(
       }))
     : [];
 
-  // Strip any deprecated bpDamage / brDamage fields so saved JSON stays clean
+  // Strip deprecated fields (bpDamage, brDamage, hthFootwearOrGauntlets) so saved JSON stays clean
   const rest: Record<string, unknown> = { ...rawRec };
   delete rest.bpDamage;
   delete rest.brDamage;
+  delete rest.hthFootwearOrGauntlets;
+
+  const skillCostMode: STSkillCostMode =
+    raw.skillCostMode === 'timelords_2e' ? 'timelords_2e' : 'spacetime_raw';
+  const rawTraits: STTrait[] = Array.isArray(raw.traits) ? raw.traits : [];
+  const existingAgingRolls: STAgingRollEntry[] = Array.isArray(raw.agingRolls)
+    ? raw.agingRolls.map((r) => ({
+        id: typeof r.id === 'string' && r.id ? r.id : makeStId('ag'),
+        ageRolled: Math.max(0, Math.round(Number(r.ageRolled) || 31)),
+        roll: Math.max(1, Math.min(100, Math.round(Number(r.roll) || 1))),
+        passed: Boolean(r.passed),
+        apLost: Math.max(0, Math.round(Number(r.apLost) || 0)),
+        spLost: Math.max(0, Math.round(Number(r.spLost) || 0)),
+        note: typeof r.note === 'string' ? r.note : undefined,
+      }))
+    : [];
+
+  // Migrate any legacy Age [AP]/[SP] or Age (Aging Roll Failure) trait rows cleanly into Age toggle + agingRolls
+  const LEGACY_AGE_BONUS_RE = /^age\s*\(\s*(\+\d+\s*year|age\s*30\b)/i;
+  const LEGACY_AGE_FAIL_RE = /^age\s*\(\s*aging\s*roll\s*fail/i;
+  let migratedAgeBonusFound = false;
+  let migratedFailApCount = 0;
+  let migratedFailSpCount = 0;
+  const cleanedTraits: STTrait[] = [];
+  for (const tr of rawTraits) {
+    const nm = (tr.name || '').trim();
+    const isAgeBonusRow =
+      LEGACY_AGE_BONUS_RE.test(nm) ||
+      (/^age\b/i.test(nm) && /\[(ap|sp)\]/i.test(nm) && (Number(tr.value) || 0) < 0);
+    const isAgeFailRow =
+      LEGACY_AGE_FAIL_RE.test(nm) ||
+      (/^age\b/i.test(nm) && /aging\s*roll/i.test(nm) && (Number(tr.value) || 0) > 0);
+    if (isAgeBonusRow) {
+      migratedAgeBonusFound = true;
+      continue;
+    }
+    if (isAgeFailRow) {
+      if (tr.pool === 'S') migratedFailSpCount += 1;
+      else migratedFailApCount += 1;
+      continue;
+    }
+    cleanedTraits.push(tr);
+  }
+  const migratedFailCount = Math.max(migratedFailApCount, migratedFailSpCount);
+  const migratedRolls: STAgingRollEntry[] = [...existingAgingRolls];
+  for (let i = 0; i < migratedFailCount; i++) {
+    migratedRolls.push({
+      id: makeStId('ag'),
+      ageRolled: Math.max(31, Math.round(parseFloat(String(raw.age || '31')) || 31)),
+      roll: 1,
+      passed: false,
+      apLost: 10,
+      spLost: 40,
+      note: 'Migrated from legacy Age (Aging Roll Failure) trait',
+    });
+  }
+
+  const resolvedCfg = resolveSTAgingConfig(
+    raw.agingConfig
+      ? raw.agingConfig
+      : migratedAgeBonusFound
+        ? { countAgeForPoints: true }
+        : undefined,
+    skillCostMode
+  );
 
   return {
     ...blank,
@@ -1317,6 +1803,8 @@ export function normalizeSpaceTimeCharacter(
     name: typeof raw.name === 'string' ? raw.name : blank.name,
     background: typeof raw.background === 'string' ? raw.background : '',
     age: raw.age !== undefined ? String(raw.age) : '24',
+    agingConfig: resolvedCfg,
+    agingRolls: migratedRolls,
     sex: validSex,
     origin: validOrigin,
     folder: typeof raw.folder === 'string' && raw.folder.trim() ? raw.folder : 'General',
@@ -1338,7 +1826,7 @@ export function normalizeSpaceTimeCharacter(
     illiteratePool: raw.illiteratePool === 'A' ? 'A' : 'S',
     startingAp: Math.max(0, Math.round(Number(raw.startingAp ?? 300))),
     startingSp: Math.max(0, Math.round(Number(raw.startingSp ?? 600))),
-    skillCostMode: raw.skillCostMode === 'timelords_2e' ? 'timelords_2e' : 'spacetime_raw',
+    skillCostMode,
     useOptionalDiff: raw.useOptionalDiff !== false,
     bpMod: Math.round(Number(raw.bpMod) || 0),
     brMod: Math.round(Number(raw.brMod) || 0),
@@ -1346,7 +1834,6 @@ export function normalizeSpaceTimeCharacter(
     staminaLoss: Math.max(0, Math.round(Number(raw.staminaLoss) || 0)),
     drugImpairment: Math.max(0, Math.round(Number(raw.drugImpairment) || 0)),
     armorVsSpeedRule: Boolean(raw.armorVsSpeedRule),
-    hthFootwearOrGauntlets: Boolean(raw.hthFootwearOrGauntlets),
     attrs,
     impairments,
     lethalImpairments,
@@ -1354,7 +1841,7 @@ export function normalizeSpaceTimeCharacter(
     brokenLocations,
     activeConditions,
     cyberspace,
-    traits: Array.isArray(raw.traits) ? raw.traits : [],
+    traits: cleanedTraits,
     skills: normalizedSkills,
     rangedWeapons: Array.isArray(raw.rangedWeapons) ? raw.rangedWeapons : [],
     hthWeapons: Array.isArray(raw.hthWeapons) ? raw.hthWeapons : [],
@@ -1467,7 +1954,7 @@ export function calcSpaceTimeSkillCost(
     };
   }
 
-  // Free native language: free up to level 14; raising above 14 pays incremental cost
+  // Free native language: free up to level 14; raising above 14 pays incremental cost (min 1 SP)
   if (skill.isFreeNative) {
     if (lvl <= 14) {
       return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: bank, illiterateBlocked };
@@ -1475,9 +1962,9 @@ export function calcSpaceTimeSkillCost(
     const costAt = (targetLvl: number): number => {
       if (targetLvl <= apt) return 0;
       const eff = useOptionalDiff ? Math.max(0, targetLvl + totalDiff) : targetLvl;
-      return Math.max(0, eff * eff - apt * apt);
+      return Math.max(1, eff * eff - apt * apt);
     };
-    const inc = Math.max(0, costAt(lvl) - costAt(14));
+    const inc = Math.max(1, costAt(lvl) - costAt(14));
     return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: inc + bank, illiterateBlocked };
   }
 
@@ -1489,18 +1976,18 @@ export function calcSpaceTimeSkillCost(
   if (mode === 'house_half_umc') {
     const mult = useOptionalDiff ? Math.max(0.1, 1 + totalDiff * 0.05) : 1;
     const raw = Math.floor((lvl * lvl) / 2);
-    spCost = Math.ceil(raw * mult) + bank;
+    spCost = Math.max(1, Math.ceil(raw * mult)) + bank;
   } else if (isNoAptitude) {
-    // Wounding (ST p. 38 / TL p. 28): NO Aptitude; bought from 0 with its difficulty & INT modifier
-    spCost = effLevel * effLevel + bank;
+    // Wounding (ST p. 38 / TL p. 28): NO Aptitude; bought from 0 with its difficulty & INT modifier (min 1 SP)
+    spCost = Math.max(1, effLevel * effLevel) + bank;
   } else {
-    // Official SpaceTime (1988) pp. 21 & 30 & TimeLords 2E RAW:
-    // effLevel = max(0, level + skillDiff + sum(attrCostMod)); SP = max(0, effLevel^2 - Apt^2) + bank
-    // Skills cannot be bought below Apt; level <= Apt costs 0 (+ bank).
+    // Official SpaceTime (1988) pp. 21 & 30 & TimeLords 2E RAW (TL p. 37):
+    // effLevel = max(0, level + skillDiff + sum(attrCostMod));
+    // Whenever lvl > apt, minimum cost is 1 SP (never 0 SP even with strong negative attrCostMod).
     if (lvl <= apt) {
       spCost = bank;
     } else {
-      spCost = Math.max(0, effLevel * effLevel - apt * apt) + bank;
+      spCost = Math.max(1, effLevel * effLevel - apt * apt) + bank;
     }
   }
   return {
@@ -1830,13 +2317,16 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     const v = Math.round(Number(tr.value) || 0);
     if (v < 0 && (tr.category === 'psych' || PSYCH_TRAIT_RE.test(tr.name || ''))) {
       const penalty = Math.abs(v);
+      const umcDelta = stUmcDelta(effectiveAttrs.WIL, penalty);
+      const targetRoll = Math.max(1, effectiveAttrs.WIL - umcDelta);
       psychWilReminders.push({
         traitId: tr.id,
         name: tr.name,
         penalty,
+        umcDelta,
         wilValue: effectiveAttrs.WIL,
-        targetRoll: Math.max(1, effectiveAttrs.WIL - penalty),
-        ruleNote: 'Roll 1d20 ≤ target (20 always fails, ST p. 22 / TL p. 39)',
+        targetRoll,
+        ruleNote: `UMC −${penalty} (${penalty * 5}% → −${umcDelta} from WIL ${effectiveAttrs.WIL}): Roll 1d20 ≤ ${targetRoll} (20 always fails, ST pp. 22, 31 / TL pp. 34, 39)`,
       });
     }
   }
@@ -1956,56 +2446,114 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const quickInitValue = initSkill
     ? Math.round((physicalSpeedEff + initSkill.level) / 2) + (ch.initiativeMod || 0)
     : Math.round((physicalSpeedEff + aptitudes.DEX) / 2) + (ch.initiativeMod || 0);
-  const quickInitLabel = initSkill
-    ? initSkill.name
-        .replace(/\([^)]*\)/g, '')
-        .trim()
-        .split(/\s+/)
-        .map((w) => w[0]?.toUpperCase() || '')
-        .join('')
-        .slice(0, 4) || 'SKL'
-    : 'BASE';
+  const quickInitLabel = (() => {
+    if (!initSkill) return 'BASE';
+    if (initSkill.abbr && initSkill.abbr.trim()) {
+      return initSkill.abbr.trim().toUpperCase().slice(0, 5);
+    }
+    const bracketAbbr = /\[([A-Za-z0-9/+\-]{2,6})\]/.exec(initSkill.name || '');
+    if (bracketAbbr && bracketAbbr[1]) {
+      return bracketAbbr[1].toUpperCase().slice(0, 5);
+    }
+    const stripped = (initSkill.name || '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .trim();
+    const words = stripped.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+    if (words.length === 1) {
+      return words[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4) || 'SKL';
+    }
+    const initials = words
+      .map((w) => w.replace(/[^A-Za-z0-9]/g, '')[0]?.toUpperCase() || '')
+      .join('')
+      .slice(0, 4);
+    return initials || 'SKL';
+  })();
 
   // 9. Unarmed HTH (SpaceTime pp. 24, 33)
-  // Martial Arts adds +2 effective STR per level for unarmed Punch/Kick DV.
-  // Boots/shoes upgrade Kick to Class III; gauntlets/knucks upgrade Punch to Class III.
+  // Martial Arts adds +2 effective STR per level for unarmed Punch/Kick DV; standard unarmed is Class IV.
   const effStrForHth = effectiveAttrs.STR + martialArtsLevel * 2;
   const punchDv = Math.max(1, Math.floor(effStrForHth / 2));
   const kickDv = Math.max(1, effStrForHth);
-  const footwearRe = /boot|shoe|greave|sabaton|footwear|cleat/i;
-  const gauntletRe = /knuck|gauntlet|hard glove|cestus|brass|armored glove|vambrace/i;
-  const autoFootwearActive =
-    (ch.armors || []).some(
-      (a) => getSTCarryState(a) === 'equipped' && footwearRe.test(`${a.name} ${a.locations || ''} ${a.notes || ''}`)
-    ) ||
-    (ch.equipment || []).some(
-      (g) => getSTCarryState(g) === 'equipped' && footwearRe.test(`${g.name} ${g.notes || ''}`)
-    ) ||
-    (ch.hthWeapons || []).some(
-      (w) => getSTCarryState(w) !== 'stowed' && footwearRe.test(`${w.name} ${w.notes || ''}`)
-    );
-  const autoGauntletActive =
-    (ch.armors || []).some(
-      (a) => getSTCarryState(a) === 'equipped' && gauntletRe.test(`${a.name} ${a.locations || ''} ${a.notes || ''}`)
-    ) ||
-    (ch.equipment || []).some(
-      (g) => getSTCarryState(g) === 'equipped' && gauntletRe.test(`${g.name} ${g.notes || ''}`)
-    ) ||
-    (ch.hthWeapons || []).some(
-      (w) => getSTCarryState(w) !== 'stowed' && gauntletRe.test(`${w.name} ${w.notes || ''}`)
-    );
-  const manualGearClass3 = Boolean(ch.hthFootwearOrGauntlets);
-  const footwearOrGauntletsActive = Boolean(manualGearClass3 || autoFootwearActive || autoGauntletActive);
-  const punchClass: STDamageClass = manualGearClass3 || autoGauntletActive ? 'III' : 'IV';
-  const kickClass: STDamageClass = manualGearClass3 || autoFootwearActive ? 'III' : 'IV';
+  const punchClass: STDamageClass = 'IV';
+  const kickClass: STDamageClass = 'IV';
 
-  // 10. Point Totals
+  // 9b. Live Character-Modified Weapon Stats (Melee & Ranged)
+  const hthWeaponStats: Record<string, STLiveHthStats> = {};
+  for (const w of ch.hthWeapons || []) {
+    hthWeaponStats[w.id] = calcSpaceTimeHthLiveStats(
+      w,
+      effectiveAttrs,
+      physicalSpeedEff,
+      ch.initiativeMod || 0,
+      ch.skills || [],
+      totalSkillPenalty
+    );
+  }
+  const rangedWeaponStats: Record<string, STLiveRangedStats> = {};
+  for (const w of ch.rangedWeapons || []) {
+    rangedWeaponStats[w.id] = calcSpaceTimeRangedLiveStats(
+      w,
+      effectiveAttrs,
+      physicalSpeedEff,
+      ch.initiativeMod || 0,
+      ch.skills || [],
+      totalSkillPenalty
+    );
+  }
+
+  // 10. Age Integration (Mechanical vs Apparent Age & TimeLords/SpaceTime Points Toggle) & Point Totals
+  const resolvedAgingConfig = resolveSTAgingConfig(ch.agingConfig, ch.skillCostMode);
+  const parsedAge = parseFloat(String(ch.age ?? '24').replace(/[^0-9.]/g, ''));
+  const mechanicalAge = Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : 24;
+  let apparentAge: number;
+  if (resolvedAgingConfig.apparentAgeOverride !== null) {
+    apparentAge = resolvedAgingConfig.apparentAgeOverride;
+  } else if (mechanicalAge <= resolvedAgingConfig.ageScaleStart) {
+    apparentAge = mechanicalAge;
+  } else {
+    const rawApp =
+      resolvedAgingConfig.ageScaleStart +
+      (mechanicalAge - resolvedAgingConfig.ageScaleStart) *
+        (resolvedAgingConfig.ageScaleNum / Math.max(1, resolvedAgingConfig.ageScaleDen));
+    if (resolvedAgingConfig.ageScaleRounding === 'floor') apparentAge = Math.floor(rawApp);
+    else if (resolvedAgingConfig.ageScaleRounding === 'ceil') apparentAge = Math.ceil(rawApp);
+    else if (resolvedAgingConfig.ageScaleRounding === 'exact') apparentAge = Math.round(rawApp * 100) / 100;
+    else apparentAge = Math.round(rawApp);
+  }
+
+  let ageBonusAp = 0;
+  let ageBonusSp = 0;
+  if (resolvedAgingConfig.countAgeForPoints) {
+    const cappedAge =
+      resolvedAgingConfig.maxBonusAge > 0 && mechanicalAge > resolvedAgingConfig.maturityAge
+        ? Math.min(mechanicalAge, Math.max(resolvedAgingConfig.maturityAge, resolvedAgingConfig.maxBonusAge))
+        : mechanicalAge;
+    const ageDiff = cappedAge - resolvedAgingConfig.maturityAge;
+    ageBonusAp =
+      ageDiff >= 0
+        ? Math.round(ageDiff * resolvedAgingConfig.apPerYearOver)
+        : Math.round(ageDiff * resolvedAgingConfig.apLossPerYearUnder);
+    ageBonusSp =
+      ageDiff >= 0
+        ? Math.round(ageDiff * resolvedAgingConfig.spPerYearOver)
+        : Math.round(ageDiff * resolvedAgingConfig.spLossPerYearUnder);
+  }
+  const agingRollApLoss = (ch.agingRolls || []).reduce(
+    (s, r) => s + (r.passed ? 0 : Math.max(0, Math.round(Number(r.apLost) || 0))),
+    0
+  );
+  const agingRollSpLoss = (ch.agingRolls || []).reduce(
+    (s, r) => s + (r.passed ? 0 : Math.max(0, Math.round(Number(r.spLost) || 0))),
+    0
+  );
+
   const apTraded = Math.max(0, Math.round(ch.apTradedForCr || 0));
   const spTraded = Math.max(0, Math.round(ch.spTradedForCr || 0));
   const apSpentTotal = apSpentAttrs + apSpentHeightWeight + apSpentTraits - apIlliterateRefund + apTraded;
   const spSpentTotal = spSpentSkills + spSpentHeightWeight + spSpentTraits - spIlliterateRefund + spTraded;
-  const apAvailable = (ch.startingAp || 0) - apSpentTotal;
-  const spAvailable = (ch.startingSp || 0) - spSpentTotal;
+  const apAvailable = (ch.startingAp || 0) + ageBonusAp - agingRollApLoss - apSpentTotal;
+  const spAvailable = (ch.startingSp || 0) + ageBonusSp - agingRollSpLoss - spSpentTotal;
 
   // 11. Money & Wallet Ledger (SpaceTime p. 22: Credit Card, Debit Card, Last)
   const totalCreditsCr = (ch.baseCreditsCr ?? 1000) + (apTraded + spTraded) * 50;
@@ -2113,6 +2661,13 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     totalSkillPenalty,
     disadCategoryTotals,
     disadCapViolations,
+    mechanicalAge,
+    apparentAge,
+    resolvedAgingConfig,
+    ageBonusAp,
+    ageBonusSp,
+    agingRollApLoss,
+    agingRollSpLoss,
     sexHeightMod: tableHw.sexHeightMod,
     originHeightMod: tableHw.originHeightMod,
     effectiveHeightRoll: tableHw.effectiveHeightRoll,
@@ -2146,9 +2701,6 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     punchClass,
     kickDv,
     kickClass,
-    autoFootwearActive,
-    autoGauntletActive,
-    footwearOrGauntletsActive,
     quickInitValue,
     quickInitLabel,
     apSpentAttrs,
@@ -2179,6 +2731,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     psychWilReminders,
     traitAttrDeltas,
     attrAspects,
+    hthWeaponStats,
+    rangedWeaponStats,
   };
 }
 
@@ -2198,6 +2752,16 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       effectiveAttrs: d.effectiveAttrs,
       aptitudes: d.aptitudes,
       impairmentTotals: d.impairmentTotals,
+      age: {
+        mechanicalAge: d.mechanicalAge,
+        apparentAge: d.apparentAge,
+        countAgeForPoints: d.resolvedAgingConfig.countAgeForPoints,
+        ageBonusAp: d.ageBonusAp,
+        ageBonusSp: d.ageBonusSp,
+        agingRollApLoss: d.agingRollApLoss,
+        agingRollSpLoss: d.agingRollSpLoss,
+        agingRollsCount: (ch.agingRolls || []).length,
+      },
       heightWeight: {
         sex: ch.sex,
         origin: ch.origin,
@@ -2247,7 +2811,6 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
         punchClass: d.punchClass,
         kickDv: d.kickDv,
         kickClass: d.kickClass,
-        footwearOrGauntletsActive: d.footwearOrGauntletsActive,
       },
       initiative: {
         quickInitValue: d.quickInitValue,
@@ -2256,6 +2819,8 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       },
       points: {
         startingAp: ch.startingAp,
+        ageBonusAp: d.ageBonusAp,
+        agingRollApLoss: d.agingRollApLoss,
         apSpentAttrs: d.apSpentAttrs,
         apSpentHeight: d.apSpentHeight,
         apWeightBonus: d.apWeightBonus,
@@ -2265,6 +2830,8 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
         apSpentTotal: d.apSpentTotal,
         apAvailable: d.apAvailable,
         startingSp: ch.startingSp,
+        ageBonusSp: d.ageBonusSp,
+        agingRollSpLoss: d.agingRollSpLoss,
         spSpentSkills: d.spSpentSkills,
         spSpentHeight: d.spSpentHeight,
         spWeightBonus: d.spWeightBonus,
@@ -2285,6 +2852,8 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       armorByLocation: d.armorByLocation,
       cyberspaceLoad: d.cyberspaceLoad,
       psychWilReminders: d.psychWilReminders,
+      hthWeaponStats: d.hthWeaponStats,
+      rangedWeaponStats: d.rangedWeaponStats,
       skillBreakdown: d.skillBreakdown,
     },
   };

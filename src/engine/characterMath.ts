@@ -682,7 +682,11 @@ export function formatTraitCostModLabel(raw?: TraitCostModValue | null): string 
 }
 
 export interface CharAgingConfig {
+  /** When false, Age contributes 0 AP and 0 SP (still tracks mechanical vs physical age). */
+  countAgeForPoints: boolean;
   maturityAge: number;
+  /** CORPS v1.0 p. 16: Cap age for positive age point bonuses (default 30; 0/null = uncapped). */
+  maxBonusAge: number | null;
   apPerYearOver: number;
   spPerYearOver: number;
   apLossPerYearUnder: number;
@@ -694,7 +698,9 @@ export interface CharAgingConfig {
 }
 
 export const DEFAULT_AGING_CONFIG: CharAgingConfig = {
+  countAgeForPoints: true,
   maturityAge: 16,
+  maxBonusAge: 30,
   apPerYearOver: 2,
   spPerYearOver: 4,
   apLossPerYearUnder: 4,
@@ -708,14 +714,14 @@ export const DEFAULT_AGING_CONFIG: CharAgingConfig = {
 export const AGING_PRESETS: { id: string; label: string; desc: string; config: CharAgingConfig }[] = [
   {
     id: 'human_raw',
-    label: 'Human RAW (Mat 16, +2/+4)',
-    desc: 'CORPS Core p. 16 baseline: Mature at 16, +2 AP / +4 SP over, −4 AP / −8 SP under.',
+    label: 'Human RAW (Mat 16, +2/+4, cap 30)',
+    desc: 'CORPS v1.0 p. 16 baseline: Mature at 16, +2 AP / +4 SP per yr over (up to 30), −4 AP / −8 SP under.',
     config: { ...DEFAULT_AGING_CONFIG },
   },
   {
     id: 'human_2_3_past_16',
     label: 'Human 2/3 Physical Past 16',
-    desc: 'Long-lived / slow-aging human: full mechanical AP/SP for inputted age, while physical/apparent age advances at 2/3 rate past 16.',
+    desc: 'Long-lived / slow-aging human: full mechanical AP/SP for inputted age (up to 30), while physical/apparent age advances at 2/3 rate past 16.',
     config: {
       ...DEFAULT_AGING_CONFIG,
       ageScaleStart: 16,
@@ -729,7 +735,9 @@ export const AGING_PRESETS: { id: string; label: string; desc: string; config: C
     label: 'Goblin (Mat 12, +4/+8, −4/−8)',
     desc: 'Fast-maturing species: Mature at 12, +4 AP / +8 SP per year over, −4 AP / −8 SP under.',
     config: {
+      countAgeForPoints: true,
       maturityAge: 12,
+      maxBonusAge: null,
       apPerYearOver: 4,
       spPerYearOver: 8,
       apLossPerYearUnder: 4,
@@ -738,6 +746,15 @@ export const AGING_PRESETS: { id: string; label: string; desc: string; config: C
       ageScaleNum: 1,
       ageScaleDen: 1,
       ageScaleRounding: 'round',
+    },
+  },
+  {
+    id: 'no_age_points',
+    label: 'Age Points OFF (0 AP / 0 SP)',
+    desc: 'Disable AP/SP bonuses and penalties from Age while still tracking Mechanical vs. Apparent Age.',
+    config: {
+      ...DEFAULT_AGING_CONFIG,
+      countAgeForPoints: false,
     },
   },
 ];
@@ -754,8 +771,19 @@ export function resolveAgingConfig(raw?: Partial<CharAgingConfig> | null): CharA
     raw.ageScaleRounding === 'exact'
       ? raw.ageScaleRounding
       : 'round';
+  const rawCap = raw.maxBonusAge;
+  const maxBonusAge =
+    rawCap === null || rawCap === 0
+      ? null
+      : rawCap === undefined
+        ? DEFAULT_AGING_CONFIG.maxBonusAge
+        : Number.isFinite(Number(rawCap)) && Number(rawCap) > 0
+          ? Math.round(Number(rawCap))
+          : null;
   return {
+    countAgeForPoints: raw.countAgeForPoints !== false,
     maturityAge: num(raw.maturityAge, DEFAULT_AGING_CONFIG.maturityAge, 0),
+    maxBonusAge,
     apPerYearOver: num(raw.apPerYearOver, DEFAULT_AGING_CONFIG.apPerYearOver, 0),
     spPerYearOver: num(raw.spPerYearOver, DEFAULT_AGING_CONFIG.spPerYearOver, 0),
     apLossPerYearUnder: num(raw.apLossPerYearUnder, DEFAULT_AGING_CONFIG.apLossPerYearUnder, 0),
@@ -2545,13 +2573,19 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     else if (resolvedAgingConfig.ageScaleRounding === 'exact') apparentAge = r(rawApp, 2);
     else apparentAge = Math.round(rawApp);
   }
-  const ageDiff = mechanicalAge - resolvedAgingConfig.maturityAge;
-  const ageBonusAp =
-    ageDiff >= 0
+  const cappedMechanicalAge =
+    resolvedAgingConfig.maxBonusAge !== null && mechanicalAge > resolvedAgingConfig.maturityAge
+      ? Math.min(mechanicalAge, Math.max(resolvedAgingConfig.maturityAge, resolvedAgingConfig.maxBonusAge))
+      : mechanicalAge;
+  const ageDiff = cappedMechanicalAge - resolvedAgingConfig.maturityAge;
+  const ageBonusAp = !resolvedAgingConfig.countAgeForPoints
+    ? 0
+    : ageDiff >= 0
       ? Math.round(ageDiff * resolvedAgingConfig.apPerYearOver)
       : Math.round(ageDiff * resolvedAgingConfig.apLossPerYearUnder);
-  const ageBonusSp =
-    ageDiff >= 0
+  const ageBonusSp = !resolvedAgingConfig.countAgeForPoints
+    ? 0
+    : ageDiff >= 0
       ? Math.round(ageDiff * resolvedAgingConfig.spPerYearOver)
       : Math.round(ageDiff * resolvedAgingConfig.spLossPerYearUnder);
 

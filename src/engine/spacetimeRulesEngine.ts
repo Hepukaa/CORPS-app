@@ -83,7 +83,18 @@ export function stCalcUmcTaskTarget(
   const effBase = nonCombat2x ? base * 2 : base;
   const mod = Math.max(-30, Math.min(30, Math.round(Number(modifier) || 0)));
   const mult = stUmcMultiplier(mod);
-  const target = Math.max(0, Math.round(effBase * mult));
+  let target: number;
+  if (mod === 0) {
+    target = effBase;
+  } else if (mod > 0) {
+    const delta = Math.floor(effBase * mod * 0.05 + 0.5);
+    target = effBase + delta;
+  } else if (mod >= -19) {
+    const delta = Math.floor(effBase * Math.abs(mod) * 0.05 + 0.5);
+    target = Math.max(1, effBase - delta);
+  } else {
+    target = Math.max(1, Math.round(effBase * mult));
+  }
   return {
     baseValue: base,
     nonCombatDoubled: nonCombat2x,
@@ -173,10 +184,10 @@ export interface STHitLocationDef {
 }
 
 export const ST_HIT_LOCATIONS: STHitLocationDef[] = [
-  { code: '1', rollNum: 1, name: 'Skull / Top of Head', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'SKILL'] },
-  { code: '2', rollNum: 2, name: 'Face / Eyes', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'SKILL'] },
-  { code: '3', rollNum: 3, name: 'Jaw / Lower Face', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 1, affectedStats: ['INT', 'SKILL'] },
-  { code: '4', rollNum: 4, name: 'Neck / Throat', region: 'head', armorLoc: 'head', penMult: 1, penThreshold: 1, isNeck: true, colShift: 2, affectedStats: ['INT', 'STA', 'SKILL'] },
+  { code: '1', rollNum: 1, name: 'Skull / Top of Head', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
+  { code: '2', rollNum: 2, name: 'Face / Eyes', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
+  { code: '3', rollNum: 3, name: 'Jaw / Lower Face', region: 'head', armorLoc: 'head', penMult: 4, penThreshold: 2, colShift: 1, affectedStats: ['INT', 'DEX', 'SKILL'] },
+  { code: '4', rollNum: 4, name: 'Neck / Throat', region: 'head', armorLoc: 'head', penMult: 1, penThreshold: 1, isNeck: true, colShift: 2, affectedStats: ['INT', 'DEX', 'SKILL'] },
   { code: '5', rollNum: 5, name: 'Right Shoulder', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
   { code: '6', rollNum: 6, name: 'Left Shoulder', region: 'lArm', armorLoc: 'lArm', penMult: 1, penThreshold: 0, colShift: 0, affectedStats: ['DEX', 'STR', 'SKILL'] },
   { code: '7', rollNum: 7, name: 'Right Upper Arm', region: 'rArm', armorLoc: 'rArm', penMult: 1, penThreshold: 0, colShift: -1, affectedStats: ['DEX', 'STR', 'SKILL'] },
@@ -436,25 +447,17 @@ function lookupDetailedDamageCell(row: number, col: number): RawCell {
 
   const cell: RawCell = { imp: -imp };
 
-  // Daze (D)
-  if (r >= 2 && r <= 7 && c >= 6 && c <= 8) {
-    cell.daze = true;
-  }
-
-  // Stun (Sx)
-  if ((r >= 3 && c >= 8) || (r >= 5 && c >= 5) || (r >= 9 && c >= 3)) {
-    const stunVal = Math.max(0, Math.min(12, Math.floor((r + c - 8) / 2)));
-    if (stunVal >= 1) cell.stun = stunVal;
-  }
-
-  // Out of It (Ox)
-  if ((r >= 6 && c >= 8) || (r >= 10 && c >= 6) || (r >= 14 && c >= 4)) {
-    cell.out = Math.max(1, Math.min(12, Math.floor((r + c - 11) / 2)));
-  }
-
-  // Unconscious (Ux)
+  // Escalating shock ladder (SpaceTime pp. 63-65): a single cell produces at most ONE shock state
+  // (Unconscious supersedes Out of It, which supersedes Stun, which supersedes Daze).
   if ((r >= 8 && c >= 9) || (r >= 11 && c >= 7) || (r >= 15 && c >= 5) || r >= 18) {
     cell.unc = Math.max(1, Math.min(14, Math.floor((r + c - 13) / 2)));
+  } else if ((r >= 6 && c >= 8) || (r >= 10 && c >= 6) || (r >= 14 && c >= 4)) {
+    cell.out = Math.max(1, Math.min(12, Math.floor((r + c - 11) / 2)));
+  } else if ((r >= 3 && c >= 8) || (r >= 5 && c >= 5) || (r >= 9 && c >= 3)) {
+    const stunVal = Math.max(0, Math.min(12, Math.floor((r + c - 8) / 2)));
+    if (stunVal >= 1) cell.stun = stunVal;
+  } else if (r >= 2 && r <= 7 && c >= 6 && c <= 8) {
+    cell.daze = true;
   }
 
   // Broken Bone (B) — suppressed later for Bruise
@@ -469,7 +472,7 @@ function lookupDetailedDamageCell(row: number, col: number): RawCell {
     cell.ef = Math.max(1, Math.min(10, 10 - Math.floor((lethalityScore - 29) / 2)));
   }
 
-  // Instant Fatal (F) — suppressed later for Bruise
+  // Instant Fatal (F) — suppressed later for Bruise; on lethal hits supersedes E/U/O/S/D
   if (lethalityScore >= 47 || (r === 20 && c >= 8) || (r === 19 && c >= 9) || (r === 18 && c === 10)) {
     cell.fatal = true;
     delete cell.ef;
@@ -555,12 +558,19 @@ export function resolveDamageTableEffect(
   const impairment = overflowFatal ? -30 : rawCell.imp;
   const permanentDamageCheck = !isBruise && impairment <= -15;
 
+  // Instant Fatal supersedes all lower shock states (U/O/S/D); otherwise single highest shock state only.
+  const unconsciousMod = fatal ? null : (rawCell.unc ?? null);
+  const outOfItMod = fatal || unconsciousMod !== null ? null : (rawCell.out ?? null);
+  const stunMod = fatal || unconsciousMod !== null || outOfItMod !== null ? null : (rawCell.stun ?? null);
+  const daze =
+    !fatal && unconsciousMod === null && outOfItMod === null && stunMod === null && Boolean(rawCell.daze);
+
   const finalCell: RawCell = {
     imp: impairment,
-    daze: rawCell.daze,
-    stun: rawCell.stun,
-    out: rawCell.out,
-    unc: rawCell.unc,
+    daze: daze || undefined,
+    stun: stunMod ?? undefined,
+    out: outOfItMod ?? undefined,
+    unc: unconsciousMod ?? undefined,
     broken: brokenBone,
     ef: eventuallyFatalCol ?? undefined,
     fatal,
@@ -569,10 +579,10 @@ export function resolveDamageTableEffect(
   const code = formatDamageCode(finalCell, isBruise);
   const notes: string[] = [];
   if (impairment < 0) notes.push(`${impairment} ${isBruise ? 'Bruise' : 'Lethal'} Imp`);
-  if (rawCell.daze) notes.push('Dazed 1 turn');
-  if (rawCell.stun !== undefined) notes.push(`Stun (WIL - ${rawCell.stun})`);
-  if (rawCell.out !== undefined) notes.push(`Out of It (WIL - ${rawCell.out})`);
-  if (rawCell.unc !== undefined) notes.push(`Unconscious (WIL - ${rawCell.unc})`);
+  if (daze) notes.push('Dazed 1 turn');
+  if (stunMod !== null) notes.push(`Stun (WIL − UMC ${stunMod})`);
+  if (outOfItMod !== null) notes.push(`Out of It (WIL − UMC ${outOfItMod})`);
+  if (unconsciousMod !== null) notes.push(`Unconscious (WIL − UMC ${unconsciousMod})`);
   if (brokenBone) notes.push('Broken Bone (first 1 pt heals at 4x time)');
   if (eventuallyFatalCol !== null) notes.push(`Eventually Fatal (Col E${eventuallyFatalCol})`);
   if (fatal) notes.push('FATAL (15-min TL14-15 resuscitation window)');
@@ -587,10 +597,10 @@ export function resolveDamageTableEffect(
     effectiveCol: col,
     code,
     impairment,
-    stunMod: rawCell.stun ?? null,
-    daze: Boolean(rawCell.daze),
-    unconsciousMod: rawCell.unc ?? null,
-    outOfItMod: rawCell.out ?? null,
+    stunMod,
+    daze,
+    unconsciousMod,
+    outOfItMod,
     brokenBone,
     eventuallyFatalCol,
     fatal,

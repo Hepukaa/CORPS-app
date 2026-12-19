@@ -3981,7 +3981,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               <div className={`px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}>
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] truncate">
-                    Age (Mech · {signed(derived.ageBonusAp)}/{signed(derived.ageBonusSp)})
+                    {derived.resolvedAgingConfig.countAgeForPoints
+                      ? `Age (Mech · ${signed(derived.ageBonusAp)}/${signed(derived.ageBonusSp)})`
+                      : 'Age (Pts OFF)'}
                   </span>
                   {(() => {
                     const ads = character.advDisads || [];

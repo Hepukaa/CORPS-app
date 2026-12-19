@@ -76,9 +76,10 @@ import {
   makeStId,
   normalizeSpaceTimeCharacter,
   stApplyUmc,
-  stMeleeWeaponWithStr,
+  stUmcDelta,
 } from '../engine/spacetimeMath';
 import { TraitModifierModal } from './TraitModifierModal';
+import { SpaceTimeAgePopover } from './SpaceTimeAgePopover';
 import {
   ST_CHARACTER_TEMPLATES,
   ST_CORE_ARMOR,
@@ -1774,8 +1775,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB 1: MAIN SHEET — WIDE 3-COLUMN UPPER ROW + FULL-WIDTH BOTTOM NOTES */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'sheet' && (
-        <div className="space-y-4">
+      <div className={subTab === 'sheet' ? 'space-y-4' : 'hidden'}>
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(430px,1.14fr)_minmax(310px,0.88fr)_minmax(490px,1.44fr)] gap-4 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
@@ -1821,14 +1821,59 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <label className="px-2 py-1 font-bold text-[var(--ink-main)] border-r border-dashed border-[var(--border-line)]">
                   Age
                 </label>
-                <input
-                  type="text"
-                  value={character.age}
-                  readOnly={locked}
-                  onChange={(e) => updateChar((p) => ({ ...p, age: e.target.value }))}
-                  className="w-full px-2 py-1 bg-transparent text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
-                  placeholder="22 Years old"
-                />
+                <div className="px-2 py-1 flex items-center justify-between gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="text"
+                      value={character.age}
+                      readOnly={locked}
+                      onChange={(e) => updateChar((p) => ({ ...p, age: e.target.value }))}
+                      className="w-16 px-1 py-0 bg-transparent font-mono-num font-semibold text-[var(--ink-main)] focus:outline-none focus:bg-[var(--bg-well)]"
+                      placeholder="24"
+                      title={`Mechanical / Chronological Age (${derived.mechanicalAge})${derived.apparentAge !== derived.mechanicalAge ? ` · Apparent / Physical Age ${derived.apparentAge}` : ''}`}
+                    />
+                    {derived.apparentAge !== derived.mechanicalAge && (
+                      <span
+                        className="text-[10px] font-mono-num font-semibold text-[var(--accent)] whitespace-nowrap"
+                        title={`Mechanical Age ${derived.mechanicalAge} → Apparent / Physical Age ${derived.apparentAge}`}
+                      >
+                        Phys {derived.apparentAge}
+                      </span>
+                    )}
+                    <span
+                      className={`text-[10px] font-mono-num whitespace-nowrap ${
+                        derived.resolvedAgingConfig.countAgeForPoints
+                          ? 'text-[var(--accent)] font-semibold'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                      title={
+                        derived.resolvedAgingConfig.countAgeForPoints
+                          ? `Count Age for AP/SP ON: ${derived.ageBonusAp >= 0 ? '+' : ''}${derived.ageBonusAp} AP / ${derived.ageBonusSp >= 0 ? '+' : ''}${derived.ageBonusSp} SP${derived.agingRollApLoss > 0 ? ` (−${derived.agingRollApLoss} AP / −${derived.agingRollSpLoss} SP from aging rolls)` : ''}`
+                          : 'Count Age for AP/SP OFF (0 AP / 0 SP)'
+                      }
+                    >
+                      {derived.resolvedAgingConfig.countAgeForPoints
+                        ? `${derived.ageBonusAp >= 0 ? '+' : ''}${derived.ageBonusAp}A/${derived.ageBonusSp >= 0 ? '+' : ''}${derived.ageBonusSp}S`
+                        : 'Pts OFF'}
+                    </span>
+                  </div>
+                  <SpaceTimeAgePopover
+                    ageText={character.age}
+                    mechanicalAge={derived.mechanicalAge}
+                    apparentAge={derived.apparentAge}
+                    ageBonusAp={derived.ageBonusAp}
+                    ageBonusSp={derived.ageBonusSp}
+                    agingRollApLoss={derived.agingRollApLoss}
+                    agingRollSpLoss={derived.agingRollSpLoss}
+                    config={derived.resolvedAgingConfig}
+                    agingRolls={character.agingRolls || []}
+                    skillCostMode={character.skillCostMode}
+                    locked={locked}
+                    onChangeAgeText={(nextAge) => updateChar((p) => ({ ...p, age: nextAge }))}
+                    onChangeConfig={(nextCfg) => updateChar((p) => ({ ...p, agingConfig: nextCfg }))}
+                    onUpdateAgingRolls={(nextRolls) => updateChar((p) => ({ ...p, agingRolls: nextRolls }), true)}
+                  />
+                </div>
               </div>
               {/* Sex & Origin Row (SpaceTime p. 21 height roll modifiers) */}
               <div className="grid grid-cols-[84px_1fr_1fr] items-center">
@@ -2320,41 +2365,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   </div>
                   <div
                     className="flex items-center justify-between gap-1"
-                    title={`Kick DV from eff STR ${derived.effStrForHth} (Class ${derived.kickClass})`}
+                    title={`Kick DV from eff STR ${derived.effStrForHth} (Class IV)`}
                   >
                     <span className="font-bold text-[var(--ink-main)]">Kick</span>
                     <span className="font-mono-num italic text-[var(--ink-main)]">
                       {derived.kickDv}{derived.kickClass}
                     </span>
                   </div>
-                  {/* In-Play toggle + Auto-equipment indicator for Boots/Shoes/Gauntlets/Knucks (Class IV -> Class III) */}
-                  <label
-                    className="flex items-center gap-1 pt-0.5 text-[9.5px] text-[var(--ink-muted)] cursor-pointer select-none"
-                    title={
-                      derived.autoFootwearActive || derived.autoGauntletActive
-                        ? `Auto Class III active (${[
-                            derived.autoFootwearActive ? 'Boots/Footwear -> Kick III' : '',
-                            derived.autoGauntletActive ? 'Gauntlets/Knucks -> Punch III' : '',
-                          ]
-                            .filter(Boolean)
-                            .join(', ')}). Check manually to upgrade both.`
-                        : 'Wearing heavy boots, shoes, gauntlets, or knucks shifts unarmed Punch/Kick from Class IV to Class III'
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(character.hthFootwearOrGauntlets) || Boolean(derived.autoFootwearActive && derived.autoGauntletActive)}
-                      onChange={(e) =>
-                        updateChar((p) => ({ ...p, hthFootwearOrGauntlets: e.target.checked }), true)
-                      }
-                    />
-                    <span className="truncate">
-                      Boots (III)
-                      {!character.hthFootwearOrGauntlets && (derived.autoFootwearActive || derived.autoGauntletActive) && (
-                        <span className="ml-0.5 text-[var(--accent)] font-semibold">(Auto)</span>
-                      )}
-                    </span>
-                  </label>
                   <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[var(--border-line)]">
                     <span className="font-bold text-[var(--ink-main)]">Lift</span>
                     <span className="font-mono-num text-[var(--ink-main)]">{derived.maxLiftKg}kg</span>
@@ -2866,7 +2883,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     character.traits.map((tr) => {
                       const cat: STDisadCategory = tr.category || (tr.value > 0 ? 'advantage' : 'other');
                       const isPsych = cat === 'psych' && tr.value < 0;
-                      const wilTarget = Math.max(1, derived.effectiveAttrs.WIL - Math.abs(tr.value));
+                      const psychPen = Math.abs(tr.value);
+                      const wilUmcDelta = stUmcDelta(derived.effectiveAttrs.WIL, psychPen);
+                      const wilTarget = Math.max(1, derived.effectiveAttrs.WIL - wilUmcDelta);
+                      const dynamicPsychNote =
+                        isPsych && tr.note
+                          ? tr.note
+                              .replace(/([−\-])\d+(\s*(?:UMC modifier(?:\s*\([−\-]\d+%\))?\s*)?to\s+(?:Willpower|WIL))/gi, `−${psychPen} UMC modifier (−${psychPen * 5}%) to WIL`)
+                          : tr.note;
                       const trMods = tr.modifiers || [];
                       const trColor = tr.highlightColor || '#16a34a';
                       return (
@@ -2878,14 +2902,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               readOnly={locked}
                               placeholder="e.g. Stubborn-3"
                               title={
-                                tr.note
-                                  ? `${tr.note}${
+                                dynamicPsychNote
+                                  ? `${dynamicPsychNote}${
                                       isPsych
-                                        ? ` · WIL check ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} − ${Math.abs(tr.value)})`
+                                        ? ` · UMC −${psychPen} (−${wilUmcDelta}) → WIL roll ≤ ${wilTarget} (20 always fails)`
                                         : ''
                                     }`
                                   : isPsych
-                                    ? `Phobia/Psych Willpower check: Roll ≤ ${wilTarget} (${derived.effectiveAttrs.WIL} WIL − ${Math.abs(tr.value)})`
+                                    ? `Phobia/Psych Willpower check: UMC −${psychPen} (${psychPen * 5}% → −${wilUmcDelta} from WIL ${derived.effectiveAttrs.WIL}) → Roll ≤ ${wilTarget} (20 always fails)`
                                     : ST_DISAD_CATEGORY_INFO[cat]?.note
                               }
                               onChange={(e) =>
@@ -2898,7 +2922,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             />
                             {isPsych && (
                               <div className="px-1.5 pb-0.5 text-[9.5px] text-[var(--warn)] font-mono-num">
-                                WIL roll ≤ {wilTarget} (-{Math.abs(tr.value)})
+                                WIL ≤ {wilTarget} (UMC −{psychPen} → −{wilUmcDelta}; 20 fails)
                               </div>
                             )}
                             {trMods.length > 0 && (
@@ -2947,9 +2971,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               ariaLabel={`Trait value for ${tr.name || 'trait'}`}
                               onChange={(nextVal) => {
                                 updateChar((p) => {
-                                  const nextTraits = p.traits.map((x) =>
-                                    x.id === tr.id ? { ...x, value: nextVal } : x
-                                  );
+                                  const nextTraits = p.traits.map((x) => {
+                                    if (x.id !== tr.id) return x;
+                                    let updatedNote = x.note;
+                                    if ((x.category || 'other') === 'psych' && nextVal < 0 && updatedNote) {
+                                      const absV = Math.abs(nextVal);
+                                      updatedNote = updatedNote.replace(
+                                        /([−\-])\d+(\s*(?:UMC modifier(?:\s*\([−\-]\d+%\))?\s*)?to\s+(?:Willpower|WIL))/gi,
+                                        `−${absV} UMC modifier (−${absV * 5}%) to WIL`
+                                      );
+                                    }
+                                    return { ...x, value: nextVal, note: updatedNote };
+                                  });
                                   const cap = getDisadCategoryCap(cat);
                                   if (nextVal < 0 && cap !== null) {
                                     const weightBase = cat === 'weight' ? Math.abs(p.weightMod || 0) * 5 : 0;
@@ -3399,8 +3432,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <span className="italic text-[var(--ink-muted)]">Skill Points Spent</span>
                   <span className="font-mono-num italic text-[var(--ink-main)]">{derived.spSpentTotal}</span>
                 </div>
-                <div className="px-2.5 py-1 flex items-center justify-between gap-2">
-                  <span className="font-bold text-[var(--ink-main)]">Attribute Points Available</span>
+                <div
+                  className="px-2.5 py-1 flex items-center justify-between gap-2"
+                  title={`Start ${character.startingAp}${derived.ageBonusAp !== 0 ? ` + Age ${derived.ageBonusAp}` : ''}${derived.agingRollApLoss > 0 ? ` − Aging ${derived.agingRollApLoss}` : ''} − Spent ${derived.apSpentTotal}`}
+                >
+                  <span className="font-bold text-[var(--ink-main)]">
+                    Attribute Points Available
+                    {(derived.ageBonusAp !== 0 || derived.agingRollApLoss > 0) && (
+                      <span className="ml-1 text-[10px] font-mono-num font-normal text-[var(--accent)]">
+                        (Age {derived.ageBonusAp - derived.agingRollApLoss >= 0 ? '+' : ''}
+                        {derived.ageBonusAp - derived.agingRollApLoss})
+                      </span>
+                    )}
+                  </span>
                   <span
                     className={`font-mono-num font-bold ${
                       derived.apAvailable < 0
@@ -3413,8 +3457,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     {derived.apAvailable}
                   </span>
                 </div>
-                <div className="px-2.5 py-1 flex items-center justify-between gap-2">
-                  <span className="font-bold text-[var(--ink-main)]">Skill Points Available</span>
+                <div
+                  className="px-2.5 py-1 flex items-center justify-between gap-2"
+                  title={`Start ${character.startingSp}${derived.ageBonusSp !== 0 ? ` + Age ${derived.ageBonusSp}` : ''}${derived.agingRollSpLoss > 0 ? ` − Aging ${derived.agingRollSpLoss}` : ''} − Spent ${derived.spSpentTotal}`}
+                >
+                  <span className="font-bold text-[var(--ink-main)]">
+                    Skill Points Available
+                    {(derived.ageBonusSp !== 0 || derived.agingRollSpLoss > 0) && (
+                      <span className="ml-1 text-[10px] font-mono-num font-normal text-[var(--accent)]">
+                        (Age {derived.ageBonusSp - derived.agingRollSpLoss >= 0 ? '+' : ''}
+                        {derived.ageBonusSp - derived.agingRollSpLoss})
+                      </span>
+                    )}
+                  </span>
                   <span
                     className={`font-mono-num font-bold ${
                       derived.spAvailable < 0
@@ -4125,10 +4180,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </div>
             </div>
 
-            {/* Bottom: Equipment Quick Ledger (Name | Cost) matching Wireframe */}
+            {/* Bottom: Detailed Main-Sheet Equipment, Weapons & Armor Cards (Live STR/Skill/Init Stats) */}
             <div className="border-t-2 border-[var(--border-strong)]">
               <div className="px-2.5 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between gap-2">
-                <span className="text-sm font-bold text-[var(--ink-main)]">Equipment</span>
+                <span className="text-sm font-bold text-[var(--ink-main)]">
+                  Equipment &amp; Live Combat Gear
+                </span>
                 <button
                   type="button"
                   onClick={() => setSubTab('equipment')}
@@ -4137,35 +4194,455 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   Manage &amp; Wallet ({derived.carriedMassKg} kg) →
                 </button>
               </div>
-              <div className="max-h-56 overflow-y-auto">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px] text-[var(--ink-muted)]">
-                      <th className="text-left px-2 py-1 font-semibold">Name</th>
-                      <th className="text-right px-2 py-1 font-semibold w-20 border-l border-[var(--border-line)]">
-                        Cost
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-line)]">
-                    {wireframeEquipRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={2} className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)] italic">
-                          No gear equipped. Open Equipment &amp; Weapons to add or import from Forge.
-                        </td>
-                      </tr>
-                    ) : (
-                      wireframeEquipRows.map((row) => (
-                        <tr key={`${row.kind}_${row.id}`} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-2 py-1 text-[var(--ink-main)] truncate max-w-[230px]">{row.name}</td>
-                          <td className="px-2 py-1 text-right font-mono-num text-[var(--ink-main)] border-l border-[var(--border-line)]">
-                            {row.cost.toLocaleString()} Cr
-                          </td>
-                        </tr>
-                      ))
+              <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-line)] text-[11px]">
+                {wireframeEquipRows.length === 0 ? (
+                  <div className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)] italic">
+                    No gear equipped. Open Equipment &amp; Weapons to add or import from Forge.
+                  </div>
+                ) : (
+                  <>
+                    {/* Ranged Weapons */}
+                    {character.rangedWeapons.length > 0 && (
+                      <div className="p-2 space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                          Ranged Weapons ({character.rangedWeapons.length})
+                        </div>
+                        {character.rangedWeapons.map((w) => {
+                          const st = derived.rangedWeaponStats[w.id];
+                          const cs = getSTCarryState(w);
+                          return (
+                            <div
+                              key={w.id}
+                              className={`border px-2 py-1.5 space-y-1 ${
+                                cs === 'stowed'
+                                  ? 'border-[var(--border-line)] bg-[var(--bg-canvas)]/50 opacity-70'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-[var(--ink-main)] truncate">{w.name}</span>
+                                  {w.caliber && (
+                                    <span className="text-[10px] text-[var(--ink-muted)] truncate">
+                                      ({w.caliber})
+                                    </span>
+                                  )}
+                                </div>
+                                <select
+                                  aria-label={`Carry state for ${w.name}`}
+                                  value={cs}
+                                  onChange={(e) => {
+                                    const nextCs = e.target.value as STCarryState;
+                                    updateChar(
+                                      (p) => ({
+                                        ...p,
+                                        rangedWeapons: p.rangedWeapons.map((x) =>
+                                          x.id === w.id ? { ...x, carryState: nextCs, equipped: nextCs === 'equipped' } : x
+                                        ),
+                                      }),
+                                      true
+                                    );
+                                  }}
+                                  className="shrink-0 text-[9.5px] px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  <option value="equipped">Readied</option>
+                                  <option value="carried">Carried</option>
+                                  <option value="stowed">Stowed</option>
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[10px] text-[var(--ink-muted)]">
+                                <span>
+                                  DV:{' '}
+                                  <strong className="text-[var(--accent)]">
+                                    {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                                  </strong>
+                                  {st?.isBow && (
+                                    <span title={`Bow rated STR ${st.ratedStr}, effective pull STR ${st.effBowStr}`}>
+                                      {' '}
+                                      (STR {st.effBowStr}/{st.ratedStr})
+                                    </span>
+                                  )}
+                                </span>
+                                <span>
+                                  RC: <strong className="text-[var(--ink-main)]">{w.aimRc}/{w.dmgRc}</strong>
+                                </span>
+                                <span
+                                  title={
+                                    st
+                                      ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA`
+                                      : undefined
+                                  }
+                                >
+                                  IA:{' '}
+                                  <strong className="text-[var(--ink-main)]">
+                                    {w.ia >= 0 ? `+${w.ia}` : w.ia}
+                                  </strong>
+                                  {st && (
+                                    <>
+                                      {' '}
+                                      → Skl <strong className="text-[var(--ink-main)]">{st.effectiveAttackSkill}</strong>
+                                    </>
+                                  )}
+                                </span>
+                                <span
+                                  title={
+                                    st
+                                      ? `Live Init = ${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} wpn`
+                                      : undefined
+                                  }
+                                >
+                                  Init:{' '}
+                                  <strong className="text-[var(--accent)]">
+                                    {st ? st.liveInit : w.init}
+                                  </strong>
+                                  <span className="opacity-75">
+                                    ({w.init >= 0 ? `+${w.init}` : w.init})
+                                  </span>
+                                </span>
+                                {st && !st.isArchaic && (
+                                  <span title="SpaceTime p. 48 Consecutive Shot Recoil penalty">
+                                    Recoil:{' '}
+                                    <strong className="text-[var(--warn)]">{st.recoilMod}</strong>
+                                  </span>
+                                )}
+                                <span>
+                                  ROF/MS: <strong className="text-[var(--ink-main)]">{w.act}/{w.maxShots}</strong>
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  Clip:{' '}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateChar(
+                                        (p) => ({
+                                          ...p,
+                                          rangedWeapons: p.rangedWeapons.map((x) =>
+                                            x.id === w.id ? { ...x, loaded: Math.max(0, x.loaded - 1) } : x
+                                          ),
+                                        }),
+                                        true
+                                      )
+                                    }
+                                    className="px-1 border border-[var(--border-line)] hover:border-[var(--accent)] cursor-pointer"
+                                    title="Fire 1 shot"
+                                  >
+                                    −
+                                  </button>
+                                  <strong className="text-[var(--ink-main)]">
+                                    {w.loaded}/{w.shots}
+                                  </strong>
+                                  {w.loaded < w.shots && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateChar(
+                                          (p) => ({
+                                            ...p,
+                                            rangedWeapons: p.rangedWeapons.map((x) =>
+                                              x.id === w.id ? { ...x, loaded: x.shots } : x
+                                            ),
+                                          }),
+                                          true
+                                        )
+                                      }
+                                      className="px-1 border border-[var(--ok)]/60 text-[var(--ok)] cursor-pointer"
+                                      title="Reload full"
+                                    >
+                                      R
+                                    </button>
+                                  )}
+                                </span>
+                                <span>
+                                  Hands:{' '}
+                                  {!st?.isArchaic ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateChar(
+                                          (p) => ({
+                                            ...p,
+                                            rangedWeapons: p.rangedWeapons.map((x) =>
+                                              x.id === w.id
+                                                ? { ...x, useTwoHanded: !(st ? st.isTwoHanded : false) }
+                                                : x
+                                            ),
+                                          }),
+                                          true
+                                        )
+                                      }
+                                      title="Toggle 1H vs 2H grip for Recoil (+10 STR denominator when 2H)"
+                                      className="px-1 border border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                                    >
+                                      {st?.isTwoHanded ? '2H' : '1H'}
+                                    </button>
+                                  ) : (
+                                    <strong className="text-[var(--ink-main)]">{w.hands}</strong>
+                                  )}
+                                </span>
+                                <span>AV/BP: {w.av}/{w.bp}</span>
+                                <span>{w.massKg}kg</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
-                  </tbody>
-                </table>
+
+                    {/* Melee Weapons / Shields */}
+                    {character.hthWeapons.length > 0 && (
+                      <div className="p-2 space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                          Melee Weapons &amp; Shields ({character.hthWeapons.length})
+                        </div>
+                        {character.hthWeapons.map((w) => {
+                          const st = derived.hthWeaponStats[w.id];
+                          const cs = getSTCarryState(w);
+                          const secClass = w.dmgClassSecondary || w.dmgClass;
+                          const hUp = (w.hands || '1H').toUpperCase();
+                          const canToggleGrip = hUp.includes('1/2') || hUp.includes('1H/2H') || hUp === '2H';
+                          const activeTwoHanded =
+                            hUp === '2H' ? w.useTwoHanded !== false : Boolean(w.useTwoHanded);
+                          return (
+                            <div
+                              key={w.id}
+                              className={`border px-2 py-1.5 space-y-1 ${
+                                cs === 'stowed'
+                                  ? 'border-[var(--border-line)] bg-[var(--bg-canvas)]/50 opacity-70'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-[var(--ink-main)] truncate">{w.name}</span>
+                                  {w.modeLabels && (
+                                    <span className="text-[9.5px] px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] shrink-0">
+                                      {w.modeLabels}
+                                    </span>
+                                  )}
+                                </div>
+                                <select
+                                  aria-label={`Carry state for ${w.name}`}
+                                  value={cs}
+                                  onChange={(e) => {
+                                    const nextCs = e.target.value as STCarryState;
+                                    updateChar(
+                                      (p) => ({
+                                        ...p,
+                                        hthWeapons: p.hthWeapons.map((x) =>
+                                          x.id === w.id ? { ...x, carryState: nextCs, equipped: nextCs === 'equipped' } : x
+                                        ),
+                                      }),
+                                      true
+                                    );
+                                  }}
+                                  className="shrink-0 text-[9.5px] px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  <option value="equipped">Readied</option>
+                                  <option value="carried">Carried</option>
+                                  <option value="stowed">Stowed</option>
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[10px] text-[var(--ink-muted)]">
+                                <span
+                                  title={
+                                    st
+                                      ? `Base DV ${w.dv} + STR mod (${st.strBonus >= 0 ? '+' : ''}${st.strBonus})${st.gripMod !== 0 ? ` + Grip (${st.gripMod >= 0 ? '+' : ''}${st.gripMod})` : ''}`
+                                      : undefined
+                                  }
+                                >
+                                  DV: {w.dv}{w.dmgClass}
+                                  {w.dvSecondary !== undefined ? `/${w.dvSecondary}${secClass}` : ''} →{' '}
+                                  <strong className="text-[var(--accent)]">
+                                    {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                                    {st?.effectiveDvSecondary !== undefined
+                                      ? ` / ${st.effectiveDvSecondary}${secClass}`
+                                      : ''}
+                                  </strong>
+                                </span>
+                                <span
+                                  title={
+                                    st
+                                      ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA`
+                                      : undefined
+                                  }
+                                >
+                                  IA:{' '}
+                                  <strong className="text-[var(--ink-main)]">
+                                    {w.ia >= 0 ? `+${w.ia}` : w.ia}
+                                  </strong>
+                                  {st && (
+                                    <>
+                                      {' '}
+                                      → Skl <strong className="text-[var(--ink-main)]">{st.effectiveAttackSkill}</strong>
+                                    </>
+                                  )}
+                                </span>
+                                <span>
+                                  Init:{' '}
+                                  <strong className="text-[var(--accent)]">
+                                    {st ? st.liveInit : w.init}
+                                    {st?.liveInitSecondary !== undefined ? `/${st.liveInitSecondary}` : ''}
+                                  </strong>
+                                  <span className="opacity-75">
+                                    ({w.init >= 0 ? `+${w.init}` : w.init}
+                                    {w.initSecondary !== undefined
+                                      ? `/${w.initSecondary >= 0 ? `+${w.initSecondary}` : w.initSecondary}`
+                                      : ''}
+                                    )
+                                  </span>
+                                </span>
+                                <span>Len: {w.lengthM}m</span>
+                                <span>
+                                  Hands:{' '}
+                                  {canToggleGrip ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateChar(
+                                          (p) => ({
+                                            ...p,
+                                            hthWeapons: p.hthWeapons.map((x) =>
+                                              x.id === w.id ? { ...x, useTwoHanded: !activeTwoHanded } : x
+                                            ),
+                                          }),
+                                          true
+                                        )
+                                      }
+                                      title={
+                                        hUp === '2H'
+                                          ? 'Toggle 2H vs 1H grip (−6 DV when wielding a 2H weapon 1-handed)'
+                                          : 'Toggle 1H vs 2H grip (+10 DV when wielding a 1/2H weapon 2-handed)'
+                                      }
+                                      className="px-1 border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
+                                    >
+                                      {activeTwoHanded ? '2H' : '1H'}
+                                    </button>
+                                  ) : (
+                                    <strong className="text-[var(--ink-main)]">{w.hands}</strong>
+                                  )}
+                                </span>
+                                <span>AV/BP: {w.av}/{w.bp}</span>
+                                <span>{w.massKg}kg</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Armor */}
+                    {character.armors.length > 0 && (
+                      <div className="p-2 space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                          Armor ({character.armors.length})
+                        </div>
+                        {character.armors.map((a) => {
+                          const cs = getSTCarryState(a);
+                          return (
+                            <div
+                              key={a.id}
+                              className={`border px-2 py-1.5 space-y-0.5 ${
+                                cs === 'stowed'
+                                  ? 'border-[var(--border-line)] bg-[var(--bg-canvas)]/50 opacity-70'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-bold text-[var(--ink-main)] truncate">{a.name}</span>
+                                <select
+                                  aria-label={`Worn state for ${a.name}`}
+                                  value={cs}
+                                  onChange={(e) => {
+                                    const nextCs = e.target.value as STCarryState;
+                                    updateChar(
+                                      (p) => ({
+                                        ...p,
+                                        armors: p.armors.map((x) =>
+                                          x.id === a.id ? { ...x, carryState: nextCs, equipped: nextCs === 'equipped' } : x
+                                        ),
+                                      }),
+                                      true
+                                    );
+                                  }}
+                                  className="shrink-0 text-[9.5px] px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  <option value="equipped">Worn</option>
+                                  <option value="carried">Carried</option>
+                                  <option value="stowed">Stowed</option>
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[10px] text-[var(--ink-muted)]">
+                                <span className="font-sans">
+                                  Loc: <strong className="text-[var(--ink-main)]">{a.locations}</strong>
+                                </span>
+                                <span>
+                                  AV: <strong className="text-[var(--accent)]">{a.avTotal}/{a.avBlunt}</strong>
+                                </span>
+                                <span>BP/loc: {a.bpPerLoc}</span>
+                                <span>{a.massKg}kg</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* General Equipment */}
+                    {character.equipment.length > 0 && (
+                      <div className="p-2 space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                          General Gear ({character.equipment.length})
+                        </div>
+                        {character.equipment.map((g) => {
+                          const cs = getSTCarryState(g);
+                          return (
+                            <div
+                              key={g.id}
+                              className={`border px-2 py-1.5 space-y-0.5 ${
+                                cs === 'stowed'
+                                  ? 'border-[var(--border-line)] bg-[var(--bg-canvas)]/50 opacity-70'
+                                  : 'border-[var(--border-line)] bg-[var(--bg-canvas)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-bold text-[var(--ink-main)] truncate">{g.name}</span>
+                                <select
+                                  aria-label={`Carry state for ${g.name}`}
+                                  value={cs}
+                                  onChange={(e) => {
+                                    const nextCs = e.target.value as STCarryState;
+                                    updateChar(
+                                      (p) => ({
+                                        ...p,
+                                        equipment: p.equipment.map((x) =>
+                                          x.id === g.id ? { ...x, carryState: nextCs, equipped: nextCs === 'equipped' } : x
+                                        ),
+                                      }),
+                                      true
+                                    );
+                                  }}
+                                  className="shrink-0 text-[9.5px] px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  <option value="equipped">Readied</option>
+                                  <option value="carried">Carried</option>
+                                  <option value="stowed">Stowed</option>
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[10px] text-[var(--ink-muted)]">
+                                {g.range && <span>Rng: <strong className="text-[var(--ink-main)]">{g.range}</strong></span>}
+                                {g.life && <span>Life: <strong className="text-[var(--ink-main)]">{g.life}</strong></span>}
+                                {g.capacity && <span>Cap: <strong className="text-[var(--ink-main)]">{g.capacity}</strong></span>}
+                                <span>AV/BP: {g.av}/{g.bp}</span>
+                                <span>{g.massKg}kg</span>
+                                {g.size && <span>Bulk: {g.size}</span>}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -4219,17 +4696,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       <div className="min-w-0">
                         <div className="font-semibold text-[var(--ink-main)] truncate">
                           {rem.name}{' '}
-                          <span className="font-mono-num text-[var(--warn)]">(−{rem.penalty})</span>
+                          <span className="font-mono-num text-[var(--warn)]">(UMC −{rem.penalty})</span>
                         </div>
                         <div className="text-[10px] text-[var(--ink-muted)]">
-                          Roll 1d20 ≤ <strong className="font-mono-num text-[var(--ink-main)]">{rem.targetRoll}</strong> ({rem.wilValue} WIL − {rem.penalty}) · <strong>20 always fails</strong>
+                          Roll 1d20 ≤ <strong className="font-mono-num text-[var(--ink-main)]">{rem.targetRoll}</strong> (WIL {rem.wilValue} − UMC {rem.penalty} [{rem.penalty * 5}% = −{rem.umcDelta}]) · <strong>20 always fails</strong>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => executeRoll(`WIL vs ${rem.name}`, rem.wilValue, -rem.penalty)}
                         className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-                        title={`Roll 1d20 vs WIL ${rem.wilValue} − ${rem.penalty} (target ≤ ${rem.targetRoll}, 20 always fails)`}
+                        title={`Roll 1d20 vs WIL ${rem.wilValue} with UMC −${rem.penalty} (−${rem.umcDelta} → target ≤ ${rem.targetRoll}, 20 always fails)`}
                       >
                         <Dices className="w-3 h-3" />
                         Roll ≤{rem.targetRoll}
@@ -4474,13 +4951,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           </div>
         </div>
-      )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB 2: FULL EQUIPMENT, WALLET, WEAPONS, ARMOR & CONVERTER           */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'equipment' && (
-        <div className="space-y-4">
+      <div className={subTab === 'equipment' ? 'space-y-4' : 'hidden'}>
           {/* Credits & Encumbrance Summary Strip (Base Cr read-only -> GM Settings) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-4 font-mono-num">
@@ -5125,9 +5600,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     <th className="text-left px-2 py-1">Name (Carried)</th>
                     <th className="text-left px-2 py-1">Cal</th>
                     <th className="text-center px-1.5 py-1">RC</th>
-                    <th className="text-center px-1.5 py-1">DV</th>
-                    <th className="text-right px-1.5 py-1">IA</th>
-                    <th className="text-right px-1.5 py-1">Init</th>
+                    <th className="text-center px-1.5 py-1">Live DV</th>
+                    <th className="text-right px-1.5 py-1">IA / Eff Skl</th>
+                    <th className="text-right px-1.5 py-1">Live Init</th>
+                    <th className="text-center px-1.5 py-1">Recoil / Hands</th>
                     <th className="text-center px-1.5 py-1">Shots</th>
                     <th className="text-center px-1.5 py-1">ACT/MS</th>
                     <th className="text-right px-1.5 py-1">AV/BP</th>
@@ -5139,15 +5615,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
                   {character.rangedWeapons.length === 0 ? (
                     <tr>
-                      <td colSpan={12} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
+                      <td colSpan={13} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
                         No ranged weapons equipped.
                       </td>
                     </tr>
                   ) : (
-                    character.rangedWeapons.map((w) => (
+                    character.rangedWeapons.map((w) => {
+                      const st = derived.rangedWeaponStats[w.id];
+                      return (
                       <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
                         <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap">
                             <select
                               value={getSTCarryState(w)}
                               onChange={(e) => {
@@ -5173,11 +5651,99 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         </td>
                         <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{w.caliber}</td>
                         <td className="px-1.5 py-1.5 text-center">{w.aimRc}/{w.dmgRc}</td>
-                        <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
-                          {w.dv}{w.dmgClass}
+                        <td className="px-1.5 py-1.5 text-center">
+                          <div className="font-bold text-[var(--accent)]">
+                            {st ? `${st.effectiveDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
+                          </div>
+                          {st?.isBow && (
+                            <div className="text-[9.5px] text-[var(--ink-muted)] flex items-center justify-center gap-0.5 mt-0.5">
+                              <span>STR {st.effBowStr}/</span>
+                              <CompactNumInput
+                                min={1}
+                                max={30}
+                                value={st.ratedStr ?? 12}
+                                onChange={(n) =>
+                                  updateChar(
+                                    (p) => ({
+                                      ...p,
+                                      rangedWeapons: p.rangedWeapons.map((x) =>
+                                        x.id === w.id ? { ...x, ratedStr: Math.max(1, n) } : x
+                                      ),
+                                    }),
+                                    true
+                                  )
+                                }
+                                ariaLabel={`Bow rated STR for ${w.name}`}
+                                className="w-8 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[9.5px]"
+                              />
+                            </div>
+                          )}
                         </td>
-                        <td className="px-1.5 py-1.5 text-right">{w.ia >= 0 ? `+${w.ia}` : w.ia}</td>
-                        <td className="px-1.5 py-1.5 text-right">{w.init >= 0 ? `+${w.init}` : w.init}</td>
+                        <td
+                          className="px-1.5 py-1.5 text-right whitespace-nowrap"
+                          title={
+                            st
+                              ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.effectiveAttackSkill}`
+                              : undefined
+                          }
+                        >
+                          <div>
+                            {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
+                            <strong className="text-[var(--ink-main)]">
+                              {st ? st.effectiveAttackSkill : '—'}
+                            </strong>
+                          </div>
+                          {st && (
+                            <div className="text-[9px] font-sans text-[var(--ink-muted)]">
+                              {st.matchedSkillName} {st.matchedSkillLevel}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="px-1.5 py-1.5 text-right whitespace-nowrap"
+                          title={
+                            st
+                              ? `${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init}`
+                              : undefined
+                          }
+                        >
+                          <strong className="text-[var(--accent)]">{st ? st.liveInit : w.init}</strong>
+                          <div className="text-[9px] text-[var(--ink-muted)]">
+                            ({w.init >= 0 ? `+${w.init}` : w.init})
+                          </div>
+                        </td>
+                        <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
+                          {st && !st.isArchaic ? (
+                            <div className="inline-flex items-center gap-1">
+                              <span
+                                className="font-bold text-[var(--warn)]"
+                                title="Consecutive Shot Recoil (SpaceTime p. 48)"
+                              >
+                                {st.recoilMod}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateChar(
+                                    (p) => ({
+                                      ...p,
+                                      rangedWeapons: p.rangedWeapons.map((x) =>
+                                        x.id === w.id ? { ...x, useTwoHanded: !st.isTwoHanded } : x
+                                      ),
+                                    }),
+                                    true
+                                  )
+                                }
+                                title="Toggle 1H vs 2H grip for Recoil (+10 STR denominator when 2H)"
+                                className="px-1 py-0 text-[9.5px] border border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                              >
+                                {st.isTwoHanded ? '2H' : '1H'}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[var(--ink-muted)]">{w.hands}</span>
+                          )}
+                        </td>
                         <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
                           <div className="inline-flex flex-col items-center gap-0.5">
                             <div className="inline-flex items-center gap-1">
@@ -5293,7 +5859,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           )}
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -5316,9 +5883,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
                     <th className="text-left px-2 py-1">Name (Carried)</th>
                     <th className="text-center px-1.5 py-1">Base DV</th>
-                    <th className="text-center px-1.5 py-1">w/STR</th>
-                    <th className="text-right px-1.5 py-1">IA</th>
-                    <th className="text-right px-1.5 py-1">Init</th>
+                    <th className="text-center px-1.5 py-1">Live DV (w/STR)</th>
+                    <th className="text-right px-1.5 py-1">IA / Eff Skl</th>
+                    <th className="text-right px-1.5 py-1">Live Init</th>
                     <th className="text-center px-1.5 py-1">Hands</th>
                     <th className="text-right px-1.5 py-1">Len</th>
                     <th className="text-right px-1.5 py-1">AV/BP</th>
@@ -5336,13 +5903,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </tr>
                   ) : (
                     character.hthWeapons.map((w) => {
-                      const withStr = stMeleeWeaponWithStr(w.dv, derived.effectiveAttrs.STR, w.hands, w.useTwoHanded);
-                      const withStrSec =
-                        w.dvSecondary !== undefined
-                          ? stMeleeWeaponWithStr(w.dvSecondary, derived.effectiveAttrs.STR, w.hands, w.useTwoHanded)
-                          : undefined;
+                      const st = derived.hthWeaponStats[w.id];
+                      const withStr = st ? st.effectiveDv : w.dv;
+                      const withStrSec = st ? st.effectiveDvSecondary : w.dvSecondary;
                       const secClass = w.dmgClassSecondary || w.dmgClass;
-                      const isDualGrip = w.hands.includes('1H/2H') || w.hands.includes('1/2');
+                      const hUp = (w.hands || '1H').toUpperCase();
+                      const canToggleGrip = hUp.includes('1H/2H') || hUp.includes('1/2') || hUp === '2H';
+                      const activeTwoHanded =
+                        hUp === '2H' ? w.useTwoHanded !== false : Boolean(w.useTwoHanded);
                       return (
                         <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
                           <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
@@ -5383,15 +5951,41 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             {withStr}{w.dmgClass}
                             {withStrSec !== undefined ? ` / ${withStrSec}${secClass}` : ''}
                           </td>
-                          <td className="px-1.5 py-1.5 text-right">{w.ia >= 0 ? `+${w.ia}` : w.ia}</td>
-                          <td className="px-1.5 py-1.5 text-right">
-                            {w.init >= 0 ? `+${w.init}` : w.init}
-                            {w.initSecondary !== undefined
-                              ? ` / ${w.initSecondary >= 0 ? `+${w.initSecondary}` : w.initSecondary}`
-                              : ''}
+                          <td
+                            className="px-1.5 py-1.5 text-right whitespace-nowrap"
+                            title={
+                              st
+                                ? `${st.matchedSkillName} (${st.matchedSkillLevel}) ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.effectiveAttackSkill}`
+                                : undefined
+                            }
+                          >
+                            <div>
+                              {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
+                              <strong className="text-[var(--ink-main)]">
+                                {st ? st.effectiveAttackSkill : '—'}
+                              </strong>
+                            </div>
+                            {st && (
+                              <div className="text-[9px] font-sans text-[var(--ink-muted)]">
+                                {st.matchedSkillName} {st.matchedSkillLevel}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right whitespace-nowrap">
+                            <strong className="text-[var(--accent)]">
+                              {st ? st.liveInit : w.init}
+                              {st?.liveInitSecondary !== undefined ? ` / ${st.liveInitSecondary}` : ''}
+                            </strong>
+                            <div className="text-[9px] text-[var(--ink-muted)]">
+                              ({w.init >= 0 ? `+${w.init}` : w.init}
+                              {w.initSecondary !== undefined
+                                ? ` / ${w.initSecondary >= 0 ? `+${w.initSecondary}` : w.initSecondary}`
+                                : ''}
+                              )
+                            </div>
                           </td>
                           <td className="px-1.5 py-1.5 text-center">
-                            {isDualGrip ? (
+                            {canToggleGrip ? (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -5399,16 +5993,20 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     (p) => ({
                                       ...p,
                                       hthWeapons: p.hthWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, useTwoHanded: !x.useTwoHanded } : x
+                                        x.id === w.id ? { ...x, useTwoHanded: !activeTwoHanded } : x
                                       ),
                                     }),
                                     true
                                   )
                                 }
-                                title="Click to toggle 1-handed vs 2-handed grip (+50% STR mod when 2H)"
+                                title={
+                                  hUp === '2H'
+                                    ? 'Toggle 2H vs 1H grip (−6 DV when wielding a 2H weapon 1-handed)'
+                                    : 'Toggle 1H vs 2H grip (+10 DV when wielding a 1/2H weapon 2-handed)'
+                                }
                                 className="px-1.5 py-0.5 text-[10px] border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
                               >
-                                {w.useTwoHanded ? '2H (active)' : '1H / 2H'}
+                                {activeTwoHanded ? '2H (active)' : '1H (active)'}
                               </button>
                             ) : (
                               w.hands
@@ -5710,25 +6308,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           </div>
         </div>
-      )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB: DAMAGE, ARMOR, IMPAIRMENTS MATRIX & HEALING (pp. 59–69, 77)   */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'damage' && (
+      <div className={subTab === 'damage' ? '' : 'hidden'}>
         <SpaceTimeDamageRecoveryPanel
           character={character}
           derived={derived}
           onUpdateInPlay={(updater) => updateChar(updater, true)}
           onNotify={onNotify}
         />
-      )}
+      </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB: COMBAT INIT, MOVEMENT/ENV, UMC & SKILL RELATIONS, & XP HELPER */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'combat' && (
-        <div className="space-y-4">
+      <div className={subTab === 'combat' ? 'space-y-4' : 'hidden'}>
           <SpaceTimePlayHelpersPanel
             character={character}
             derived={derived}
@@ -5767,25 +6363,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           )}
         </div>
-      )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB: CYBERSPACE (RENEGADE DREAMS pp. 27–43)                         */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'cyberspace' && (
+      <div className={subTab === 'cyberspace' ? '' : 'hidden'}>
         <SpaceTimeCyberspacePanel
           character={character}
           derived={derived}
           onUpdateInPlay={(updater) => updateChar(updater, true)}
           onNotify={onNotify}
         />
-      )}
+      </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB 4: ROSTER, TEMPLATES & BIDIRECTIONAL CORPS CONVERTER            */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {subTab === 'roster' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className={subTab === 'roster' ? 'grid grid-cols-1 lg:grid-cols-3 gap-4' : 'hidden'}>
           {/* Column 1: Saved SpaceTime Roster (Cloud + Local) */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
@@ -6077,7 +6671,6 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           </div>
         </div>
-      )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* MODAL 1: CAMPAIGN / GM SETTINGS (Starting AP/SP, Credits, Rules, Mods)  */}

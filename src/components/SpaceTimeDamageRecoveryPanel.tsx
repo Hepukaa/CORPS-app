@@ -250,68 +250,8 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       }
 
       const pushCondFromEff = (eff: NonNullable<typeof lEff>, tag: string) => {
-        if (eff.daze) {
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'daze',
-            label: `Dazed (${tag} · ${hitRes.location.name})`,
-            location: region,
-            durationNote: '1 turn (no active offensive actions)',
-            createdAt: nowStr,
-          });
-        }
-        if (eff.stunMod !== null) {
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'stun',
-            label: `Stunned S${eff.stunMod} (${tag} · ${hitRes.location.name})`,
-            location: region,
-            wilPenalty: eff.stunMod,
-            durationNote: `Roll ≤ WIL - ${eff.stunMod} each turn to recover`,
-            createdAt: nowStr,
-          });
-        }
-        if (eff.outOfItMod !== null) {
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'out_of_it',
-            label: `Out of It O${eff.outOfItMod} (${tag} · ${hitRes.location.name})`,
-            location: region,
-            wilPenalty: eff.outOfItMod,
-            durationNote: `Roll ≤ WIL - ${eff.outOfItMod} to act; severe shock`,
-            createdAt: nowStr,
-          });
-        }
-        if (eff.unconsciousMod !== null) {
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'unconscious',
-            label: `Unconscious U${eff.unconsciousMod} (${tag} · ${hitRes.location.name})`,
-            location: region,
-            wilPenalty: eff.unconsciousMod,
-            durationNote: `Roll ≤ WIL - ${eff.unconsciousMod} or lose consciousness`,
-            createdAt: nowStr,
-          });
-        }
-        if (eff.eventuallyFatalCol !== null) {
-          const efRoll = Math.floor(Math.random() * 10) + 1;
-          const efCell = lookupEventuallyFatal(eff.eventuallyFatalCol, efRoll);
-          nextConds.unshift({
-            id: makeStId('cond'),
-            kind: 'eventually_fatal',
-            label: `Eventually Fatal E${eff.eventuallyFatalCol} (${hitRes.location.name})`,
-            location: region,
-            efCol: eff.eventuallyFatalCol,
-            efRoll,
-            efCountdown: efCell.countdown,
-            efShaded: efCell.shaded,
-            efStabilized: efCell.stabilized,
-            durationNote: efCell.shaded
-              ? 'SHADED CELL: Medicine required (First Aid cannot treat, p. 66)'
-              : 'First Aid (+2 cols/pt, 1/turn) or Medicine (+4 cols/pt, 1/10m)',
-            createdAt: nowStr,
-          });
-        }
+        // SpaceTime pp. 63-65: Single hit applies at most ONE shock/fatality condition on the escalating ladder.
+        // Instant Fatal (F) supersedes Eventually Fatal, Unconscious, Out of It, Stun, and Daze.
         if (eff.fatal) {
           nextConds.unshift({
             id: makeStId('cond'),
@@ -321,6 +261,67 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             durationNote: 'Instant fatality — 15-minute TL14–15 resuscitation window (p. 62)',
             createdAt: nowStr,
           });
+        } else {
+          if (eff.unconsciousMod !== null) {
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'unconscious',
+              label: `Unconscious U${eff.unconsciousMod} (${tag} · ${hitRes.location.name})`,
+              location: region,
+              wilPenalty: eff.unconsciousMod,
+              durationNote: `Roll ≤ WIL − UMC(${eff.unconsciousMod}) or lose consciousness`,
+              createdAt: nowStr,
+            });
+          } else if (eff.outOfItMod !== null) {
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'out_of_it',
+              label: `Out of It O${eff.outOfItMod} (${tag} · ${hitRes.location.name})`,
+              location: region,
+              wilPenalty: eff.outOfItMod,
+              durationNote: `Roll ≤ WIL − UMC(${eff.outOfItMod}) to act; severe shock`,
+              createdAt: nowStr,
+            });
+          } else if (eff.stunMod !== null) {
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'stun',
+              label: `Stunned S${eff.stunMod} (${tag} · ${hitRes.location.name})`,
+              location: region,
+              wilPenalty: eff.stunMod,
+              durationNote: `Roll ≤ WIL − UMC(${eff.stunMod}) each turn to recover`,
+              createdAt: nowStr,
+            });
+          } else if (eff.daze) {
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'daze',
+              label: `Dazed (${tag} · ${hitRes.location.name})`,
+              location: region,
+              durationNote: '1 turn (no active offensive actions)',
+              createdAt: nowStr,
+            });
+          }
+
+          if (eff.eventuallyFatalCol !== null) {
+            const efRoll = Math.floor(Math.random() * 10) + 1;
+            const efCell = lookupEventuallyFatal(eff.eventuallyFatalCol, efRoll);
+            nextConds.unshift({
+              id: makeStId('cond'),
+              kind: 'eventually_fatal',
+              label: `Eventually Fatal E${eff.eventuallyFatalCol} (${hitRes.location.name})`,
+              location: region,
+              efCol: eff.eventuallyFatalCol,
+              efRoll,
+              efCountdown: efCell.countdown,
+              efShaded: efCell.shaded,
+              efStabilized: efCell.stabilized,
+              durationNote: efCell.shaded
+                ? 'SHADED CELL: Medicine required (First Aid cannot treat, p. 66)'
+                : 'First Aid (+2 cols/pt, 1/turn) or Medicine (+4 cols/pt, 1/10m)',
+              createdAt: nowStr,
+            });
+          }
         }
         if (eff.permanentDamageCheck) {
           nextConds.unshift({

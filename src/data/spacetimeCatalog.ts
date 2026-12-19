@@ -1238,7 +1238,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -2,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39 (+1 to +20 AP/SP): −2 to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
+    summary: 'ST pp. 22–23 / TL p. 39 (+1 to +20 AP/SP): −2 UMC modifier (−10%) to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
   },
   {
     id: 'st_psych_moderate',
@@ -1249,7 +1249,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -4,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39 (+1 to +20 AP/SP): −4 to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
+    summary: 'ST pp. 22–23 / TL p. 39 (+1 to +20 AP/SP): −4 UMC modifier (−20%) to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
   },
   {
     id: 'st_psych_tp_max',
@@ -1260,7 +1260,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -5,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −5 to Willpower rolls (20 always fails; TimeLords Time Patrol max −5 and max 2 traits).',
+    summary: 'ST pp. 22–23 / TL p. 39: −5 UMC modifier (−25%) to Willpower rolls (20 always fails; TimeLords Time Patrol max −5 and max 2 traits).',
   },
   {
     id: 'st_psych_severe',
@@ -1271,7 +1271,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -10,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −10 to Willpower rolls (20 always fails; GM multiplier for common/uncommon triggers).',
+    summary: 'ST pp. 22–23 / TL p. 39: −10 UMC modifier (−50%) to Willpower rolls (20 always fails; GM multiplier for common/uncommon triggers).',
   },
   {
     id: 'st_psych_debilitating',
@@ -1282,7 +1282,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23',
     defaultValue: -20,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 (+20 AP/SP max): −20 to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
+    summary: 'ST pp. 22–23 (+20 AP/SP max): −20 UMC modifier to Willpower rolls in trigger situation (20 always fails). May be bought off like a skill.',
   },
   {
     id: 'st_psych_claustro',
@@ -1293,7 +1293,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -4,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −4 to WIL rolls in tight spaces, airlocks, or vacc suits (20 always fails).',
+    summary: 'ST pp. 22–23 / TL p. 39: −4 UMC modifier to WIL rolls in tight spaces, airlocks, or vacc suits (20 always fails).',
   },
   {
     id: 'st_psych_acro',
@@ -1304,7 +1304,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -4,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −4 to WIL rolls at heights or ledges (20 always fails).',
+    summary: 'ST pp. 22–23 / TL p. 39: −4 UMC modifier to WIL rolls at heights or ledges (20 always fails).',
   },
   {
     id: 'st_psych_impulsive',
@@ -1315,7 +1315,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -2,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −2 to WIL rolls to wait patiently or plan before acting (20 always fails).',
+    summary: 'ST pp. 22–23 / TL p. 39: −2 UMC modifier to WIL rolls to wait patiently or plan before acting (20 always fails).',
   },
   {
     id: 'st_psych_stubborn',
@@ -1326,7 +1326,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -3,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −3 to WIL rolls to yield or change plans once committed (20 always fails).',
+    summary: 'ST pp. 22–23 / TL p. 39: −3 UMC modifier to WIL rolls to yield or change plans once committed (20 always fails).',
   },
   {
     id: 'st_psych_overconf',
@@ -1337,7 +1337,7 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     pageRef: 'ST pp. 22–23, TL p. 39',
     defaultValue: -4,
     defaultPool: 'A',
-    summary: 'ST pp. 22–23 / TL p. 39: −4 to WIL rolls to back down or admit outmatched (20 always fails).',
+    summary: 'ST pp. 22–23 / TL p. 39: −4 UMC modifier to WIL rolls to back down or admit outmatched (20 always fails).',
   },
   {
     id: 'st_psych_code',
@@ -1424,42 +1424,6 @@ export const ST_TRAITS_CATALOG: STTraitCatalogEntry[] = [
     summary: 'TL p. 38 (+5 AP/SP): −10 to CON rolls vs. specific disease, alcohol, chemical, or diet.',
     modifiers: [{ target: 'CON_disease', delta: -10, customLabel: 'Vulnerability' }],
     highlightColor: '#dc2626',
-  },
-  {
-    id: 'tl_disad_age_1yr',
-    name: 'Age (+1 Year Over 16)',
-    kind: 'disadvantage',
-    category: 'other',
-    source: 'timelords',
-    pageRef: 'TL p. 39',
-    defaultValue: -4,
-    defaultPool: 'A',
-    pairedSpValue: -30,
-    summary: 'TL p. 39 (+4 AP & +30 SP per year over 16; max age 30 = +56 AP, +420 SP): Adds paired AP & SP bonus rows.',
-  },
-  {
-    id: 'tl_disad_age_30',
-    name: 'Age (Age 30 Max: +14 Yrs Over 16)',
-    kind: 'disadvantage',
-    category: 'other',
-    source: 'timelords',
-    pageRef: 'TL p. 39',
-    defaultValue: -56,
-    defaultPool: 'A',
-    pairedSpValue: -420,
-    summary: 'TL p. 39 (+56 AP & +420 SP): Full starting Age bonus up to 30. Age >30 requires aging rolls (1d% ≤ age → −10 AP, −40 SP).',
-  },
-  {
-    id: 'tl_disad_aging_fail',
-    name: 'Age (Aging Roll Failure, Age >30)',
-    kind: 'disadvantage',
-    category: 'other',
-    source: 'timelords',
-    pageRef: 'TL p. 39',
-    defaultValue: 10,
-    defaultPool: 'A',
-    pairedSpValue: 40,
-    summary: 'TL p. 39 (−10 AP & −40 SP): Penalty for a failed aging roll (1d% ≤ age) for each year over 30.',
   },
 
   // ── C7. TIMELORDS 2E FRIENDS / OBLIGATIONS (TL p. 40) ───────────────────────

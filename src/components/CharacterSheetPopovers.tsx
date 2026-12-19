@@ -347,7 +347,9 @@ export const AgingRulesPopover: React.FC<{
   if (locked) return null;
 
   const isCustom =
+    config.countAgeForPoints !== DEFAULT_AGING_CONFIG.countAgeForPoints ||
     config.maturityAge !== DEFAULT_AGING_CONFIG.maturityAge ||
+    config.maxBonusAge !== DEFAULT_AGING_CONFIG.maxBonusAge ||
     config.apPerYearOver !== DEFAULT_AGING_CONFIG.apPerYearOver ||
     config.spPerYearOver !== DEFAULT_AGING_CONFIG.spPerYearOver ||
     config.apLossPerYearUnder !== DEFAULT_AGING_CONFIG.apLossPerYearUnder ||
@@ -444,6 +446,33 @@ export const AgingRulesPopover: React.FC<{
             </button>
           </div>
 
+          {/* Explicit Count Age for AP/SP ON/OFF Switch (CORPS v1.0 p. 16) */}
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)]">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-[var(--ink-main)]">
+                Count Age for AP/SP
+              </div>
+              <div className="text-[9.5px] text-[var(--ink-muted)] leading-tight">
+                {config.countAgeForPoints
+                  ? `ON — +${config.apPerYearOver} AP / +${config.spPerYearOver} SP per yr > ${config.maturityAge}${config.maxBonusAge ? ` (cap ${config.maxBonusAge})` : ''}; −${config.apLossPerYearUnder}/−${config.spLossPerYearUnder} under.`
+                  : 'OFF — Age contributes 0 AP and 0 SP.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.countAgeForPoints}
+              onClick={() => patchCfg({ countAgeForPoints: !config.countAgeForPoints })}
+              className={`shrink-0 px-2.5 py-1 text-[10px] font-bold uppercase border cursor-pointer transition-colors ${
+                config.countAgeForPoints
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {config.countAgeForPoints ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
           <div className="space-y-1">
             <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
               Presets
@@ -463,9 +492,9 @@ export const AgingRulesPopover: React.FC<{
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--border-line)]">
+          <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[var(--border-line)]">
             <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-[var(--ink-muted)]">Maturity Age (+0)</span>
+              <span className="text-[10px] text-[var(--ink-muted)]">Maturity (+0)</span>
               <CompactNumInput
                 min={0}
                 value={config.maturityAge}
@@ -474,7 +503,18 @@ export const AgingRulesPopover: React.FC<{
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-[var(--ink-muted)]">Scale Start Age</span>
+              <span className="text-[10px] text-[var(--ink-muted)]" title="Max age for positive AP/SP bonus (0 = uncapped)">
+                Bonus Cap (0=∞)
+              </span>
+              <CompactNumInput
+                min={0}
+                value={config.maxBonusAge ?? 0}
+                onChange={(n) => patchCfg({ maxBonusAge: n > 0 ? n : null })}
+                className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-[var(--ink-muted)]">Scale Start</span>
               <CompactNumInput
                 min={0}
                 value={config.ageScaleStart}
@@ -482,6 +522,9 @@ export const AgingRulesPopover: React.FC<{
                 className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
               />
             </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
             <label className="flex flex-col gap-0.5">
               <span className="text-[10px] text-[var(--ink-muted)]">+AP / yr Over</span>
               <CompactNumInput
@@ -569,8 +612,10 @@ export const AgingRulesPopover: React.FC<{
             <span>
               Age (Mech) <strong>{mechanicalAge}</strong> → Physical <strong>{apparentAge ?? actualAge}</strong>
             </span>
-            <span className="text-[var(--accent)] font-bold">
-              {signed(ageBonusAp)} AP / {signed(ageBonusSp)} SP
+            <span className={config.countAgeForPoints ? 'text-[var(--accent)] font-bold' : 'text-[var(--ink-muted)] font-semibold'}>
+              {config.countAgeForPoints
+                ? `${signed(ageBonusAp)} AP / ${signed(ageBonusSp)} SP`
+                : 'Pts OFF (0/0)'}
             </span>
           </div>
 
