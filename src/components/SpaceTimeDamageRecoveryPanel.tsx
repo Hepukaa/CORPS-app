@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -7,26 +7,38 @@ import {
   Clock,
   Crosshair,
   Dices,
+  Droplets,
   Flame,
   HeartPulse,
+  History,
+  Moon,
   Plus,
+  Radiation,
   RotateCcw,
   Shield,
   Skull,
   Stethoscope,
   Swords,
   Trash2,
+  Undo2,
   UserCheck,
+  Utensils,
+  Zap,
 } from 'lucide-react';
 import {
+  DEFAULT_ST_SURVIVAL,
   ST_IMPAIR_LOCS,
   ST_IMPAIR_STATS,
   STActiveCondition,
+  STArmorLocKey,
   STDamageClass,
   STDerived,
+  STHitHistoryEntry,
   STImpairLocKey,
   STImpairStatKey,
   STImpairmentMatrix,
+  STSurvivalState,
+  STToxinEntry,
   SpaceTimeCharacter,
   calcSpaceTimeCharacter,
   createBlankSpaceTimeCharacter,
@@ -39,6 +51,7 @@ import {
   STActivityLevel,
   STCareCondition,
   STDamageRuleset,
+  STHazardDamageResult,
   STHitSector,
   STIncomingHitResolution,
   STSpecialAmmo,
@@ -48,6 +61,7 @@ import {
   ST_SECTOR_LABELS,
   ST_SPECIAL_AMMO_INFO,
   ST_WEAPON_EFFECT_INFO,
+  advanceSpaceTimeGlobalTime,
   applySpaceTimeHitToCharacter,
   applyStabilization,
   calcRecoveryRates,
@@ -55,6 +69,7 @@ import {
   getHitLocationDef,
   lookupHitLocationByRoll,
   resolveIncomingHit,
+  revertSpaceTimeHitEntry,
   rollPermanentDamageCheck,
 } from '../engine/spacetimeRulesEngine';
 
@@ -76,6 +91,8 @@ interface SpaceTimeDamageRecoveryPanelProps {
     target: STTargetCharacterOption,
     updater: (prev: SpaceTimeCharacter) => SpaceTimeCharacter
   ) => void;
+  pendingHazardHit?: STHazardDamageResult | null;
+  onConsumePendingHazardHit?: () => void;
 }
 
 const DAMAGE_CLASSES: STDamageClass[] = ['I', 'II', 'III', 'IV', 'V'];
@@ -127,8 +144,23 @@ interface AttackerWeaponPreset {
   dv: number;
   dmgClass: STDamageClass;
   effect: STWeaponEffect;
+  activeAmmo?: STSpecialAmmo;
   carryTag: string;
 }
+
+const SILHOUETTE_ZONES: {
+  key: STArmorLocKey;
+  label: string;
+  short: string;
+  defaultHitCode: string;
+}[] = [
+  { key: 'head', label: 'Head / Neck', short: 'HEAD', defaultHitCode: '02' },
+  { key: 'rArm', label: 'Right Arm', short: 'R ARM', defaultHitCode: '21' },
+  { key: 'torso', label: 'Torso / Vitals', short: 'TORSO', defaultHitCode: '11' },
+  { key: 'lArm', label: 'Left Arm', short: 'L ARM', defaultHitCode: '22' },
+  { key: 'rLeg', label: 'Right Leg', short: 'R LEG', defaultHitCode: '27' },
+  { key: 'lLeg', label: 'Left Leg', short: 'L LEG', defaultHitCode: '28' },
+];
 
 export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanelProps> = ({
   character,
@@ -137,11 +169,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
   onNotify,
   targetCharacters = [],
   onApplyHitToTargetCharacter,
+  pendingHazardHit,
+  onConsumePendingHazardHit,
 }) => {
   const activeRuleset = getCharacterDamageRuleset(character);
   const [panelTab, setPanelTab] = useState<'incoming' | 'deal'>('incoming');
 
   // ── INCOMING / MY HEALTH STATE ────────────────────────────────────────────
+  const [hitSource, setHitSource] = useState<string>('');
   const [hitLocCode, setHitLocCode] = useState<string>('11');
   const [incSector, setIncSector] = useState<STHitSector>('I');
   const [incLocModId, setIncLocModId] = useState<string>('none');
@@ -161,6 +196,30 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
   const [rollBp, setRollBp] = useState<number>(5);
   const [rollBr, setRollBr] = useState<number>(5);
   const [applyStatsOverride, setApplyStatsOverride] = useState<STImpairStatKey[] | null>(null);
+
+  // Manual GM Injury Note form state
+  const [showManualNoteForm, setShowManualNoteForm] = useState<boolean>(false);
+  const [manualNoteSource, setManualNoteSource] = useState<string>('');
+  const [manualNoteLoc, setManualNoteLoc] = useState<string>('Torso');
+  const [manualNoteText, setManualNoteText] = useState<string>('');
+
+  // Survival & Toxin adder state
+  const [alsoAdvanceSurvival, setAlsoAdvanceSurvival] = useState<boolean>(false);
+  const [newToxinName, setNewToxinName] = useState<string>('');
+  const [newToxinSev, setNewToxinSev] = useState<number>(2);
+  const [newToxinInterval, setNewToxinInterval] = useState<string>('1 hr');
+
+  useEffect(() => {
+    if (!pendingHazardHit) return;
+    setPanelTab('incoming');
+    setRawDamage(pendingHazardHit.rawDamage);
+    setDamageType(pendingHazardHit.damageType);
+    setWeaponEffect(pendingHazardHit.weaponEffect);
+    setHitLocCode(pendingHazardHit.locationCode);
+    setHitSource(pendingHazardHit.label);
+    setApplyStatsOverride(null);
+    onConsumePendingHazardHit?.();
+  }, [pendingHazardHit, onConsumePendingHazardHit]);
 
   // Matrix view mode
   const [matrixMode, setMatrixMode] = useState<'combined' | 'lethal' | 'bruise'>('combined');
@@ -261,13 +320,16 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       if (cs === 'stowed') continue;
       const live = derived.rangedWeaponStats[w.id];
       const dv = live ? live.effectiveDv : w.dv;
+      const ammoTag =
+        w.activeAmmo && w.activeAmmo !== 'standard' ? ` [${w.activeAmmo.toUpperCase()}]` : '';
       list.push({
         id: `rng:${w.id}`,
-        label: `${w.name || 'Ranged Weapon'} (DV ${dv} Type ${w.dmgClass}${w.caliber ? ` · ${w.caliber}` : ''})`,
+        label: `${w.name || 'Ranged Weapon'}${ammoTag} (DV ${dv} Type ${w.dmgClass}${w.caliber ? ` · ${w.caliber}` : ''})`,
         kind: 'ranged',
         dv,
         dmgClass: w.dmgClass,
         effect: inferWeaponEffectFromText(w.name, `${w.caliber} ${w.notes || ''}`),
+        activeAmmo: (w.activeAmmo as STSpecialAmmo) || 'standard',
         carryTag: cs === 'equipped' ? 'Equipped' : 'Carried',
       });
     }
@@ -329,7 +391,9 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
     setDealRawDamage(found.dv);
     setDealDamageType(found.dmgClass);
     setDealWeaponEffect(found.effect);
-    if (found.kind !== 'ranged') {
+    if (found.kind === 'ranged') {
+      setDealSpecialAmmo(found.activeAmmo || 'standard');
+    } else {
       setDealSpecialAmmo('standard');
     }
   };
@@ -495,8 +559,94 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       onNotify('No penetrating or blunted damage reached the character.');
       return;
     }
-    onUpdateInPlay((prev) => applySpaceTimeHitToCharacter(prev, hitRes, targetStats));
-    onNotify(`Applied hit to ${hitRes.location.name}: Lethal ${lEff?.code ?? '0'} / Bruise ${bEff?.code ?? '0'}`);
+    const srcLabel = hitSource.trim() || 'Incoming Attack';
+    onUpdateInPlay((prev) =>
+      applySpaceTimeHitToCharacter(prev, hitRes, targetStats, {
+        source: srcLabel,
+        sector: incSector,
+        specialAmmo,
+        targetWil: wilNow,
+        rawDamage,
+        damageType,
+      })
+    );
+    onNotify(`Applied ${srcLabel} to ${hitRes.location.name}: Lethal ${lEff?.code ?? '0'} / Bruise ${bEff?.code ?? '0'}`);
+  };
+
+  const handleRevertHitHistory = (entry: STHitHistoryEntry) => {
+    onUpdateInPlay((prev) => revertSpaceTimeHitEntry(prev, entry.id));
+    onNotify(`Reverted & removed hit: ${entry.source} (${entry.locationName})`);
+  };
+
+  const handleDeleteHitHistory = (entryId: string) => {
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      hitHistory: (prev.hitHistory || []).filter((h) => h.id !== entryId),
+    }));
+  };
+
+  const handleClearHitHistory = () => {
+    onUpdateInPlay((prev) => ({ ...prev, hitHistory: [] }));
+    onNotify('Cleared Hit & Injury History log.');
+  };
+
+  const handleAddManualInjuryNote = () => {
+    const noteText = manualNoteText.trim();
+    if (!noteText) return;
+    const ct = character.combatTracker;
+    const entry: STHitHistoryEntry = {
+      id: `hit_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      turnPhase: ct ? `T${ct.turn} P${ct.phase}` : 'Note',
+      source: manualNoteSource.trim() || 'GM / Manual Injury',
+      locationCode: 'manual',
+      locationName: manualNoteLoc.trim() || 'General',
+      rawDamage: 0,
+      damageType: 'II',
+      armorStopped: 0,
+      bluntedPoints: 0,
+      penetratedDamage: 0,
+      bpTaken: 0,
+      brTaken: 0,
+      lethalCode: '—',
+      bruiseCode: '—',
+      notes: noteText,
+      isManual: true,
+    };
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      hitHistory: [entry, ...(prev.hitHistory || [])].slice(0, 60),
+    }));
+    setManualNoteSource('');
+    setManualNoteText('');
+    setShowManualNoteForm(false);
+    onNotify('Added manual injury note to Hit History.');
+  };
+
+  const surv: STSurvivalState = character.survival || DEFAULT_ST_SURVIVAL;
+  const updateSurvival = (patch: Partial<STSurvivalState>) => {
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      survival: { ...(prev.survival || DEFAULT_ST_SURVIVAL), ...patch },
+    }));
+  };
+
+  const handleAddToxin = () => {
+    const name = newToxinName.trim();
+    if (!name) return;
+    const entry: STToxinEntry = {
+      id: `tox_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      severity: Math.max(1, Math.min(20, newToxinSev)),
+      interval: newToxinInterval.trim() || '1 hr',
+    };
+    updateSurvival({ toxins: [...(surv.toxins || []), entry] });
+    setNewToxinName('');
+    onNotify(`Added active toxin/poison: ${name}`);
+  };
+
+  const handleDeleteToxin = (id: string) => {
+    updateSurvival({ toxins: (surv.toxins || []).filter((t) => t.id !== id) });
   };
 
   const handleRollDealLoc = (die: 'd100' | 'd20') => {
@@ -526,11 +676,19 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       return;
     }
     const targetName = selectedTargetOption ? selectedTargetOption.name : customTargetName.trim() || 'Target NPC';
+    const wpLabel = attackerWeapons.find((w) => w.id === selectedWeaponId)?.label || 'Custom Attack';
     const summaryLine = `${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — ${character.name || 'Attacker'} → ${targetName} (${dealHitRes.location.name}, DV ${dealRawDamage} Type ${dealDamageType}): BP ${dealHitRes.totalBpTaken} [${lEff?.code ?? '0'}] / BR ${dealHitRes.totalBrTaken} [${bEff?.code ?? '0'}]`;
 
     if (selectedTargetOption && onApplyHitToTargetCharacter) {
       onApplyHitToTargetCharacter(selectedTargetOption, (prev) =>
-        applySpaceTimeHitToCharacter(prev, dealHitRes, dealTargetStats)
+        applySpaceTimeHitToCharacter(prev, dealHitRes, dealTargetStats, {
+          source: `${character.name || 'Attacker'} — ${wpLabel}`,
+          sector: dealSector,
+          specialAmmo: dealSpecialAmmo,
+          targetWil: targetDerivedForCalc.effectiveAttrs.WIL,
+          rawDamage: dealRawDamage,
+          damageType: dealDamageType,
+        })
       );
       setDealLog((prev) => [`[APPLIED] ${summaryLine}`, ...prev].slice(0, 12));
       onNotify(`Applied injury to ${targetName} (${dealHitRes.location.name}): Lethal ${lEff?.code ?? '0'} / Bruise ${bEff?.code ?? '0'}`);
@@ -602,100 +760,70 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
     );
   };
 
-  const handlePassTimeHeal = (preset: 'step' | '15m' | '1h' | '1d' | '1w') => {
+  const handlePassTimeHeal = (preset: 'step' | '15m' | '1h' | '8h' | '1d' | '1w') => {
+    if (preset === 'step') {
+      onUpdateInPlay((prev) => {
+        const nextLethal = cloneMatrix(prev.lethalImpairments);
+        const nextBruise = cloneMatrix(prev.bruiseImpairments);
+        const nextBroken = { ...(prev.brokenLocations || { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false }) };
+        const staminaHealed = prev.staminaLoss > 0 ? 1 : 0;
+        const drugHealed = prev.drugImpairment > 0 ? Math.max(1, Math.ceil(prev.drugImpairment * 0.1)) : 0;
+        for (const loc of ST_IMPAIR_LOCS) {
+          for (const st of ST_IMPAIR_STATS) {
+            if (nextBruise[loc.key][st] < 0) nextBruise[loc.key][st] = Math.min(0, nextBruise[loc.key][st] + 1);
+          }
+          if (nextBroken[loc.key]) nextBroken[loc.key] = false;
+          for (const st of ST_IMPAIR_STATS) {
+            if (nextLethal[loc.key][st] < 0) nextLethal[loc.key][st] = Math.min(0, nextLethal[loc.key][st] + 1);
+          }
+        }
+        return {
+          ...prev,
+          staminaLoss: Math.max(0, (prev.staminaLoss || 0) - staminaHealed),
+          drugImpairment: Math.max(0, (prev.drugImpairment || 0) - drugHealed),
+          powerBurned: Math.max(0, (prev.powerBurned || 0) - 1),
+          lethalImpairments: nextLethal,
+          bruiseImpairments: nextBruise,
+          impairments: sumMatrices(nextLethal, nextBruise),
+          brokenLocations: nextBroken,
+        };
+      });
+      onNotify('Advanced 1 Healing Step (Stamina, Bruise, Lethal, Drug & Burned Power).');
+      return;
+    }
+
     const mins =
       preset === '15m'
         ? 15
         : preset === '1h'
           ? 60
-          : preset === '1d'
-            ? 1440
-            : preset === '1w'
-              ? 10080
-              : 0;
-
-    onUpdateInPlay((prev) => {
-      const nextLethal = cloneMatrix(prev.lethalImpairments);
-      const nextBruise = cloneMatrix(prev.bruiseImpairments);
-      const nextBroken = { ...(prev.brokenLocations || { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false }) };
-
-      let staminaHealed = 0;
-      let bruisePts = 0;
-      let lethalPts = 0;
-      let drugHealed = 0;
-
-      if (preset === 'step') {
-        staminaHealed = prev.staminaLoss > 0 ? 1 : 0;
-        bruisePts = 1;
-        lethalPts = 1;
-        drugHealed = prev.drugImpairment > 0 ? Math.max(1, Math.ceil(prev.drugImpairment * 0.1)) : 0;
-      } else {
-        staminaHealed = Math.floor(mins / Math.max(1, recovery.staminaMinutesPerPoint));
-        const hours = mins / 60;
-        const days = mins / 1440;
-        bruisePts = Math.floor(hours / Math.max(0.1, recovery.bruiseHoursPerPoint));
-        lethalPts = Math.floor(days / Math.max(0.1, recovery.lethalDaysPerPoint));
-        drugHealed =
-          Math.floor(hours) > 0 && prev.drugImpairment > 0
-            ? Math.max(1, Math.ceil(prev.drugImpairment * 0.1 * Math.floor(hours)))
-            : 0;
-      }
-
-      for (const loc of ST_IMPAIR_LOCS) {
-        if (bruisePts > 0) {
-          for (const st of ST_IMPAIR_STATS) {
-            if (nextBruise[loc.key][st] < 0) {
-              nextBruise[loc.key][st] = Math.min(0, nextBruise[loc.key][st] + bruisePts);
-            }
-          }
-        }
-        let effLethalHeal = lethalPts;
-        if (nextBroken[loc.key]) {
-          if (preset === 'step') {
-            nextBroken[loc.key] = false;
-            effLethalHeal = 1;
-          } else {
-            const days = mins / 1440;
-            if (days >= recovery.brokenFirstPointDays) {
-              nextBroken[loc.key] = false;
-              const remDays = days - recovery.brokenFirstPointDays;
-              effLethalHeal = 1 + Math.floor(remDays / Math.max(0.1, recovery.lethalDaysPerPoint));
-            } else {
-              effLethalHeal = 0;
-            }
-          }
-        }
-        if (effLethalHeal > 0) {
-          for (const st of ST_IMPAIR_STATS) {
-            if (nextLethal[loc.key][st] < 0) {
-              nextLethal[loc.key][st] = Math.min(0, nextLethal[loc.key][st] + effLethalHeal);
-            }
-          }
-        }
-      }
-
-      return {
-        ...prev,
-        staminaLoss: Math.max(0, (prev.staminaLoss || 0) - staminaHealed),
-        drugImpairment: Math.max(0, (prev.drugImpairment || 0) - drugHealed),
-        lethalImpairments: nextLethal,
-        bruiseImpairments: nextBruise,
-        impairments: sumMatrices(nextLethal, nextBruise),
-        brokenLocations: nextBroken,
-      };
-    });
-
-    const label =
-      preset === 'step'
-        ? '1 Healing Step (1 Stamina, 1 Bruise, 1 Lethal, 10% Drug)'
-        : preset === '15m'
-          ? '15 minutes'
-          : preset === '1h'
-            ? '1 hour'
+          : preset === '8h'
+            ? 480
             : preset === '1d'
-              ? '1 day'
-              : '1 week';
-    onNotify(`Advanced recovery by ${label}.`);
+              ? 1440
+              : 10080;
+
+    let summaryOut = '';
+    onUpdateInPlay((prev) => {
+      const res = advanceSpaceTimeGlobalTime(
+        prev,
+        derived,
+        mins,
+        {
+          careCondition,
+          trainedCareSkill: trainedSkill,
+          techLevel: recoveryTL,
+          activity: activityLevel,
+        },
+        {
+          advanceSurvival: alsoAdvanceSurvival || preset === '8h',
+          restingSleep: preset === '8h',
+        }
+      );
+      summaryOut = res.summary;
+      return res.next;
+    });
+    onNotify(summaryOut || `Advanced recovery by ${preset}.`);
   };
 
   const wilNow = derived.effectiveAttrs.WIL;
@@ -1521,6 +1649,19 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
                 <label className="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
+                    Attack / Hazard Source Label (logged to Hit History)
+                  </span>
+                  <input
+                    type="text"
+                    value={hitSource}
+                    onChange={(e) => setHitSource(e.target.value)}
+                    placeholder="e.g. Guard 9mm Pistol, 6m Fall @ 1G, Fragmentation Grenade..."
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
                     Hit Location (01–31 / Whole Body)
                   </span>
                   <select
@@ -1960,6 +2101,303 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             )}
           </div>
 
+          {/* Visual 6-Zone Hit-Location Silhouette + Persistent Hit & Injury History Log */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            {/* Visual Body Hit-Location Silhouette (square CORPS tactical diagram) */}
+            <div className="xl:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-main)] flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Body Hit-Location Map (Click to Target)
+                </h3>
+                <span className="text-[10px] font-mono text-[var(--ink-muted)]">
+                  AV Total/Blunt · L/B Impair
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                {/* Row 1: Head centered */}
+                <div />
+                {(() => {
+                  const z = SILHOUETTE_ZONES[0];
+                  const av = derived.armorByLocation[z.key];
+                  const lMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.lethalImpairments?.[z.key]?.[s] || 0));
+                  const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
+                  const broken = Boolean(character.brokenLocations?.[z.key]);
+                  const unusable = derived.unusableLocations[z.key];
+                  const selected = hitDef.region === z.key;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectHitLoc(z.defaultHitCode)}
+                      className={`p-2 border text-left transition-colors cursor-pointer ${
+                        unusable
+                          ? 'bg-red-900/30 border-[var(--danger)] text-[var(--danger)]'
+                          : lMax < 0
+                            ? 'bg-[var(--danger)]/10 border-[var(--danger)]/60 text-[var(--ink-main)]'
+                            : bMax < 0
+                              ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
+                              : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{z.short}</span>
+                        <span className="font-mono text-[var(--accent)]">AV {av.avTotal}/{av.avBlunt}</span>
+                      </div>
+                      <div className="flex items-center justify-between mt-1 font-mono text-[10px]">
+                        <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
+                        <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
+                      </div>
+                      {(broken || unusable) && (
+                        <div className="mt-1 flex gap-1">
+                          {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
+                          {unusable && <span className="px-1 bg-red-600 text-white font-bold text-[9px]">UNUSABLE</span>}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })()}
+                <div />
+
+                {/* Row 2: R Arm | Torso | L Arm */}
+                {[SILHOUETTE_ZONES[1], SILHOUETTE_ZONES[2], SILHOUETTE_ZONES[3]].map((z) => {
+                  const av = derived.armorByLocation[z.key];
+                  const lMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.lethalImpairments?.[z.key]?.[s] || 0));
+                  const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
+                  const broken = Boolean(character.brokenLocations?.[z.key]);
+                  const unusable = derived.unusableLocations[z.key];
+                  const selected = hitDef.region === z.key;
+                  return (
+                    <button
+                      key={z.key}
+                      type="button"
+                      onClick={() => handleSelectHitLoc(z.defaultHitCode)}
+                      className={`p-2 border text-left transition-colors cursor-pointer ${
+                        unusable
+                          ? 'bg-red-900/30 border-[var(--danger)] text-[var(--danger)]'
+                          : lMax < 0
+                            ? 'bg-[var(--danger)]/10 border-[var(--danger)]/60 text-[var(--ink-main)]'
+                            : bMax < 0
+                              ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
+                              : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{z.short}</span>
+                        <span className="font-mono text-[var(--accent)]">{av.avTotal}/{av.avBlunt}</span>
+                      </div>
+                      <div className="flex items-center justify-between mt-1 font-mono text-[10px]">
+                        <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
+                        <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
+                      </div>
+                      {(broken || unusable) && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
+                          {unusable && <span className="px-1 bg-red-600 text-white font-bold text-[9px]">UNUSABLE</span>}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {/* Row 3: R Leg | Whole Body | L Leg */}
+                {[SILHOUETTE_ZONES[4], null, SILHOUETTE_ZONES[5]].map((z, idx) => {
+                  if (!z) {
+                    const allL = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.lethalImpairments?.all?.[s] || 0));
+                    const allB = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.all?.[s] || 0));
+                    const selected = hitLocCode === 'whole';
+                    return (
+                      <button
+                        key={`whole_${idx}`}
+                        type="button"
+                        onClick={() => handleSelectHitLoc('whole')}
+                        className={`p-2 border text-left cursor-pointer ${
+                          allL < 0 || allB < 0
+                            ? 'bg-[var(--danger)]/10 border-[var(--danger)]/60 text-[var(--ink-main)]'
+                            : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                        } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                      >
+                        <div className="font-bold text-[var(--ink-main)]">ALL / WHOLE</div>
+                        <div className="flex items-center justify-between mt-1 font-mono text-[10px]">
+                          <span className={allL < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {allL}</span>
+                          <span className={allB < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {allB}</span>
+                        </div>
+                      </button>
+                    );
+                  }
+                  const av = derived.armorByLocation[z.key];
+                  const lMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.lethalImpairments?.[z.key]?.[s] || 0));
+                  const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
+                  const broken = Boolean(character.brokenLocations?.[z.key]);
+                  const unusable = derived.unusableLocations[z.key];
+                  const selected = hitDef.region === z.key;
+                  return (
+                    <button
+                      key={z.key}
+                      type="button"
+                      onClick={() => handleSelectHitLoc(z.defaultHitCode)}
+                      className={`p-2 border text-left transition-colors cursor-pointer ${
+                        unusable
+                          ? 'bg-red-900/30 border-[var(--danger)] text-[var(--danger)]'
+                          : lMax < 0
+                            ? 'bg-[var(--danger)]/10 border-[var(--danger)]/60 text-[var(--ink-main)]'
+                            : bMax < 0
+                              ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
+                              : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{z.short}</span>
+                        <span className="font-mono text-[var(--accent)]">{av.avTotal}/{av.avBlunt}</span>
+                      </div>
+                      <div className="flex items-center justify-between mt-1 font-mono text-[10px]">
+                        <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
+                        <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
+                      </div>
+                      {(broken || unusable) && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
+                          {unusable && <span className="px-1 bg-red-600 text-white font-bold text-[9px]">UNUSABLE</span>}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Persistent Hit & Injury History Log */}
+            <div className="xl:col-span-7 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--danger)] flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" />
+                  Hit &amp; Injury History ({(character.hitHistory || []).length})
+                </h3>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowManualNoteForm((v) => !v)}
+                    className="px-2 py-0.5 text-[10px] font-semibold bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--accent)] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Note
+                  </button>
+                  {(character.hitHistory || []).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearHitHistory}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-[var(--danger)]/10 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/40 text-[var(--danger)] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" /> Clear All
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showManualNoteForm && (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] p-2 text-[11px]">
+                  <input
+                    type="text"
+                    value={manualNoteSource}
+                    onChange={(e) => setManualNoteSource(e.target.value)}
+                    placeholder="Source (e.g. Bar Fight)"
+                    className="sm:col-span-3 bg-[var(--bg-card)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                  />
+                  <input
+                    type="text"
+                    value={manualNoteLoc}
+                    onChange={(e) => setManualNoteLoc(e.target.value)}
+                    placeholder="Location"
+                    className="sm:col-span-2 bg-[var(--bg-card)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                  />
+                  <input
+                    type="text"
+                    value={manualNoteText}
+                    onChange={(e) => setManualNoteText(e.target.value)}
+                    placeholder="Injury / GM note details..."
+                    className="sm:col-span-5 bg-[var(--bg-card)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualInjuryNote}
+                    className="sm:col-span-2 px-2 py-1 bg-[var(--accent)] text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    Log
+                  </button>
+                </div>
+              )}
+
+              {(character.hitHistory || []).length === 0 ? (
+                <div className="text-[11px] text-[var(--ink-muted)] italic py-4 text-center border border-dashed border-[var(--border-line)]">
+                  No hits logged yet. Apply an incoming hit above or add a manual GM injury note.
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                  {(character.hitHistory || []).map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1.5 text-[11px] flex flex-wrap items-start justify-between gap-2"
+                    >
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] px-1 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--accent)]">
+                            {entry.turnPhase}
+                          </span>
+                          <span className="font-bold text-[var(--ink-main)]">{entry.source}</span>
+                          <span className="text-[var(--ink-muted)]">→ {entry.locationName}</span>
+                          <span className="text-[10px] font-mono text-[var(--ink-muted)] ml-auto">{entry.timestamp}</span>
+                        </div>
+                        {entry.locationCode !== 'manual' ? (
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                            <span className="text-[var(--danger)]">
+                              DV {entry.rawDamage} Type {entry.damageType}
+                            </span>
+                            <span className="text-[var(--ink-muted)]">
+                              (AV stopped {entry.armorStopped} · Pen {entry.penetratedDamage})
+                            </span>
+                            <span className="text-[var(--danger)] font-bold">
+                              BP {entry.bpTaken} [{entry.lethalCode}]
+                            </span>
+                            <span className="text-[var(--warn)] font-bold">
+                              BR {entry.brTaken} [{entry.bruiseCode}]
+                            </span>
+                            {entry.shockWilTarget !== undefined && entry.shockWilTarget !== null && (
+                              <span className="text-[var(--accent-sec)]">
+                                WIL Shock ≤{entry.shockWilTarget}
+                              </span>
+                            )}
+                          </div>
+                        ) : null}
+                        {entry.notes && (
+                          <div className="text-[10px] text-[var(--ink-muted)]">{entry.notes}</div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {entry.revertData && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevertHitHistory(entry)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-[var(--warn)]/12 hover:bg-[var(--warn)]/20 border border-[var(--warn)]/50 text-[var(--warn)] flex items-center gap-1 cursor-pointer"
+                            title="Undo impairments, broken flag & conditions from this hit and remove entry"
+                          >
+                            <Undo2 className="w-3 h-3" /> Revert
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteHitHistory(entry.id)}
+                          className="p-1 bg-[var(--bg-card)] hover:bg-[var(--danger)]/15 border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          title="Delete entry from log (keeps current wounds)"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Bottom Row: Dual Impairments Matrix + Stamina/Recovery Calculator */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Dual Impairments Matrix (p. 122) */}
@@ -2315,10 +2753,21 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
               {/* Pass Time / Heal Step Buttons */}
               <div className="space-y-1.5">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-                  Pass Time / Heal Step
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
+                    Unified Time &amp; Recovery Clock
+                  </span>
+                  <label className="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alsoAdvanceSurvival}
+                      onChange={(e) => setAlsoAdvanceSurvival(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Also tick Sleep/Hunger/Thirst
+                  </label>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5 text-[11px]">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('15m')}
@@ -2332,6 +2781,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--warn)] font-semibold cursor-pointer"
                   >
                     +1 hr
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePassTimeHeal('8h')}
+                    className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--accent)]/40 text-[var(--accent)] font-semibold cursor-pointer"
+                    title="8h restful sleep (resets sleep deprivation & recovers STA/Bruise/Power)"
+                  >
+                    +8h Sleep
                   </button>
                   <button
                     type="button"
@@ -2351,11 +2808,217 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     type="button"
                     onClick={() => handlePassTimeHeal('step')}
                     className="py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer"
-                    title="Heal 1 step across Stamina, Bruise, Lethal & Drug impairments"
+                    title="Heal 1 step across Stamina, Bruise, Lethal, Drug & Burned Power"
                   >
                     1 Step
                   </button>
                 </div>
+              </div>
+
+              {/* Burned Power & Survival / Exposure Trackers */}
+              <div className="border-t border-[var(--border-line)] pt-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--ink-main)] flex items-center gap-1.5">
+                    <Radiation className="w-3.5 h-3.5 text-[var(--warn)]" />
+                    Survival, Exposure &amp; Burned Power
+                  </span>
+                  {(derived.survivalStaPenalty < 0 || derived.survivalSkillPenalty < 0) && (
+                    <span className="text-[10px] font-mono text-[var(--danger)] font-bold">
+                      STA {derived.survivalStaPenalty} · Skill {derived.survivalSkillPenalty}
+                    </span>
+                  )}
+                </div>
+
+                {/* Burned Power row */}
+                <div className="border border-[var(--accent)]/40 bg-[var(--bg-well)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5">
+                    <Zap className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span className="font-semibold text-[var(--ink-main)]">Burned Power:</span>
+                    <span className="font-mono text-[var(--accent)] font-bold">
+                      {derived.availablePower}/{derived.effectiveAttrs.POW} avail
+                    </span>
+                    <span className="text-[10px] text-[var(--ink-muted)]">(burned: {character.powerBurned || 0})</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateInPlay((p) => ({ ...p, powerBurned: Math.max(0, (p.powerBurned || 0) - 1) }))}
+                      className="px-2 py-0.5 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--ok)] font-mono cursor-pointer"
+                    >
+                      -1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateInPlay((p) => ({ ...p, powerBurned: (p.powerBurned || 0) + 1 }))}
+                      className="px-2 py-0.5 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--warn)] font-mono cursor-pointer"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sleep / Hunger / Thirst / Radiation grid */}
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-[var(--ink-muted)] flex items-center gap-1">
+                        <Moon className="w-3 h-3" /> Awake (hrs)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateSurvival({ sleepHoursAwake: 0 })}
+                        className="text-[9px] px-1 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--ok)] cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    <CompactNumInput
+                      min={0}
+                      max={300}
+                      showZero
+                      value={surv.sleepHoursAwake}
+                      onChange={(n) => updateSurvival({ sleepHoursAwake: Math.max(0, n) })}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-line)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </div>
+
+                  <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-[var(--ink-muted)] flex items-center gap-1">
+                        <Utensils className="w-3 h-3" /> No Food (hrs)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateSurvival({ hungerHours: 0 })}
+                        className="text-[9px] px-1 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--ok)] cursor-pointer"
+                      >
+                        Eat
+                      </button>
+                    </div>
+                    <CompactNumInput
+                      min={0}
+                      max={500}
+                      showZero
+                      value={surv.hungerHours}
+                      onChange={(n) => updateSurvival({ hungerHours: Math.max(0, n) })}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-line)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </div>
+
+                  <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-[var(--ink-muted)] flex items-center gap-1">
+                        <Droplets className="w-3 h-3" /> No Water (hrs)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateSurvival({ thirstHours: 0 })}
+                        className="text-[9px] px-1 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--ok)] cursor-pointer"
+                      >
+                        Drink
+                      </button>
+                    </div>
+                    <CompactNumInput
+                      min={0}
+                      max={200}
+                      showZero
+                      value={surv.thirstHours}
+                      onChange={(n) => updateSurvival({ thirstHours: Math.max(0, n) })}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-line)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </div>
+
+                  <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-[var(--ink-muted)] flex items-center gap-1">
+                        <Radiation className="w-3 h-3" /> Radiation (rad)
+                      </span>
+                      {surv.radiationRads > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateSurvival({ radiationRads: 0 })}
+                          className="text-[9px] px-1 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--ok)] cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <CompactNumInput
+                      min={0}
+                      max={10000}
+                      showZero
+                      value={surv.radiationRads}
+                      onChange={(n) => updateSurvival({ radiationRads: Math.max(0, n) })}
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-line)] px-1.5 py-0.5 font-mono text-xs text-[var(--warn)]"
+                    />
+                  </div>
+                </div>
+
+                {/* Active Toxins / Poisons */}
+                <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-2 space-y-1.5 text-[11px]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                    Active Poisons / Toxins ({(surv.toxins || []).length})
+                  </div>
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      value={newToxinName}
+                      onChange={(e) => setNewToxinName(e.target.value)}
+                      placeholder="Toxin name..."
+                      className="flex-1 min-w-0 bg-[var(--bg-card)] border border-[var(--border-line)] px-1.5 py-0.5 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <CompactNumInput
+                      min={1}
+                      max={20}
+                      showZero
+                      value={newToxinSev}
+                      onChange={(n) => setNewToxinSev(Math.max(1, n))}
+                      className="w-12 bg-[var(--bg-card)] border border-[var(--border-line)] px-1 py-0.5 font-mono text-[11px] text-[var(--danger)] text-center"
+                    />
+                    <input
+                      type="text"
+                      value={newToxinInterval}
+                      onChange={(e) => setNewToxinInterval(e.target.value)}
+                      placeholder="1 hr"
+                      className="w-14 bg-[var(--bg-card)] border border-[var(--border-line)] px-1 py-0.5 text-[11px] text-[var(--ink-muted)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddToxin}
+                      className="px-2 py-0.5 bg-[var(--danger)]/15 hover:bg-[var(--danger)]/25 border border-[var(--danger)]/50 text-[var(--danger)] font-bold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                  {(surv.toxins || []).length > 0 && (
+                    <div className="space-y-1">
+                      {(surv.toxins || []).map((t) => (
+                        <div key={t.id} className="flex items-center justify-between bg-[var(--bg-card)] border border-[var(--border-line)] px-2 py-1 text-[10px]">
+                          <span>
+                            <strong className="text-[var(--danger)]">{t.name}</strong> · Sev -{t.severity} ({t.interval})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteToxin(t.id)}
+                            className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {derived.survivalWarnings.length > 0 && (
+                  <div className="border border-[var(--danger)]/50 bg-[var(--danger)]/10 px-2 py-1.5 text-[10px] text-[var(--danger)] space-y-0.5">
+                    {derived.survivalWarnings.map((w, i) => (
+                      <div key={i} className="flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0" /> {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>

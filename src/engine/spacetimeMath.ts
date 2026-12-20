@@ -529,6 +529,14 @@ export interface STRangedWeapon {
   ratedStr?: number;
   /** Optional 1H/2H grip override for Consecutive Shot Recoil (SpaceTime p. 48) */
   useTwoHanded?: boolean;
+  /** Spare magazines carried (each adds clipMassKg when weapon is not stowed) */
+  spareMags?: number;
+  /** Loaded ammo type synced to Ranged Calc & Deal Damage */
+  activeAmmo?: 'standard' | 'ap' | 'hp' | 'sub' | 'ex' | 'duplex' | 'rubber' | 'inc';
+  /** 3G3 malfunction class label (e.g. I, II, III, IV, V) */
+  malfClass?: string;
+  /** Live weapon condition */
+  weaponStatus?: 'ready' | 'jammed' | 'damaged' | 'broken';
   paidViaWallet?: boolean;
   notes?: string;
   sourceBuildId?: string;
@@ -735,6 +743,250 @@ export function resolveSTAgingConfig(
   };
 }
 
+export type STEnvHazard = 'none' | 'trace' | 'toxic' | 'corrosive' | 'vacuum';
+
+export interface STEnvironmentState {
+  gravityG: number;
+  pressureAtm: number;
+  o2Pct: number;
+  altitudeM: number;
+  tempC: number;
+  windKph: number;
+  hazard: STEnvHazard;
+  /** When true, gravity scales carried mass for encumbrance & hypoxia/altitude scales live STA on the sheet */
+  applyToSheet: boolean;
+}
+
+export const DEFAULT_ST_ENVIRONMENT: STEnvironmentState = {
+  gravityG: 1.0,
+  pressureAtm: 1.0,
+  o2Pct: 21,
+  altitudeM: 0,
+  tempC: 20,
+  windKph: 0,
+  hazard: 'none',
+  applyToSheet: false,
+};
+
+export interface STHitHistoryEntry {
+  id: string;
+  timestamp: string;
+  turnPhase?: string;
+  source: string;
+  locationCode: string;
+  locationName: string;
+  sector?: string;
+  rawDamage: number;
+  damageType: STDamageClass;
+  specialAmmo?: string;
+  armorStopped: number;
+  bluntedPoints: number;
+  penetratedDamage: number;
+  bpTaken: number;
+  brTaken: number;
+  lethalCode: string;
+  bruiseCode: string;
+  shockWilTarget?: number | null;
+  notes?: string;
+  isManual?: boolean;
+  /** Revert metadata so misclicked hits can be rolled back cleanly */
+  revertData?: {
+    region: STImpairLocKey;
+    stats: STImpairStatKey[];
+    lethalDelta: number;
+    bruiseDelta: number;
+    newlyBroken: boolean;
+    addedConditionIds: string[];
+  };
+}
+
+export interface STCombatTrackerState {
+  turn: number;
+  phase: number;
+  spentPhases: number[];
+  heldPhases: number[];
+  aimPhases: number;
+  bracePhases: number;
+  consecutiveShots: number;
+  firingArc: 'I' | 'II_VI' | 'III_V' | 'IV';
+}
+
+export const DEFAULT_ST_COMBAT_TRACKER: STCombatTrackerState = {
+  turn: 1,
+  phase: 1,
+  spentPhases: [],
+  heldPhases: [],
+  aimPhases: 0,
+  bracePhases: 0,
+  consecutiveShots: 1,
+  firingArc: 'I',
+};
+
+export interface STToxinEntry {
+  id: string;
+  name: string;
+  severity: number; // UMC/skill penalty (negative e.g. -4)
+  interval: string;
+  notes?: string;
+}
+
+export interface STSurvivalState {
+  sleepHoursAwake: number;
+  hungerHours: number;
+  thirstHours: number;
+  radiationRads: number;
+  toxins: STToxinEntry[];
+}
+
+export const DEFAULT_ST_SURVIVAL: STSurvivalState = {
+  sleepHoursAwake: 0,
+  hungerHours: 0,
+  thirstHours: 0,
+  radiationRads: 0,
+  toxins: [],
+};
+
+export interface STRollHistoryEntry {
+  id: string;
+  timestamp: string;
+  label: string;
+  roll: number;
+  target: number;
+  margin: number;
+  success: boolean;
+  umcMod: number;
+  nonCombat: boolean;
+  detail?: string;
+}
+
+export interface STLoadoutPreset {
+  id: string;
+  name: string;
+  createdAt: string;
+  carryMap: Record<string, STCarryState>;
+}
+
+export interface STCharSnapshot {
+  id: string;
+  name: string;
+  createdAt: string;
+  staminaLoss: number;
+  drugImpairment: number;
+  powerBurned: number;
+  lethalImpairments: STImpairmentMatrix;
+  bruiseImpairments: STImpairmentMatrix;
+  brokenLocations: Record<STImpairLocKey, boolean>;
+  activeConditions: STActiveCondition[];
+  weaponAmmo: Record<string, { loaded: number; spareMags?: number; weaponStatus?: STRangedWeapon['weaponStatus'] }>;
+  combatTracker: STCombatTrackerState;
+  survival: STSurvivalState;
+}
+
+export interface STSessionLogEntry {
+  id: string;
+  timestamp: string;
+  title: string;
+  text: string;
+}
+
+export interface STContactEntry {
+  id: string;
+  name: string;
+  role: string;
+  eraTl: string;
+  relation: string;
+  notes: string;
+}
+
+export function calcEnvAndSurvivalPenalties(
+  env?: STEnvironmentState | null,
+  survival?: STSurvivalState | null
+): {
+  envStaPenalty: number;
+  envSkillPenalty: number;
+  ppO2Atm: number;
+  effectivePressureAtm: number;
+  survivalStaPenalty: number;
+  survivalSkillPenalty: number;
+  survivalWarnings: string[];
+} {
+  const e = env || DEFAULT_ST_ENVIRONMENT;
+  const s = survival || DEFAULT_ST_SURVIVAL;
+
+  // Barometric altitude pressure drop if altitudeM > 0 and pressureAtm is near sea-level default
+  const altFactor = Math.exp(-Math.max(0, e.altitudeM || 0) / 8500);
+  const rawAtm = Math.max(0, Number(e.pressureAtm ?? 1));
+  const effectivePressureAtm =
+    e.hazard === 'vacuum'
+      ? 0
+      : Math.round(rawAtm * (e.altitudeM > 0 ? altFactor : 1) * 1000) / 1000;
+  const o2Frac = Math.max(0, Math.min(100, Number(e.o2Pct ?? 21))) / 100;
+  const ppO2Atm = Math.round(effectivePressureAtm * o2Frac * 1000) / 1000;
+
+  let envStaPenalty = 0;
+  let envSkillPenalty = 0;
+  if (e.applyToSheet) {
+    if (e.hazard === 'vacuum' || effectivePressureAtm < 0.05 || ppO2Atm < 0.08) {
+      envStaPenalty += 6;
+    } else if (ppO2Atm < 0.12) {
+      envStaPenalty += 4;
+    } else if (ppO2Atm < 0.16 || e.altitudeM >= 3000) {
+      envStaPenalty += 2;
+    }
+    if (e.gravityG < 0.2) {
+      envSkillPenalty -= 4;
+    }
+  }
+
+  let survivalStaPenalty = 0;
+  let survivalSkillPenalty = 0;
+  const survivalWarnings: string[] = [];
+
+  if (s.sleepHoursAwake >= 24) {
+    const steps = Math.floor((s.sleepHoursAwake - 16) / 8);
+    const pen = Math.min(12, steps * 2);
+    survivalSkillPenalty -= pen;
+    survivalStaPenalty += Math.min(6, steps);
+    survivalWarnings.push(`Sleep Deprived (${s.sleepHoursAwake}h awake): -${pen} skills, -${Math.min(6, steps)} STA`);
+  }
+  if (s.thirstHours >= 24) {
+    const days = Math.floor(s.thirstHours / 24);
+    const pen = Math.min(12, days * 3);
+    survivalStaPenalty += pen;
+    survivalSkillPenalty -= Math.min(10, days * 2);
+    survivalWarnings.push(`Dehydrated (${s.thirstHours}h without water): -${pen} STA, -${Math.min(10, days * 2)} skills`);
+  }
+  if (s.hungerHours >= 48) {
+    const days = Math.floor((s.hungerHours - 24) / 24);
+    const pen = Math.min(8, days);
+    survivalStaPenalty += pen;
+    survivalWarnings.push(`Hungry (${s.hungerHours}h without food): -${pen} STA`);
+  }
+  if (s.radiationRads >= 100) {
+    const radPen = s.radiationRads >= 600 ? 12 : s.radiationRads >= 300 ? 6 : 2;
+    survivalStaPenalty += radPen;
+    survivalSkillPenalty -= radPen;
+    survivalWarnings.push(`Radiation Sickness (${s.radiationRads} rads): -${radPen} STA & skills`);
+  }
+  for (const t of s.toxins || []) {
+    const sev = Math.abs(Math.round(Number(t.severity) || 0));
+    if (sev > 0) {
+      survivalSkillPenalty -= sev;
+      survivalWarnings.push(`${t.name}: -${sev} (${t.interval || 'active'})`);
+    }
+  }
+
+  return {
+    envStaPenalty,
+    envSkillPenalty,
+    ppO2Atm,
+    effectivePressureAtm,
+    survivalStaPenalty,
+    survivalSkillPenalty,
+    survivalWarnings,
+  };
+}
+
 export interface SpaceTimeCharacter {
   system: 'spacetime';
   id: string;
@@ -780,6 +1032,8 @@ export interface SpaceTimeCharacter {
   staminaLoss: number;
   /** Drug impairment tracker (recovers at 1/10th max effect per step, p. 67) */
   drugImpairment: number;
+  /** Burned Power points (TimeLords recovers 1 pt per half(Burned POW) hrs; SpaceTime recovers 1/hr) */
+  powerBurned?: number;
   /** Optional Armor vs. Speed rule (-4 per 10%(u) of worn armor mass, p. 69) */
   armorVsSpeedRule: boolean;
   /** SpaceTime p. 122 combined 7x6 Impairments Matrix (kept in sync with lethal + bruise) */
@@ -792,6 +1046,24 @@ export interface SpaceTimeCharacter {
   brokenLocations: Record<STImpairLocKey, boolean>;
   /** Active combat trauma conditions (Stun, Daze, Unconscious, Out of It, Eventually Fatal, Fatal, Perm Check) */
   activeConditions: STActiveCondition[];
+  /** Persistent Hit & Injury History Log */
+  hitHistory?: STHitHistoryEntry[];
+  /** Live numeric Environment (Gravity, Pressure, O2, Altitude, Temp, Wind, Hazard) */
+  environment?: STEnvironmentState;
+  /** Live 10-Phase Combat Action & Aiming Tracker */
+  combatTracker?: STCombatTrackerState;
+  /** Survival & Exposure Tracker (Sleep, Hunger, Thirst, Radiation, Toxins) */
+  survival?: STSurvivalState;
+  /** Click-to-roll 1d20 Roll History Log */
+  rollHistory?: STRollHistoryEntry[];
+  /** Named Gear Loadout Presets */
+  loadoutPresets?: STLoadoutPreset[];
+  /** Pre-combat Restore Checkpoints */
+  snapshots?: STCharSnapshot[];
+  /** Timestamped Session Journal */
+  sessionLog?: STSessionLogEntry[];
+  /** Contacts & Allies Roster */
+  contacts?: STContactEntry[];
   /** Renegade Dreams Cyberspace state (Brain Implant, Cyberdeck, Active Programs/Skills) */
   cyberspace: STCyberspaceState;
   traits: STTrait[];
@@ -1018,6 +1290,16 @@ export interface STDerived {
   attrAspects: Record<STAttrKey, STAttrAspectAttachment[]>;
   hthWeaponStats: Record<string, STLiveHthStats>;
   rangedWeaponStats: Record<string, STLiveRangedStats>;
+  /** Live environment & survival integration metrics */
+  activeGravityG: number;
+  effectiveCarriedMassKg: number;
+  envStaPenalty: number;
+  envSkillPenalty: number;
+  survivalStaPenalty: number;
+  survivalSkillPenalty: number;
+  survivalWarnings: string[];
+  powerBurned: number;
+  availablePower: number;
 }
 
 // ── CORE RULEBOOK TABLES & MATH (SPACETIME 1988 / TIMELORDS 2E) ──────────────
@@ -1823,12 +2105,22 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     initSkillId: null,
     staminaLoss: 0,
     drugImpairment: 0,
+    powerBurned: 0,
     armorVsSpeedRule: false,
     impairments: createEmptyImpairments(),
     lethalImpairments: createEmptyImpairments(),
     bruiseImpairments: createEmptyImpairments(),
     brokenLocations: { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false },
     activeConditions: [],
+    hitHistory: [],
+    environment: { ...DEFAULT_ST_ENVIRONMENT },
+    combatTracker: { ...DEFAULT_ST_COMBAT_TRACKER },
+    survival: { ...DEFAULT_ST_SURVIVAL, toxins: [] },
+    rollHistory: [],
+    loadoutPresets: [],
+    snapshots: [],
+    sessionLog: [],
+    contacts: [],
     cyberspace: createDefaultCyberspaceState(),
     traits: [],
     skills: [
@@ -2128,6 +2420,7 @@ export function normalizeSpaceTimeCharacter(
     initiativeMod: Math.round(Number(raw.initiativeMod) || 0),
     staminaLoss: Math.max(0, Math.round(Number(raw.staminaLoss) || 0)),
     drugImpairment: Math.max(0, Math.round(Number(raw.drugImpairment) || 0)),
+    powerBurned: Math.max(0, Math.round(Number(raw.powerBurned) || 0)),
     armorVsSpeedRule: Boolean(raw.armorVsSpeedRule),
     attrs,
     impairments,
@@ -2135,6 +2428,59 @@ export function normalizeSpaceTimeCharacter(
     bruiseImpairments,
     brokenLocations,
     activeConditions,
+    hitHistory: Array.isArray(raw.hitHistory) ? raw.hitHistory : [],
+    environment:
+      raw.environment && typeof raw.environment === 'object'
+        ? {
+            gravityG: Math.max(0, Math.min(10, Number(raw.environment.gravityG ?? 1))),
+            pressureAtm: Math.max(0, Math.min(20, Number(raw.environment.pressureAtm ?? 1))),
+            o2Pct: Math.max(0, Math.min(100, Number(raw.environment.o2Pct ?? 21))),
+            altitudeM: Math.max(0, Number(raw.environment.altitudeM ?? 0)),
+            tempC: Number.isFinite(Number(raw.environment.tempC)) ? Number(raw.environment.tempC) : 20,
+            windKph: Math.max(0, Number(raw.environment.windKph ?? 0)),
+            hazard:
+              raw.environment.hazard === 'trace' ||
+              raw.environment.hazard === 'toxic' ||
+              raw.environment.hazard === 'corrosive' ||
+              raw.environment.hazard === 'vacuum'
+                ? raw.environment.hazard
+                : 'none',
+            applyToSheet: Boolean(raw.environment.applyToSheet),
+          }
+        : { ...DEFAULT_ST_ENVIRONMENT },
+    combatTracker:
+      raw.combatTracker && typeof raw.combatTracker === 'object'
+        ? {
+            turn: Math.max(1, Math.round(Number(raw.combatTracker.turn) || 1)),
+            phase: Math.max(1, Math.min(10, Math.round(Number(raw.combatTracker.phase) || 1))),
+            spentPhases: Array.isArray(raw.combatTracker.spentPhases) ? raw.combatTracker.spentPhases : [],
+            heldPhases: Array.isArray(raw.combatTracker.heldPhases) ? raw.combatTracker.heldPhases : [],
+            aimPhases: Math.max(0, Math.round(Number(raw.combatTracker.aimPhases) || 0)),
+            bracePhases: Math.max(0, Math.round(Number(raw.combatTracker.bracePhases) || 0)),
+            consecutiveShots: Math.max(1, Math.round(Number(raw.combatTracker.consecutiveShots) || 1)),
+            firingArc:
+              raw.combatTracker.firingArc === 'II_VI' ||
+              raw.combatTracker.firingArc === 'III_V' ||
+              raw.combatTracker.firingArc === 'IV'
+                ? raw.combatTracker.firingArc
+                : 'I',
+          }
+        : { ...DEFAULT_ST_COMBAT_TRACKER },
+    survival:
+      raw.survival && typeof raw.survival === 'object'
+        ? {
+            sleepHoursAwake: Math.max(0, Number(raw.survival.sleepHoursAwake) || 0),
+            hungerHours: Math.max(0, Number(raw.survival.hungerHours) || 0),
+            thirstHours: Math.max(0, Number(raw.survival.thirstHours) || 0),
+            radiationRads: Math.max(0, Number(raw.survival.radiationRads) || 0),
+            toxins: Array.isArray(raw.survival.toxins) ? raw.survival.toxins : [],
+          }
+        : { ...DEFAULT_ST_SURVIVAL, toxins: [] },
+    rollHistory: Array.isArray(raw.rollHistory) ? raw.rollHistory.slice(0, 60) : [],
+    loadoutPresets: Array.isArray(raw.loadoutPresets) ? raw.loadoutPresets : [],
+    snapshots: Array.isArray(raw.snapshots) ? raw.snapshots.slice(0, 12) : [],
+    sessionLog: Array.isArray(raw.sessionLog) ? raw.sessionLog : [],
+    contacts: Array.isArray(raw.contacts) ? raw.contacts : [],
     cyberspace,
     traits: cleanedTraits,
     skills: normalizedSkills,
@@ -2443,7 +2789,9 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   let apSpentAttrs = 0;
   const staminaLoss = Math.max(0, Math.round(Number(ch.staminaLoss) || 0));
   const drugImp = Math.max(0, Math.round(Number(ch.drugImpairment) || 0));
+  const powerBurned = Math.max(0, Math.round(Number(ch.powerBurned) || 0));
   const brainImplantBonus = ch.cyberspace?.hasBrainImplant ? 2 : 0;
+  const envSurv = calcEnvAndSurvivalPenalties(ch.environment, ch.survival);
 
   for (const k of ST_ATTR_KEYS) {
     const entry = ch.attrs[k] || { base: 0, adj: 0, bank: 0 };
@@ -2453,7 +2801,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     const healthy = Math.max(0, Math.round(basePlusAdj + (traitAttrDeltas[k] || 0) + cyberBonus));
     healthyAttrs[k] = healthy;
     // SpaceTime p. 27: Each point of Stamina loss gives -1 directly to STA, STR, and all Skills
-    const afterStamina = Math.max(0, healthy - (k === 'STA' || k === 'STR' ? staminaLoss : 0));
+    const extraStaPen = k === 'STA' ? envSurv.envStaPenalty + envSurv.survivalStaPenalty : 0;
+    const afterStamina = Math.max(0, healthy - (k === 'STA' || k === 'STR' ? staminaLoss : 0) - extraStaPen);
     // SpaceTime pp. 61, 122: Global impairments (head/torso/all) apply as UMC modifiers (-20+ = unusable -> 0)
     const globalImpMod =
       k === 'INT' || k === 'DEX' || k === 'STR' || k === 'STA'
@@ -2464,6 +2813,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     aptitudes[k] = stAptitude(eff);
     apSpentAttrs += stAttrCost(entry.base) + Math.max(0, Math.round(entry.bank || 0));
   }
+  const availablePower = Math.max(0, effectiveAttrs.POW - powerBurned);
 
   const attrAspects: Record<STAttrKey, STAttrAspectAttachment[]> = {
     STR: [], DEX: [], CON: [], INT: [], WIL: [], BRV: [], PER: [], APP: [], STA: [], POW: [],
@@ -2478,7 +2828,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   }
   const staminaSkillPenalty = -staminaLoss;
   const globalSkillAndDrugImp = globalImpairments.SKILL - drugImp;
-  const totalSkillPenalty = globalSkillAndDrugImp - staminaLoss;
+  const totalSkillPenalty = globalSkillAndDrugImp - staminaLoss + envSurv.envSkillPenalty + envSurv.survivalSkillPenalty;
 
   // 3. Height & Weight (SpaceTime pp. 20-22 & TimeLords p. 36)
   const tableHw = stHeightWeightFromTable(
@@ -2538,7 +2888,10 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     const c = Number(w.costCr) || 0;
     totalEquipmentCostCr += c;
     if (!w.paidViaWallet) unloggedEquipmentCostCr += c;
-    if (getSTCarryState(w) !== 'stowed') gearCarriedMassKg += Number(w.massKg) || 0;
+    if (getSTCarryState(w) !== 'stowed') {
+      const spareMags = Math.max(0, Math.round(Number(w.spareMags) || 0));
+      gearCarriedMassKg += (Number(w.massKg) || 0) + spareMags * (Number(w.clipMassKg) || 0);
+    }
   }
   for (const w of ch.hthWeapons || []) {
     const c = Number(w.costCr) || 0;
@@ -2571,15 +2924,20 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   gearCarriedMassKg = Math.round(gearCarriedMassKg * 100) / 100;
   wornArmorMassKg = Math.round(wornArmorMassKg * 100) / 100;
   const carriedMassKg = Math.round((gearCarriedMassKg + permanentWeightEncumbranceKg) * 100) / 100;
+  const activeGravityG = ch.environment?.applyToSheet
+    ? Math.max(0, Number(ch.environment.gravityG ?? 1))
+    : 1.0;
+  const effectiveCarriedMassKg = Math.round(carriedMassKg * activeGravityG * 100) / 100;
+  const effectiveWornArmorKg = Math.round(wornArmorMassKg * activeGravityG * 100) / 100;
 
   // When effective STR is 0 (globally incapacitated from torso/all -20+), avoid dividing by 0.1kg into fake -84 Speed penalties
-  const excessMass = maxLiftKg > 0 ? Math.max(0, carriedMassKg - freeCarryKg) : 0;
+  const excessMass = maxLiftKg > 0 ? Math.max(0, effectiveCarriedMassKg - freeCarryKg) : 0;
   const stepKg = maxLiftKg > 0 ? Math.max(0.1, maxLiftKg * 0.1) : 1;
   const encumbranceSteps = maxLiftKg > 0 && excessMass > 0 ? Math.ceil(excessMass / stepKg) : 0;
   // Optional Armor vs. Speed (p. 69): worn armor mass incurs -4 per 10%(u) instead of -2 (an extra -2 per 10%(u) of worn armor)
   const armorSteps =
-    maxLiftKg > 0 && ch.armorVsSpeedRule && wornArmorMassKg > 0
-      ? Math.ceil(wornArmorMassKg / stepKg)
+    maxLiftKg > 0 && ch.armorVsSpeedRule && effectiveWornArmorKg > 0
+      ? Math.ceil(effectiveWornArmorKg / stepKg)
       : 0;
   const armorSpeedExtraPenalty = ch.armorVsSpeedRule ? armorSteps * 2 : 0;
   const encumbranceSpeedPenalty = encumbranceSteps * 2 + armorSpeedExtraPenalty;
@@ -3110,6 +3468,15 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     attrAspects,
     hthWeaponStats,
     rangedWeaponStats,
+    activeGravityG,
+    effectiveCarriedMassKg,
+    envStaPenalty: envSurv.envStaPenalty,
+    envSkillPenalty: envSurv.envSkillPenalty,
+    survivalStaPenalty: envSurv.survivalStaPenalty,
+    survivalSkillPenalty: envSurv.survivalSkillPenalty,
+    survivalWarnings: envSurv.survivalWarnings,
+    powerBurned,
+    availablePower,
   };
 }
 

@@ -16,21 +16,29 @@ import {
   Wind,
 } from 'lucide-react';
 import {
+  DEFAULT_ST_COMBAT_TRACKER,
+  DEFAULT_ST_ENVIRONMENT,
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
   STAttrKey,
+  STCombatTrackerState,
   STDerived,
+  STEnvHazard,
+  STEnvironmentState,
   SpaceTimeCharacter,
   findMatchingWeaponSkill,
   getSTCarryState,
   getSkillGovAttrs,
   isSTUnarmedSkill,
+  makeStId,
 } from '../engine/spacetimeMath';
 import { CompactNumInput } from './FormFields';
 import {
   STCombatSector,
-  STEnvironmentInput,
+  STHazardDamageResult,
+  STHazardKind,
   STRecoilStance,
+  STUnarmedManeuverId,
   ST_AIM_RC_TABLE,
   ST_AREA_KNOWLEDGE_TABLE,
   ST_CLOSE_GROUP_LABELS,
@@ -40,11 +48,14 @@ import {
   ST_RANGE_BANDS,
   ST_RANGE_CLASSES,
   ST_SECTOR_MODS,
+  advanceSpaceTimeCombatPhase,
   calcAttrNextLevelCost,
   calcConsecutiveRecoilPenalty,
+  calcHazardDamage,
   calcMovementAndEnvironment,
   calcRangedAttackResolution,
   calcSkillNextLevelCost,
+  calcUnarmedManeuver,
   calcUnboughtSkillDefault,
   calcWeaponInitiative,
   rollImprovementCheck,
@@ -62,6 +73,7 @@ interface SpaceTimePlayHelpersPanelProps {
   onNotify: (msg: string) => void;
   activeSection?: HelperSubSection;
   hideSubNav?: boolean;
+  onSendHazardToHitTracker?: (hazard: STHazardDamageResult) => void;
 }
 
 export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps> = ({
@@ -71,6 +83,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
   onNotify,
   activeSection,
   hideSubNav = false,
+  onSendHazardToHitTracker,
 }) => {
   const [internalSection, setInternalSection] = useState<HelperSubSection>(activeSection || 'combat');
   const section = activeSection ?? internalSection;
@@ -131,12 +144,38 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     }
   }, [rangedWeaponId, rangedWeaponsList]);
 
-  // Environment controls
-  const [env, setEnv] = useState<STEnvironmentInput>({
-    tempC: 20,
-    gravityG: 1.0,
-    atmosphere: 'standard',
-  });
+  // Persisted Environment state (real numeric inputs for Gravity, Pressure, O2, Altitude, Temp, Wind, Hazard)
+  const env: STEnvironmentState = character.environment || DEFAULT_ST_ENVIRONMENT;
+  const updateEnv = (patch: Partial<STEnvironmentState>) => {
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      environment: { ...(prev.environment || DEFAULT_ST_ENVIRONMENT), ...patch },
+    }));
+  };
+
+  // Persisted Combat Phase & Aiming Tracker
+  const ct: STCombatTrackerState = character.combatTracker || DEFAULT_ST_COMBAT_TRACKER;
+  const updateCt = (patch: Partial<STCombatTrackerState>) => {
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      combatTracker: { ...(prev.combatTracker || DEFAULT_ST_COMBAT_TRACKER), ...patch },
+    }));
+  };
+
+  // Unarmed Maneuver Picker state
+  const [unarmedManeuver, setUnarmedManeuver] = useState<STUnarmedManeuverId>('punch');
+  const [unarmedTargetStr, setUnarmedTargetStr] = useState<number>(10);
+
+  // Hazard Damage Calculator state
+  const [hazardKind, setHazardKind] = useState<STHazardKind>('fall');
+  const [fallMeters, setFallMeters] = useState<number>(6);
+  const [surfaceFactor, setSurfaceFactor] = useState<number>(1.0);
+  const [blastBaseDv, setBlastBaseDv] = useState<number>(40);
+  const [blastDistM, setBlastDistM] = useState<number>(3);
+  const [fireIntensity, setFireIntensity] = useState<1 | 2 | 3>(2);
+  const [firePhases, setFirePhases] = useState<number>(2);
+  const [elecSeverity, setElecSeverity] = useState<1 | 2 | 3>(2);
+
   const [breathRoll, setBreathRoll] = useState<number | null>(null);
 
   // UMC & Task Roller + Skill Relations Browser
@@ -362,9 +401,12 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     activeRuleset,
   ]);
 
+  const moveEnv = useMemo(() => calcMovementAndEnvironment(derived, env), [derived, env]);
+
   // Active Ranged Attack Calculation (includes +80 at 0m, +30..+55 at 1m, up to +100+ with steady/brace/laser/energy)
   const rangedCalcContext = useMemo(() => {
     const selWeapon = rangedWeaponsList.find((w) => w.id === rangedWeaponId) || null;
+    const effectiveVacuum = inVacuum || moveEnv.isVacuumForEnergy;
     if (selWeapon) {
       const live = derived.rangedWeaponStats?.[selWeapon.id];
       const text = `${selWeapon.name} ${selWeapon.skill} ${selWeapon.caliber || ''} ${selWeapon.notes || ''}`;
@@ -380,15 +422,22 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
       const recoilPerShot = isFirearm
         ? calcConsecutiveRecoilPenalty(dv, derived.effectiveAttrs.STR, stance, isEnergy)
         : 0;
+      const ammoRcPenalty = selWeapon.activeAmmo === 'sub' || selWeapon.activeAmmo === 'duplex' ? -1 : 0;
+      const effAimRc = Math.max(1, (selWeapon.aimRc || 3) + ammoRcPenalty);
+      const effDmgRc = selWeapon.dmgRc || selWeapon.aimRc || 3;
+      const ammoTag =
+        selWeapon.activeAmmo && selWeapon.activeAmmo !== 'standard'
+          ? ` [${selWeapon.activeAmmo.toUpperCase()}]`
+          : '';
       const result = calcRangedAttackResolution({
         skillLevel: sk.level,
         weaponIa: selWeapon.ia || 0,
         weaponDv: dv,
-        aimRc: selWeapon.aimRc || 3,
-        dmgRc: selWeapon.dmgRc || selWeapon.aimRc || 3,
+        aimRc: effAimRc,
+        dmgRc: effDmgRc,
         rangeMeters,
         isEnergyWeapon: isEnergy,
-        inVacuum,
+        inVacuum: effectiveVacuum,
         steadyPhases,
         twoHandsOn1H,
         bracePhases,
@@ -412,13 +461,13 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
         extraMod: extraRangedMod,
       });
       return {
-        label: selWeapon.name,
+        label: `${selWeapon.name}${ammoTag}`,
         skillName: sk.source,
         skillLevel: sk.level,
         dv,
         dmgClass: selWeapon.dmgClass,
-        aimRc: selWeapon.aimRc || 3,
-        dmgRc: selWeapon.dmgRc || selWeapon.aimRc || 3,
+        aimRc: effAimRc,
+        dmgRc: effDmgRc,
         isEnergy,
         recoilPerShot,
         result,
@@ -439,7 +488,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
       dmgRc: customDmgRc,
       rangeMeters,
       isEnergyWeapon: customIsEnergy,
-      inVacuum,
+      inVacuum: effectiveVacuum,
       steadyPhases,
       twoHandsOn1H,
       bracePhases,
@@ -479,6 +528,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     rangedWeaponId,
     derived,
     resolveWeaponSkill,
+    moveEnv.isVacuumForEnergy,
     customRangedSkill,
     customRangedIa,
     customRangedDv,
@@ -526,11 +576,13 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
           : ok
             ? `HIT by ${margin} (Eff DV ${rangedCalcContext.result.effectiveDv}${rangedCalcContext.dmgClass})`
             : `MISS by ${Math.abs(margin)}`;
+    const entryId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const label = `${rangedCalcContext.label} @ ${rangeMeters}m`;
     setRangedRollLog((prev) =>
       [
         {
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          label: `${rangedCalcContext.label} @ ${rangeMeters}m`,
+          id: entryId,
+          label,
           roll,
           target: tgt,
           ok,
@@ -539,10 +591,101 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
         ...prev,
       ].slice(0, 8)
     );
-    onNotify(`${rangedCalcContext.label} @ ${rangeMeters}m: Rolled ${roll} vs ≤${tgt} → ${detail}`);
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      rollHistory: [
+        {
+          id: entryId,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          label,
+          roll,
+          target: tgt,
+          margin,
+          success: ok,
+          umcMod: rangedCalcContext.result.totalSkillMod,
+          nonCombat: false,
+          detail,
+        },
+        ...(prev.rollHistory || []),
+      ].slice(0, 40),
+    }));
+    onNotify(`${label}: Rolled ${roll} vs ≤${tgt} → ${detail}`);
   };
 
-  const moveEnv = useMemo(() => calcMovementAndEnvironment(derived, env), [derived, env]);
+  const unarmedRes = useMemo(
+    () => calcUnarmedManeuver(character, derived, unarmedManeuver, unarmedTargetStr),
+    [character, derived, unarmedManeuver, unarmedTargetStr]
+  );
+
+  const hazardRes = useMemo(
+    () =>
+      calcHazardDamage({
+        kind: hazardKind,
+        fallMeters,
+        gravityG: env.gravityG,
+        surfaceFactor,
+        blastBaseDv,
+        blastDistanceM: blastDistM,
+        fireIntensity,
+        firePhases,
+        elecSeverity,
+      }),
+    [hazardKind, fallMeters, env.gravityG, surfaceFactor, blastBaseDv, blastDistM, fireIntensity, firePhases, elecSeverity]
+  );
+
+  const handleAdvancePhase = (delta: number) => {
+    let alertsOut: string[] = [];
+    let turnedOut = false;
+    onUpdateInPlay((prev) => {
+      const res = advanceSpaceTimeCombatPhase(prev, delta);
+      alertsOut = res.alerts;
+      turnedOut = res.turnedOver;
+      return res.next;
+    });
+    const nextPhaseTotal = (ct.turn - 1) * 10 + (ct.phase - 1) + delta;
+    const nt = Math.floor(nextPhaseTotal / 10) + 1;
+    const np = (nextPhaseTotal % 10) + 1;
+    onNotify(
+      `Combat Clock → Turn ${nt}, Phase ${np}${turnedOut ? ' (New Turn!)' : ''}${alertsOut.length ? ` · ${alertsOut.join(' ')}` : ''}`
+    );
+  };
+
+  const handleTogglePhaseMark = (ph: number, kind: 'spent' | 'held') => {
+    const key = kind === 'spent' ? 'spentPhases' : 'heldPhases';
+    const curArr = ct[key] || [];
+    const nextArr = curArr.includes(ph) ? curArr.filter((x) => x !== ph) : [...curArr, ph];
+    updateCt({ [key]: nextArr });
+  };
+
+  const handleRollUnarmedManeuver = () => {
+    const roll = Math.floor(Math.random() * 20) + 1;
+    const tgt = unarmedRes.targetNumber;
+    const ok = roll === 1 || (roll !== 20 && roll <= tgt);
+    const margin = tgt - roll;
+    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const detail = ok
+      ? `HIT by ${margin}${unarmedRes.dv > 0 ? ` · DV ${unarmedRes.dv} Type ${unarmedRes.dmgClass}` : ''}`
+      : `MISS by ${Math.abs(margin)}`;
+    onUpdateInPlay((prev) => ({
+      ...prev,
+      rollHistory: [
+        {
+          id: makeStId('roll'),
+          timestamp: nowStr,
+          label: `Unarmed: ${unarmedRes.label} (${unarmedRes.skillUsed})`,
+          roll,
+          target: tgt,
+          margin,
+          success: ok,
+          umcMod: unarmedRes.umcMod,
+          nonCombat: false,
+          detail,
+        },
+        ...(prev.rollHistory || []),
+      ].slice(0, 60),
+    }));
+    onNotify(`${unarmedRes.label}: Rolled ${roll} vs ≤${tgt} → ${detail}`);
+  };
 
   // Skill Relations computed defaults across full catalog
   const catalogDefaults = useMemo(() => {
@@ -759,6 +902,130 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
       {/* ── SECTION 1: PER-WEAPON INITIATIVE, RANGED ATTACK (+80/+100+) & COMBAT REF ── */}
       {section === 'combat' && (
         <div className="space-y-3">
+          {/* Interactive 10-Phase Combat Action & Countdown Strip */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
+                  Combat Phase Tracker
+                </span>
+                <span className="font-mono text-xs font-bold px-2 py-0.5 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-main)]">
+                  Turn {ct.turn} · Phase {ct.phase}/10
+                </span>
+                <span className="text-[10px] font-mono text-[var(--ink-muted)]">
+                  Active Ph: [{derived.activePhases.join(', ')}] · Off-Phase {derived.offPhaseMod}
+                  {derived.activePhases.includes(ct.phase) ? (
+                    <strong className="ml-1.5 text-[var(--ok)]">● ON-PHASE</strong>
+                  ) : (
+                    <strong className="ml-1.5 text-[var(--warn)]">○ OFF-PHASE ({derived.offPhaseMod})</strong>
+                  )}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => handleAdvancePhase(1)}
+                  className="px-2 py-0.5 font-bold uppercase bg-[var(--accent)] text-white border border-[var(--accent)] hover:opacity-90 cursor-pointer"
+                >
+                  +1 Phase
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdvancePhase(10 - ct.phase + 1)}
+                  className="px-2 py-0.5 font-bold uppercase bg-[var(--bg-well)] text-[var(--ink-main)] border border-[var(--border-line)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Next Turn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateCt({ turn: 1, phase: 1, spentPhases: [], heldPhases: [], aimPhases: 0, bracePhases: 0, consecutiveShots: 1 });
+                    setSteadyPhases(0);
+                    setBracePhases(0);
+                    setConsecutiveShotIdx(1);
+                    onNotify('Combat tracker & aiming counters reset to Turn 1, Phase 1.');
+                  }}
+                  className="px-2 py-0.5 uppercase bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] border border-[var(--border-line)] cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {/* 10-Phase Interactive Cells */}
+            <div className="grid grid-cols-10 gap-1">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((ph) => {
+                const isActive = derived.activePhases.includes(ph);
+                const isCurrent = ct.phase === ph;
+                const isSpent = (ct.spentPhases || []).includes(ph);
+                const isHeld = (ct.heldPhases || []).includes(ph);
+                return (
+                  <div
+                    key={ph}
+                    className={`border p-1 text-center transition-colors ${
+                      isCurrent
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : isActive
+                          ? 'border-[var(--border-strong)] bg-[var(--bg-well)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] opacity-75'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => updateCt({ phase: ph })}
+                      className="w-full font-mono text-[11px] font-bold text-[var(--ink-main)] cursor-pointer"
+                      title={`Jump to Phase ${ph}${isActive ? ' (Active Action Phase)' : ' (Off-Phase)'}`}
+                    >
+                      P{ph} {isActive ? '★' : ''}
+                    </button>
+                    <div className="flex justify-center gap-0.5 mt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePhaseMark(ph, 'spent')}
+                        title="Toggle action spent"
+                        className={`px-1 text-[9px] font-mono border cursor-pointer ${
+                          isSpent
+                            ? 'bg-[var(--danger)] border-[var(--danger)] text-white font-bold'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        ✓
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePhaseMark(ph, 'held')}
+                        title="Toggle held action (+5 Init)"
+                        className={`px-1 text-[9px] font-mono border cursor-pointer ${
+                          isHeld
+                            ? 'bg-[var(--ok)] border-[var(--ok)] text-white font-bold'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        H
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Active Trauma Timers auto-ticked by phase stepping */}
+            {(character.activeConditions || []).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] pt-1 border-t border-[var(--border-line)]">
+                <span className="uppercase font-bold text-[var(--danger)]">Active Timers:</span>
+                {(character.activeConditions || []).slice(0, 6).map((c) => (
+                  <span
+                    key={c.id}
+                    className="px-1.5 py-0.5 border border-[var(--danger)]/50 bg-[var(--danger)]/10 text-[var(--danger)] font-mono"
+                  >
+                    {c.label}
+                    {c.efCountdown ? ` [${c.efCountdown}]` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Top Row: Per-Weapon Initiative + Interactive Ranged Attack Calculator side-by-side on wide screens */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
             {/* Per-Weapon Initiative Table */}
@@ -1271,6 +1538,88 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
               </div>
             </div>
           </div>
+
+          {/* Unarmed Maneuver Picker (Punch, Kick, Grapple, Throw, Lock, Choke, Disarm) */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5" />
+                  Unarmed Maneuver Picker (Punch · Kick · Grapple · Throw · Lock · Choke · Disarm)
+                </h3>
+                <p className="text-[10px] text-[var(--ink-muted)]">
+                  Auto-selects your best Brawling, Boxing, Wrestling, or Martial Arts skill and live effective STR ({derived.effectiveAttrs.STR}).
+                </p>
+              </div>
+              <label className="flex items-center gap-1.5 text-[11px] bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-0.5">
+                <span className="text-[var(--ink-muted)]">Target STR:</span>
+                <CompactNumInput
+                  min={1}
+                  max={40}
+                  showZero
+                  value={unarmedTargetStr}
+                  onChange={(n) => setUnarmedTargetStr(Math.max(1, n))}
+                  className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 font-mono text-center text-[var(--ink-main)]"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['punch', 'Punch (+0)'],
+                  ['kick', 'Kick (-4, 2×DV)'],
+                  ['grapple', 'Grapple (+2)'],
+                  ['throw', 'Throw (-4±STR)'],
+                  ['hold_pin', 'Lock/Pin (-6)'],
+                  ['choke', 'Choke (-8)'],
+                  ['disarm', 'Disarm (-10)'],
+                ] as [STUnarmedManeuverId, string][]
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setUnarmedManeuver(id)}
+                  className={`px-2 py-1 text-[11px] font-bold border cursor-pointer ${
+                    unarmedManeuver === id
+                      ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                      : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-[var(--bg-well)] border border-[var(--border-line)] p-2 text-xs">
+              <div className="md:col-span-3">
+                <div className="text-[9px] uppercase text-[var(--ink-muted)]">Skill Used</div>
+                <div className="font-bold text-[var(--ink-main)]">
+                  {unarmedRes.skillUsed} <span className="font-mono text-[var(--accent)]">Lv {unarmedRes.skillLevel}</span>
+                </div>
+              </div>
+              <div className="md:col-span-2">
+                <div className="text-[9px] uppercase text-[var(--ink-muted)]">Target (UMC {unarmedRes.umcMod >= 0 ? `+${unarmedRes.umcMod}` : unarmedRes.umcMod})</div>
+                <div className="text-base font-mono font-bold text-[var(--accent)]">≤ {unarmedRes.targetNumber}</div>
+              </div>
+              <div className="md:col-span-2">
+                <div className="text-[9px] uppercase text-[var(--ink-muted)]">Damage</div>
+                <div className="font-mono font-bold text-[var(--warn)]">
+                  {unarmedRes.dv > 0 ? `DV ${unarmedRes.dv} Type ${unarmedRes.dmgClass}` : 'Control / No DV'}
+                </div>
+              </div>
+              <div className="md:col-span-3 text-[11px] text-[var(--ink-muted)] leading-snug">
+                {unarmedRes.effectText}
+              </div>
+              <div className="md:col-span-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleRollUnarmedManeuver}
+                  className="px-2.5 py-1.5 bg-[var(--accent)] text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer hover:opacity-90"
+                >
+                  <Dices className="w-3.5 h-3.5" /> Roll 1d20
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1403,82 +1752,188 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
             </div>
           </div>
 
-          {/* Environment Modifiers Panel */}
-          <div className="xl:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
-            <div className="border-b border-[var(--border-line)] pb-1.5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5" />
-                Environment Modifiers (ST pp. 87–89)
-              </h3>
-            </div>
-
-            <div className="space-y-2.5 text-xs">
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] uppercase text-[var(--ink-muted)] flex items-center gap-1">
-                  <Thermometer className="w-3 h-3 text-[var(--warn)]" /> Temperature: <strong className="text-[var(--warn)] font-mono">{env.tempC}°C</strong>
-                </span>
-                <input
-                  type="range"
-                  min={-60}
-                  max={65}
-                  value={env.tempC}
-                  onChange={(e) => setEnv((p) => ({ ...p, tempC: parseInt(e.target.value, 10) || 20 }))}
-                />
-                <div className="flex justify-between text-[9px] text-[var(--ink-muted)] font-mono">
-                  <span>-60°C</span>
-                  <span>0°C</span>
-                  <span>20°C</span>
-                  <span>45°C</span>
-                  <span>65°C</span>
-                </div>
-              </label>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] uppercase text-[var(--ink-muted)]">
-                  <span>Local Gravity (G)</span>
-                  <span className="font-mono text-[var(--accent)]">{env.gravityG}G (Eff Mass {moveEnv.effectiveGravityMassKg} kg)</span>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {[
-                    { label: '0.05G Zero-G', g: 0.05 },
-                    { label: '0.16G Moon', g: 0.16 },
-                    { label: '0.38G Mars', g: 0.38 },
-                    { label: '1.0G Earth', g: 1.0 },
-                    { label: '1.5G Heavy', g: 1.5 },
-                    { label: '2.0G Crush', g: 2.0 },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => setEnv((p) => ({ ...p, gravityG: preset.g }))}
-                      className={`px-2 py-0.5 text-[10px] border ${
-                        Math.abs(env.gravityG - preset.g) < 0.02
-                          ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold'
-                          : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
+          {/* Real Numeric Environment Modifiers + Hazard Damage Panel */}
+          <div className="xl:col-span-5 space-y-3">
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5" />
+                  Environment Physics (ST pp. 87–89)
+                </h3>
+                <label className="flex items-center gap-1.5 px-2 py-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-bold text-[var(--accent)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(env.applyToSheet)}
+                    onChange={(e) => {
+                      updateEnv({ applyToSheet: e.target.checked });
+                      onNotify(
+                        e.target.checked
+                          ? `Bound ${env.gravityG}G / ${moveEnv.effectivePressureAtm} atm directly to sheet Encumbrance & STA.`
+                          : 'Unbound Environment from live sheet stats (calculator-only mode).'
+                      );
+                    }}
+                  />
+                  Apply to Sheet
+                </label>
               </div>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] uppercase text-[var(--ink-muted)]">Atmosphere &amp; Altitude</span>
+              {/* Quick-fill planetary presets */}
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { label: 'Earth', patch: { gravityG: 1.0, pressureAtm: 1.0, o2Pct: 21, altitudeM: 0, tempC: 20, windKph: 0, hazard: 'none' as STEnvHazard } },
+                  { label: 'Zero-G Vac', patch: { gravityG: 0, pressureAtm: 0, o2Pct: 0, altitudeM: 0, tempC: -60, windKph: 0, hazard: 'vacuum' as STEnvHazard } },
+                  { label: 'Moon', patch: { gravityG: 0.16, pressureAtm: 0, o2Pct: 0, altitudeM: 0, tempC: -40, windKph: 0, hazard: 'vacuum' as STEnvHazard } },
+                  { label: 'Mars', patch: { gravityG: 0.38, pressureAtm: 0.006, o2Pct: 0, altitudeM: 0, tempC: -55, windKph: 20, hazard: 'trace' as STEnvHazard } },
+                  { label: 'Everest 8.8km', patch: { gravityG: 1.0, pressureAtm: 1.0, o2Pct: 21, altitudeM: 8848, tempC: -35, windKph: 50, hazard: 'none' as STEnvHazard } },
+                  { label: '1.5G Heavy', patch: { gravityG: 1.5, pressureAtm: 1.4, o2Pct: 21, altitudeM: 0, tempC: 28, windKph: 10, hazard: 'none' as STEnvHazard } },
+                  { label: 'Toxic 2G', patch: { gravityG: 2.0, pressureAtm: 2.2, o2Pct: 12, altitudeM: 0, tempC: 48, windKph: 30, hazard: 'toxic' as STEnvHazard } },
+                ].map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => updateEnv(p.patch)}
+                    className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Real Numeric Inputs Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Gravity (G)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={10}
+                    value={env.gravityG}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ gravityG: Number.isFinite(val) ? Math.max(0, Math.min(10, val)) : 1 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--accent)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Pressure (atm)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={20}
+                    value={env.pressureAtm}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ pressureAtm: Number.isFinite(val) ? Math.max(0, Math.min(20, val)) : 1 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Oxygen (O₂ %)</span>
+                  <input
+                    type="number"
+                    step={1}
+                    min={0}
+                    max={100}
+                    value={env.o2Pct}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ o2Pct: Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 21 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Altitude (m)</span>
+                  <input
+                    type="number"
+                    step={100}
+                    min={0}
+                    max={30000}
+                    value={env.altitudeM}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ altitudeM: Number.isFinite(val) ? Math.max(0, val) : 0 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Temp (°C)</span>
+                  <input
+                    type="number"
+                    step={1}
+                    min={-270}
+                    max={500}
+                    value={env.tempC}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ tempC: Number.isFinite(val) ? val : 20 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--warn)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] uppercase text-[var(--ink-muted)]">Wind (km/h)</span>
+                  <input
+                    type="number"
+                    step={5}
+                    min={0}
+                    max={400}
+                    value={env.windKph}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      updateEnv({ windKph: Number.isFinite(val) ? Math.max(0, val) : 0 });
+                    }}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                  />
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-0.5 text-xs">
+                <span className="text-[10px] uppercase text-[var(--ink-muted)]">Atmospheric Hazard Tag</span>
                 <select
-                  value={env.atmosphere}
-                  onChange={(e) => setEnv((p) => ({ ...p, atmosphere: e.target.value as STEnvironmentInput['atmosphere'] }))}
+                  value={env.hazard}
+                  onChange={(e) => updateEnv({ hazard: e.target.value as STEnvHazard })}
                   className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                 >
-                  <option value="standard">Standard Breathable (1 atm / Sea Level)</option>
-                  <option value="high_altitude">High Altitude (3,000–5,500m · -2 STA)</option>
-                  <option value="thin">Thin / Trace (Mars / Respirator Required)</option>
-                  <option value="vacuum">Hard Vacuum (Pressure Suit Mandatory)</option>
-                  <option value="toxic">Toxic / Corrosive (Sealed Suit / Filter)</option>
+                  <option value="none">None (Standard Composition)</option>
+                  <option value="trace">Trace / Unbreathable Gas</option>
+                  <option value="toxic">Toxic / Poisonous Atmosphere</option>
+                  <option value="corrosive">Corrosive / Acidic Atmosphere</option>
+                  <option value="vacuum">Hard Vacuum (0 atm)</option>
                 </select>
               </label>
 
-              <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5 space-y-1">
+              {/* Computed Telemetry Readout */}
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+                <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5">
+                  <div className="text-[9px] font-sans uppercase text-[var(--ink-muted)]">Eff Pressure</div>
+                  <div className="font-bold text-[var(--ink-main)]">{moveEnv.effectivePressureAtm} atm</div>
+                  <div className="text-[9px] text-[var(--ink-muted)]">{moveEnv.effectivePressureKpa} kPa</div>
+                </div>
+                <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5">
+                  <div className="text-[9px] font-sans uppercase text-[var(--ink-muted)]">ppO₂ / Hypoxia</div>
+                  <div className={`font-bold ${moveEnv.hypoxiaStaPenalty > 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}`}>
+                    {moveEnv.ppO2Atm} atm
+                  </div>
+                  <div className="text-[9px] text-[var(--ink-muted)]">
+                    {moveEnv.hypoxiaStaPenalty > 0 ? `-${moveEnv.hypoxiaStaPenalty} STA` : 'Breathable'}
+                  </div>
+                </div>
+                <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5">
+                  <div className="text-[9px] font-sans uppercase text-[var(--ink-muted)]">Eff Mass / Throw</div>
+                  <div className="font-bold text-[var(--accent)]">{moveEnv.effectiveGravityMassKg} kg</div>
+                  <div className="text-[9px] text-[var(--ink-muted)]">
+                    Throw ×{moveEnv.throwRangeMult} · Chill {moveEnv.windChillC}°C
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-2 space-y-1">
                 <div className="text-[10px] uppercase font-bold text-[var(--warn)]">Active Environmental Effects</div>
                 {moveEnv.envPenalties.length === 0 ? (
                   <p className="text-[11px] text-[var(--ok)]">Shirt-sleeve standard environment — no environmental penalties.</p>
@@ -1488,6 +1943,157 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                       <li key={p}>{p}</li>
                     ))}
                   </ul>
+                )}
+              </div>
+            </div>
+
+            {/* Fall, Explosion, Fire & Electrical Hazard Damage Calculator */}
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--danger)] flex items-center gap-1.5">
+                  <Thermometer className="w-3.5 h-3.5" />
+                  Hazard Damage Calculator (Fall · Blast · Fire · Elec)
+                </h3>
+                <span className="text-[10px] font-mono text-[var(--ink-muted)]">Uses {env.gravityG}G</span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    ['fall', 'Falling'],
+                    ['explosion', 'Explosion'],
+                    ['fire', 'Fire'],
+                    ['electrical', 'Electrical'],
+                  ] as [STHazardKind, string][]
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setHazardKind(k)}
+                    className={`py-1 text-[10px] font-bold uppercase border cursor-pointer ${
+                      hazardKind === k
+                        ? 'bg-[var(--danger)] border-[var(--danger)] text-white'
+                        : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {hazardKind === 'fall' && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Fall Height (m)</span>
+                    <CompactNumInput
+                      min={1}
+                      max={1000}
+                      showZero
+                      value={fallMeters}
+                      onChange={(n) => setFallMeters(Math.max(1, n))}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Landing Surface</span>
+                    <select
+                      value={surfaceFactor}
+                      onChange={(e) => setSurfaceFactor(parseFloat(e.target.value) || 1)}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
+                    >
+                      <option value={0.5}>Soft / Water / Snow (×0.5)</option>
+                      <option value={1.0}>Dirt / Wood / Standard (×1.0)</option>
+                      <option value={1.5}>Concrete / Steel / Rock (×1.5)</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {hazardKind === 'explosion' && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Ground-Zero DV</span>
+                    <CompactNumInput
+                      min={1}
+                      max={500}
+                      showZero
+                      value={blastBaseDv}
+                      onChange={(n) => setBlastBaseDv(Math.max(1, n))}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Distance (m)</span>
+                    <CompactNumInput
+                      min={0}
+                      max={500}
+                      showZero
+                      value={blastDistM}
+                      onChange={(n) => setBlastDistM(Math.max(0, n))}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {hazardKind === 'fire' && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Fire Intensity</span>
+                    <select
+                      value={fireIntensity}
+                      onChange={(e) => setFireIntensity(Number(e.target.value) as 1 | 2 | 3)}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
+                    >
+                      <option value={1}>Tier 1: Campfire / Torch (3 DV/ph)</option>
+                      <option value={2}>Tier 2: Gasoline / Napalm (6 DV/ph)</option>
+                      <option value={3}>Tier 3: Thermite / Plasma (12 DV/ph)</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-[var(--ink-muted)]">Exposure Phases</span>
+                    <CompactNumInput
+                      min={1}
+                      max={10}
+                      showZero
+                      value={firePhases}
+                      onChange={(n) => setFirePhases(Math.max(1, Math.min(10, n)))}
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ink-main)]"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {hazardKind === 'electrical' && (
+                <label className="flex flex-col gap-0.5 text-xs">
+                  <span className="text-[10px] text-[var(--ink-muted)]">Current Severity</span>
+                  <select
+                    value={elecSeverity}
+                    onChange={(e) => setElecSeverity(Number(e.target.value) as 1 | 2 | 3)}
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
+                  >
+                    <option value={1}>Tier 1: Taser / 120V Household (8 DV IV)</option>
+                    <option value={2}>Tier 2: 240V / Industrial Rail (18 DV IV)</option>
+                    <option value={3}>Tier 3: High-Voltage / Lightning (35 DV II)</option>
+                  </select>
+                </label>
+              )}
+
+              <div className="bg-[var(--danger)]/10 border border-[var(--danger)]/50 p-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold font-mono text-[var(--danger)]">
+                    {hazardRes.label} → DV {hazardRes.rawDamage} Type {hazardRes.damageType} ({hazardRes.weaponEffect})
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{hazardRes.detail}</div>
+                </div>
+                {onSendHazardToHitTracker && (
+                  <button
+                    type="button"
+                    onClick={() => onSendHazardToHitTracker(hazardRes)}
+                    className="px-2.5 py-1 bg-[var(--danger)] text-white text-[10px] font-bold uppercase cursor-pointer hover:opacity-90"
+                  >
+                    Send to Hit Tracker →
+                  </button>
                 )}
               </div>
             </div>

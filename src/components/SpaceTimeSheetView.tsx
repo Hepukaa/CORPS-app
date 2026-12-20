@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
+  BookOpen,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Cloud,
   Code2,
   Copy,
@@ -15,11 +18,15 @@ import {
   Download,
   Film,
   FolderOpen,
+  Globe,
   GripVertical,
+  History,
   Image as ImageIcon,
   Lock,
   Maximize2,
   Plus,
+  Printer,
+  RotateCcw,
   Save,
   Settings,
   Share2,
@@ -31,13 +38,17 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Users,
   Volume2,
   VolumeX,
   Wallet,
+  Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
+  DEFAULT_ST_ENVIRONMENT,
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
   ST_DISAD_CATEGORY_INFO,
@@ -49,13 +60,18 @@ import {
   STArmorLocKey,
   STAttrKey,
   STCarryState,
+  STCharSnapshot,
+  STContactEntry,
   STDisadCategory,
   STEnhancementItem,
   STGearItem,
   STHthWeapon,
+  STLoadoutPreset,
   STOrigin,
   STPoolType,
   STRangedWeapon,
+  STRollHistoryEntry,
+  STSessionLogEntry,
   STSex,
   STSkill,
   STSkillCostMode,
@@ -80,6 +96,12 @@ import {
   stApplyUmc,
   stUmcDelta,
 } from '../engine/spacetimeMath';
+import {
+  STHazardDamageResult,
+  advanceSpaceTimeGlobalTime,
+  createSpaceTimeSnapshot,
+  restoreSpaceTimeSnapshot,
+} from '../engine/spacetimeRulesEngine';
 import { TraitModifierModal } from './TraitModifierModal';
 import { SpaceTimeAgePopover } from './SpaceTimeAgePopover';
 import {
@@ -435,8 +457,26 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   // Bottom Notes collapsible sections & dock
   const [impairmentsOpen, setImpairmentsOpen] = useState(false);
   const [psionicsOpen, setPsionicsOpen] = useState(false);
+  const [journalContactsOpen, setJournalContactsOpen] = useState(false);
   const [equipDockTab, setEquipDockTab] = useState<'forge' | 'catalog' | 'corps' | 'custom'>('forge');
   const [equipDockSearch, setEquipDockSearch] = useState('');
+
+  // Quick-Roll UMC bar, Roll Log drawer, Checkpoints, Loadout Presets, Journal, Contacts, Hazard Bridge & Print Dossier
+  const [quickRollUmcMod, setQuickRollUmcMod] = useState<number>(0);
+  const [quickRollNonCombat, setQuickRollNonCombat] = useState<boolean>(false);
+  const [rollDrawerOpen, setRollDrawerOpen] = useState<boolean>(false);
+  const [checkpointsOpen, setCheckpointsOpen] = useState<boolean>(false);
+  const [snapshotNameDraft, setSnapshotNameDraft] = useState<string>('');
+  const [loadoutNameDraft, setLoadoutNameDraft] = useState<string>('');
+  const [sessionTitleDraft, setSessionTitleDraft] = useState<string>('');
+  const [sessionNoteDraft, setSessionNoteDraft] = useState<string>('');
+  const [contactNameDraft, setContactNameDraft] = useState<string>('');
+  const [contactRoleDraft, setContactRoleDraft] = useState<string>('');
+  const [contactEraDraft, setContactEraDraft] = useState<string>('');
+  const [contactRelDraft, setContactRelDraft] = useState<STContactEntry['relation']>('contact');
+  const [contactNotesDraft, setContactNotesDraft] = useState<string>('');
+  const [pendingHazardHit, setPendingHazardHit] = useState<STHazardDamageResult | null>(null);
+  const [printDossierOpen, setPrintDossierOpen] = useState<boolean>(false);
 
   // Modals: Campaign/GM Settings, Debug JSON, and System Converter (SpaceTime/TimeLords -> EABA)
   const [gmSettingsOpen, setGmSettingsOpen] = useState(false);
@@ -1300,10 +1340,17 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
   };
 
-  // ── 1D20 + UMC ROLLER ──────────────────────────────────────────────────────
+  // ── 1D20 + UMC ROLLER (persisted to character.rollHistory) ────────────────
 
-  const executeRoll = (label: string, baseVal: number, mod = 0) => {
-    const target = Math.max(1, stApplyUmc(baseVal, mod));
+  const executeRoll = (
+    label: string,
+    baseVal: number,
+    mod = 0,
+    _category?: string
+  ) => {
+    const totalMod = mod + quickRollUmcMod;
+    const effectiveBase = quickRollNonCombat ? baseVal * 2 : baseVal;
+    const target = Math.max(1, stApplyUmc(effectiveBase, totalMod));
     const roll = Math.floor(Math.random() * 20) + 1;
     const critSuccess = roll === 1;
     const critFail = roll === 20;
@@ -1317,18 +1364,259 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           ? `SUCCESS by ${margin}`
           : `FAIL by ${Math.abs(margin)}`;
 
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const id = makeStId('rl');
     const entry: RollLogEntry = {
-      id: makeStId('rl'),
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      label,
+      id,
+      time: nowTime,
+      label: quickRollNonCombat ? `${label} [2× NC]` : label,
       roll,
       target,
-      mod,
+      mod: totalMod,
       success,
       detail,
     };
     setRollLogs((prev) => [entry, ...prev].slice(0, 20));
-    onNotify(`${label}: Rolled ${roll} vs ${target} — ${detail}`);
+    const persistedEntry: STRollHistoryEntry = {
+      id,
+      timestamp: nowTime.slice(0, 5),
+      label,
+      roll,
+      target,
+      margin,
+      success,
+      umcMod: totalMod,
+      nonCombat: quickRollNonCombat,
+      detail,
+    };
+    updateChar(
+      (p) => ({
+        ...p,
+        rollHistory: [persistedEntry, ...(p.rollHistory || [])].slice(0, 50),
+      }),
+      true
+    );
+    onNotify(
+      `${label}${quickRollNonCombat ? ' [2× NC]' : ''}: Rolled ${roll} vs ≤${target} — ${detail}`
+    );
+  };
+
+  // ── UNIFIED TIME ADVANCE, CHECKPOINTS, LOADOUT PRESETS, JOURNAL & CONTACTS ─
+
+  const handleGlobalAdvanceTime = (minutes: number, restingSleep = false) => {
+    let summaryOut = '';
+    updateChar((prev) => {
+      const res = advanceSpaceTimeGlobalTime(prev, derived, minutes, undefined, {
+        advanceSurvival: restingSleep,
+        restingSleep,
+      });
+      summaryOut = res.summary;
+      return res.next;
+    }, true);
+    onNotify(summaryOut || `Advanced time by ${minutes}m.`);
+  };
+
+  const handleSaveCheckpoint = () => {
+    const snap = createSpaceTimeSnapshot(
+      character,
+      snapshotNameDraft.trim() || `Checkpoint (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+    );
+    updateChar(
+      (p) => ({
+        ...p,
+        snapshots: [snap, ...(p.snapshots || [])].slice(0, 15),
+      }),
+      true
+    );
+    setSnapshotNameDraft('');
+    onNotify(`Saved checkpoint "${snap.name}".`);
+  };
+
+  const handleRestoreCheckpoint = (snap: STCharSnapshot) => {
+    updateChar((p) => restoreSpaceTimeSnapshot(p, snap), true);
+    setCheckpointsOpen(false);
+    onNotify(`Restored checkpoint "${snap.name}".`);
+  };
+
+  const handleDeleteCheckpoint = (snapId: string) => {
+    updateChar(
+      (p) => ({
+        ...p,
+        snapshots: (p.snapshots || []).filter((s) => s.id !== snapId),
+      }),
+      true
+    );
+  };
+
+  const handleSaveLoadoutPreset = () => {
+    const name = loadoutNameDraft.trim();
+    if (!name) return;
+    const carryMap: Record<string, STCarryState> = {};
+    for (const w of character.rangedWeapons) carryMap[`ranged:${w.id}`] = getSTCarryState(w);
+    for (const w of character.hthWeapons) carryMap[`hth:${w.id}`] = getSTCarryState(w);
+    for (const a of character.armors) carryMap[`armor:${a.id}`] = getSTCarryState(a);
+    for (const g of character.equipment) carryMap[`gear:${g.id}`] = getSTCarryState(g);
+    const preset: STLoadoutPreset = {
+      id: makeStId('ldo'),
+      name,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      carryMap,
+    };
+    updateChar(
+      (p) => ({
+        ...p,
+        loadoutPresets: [preset, ...(p.loadoutPresets || []).filter((x) => x.name.toLowerCase() !== name.toLowerCase())].slice(0, 12),
+      }),
+      true
+    );
+    setLoadoutNameDraft('');
+    onNotify(`Saved loadout preset "${name}".`);
+  };
+
+  const handleApplyLoadoutPreset = (preset: STLoadoutPreset) => {
+    updateChar(
+      (p) => ({
+        ...p,
+        rangedWeapons: p.rangedWeapons.map((w) => {
+          const st = preset.carryMap[`ranged:${w.id}`];
+          return st ? { ...w, carryState: st, equipped: st === 'equipped' } : w;
+        }),
+        hthWeapons: p.hthWeapons.map((w) => {
+          const st = preset.carryMap[`hth:${w.id}`];
+          return st ? { ...w, carryState: st, equipped: st === 'equipped' } : w;
+        }),
+        armors: p.armors.map((a) => {
+          const st = preset.carryMap[`armor:${a.id}`];
+          return st ? { ...a, carryState: st, worn: st === 'equipped' } : a;
+        }),
+        equipment: p.equipment.map((g) => {
+          const st = preset.carryMap[`gear:${g.id}`];
+          return st ? { ...g, carryState: st, carried: st !== 'stowed' } : g;
+        }),
+      }),
+      true
+    );
+    onNotify(`Applied loadout preset "${preset.name}".`);
+  };
+
+  const handleDeleteLoadoutPreset = (id: string) => {
+    updateChar(
+      (p) => ({
+        ...p,
+        loadoutPresets: (p.loadoutPresets || []).filter((x) => x.id !== id),
+      }),
+      true
+    );
+  };
+
+  const handleReloadWeapon = (w: STRangedWeapon) => {
+    const spare = w.spareMags || 0;
+    const consumeSpare = spare > 0;
+    updateChar(
+      (p) => ({
+        ...p,
+        rangedWeapons: p.rangedWeapons.map((x) =>
+          x.id === w.id
+            ? {
+                ...x,
+                loaded: x.shots,
+                spareMags: consumeSpare ? Math.max(0, (x.spareMags || 0) - 1) : x.spareMags || 0,
+              }
+            : x
+        ),
+      }),
+      true
+    );
+    onNotify(
+      consumeSpare
+        ? `Reloaded ${w.name} (${w.shots}/${w.shots}) — 1 spare mag used (${spare - 1} left).`
+        : `Reloaded ${w.name} (${w.shots}/${w.shots}).`
+    );
+  };
+
+  const handleCycleWeaponStatus = (w: STRangedWeapon) => {
+    const order: NonNullable<STRangedWeapon['weaponStatus']>[] = ['ready', 'jammed', 'damaged', 'broken'];
+    const cur = w.weaponStatus || 'ready';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    updateChar(
+      (p) => ({
+        ...p,
+        rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, weaponStatus: next } : x)),
+      }),
+      true
+    );
+  };
+
+  const handleUnjamWeapon = (w: STRangedWeapon) => {
+    const st = derived.rangedWeaponStats[w.id];
+    const skLvl = st ? st.effectiveAttackSkill : derived.effectiveAttrs.DEX;
+    const target = Math.max(1, stApplyUmc(skLvl, 0));
+    const roll = Math.floor(Math.random() * 20) + 1;
+    const ok = roll === 1 || (roll !== 20 && roll <= target);
+    if (ok) {
+      updateChar(
+        (p) => ({
+          ...p,
+          rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, weaponStatus: 'ready' } : x)),
+        }),
+        true
+      );
+      onNotify(`Unjammed ${w.name}! (Rolled ${roll} vs ≤${target})`);
+    } else {
+      onNotify(`Failed to unjam ${w.name} (Rolled ${roll} vs ≤${target}) — still jammed!`);
+    }
+  };
+
+  const handleAddSessionNote = () => {
+    const text = sessionNoteDraft.trim();
+    if (!text) return;
+    const entry: STSessionLogEntry = {
+      id: makeStId('slog'),
+      timestamp: new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      title: sessionTitleDraft.trim() || 'Session Entry',
+      text,
+    };
+    updateChar(
+      (p) => ({
+        ...p,
+        sessionLog: [entry, ...(p.sessionLog || [])].slice(0, 80),
+      }),
+      true
+    );
+    setSessionTitleDraft('');
+    setSessionNoteDraft('');
+  };
+
+  const handleAddContact = () => {
+    const name = contactNameDraft.trim();
+    if (!name) return;
+    const entry: STContactEntry = {
+      id: makeStId('cnt'),
+      name,
+      role: contactRoleDraft.trim() || 'Contact',
+      eraTl: contactEraDraft.trim() || '',
+      relation: contactRelDraft,
+      notes: contactNotesDraft.trim(),
+    };
+    updateChar(
+      (p) => ({
+        ...p,
+        contacts: [...(p.contacts || []), entry],
+      }),
+      true
+    );
+    setContactNameDraft('');
+    setContactRoleDraft('');
+    setContactEraDraft('');
+    setContactNotesDraft('');
+  };
+
+  const handlePrintDossier = () => {
+    document.body.classList.add('st-printing-dossier');
+    window.print();
+    setTimeout(() => {
+      document.body.classList.remove('st-printing-dossier');
+    }, 300);
   };
 
   // ── FILTERED SKILL CATALOG & FORGE BUILDS ──────────────────────────────────
@@ -2054,6 +2342,286 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* SUB-TAB 1: MAIN SHEET — WIDE 3-COLUMN UPPER ROW + FULL-WIDTH BOTTOM NOTES */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       <div className={subTab === 'sheet' ? 'space-y-3' : 'hidden'}>
+        {/* ── COMPACT PLAY ACTION BAR (Time Clock, Env Toggle, Burned Power, Quick-Roll UMC, Roll Log, Checkpoints, Print Dossier) ── */}
+        <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            {/* Left: Unified Time Clock & Live Environment & Burned Power */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                <Clock className="w-3 h-3 text-[var(--accent)]" /> Time:
+              </span>
+              {(
+                [
+                  [15, '+15m', false],
+                  [60, '+1h', false],
+                  [480, '+8h Sleep', true],
+                  [1440, '+1d', false],
+                ] as [number, string, boolean][]
+              ).map(([mins, lbl, sleep]) => (
+                <button
+                  key={lbl}
+                  type="button"
+                  onClick={() => handleGlobalAdvanceTime(mins, sleep)}
+                  className="px-1.5 py-0.5 text-[10.5px] font-mono-num font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer"
+                  title={`Advance global clock by ${lbl} (recovers Stamina, Bruise, Lethal, Drugs & Burned Power)`}
+                >
+                  {lbl}
+                </button>
+              ))}
+
+              {/* Live Environment Badge + Apply Toggle */}
+              {(() => {
+                const envNow = character.environment || DEFAULT_ST_ENVIRONMENT;
+                return (
+                  <div className="inline-flex items-center gap-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px]">
+                    <Globe className={`w-3 h-3 ${envNow.applyToSheet ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}`} />
+                    <label className="inline-flex items-center gap-1 cursor-pointer font-mono-num" title="Apply live Gravity & Atmosphere penalties directly to character sheet">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(envNow.applyToSheet)}
+                        onChange={(e) =>
+                          updateChar(
+                            (p) => ({
+                              ...p,
+                              environment: { ...(p.environment || DEFAULT_ST_ENVIRONMENT), applyToSheet: e.target.checked },
+                            }),
+                            true
+                          )
+                        }
+                        className="accent-sky-500"
+                      />
+                      <span className={envNow.applyToSheet ? 'text-[var(--accent)] font-bold' : 'text-[var(--ink-muted)]'}>
+                        {envNow.gravityG}G · {envNow.pressureAtm}atm
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubTab('play');
+                        setPlaySubMode('movement');
+                      }}
+                      className="text-[9.5px] text-[var(--accent)] hover:underline cursor-pointer pl-0.5 border-l border-[var(--border-line)]"
+                      title="Open numeric Gravity, Pressure, O2, Altitude & Temp inputs"
+                    >
+                      Env
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Burned Power quick stepper (if POW > 0) */}
+              {derived.effectiveAttrs.POW > 0 && (
+                <div className="inline-flex items-center gap-1 border border-[var(--accent)]/40 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px] font-mono-num">
+                  <Zap className="w-3 h-3 text-[var(--accent)]" />
+                  <span className="text-[var(--accent)] font-bold">
+                    POW {derived.availablePower}/{derived.effectiveAttrs.POW}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateChar((p) => ({ ...p, powerBurned: Math.max(0, (p.powerBurned || 0) - 1) }), true)}
+                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ok)] cursor-pointer"
+                    title="Recover 1 Burned Power"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateChar((p) => ({ ...p, powerBurned: (p.powerBurned || 0) + 1 }), true)}
+                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--warn)] cursor-pointer"
+                    title="Burn 1 Power"
+                  >
+                    −
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Right: Quick-Roll UMC Mod, 2x Non-Combat, Roll Log, Checkpoints, Print Dossier */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px]">
+                <Dices className="w-3 h-3 text-[var(--accent)]" />
+                <span className="text-[var(--ink-muted)]">UMC:</span>
+                <CompactNumInput
+                  min={-100}
+                  max={200}
+                  showZero
+                  value={quickRollUmcMod}
+                  onChange={(n) => setQuickRollUmcMod(n)}
+                  className="w-11 text-center font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0 text-[10.5px] text-[var(--ink-main)]"
+                />
+                <label className="inline-flex items-center gap-1 cursor-pointer pl-1 border-l border-[var(--border-line)]" title="Non-Combat 2× skill/attribute target">
+                  <input
+                    type="checkbox"
+                    checked={quickRollNonCombat}
+                    onChange={(e) => setQuickRollNonCombat(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span className={quickRollNonCombat ? 'text-[var(--accent)] font-bold' : 'text-[var(--ink-muted)]'}>2× NC</span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRollDrawerOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border cursor-pointer ${
+                  rollDrawerOpen
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <History className="w-3 h-3" />
+                Rolls ({(character.rollHistory || []).length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCheckpointsOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border cursor-pointer ${
+                  checkpointsOpen
+                    ? 'border-[var(--warn)] bg-[var(--warn)] text-white'
+                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--warn)]'
+                }`}
+                title="Save or restore pre-combat character checkpoints"
+              >
+                <Bookmark className="w-3 h-3" />
+                Checkpoints ({(character.snapshots || []).length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPrintDossierOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                title="Open clean square printable character dossier"
+              >
+                <Printer className="w-3 h-3" />
+                Dossier
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable Persistent Roll Log Drawer */}
+          {rollDrawerOpen && (
+            <div className="border-t border-[var(--border-line)] pt-1.5 space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Persistent Roll Log (Click any Attribute, Skill, or Weapon to roll 1d20)
+                </span>
+                {(character.rollHistory || []).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateChar((p) => ({ ...p, rollHistory: [] }), true)}
+                    className="text-[var(--danger)] hover:underline cursor-pointer flex items-center gap-0.5"
+                  >
+                    <Trash2 className="w-3 h-3" /> Clear All
+                  </button>
+                )}
+              </div>
+              {(character.rollHistory || []).length === 0 ? (
+                <div className="text-[10.5px] text-[var(--ink-muted)] italic py-1">
+                  No rolls yet. Click any attribute name, skill dice icon, or weapon to roll.
+                </div>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1">
+                  {(character.rollHistory || []).map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-2 px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[11px]"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[9.5px] font-mono-num text-[var(--ink-muted)]">{r.timestamp}</span>
+                        <span className="font-semibold text-[var(--ink-main)] truncate">
+                          {r.label}
+                          {r.nonCombat ? ' [2×]' : ''}
+                          {r.umcMod !== 0 ? ` (${r.umcMod > 0 ? `+${r.umcMod}` : r.umcMod})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`font-mono-num font-bold ${r.success ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}>
+                          {r.roll} vs ≤{r.target} · {r.detail}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateChar(
+                              (p) => ({ ...p, rollHistory: (p.rollHistory || []).filter((x) => x.id !== r.id) }),
+                              true
+                            )
+                          }
+                          className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          title="Delete roll entry"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Expandable Pre-Combat Checkpoints Drawer */}
+          {checkpointsOpen && (
+            <div className="border-t border-[var(--border-line)] pt-1.5 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <input
+                  type="text"
+                  value={snapshotNameDraft}
+                  onChange={(e) => setSnapshotNameDraft(e.target.value)}
+                  placeholder="Checkpoint name (e.g. Before Ambush, Start of Session 4)..."
+                  className="flex-1 min-w-[180px] bg-[var(--bg-canvas)] border border-[var(--border-line)] px-2 py-0.5 text-[11px] text-[var(--ink-main)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCheckpoint}
+                  className="px-2.5 py-0.5 bg-[var(--accent)] text-[var(--accent-fg)] font-bold text-[11px] cursor-pointer flex items-center gap-1"
+                >
+                  <Bookmark className="w-3 h-3" /> Save Checkpoint
+                </button>
+              </div>
+              {(character.snapshots || []).length === 0 ? (
+                <div className="text-[10.5px] text-[var(--ink-muted)] italic">
+                  No checkpoints saved. Save a snapshot before combat to roll back wounds, ammo, stamina, and survival state in one click.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                  {(character.snapshots || []).map((sn) => (
+                    <div
+                      key={sn.id}
+                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1 flex items-center justify-between gap-2 text-[10.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ink-main)] truncate">{sn.name}</div>
+                        <div className="text-[9.5px] font-mono-num text-[var(--ink-muted)] truncate">
+                          {sn.createdAt} · STA −{sn.staminaLoss} · {sn.activeConditions.length} cond
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreCheckpoint(sn)}
+                          className="px-1.5 py-0.5 bg-[var(--warn)]/15 hover:bg-[var(--warn)]/25 border border-[var(--warn)]/50 text-[var(--warn)] font-bold cursor-pointer flex items-center gap-0.5"
+                          title="Restore this checkpoint"
+                        >
+                          <RotateCcw className="w-3 h-3" /> Restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCheckpoint(sn.id)}
+                          className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          title="Delete checkpoint"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(400px,1.08fr)_minmax(290px,0.82fr)_minmax(470px,1.38fr)] gap-3 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
@@ -2499,7 +3067,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             <td className="px-1.5 py-0.5 font-medium text-[var(--ink-main)]">
                               <button
                                 type="button"
-                                onClick={() => executeRoll(`${ST_ATTR_LABELS[k]} Check`, eff, 0)}
+                                onClick={() => executeRoll(`${ST_ATTR_LABELS[k]} Check`, eff, 0, 'attr')}
                                 title={`Click to roll 1d20 vs ${ST_ATTR_LABELS[k]} (Current ${eff}${isImpaired ? ` · Healthy ${healthy}, globally impaired` : ''}${traitDelta !== 0 ? `, includes ${traitDelta > 0 ? `+${traitDelta}` : traitDelta} from full-attribute Traits` : ''})`}
                                 className="text-left hover:text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
                               >
@@ -4609,7 +5177,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     executeRoll(
                                       sk.name,
                                       afterSta,
-                                      derived.globalImpairments.SKILL - (character.drugImpairment || 0)
+                                      derived.globalImpairments.SKILL - (character.drugImpairment || 0) + (derived.envSkillPenalty || 0) + (derived.survivalSkillPenalty || 0),
+                                      'skill'
                                     );
                                   }}
                                   className="p-0.5 text-[var(--accent)] hover:opacity-80 cursor-pointer"
@@ -4731,11 +5300,50 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="font-bold text-[var(--ink-main)] truncate">{w.name}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      executeRoll(
+                                        `${w.name} Attack`,
+                                        st ? st.effectiveAttackSkill : derived.effectiveAttrs.DEX,
+                                        0,
+                                        'weapon'
+                                      )
+                                    }
+                                    title={`Click to roll 1d20 attack with ${w.name}`}
+                                    className="font-bold text-[var(--ink-main)] hover:text-[var(--accent)] truncate inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Dices className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                                    <span className="truncate">{w.name}</span>
+                                  </button>
                                   {w.caliber && (
                                     <span className="text-[10px] text-[var(--ink-muted)] truncate">
                                       ({w.caliber})
                                     </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCycleWeaponStatus(w)}
+                                    className={`text-[9px] font-bold uppercase px-1 border cursor-pointer shrink-0 ${
+                                      (w.weaponStatus || 'ready') === 'ready'
+                                        ? 'border-[var(--ok)]/40 text-[var(--ok)] bg-[var(--ok)]/10'
+                                        : (w.weaponStatus || 'ready') === 'jammed'
+                                          ? 'border-[var(--warn)] text-[var(--warn)] bg-[var(--warn)]/15'
+                                          : 'border-[var(--danger)] text-[var(--danger)] bg-[var(--danger)]/15'
+                                    }`}
+                                    title="Click to cycle weapon status (Ready → Jammed → Damaged → Broken)"
+                                  >
+                                    {w.weaponStatus || 'ready'}
+                                  </button>
+                                  {w.weaponStatus === 'jammed' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnjamWeapon(w)}
+                                      className="text-[9px] font-bold px-1 border border-[var(--warn)] bg-[var(--warn)] text-white cursor-pointer inline-flex items-center gap-0.5 shrink-0"
+                                      title="Roll weapon skill to clear jam"
+                                    >
+                                      <Wrench className="w-2.5 h-2.5" /> Unjam
+                                    </button>
                                   )}
                                 </div>
                                 <select
@@ -4853,7 +5461,25 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     className="px-1 border border-[var(--border-line)] hover:border-[var(--accent)] cursor-pointer"
                                     title="Fire 1 shot"
                                   >
-                                    −
+                                    −1
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateChar(
+                                        (p) => ({
+                                          ...p,
+                                          rangedWeapons: p.rangedWeapons.map((x) =>
+                                            x.id === w.id ? { ...x, loaded: Math.max(0, x.loaded - 3) } : x
+                                          ),
+                                        }),
+                                        true
+                                      )
+                                    }
+                                    className="px-1 border border-[var(--border-line)] hover:border-[var(--warn)] text-[var(--warn)] cursor-pointer"
+                                    title="Fire 3-round burst"
+                                  >
+                                    −3
                                   </button>
                                   <strong className="text-[var(--ink-main)]">
                                     {w.loaded}/{w.shots}
@@ -4861,24 +5487,79 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                   {w.loaded < w.shots && (
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        updateChar(
-                                          (p) => ({
-                                            ...p,
-                                            rangedWeapons: p.rangedWeapons.map((x) =>
-                                              x.id === w.id ? { ...x, loaded: x.shots } : x
-                                            ),
-                                          }),
-                                          true
-                                        )
-                                      }
+                                      onClick={() => handleReloadWeapon(w)}
                                       className="px-1 border border-[var(--ok)]/60 text-[var(--ok)] cursor-pointer"
-                                      title="Reload full"
+                                      title="Reload full (uses 1 spare mag if > 0)"
                                     >
                                       R
                                     </button>
                                   )}
                                 </span>
+                                <span className="inline-flex items-center gap-0.5" title="Spare magazines carried (adds clipMassKg to carried weight)">
+                                  Mags:
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateChar(
+                                        (p) => ({
+                                          ...p,
+                                          rangedWeapons: p.rangedWeapons.map((x) =>
+                                            x.id === w.id ? { ...x, spareMags: Math.max(0, (x.spareMags || 0) - 1) } : x
+                                          ),
+                                        }),
+                                        true
+                                      )
+                                    }
+                                    className="px-0.5 border border-[var(--border-line)] cursor-pointer"
+                                  >
+                                    −
+                                  </button>
+                                  <strong className="text-[var(--ink-main)] px-0.5">{w.spareMags || 0}</strong>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateChar(
+                                        (p) => ({
+                                          ...p,
+                                          rangedWeapons: p.rangedWeapons.map((x) =>
+                                            x.id === w.id ? { ...x, spareMags: (x.spareMags || 0) + 1 } : x
+                                          ),
+                                        }),
+                                        true
+                                      )
+                                    }
+                                    className="px-0.5 border border-[var(--border-line)] cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </span>
+                                <select
+                                  aria-label={`Active ammo for ${w.name}`}
+                                  value={w.activeAmmo || 'standard'}
+                                  onChange={(e) => {
+                                    const nextAmmo = e.target.value as NonNullable<STRangedWeapon['activeAmmo']>;
+                                    updateChar(
+                                      (p) => ({
+                                        ...p,
+                                        rangedWeapons: p.rangedWeapons.map((x) =>
+                                          x.id === w.id ? { ...x, activeAmmo: nextAmmo } : x
+                                        ),
+                                      }),
+                                      true
+                                    );
+                                  }}
+                                  className="text-[9.5px] px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--accent)] cursor-pointer"
+                                  title="Active loaded ammo type (syncs to Ranged Calc & Deal Damage)"
+                                >
+                                  <option value="standard">Std</option>
+                                  <option value="ap">AP</option>
+                                  <option value="hp">HP</option>
+                                  <option value="sub">Sub</option>
+                                  <option value="ex">Ex</option>
+                                  <option value="duplex">Duplex</option>
+                                  <option value="rubber">Rubber</option>
+                                  <option value="inc">Incend</option>
+                                </select>
                                 <span>
                                   Hands:{' '}
                                   {!st?.isArchaic ? (
@@ -4940,7 +5621,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="font-bold text-[var(--ink-main)] truncate">{w.name}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      executeRoll(
+                                        `${w.name} Melee`,
+                                        st ? st.effectiveAttackSkill : derived.effectiveAttrs.DEX,
+                                        0,
+                                        'weapon'
+                                      )
+                                    }
+                                    title={`Click to roll 1d20 melee attack with ${w.name}`}
+                                    className="font-bold text-[var(--ink-main)] hover:text-[var(--accent)] truncate inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Dices className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                                    <span className="truncate">{w.name}</span>
+                                  </button>
                                   {w.modeLabels && (
                                     <span className="text-[9.5px] px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] shrink-0">
                                       {w.modeLabels}
@@ -5263,6 +5959,210 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Collapsible Timestamped Session Journal & Contacts/Allies Roster */}
+          <div className="border-t-2 border-[var(--border-strong)]">
+            <button
+              type="button"
+              onClick={() => setJournalContactsOpen((o) => !o)}
+              className="w-full px-3 py-1.5 bg-[var(--bg-well)] flex items-center justify-between text-xs font-bold text-[var(--ink-main)] cursor-pointer hover:bg-[var(--bg-hover)]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <BookOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Session Journal ({(character.sessionLog || []).length}) &amp; Contacts / Allies ({(character.contacts || []).length})
+              </span>
+              {journalContactsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+            {journalContactsOpen && (
+              <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-line)] border-t border-[var(--border-line)] text-xs">
+                {/* Left: Timestamped Session Log */}
+                <div className="xl:col-span-6 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5" /> Timestamped Session Log
+                    </span>
+                    {(character.sessionLog || []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateChar((p) => ({ ...p, sessionLog: [] }), true)}
+                        className="text-[10px] text-[var(--danger)] hover:underline cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                    <input
+                      type="text"
+                      value={sessionTitleDraft}
+                      onChange={(e) => setSessionTitleDraft(e.target.value)}
+                      placeholder="Session / Scene title..."
+                      className="sm:col-span-4 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <input
+                      type="text"
+                      value={sessionNoteDraft}
+                      onChange={(e) => setSessionNoteDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleAddSessionNote();
+                      }}
+                      placeholder="Log event, clue, XP earned, or timeline shift..."
+                      className="sm:col-span-6 bg-[var(--bg-canvas)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddSessionNote}
+                      className="sm:col-span-2 px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] font-bold text-[11px] cursor-pointer"
+                    >
+                      + Log
+                    </button>
+                  </div>
+                  {(character.sessionLog || []).length === 0 ? (
+                    <div className="text-[11px] text-[var(--ink-muted)] italic py-2">
+                      No session entries yet.
+                    </div>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                      {(character.sessionLog || []).map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono-num text-[9.5px] text-[var(--accent)]">{entry.timestamp}</span>
+                              <strong className="text-[var(--ink-main)]">{entry.title}</strong>
+                            </div>
+                            <p className="text-[var(--ink-muted)] mt-0.5 whitespace-pre-wrap">{entry.text}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateChar(
+                                (p) => ({ ...p, sessionLog: (p.sessionLog || []).filter((x) => x.id !== entry.id) }),
+                                true
+                              )
+                            }
+                            className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: Contacts, Allies & Patrons */}
+                <div className="xl:col-span-6 p-3 space-y-2 bg-[var(--bg-canvas)]/40">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5" /> Contacts, Allies &amp; Patrons
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5">
+                    <input
+                      type="text"
+                      value={contactNameDraft}
+                      onChange={(e) => setContactNameDraft(e.target.value)}
+                      placeholder="Name..."
+                      className="sm:col-span-3 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <input
+                      type="text"
+                      value={contactRoleDraft}
+                      onChange={(e) => setContactRoleDraft(e.target.value)}
+                      placeholder="Role / Org"
+                      className="sm:col-span-3 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <input
+                      type="text"
+                      value={contactEraDraft}
+                      onChange={(e) => setContactEraDraft(e.target.value)}
+                      placeholder="Era / TL"
+                      className="sm:col-span-2 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                    <select
+                      value={contactRelDraft}
+                      onChange={(e) => setContactRelDraft(e.target.value as STContactEntry['relation'])}
+                      className="sm:col-span-2 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-1 text-[11px] text-[var(--ink-main)]"
+                    >
+                      <option value="ally">Ally</option>
+                      <option value="contact">Contact</option>
+                      <option value="patron">Patron</option>
+                      <option value="neutral">Neutral</option>
+                      <option value="rival">Rival</option>
+                      <option value="enemy">Enemy</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleAddContact}
+                      className="sm:col-span-2 px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] font-bold text-[11px] cursor-pointer"
+                    >
+                      + Add
+                    </button>
+                    <input
+                      type="text"
+                      value={contactNotesDraft}
+                      onChange={(e) => setContactNotesDraft(e.target.value)}
+                      placeholder="Location, favor owed, or notes (optional)..."
+                      className="col-span-2 sm:col-span-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-[11px] text-[var(--ink-main)]"
+                    />
+                  </div>
+                  {(character.contacts || []).length === 0 ? (
+                    <div className="text-[11px] text-[var(--ink-muted)] italic py-2">
+                      No contacts or allies recorded yet.
+                    </div>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                      {(character.contacts || []).map((c) => (
+                        <div
+                          key={c.id}
+                          className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5 flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="text-[var(--ink-main)]">{c.name}</strong>
+                              <span className="text-[10px] text-[var(--ink-muted)]">({c.role})</span>
+                              {c.eraTl && (
+                                <span className="text-[9.5px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)]">
+                                  {c.eraTl}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[9px] font-bold uppercase px-1 border ${
+                                  c.relation === 'ally' || c.relation === 'patron'
+                                    ? 'border-[var(--ok)]/50 text-[var(--ok)] bg-[var(--ok)]/10'
+                                    : c.relation === 'enemy' || c.relation === 'rival'
+                                      ? 'border-[var(--danger)]/50 text-[var(--danger)] bg-[var(--danger)]/10'
+                                      : 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)]'
+                                }`}
+                              >
+                                {c.relation}
+                              </span>
+                            </div>
+                            {c.notes && <div className="text-[10px] text-[var(--ink-muted)] mt-0.5">{c.notes}</div>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateChar(
+                                (p) => ({ ...p, contacts: (p.contacts || []).filter((x) => x.id !== c.id) }),
+                                true
+                              )
+                            }
+                            className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Collapsible SpaceTime p. 122 Impairments Matrix (ALWAYS interactive in-play!) */}
@@ -6242,6 +7142,53 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </label>
               </div>
 
+              {/* Loadout Presets Bar (Everyday / Combat Rig / EVA Suit / Custom) */}
+              <div className="px-2.5 py-1.5 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Loadouts:
+                </span>
+                <input
+                  type="text"
+                  value={loadoutNameDraft}
+                  onChange={(e) => setLoadoutNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveLoadoutPreset();
+                  }}
+                  placeholder="Preset name (e.g. Combat Rig, EVA)..."
+                  className="w-44 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-main)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveLoadoutPreset}
+                  className="px-2 py-0.5 bg-[var(--accent)] text-[var(--accent-fg)] font-bold text-[10px] cursor-pointer"
+                >
+                  Save Preset
+                </button>
+                {(character.loadoutPresets || []).map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="inline-flex items-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleApplyLoadoutPreset(preset)}
+                      className="px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                      title={`Apply loadout "${preset.name}"`}
+                    >
+                      {preset.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLoadoutPreset(preset.id)}
+                      className="px-1 py-0.5 border-l border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      title={`Delete preset "${preset.name}"`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+
               {/* Compact 6-Zone Armor Coverage Strip */}
               <div className="grid grid-cols-6 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-center text-[10px] font-mono-num">
                 {(
@@ -6366,8 +7313,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             <span className="text-[var(--ink-muted)]">{w.act}({w.maxShots}) · {w.massKg}kg</span>
                           </div>
 
-                          {/* Inline Ammo Control */}
-                          <div className="flex items-center gap-1">
+                          {/* Inline Ammo, Burst, Spare Mags, Active Ammo & Status Controls */}
+                          <div className="flex flex-wrap items-center gap-1">
                             <button
                               type="button"
                               onClick={() =>
@@ -6379,7 +7326,20 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               className="px-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
                               title="Fire 1 shot"
                             >
-                              −
+                              −1
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, loaded: Math.max(0, x.loaded - 3) } : x)),
+                                }), true)
+                              }
+                              className="px-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--warn)] hover:border-[var(--warn)] cursor-pointer"
+                              title="Fire 3-round burst"
+                            >
+                              −3
                             </button>
                             <CompactNumInput
                               min={0}
@@ -6399,16 +7359,79 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             <span className="text-[var(--ink-muted)]">/{w.shots}</span>
                             <button
                               type="button"
-                              onClick={() =>
-                                updateChar((p) => ({
-                                  ...p,
-                                  rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, loaded: x.shots } : x)),
-                                }), true)
-                              }
+                              onClick={() => handleReloadWeapon(w)}
                               className="px-1.5 border border-[var(--ok)]/60 text-[var(--ok)] font-bold hover:border-[var(--ok)] cursor-pointer text-[10px]"
+                              title="Reload full (consumes 1 spare mag if > 0)"
                             >
-                              Full
+                              Reload
                             </button>
+                            <span className="inline-flex items-center gap-0.5 pl-1 border-l border-[var(--border-line)] text-[10px]" title="Spare magazines carried (adds clipMassKg to carried mass)">
+                              Mags:
+                              <CompactNumInput
+                                min={0}
+                                max={99}
+                                showZero
+                                value={w.spareMags || 0}
+                                onChange={(n) =>
+                                  updateChar((p) => ({
+                                    ...p,
+                                    rangedWeapons: p.rangedWeapons.map((x) =>
+                                      x.id === w.id ? { ...x, spareMags: Math.max(0, n) } : x
+                                    ),
+                                  }), true)
+                                }
+                                className="w-9 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10px]"
+                              />
+                            </span>
+                            <select
+                              aria-label={`Active ammo for ${w.name}`}
+                              value={w.activeAmmo || 'standard'}
+                              onChange={(e) => {
+                                const nextAmmo = e.target.value as NonNullable<STRangedWeapon['activeAmmo']>;
+                                updateChar(
+                                  (p) => ({
+                                    ...p,
+                                    rangedWeapons: p.rangedWeapons.map((x) =>
+                                      x.id === w.id ? { ...x, activeAmmo: nextAmmo } : x
+                                    ),
+                                  }),
+                                  true
+                                );
+                              }}
+                              className="text-[10px] px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--accent)] cursor-pointer"
+                            >
+                              <option value="standard">Std</option>
+                              <option value="ap">AP</option>
+                              <option value="hp">HP</option>
+                              <option value="sub">Sub</option>
+                              <option value="ex">Ex</option>
+                              <option value="duplex">Duplex</option>
+                              <option value="rubber">Rubber</option>
+                              <option value="inc">Incend</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleCycleWeaponStatus(w)}
+                              className={`text-[9.5px] font-bold uppercase px-1.5 py-0.5 border cursor-pointer ${
+                                (w.weaponStatus || 'ready') === 'ready'
+                                  ? 'border-[var(--ok)]/40 text-[var(--ok)] bg-[var(--ok)]/10'
+                                  : (w.weaponStatus || 'ready') === 'jammed'
+                                    ? 'border-[var(--warn)] text-[var(--warn)] bg-[var(--warn)]/15'
+                                    : 'border-[var(--danger)] text-[var(--danger)] bg-[var(--danger)]/15'
+                              }`}
+                              title="Cycle weapon condition"
+                            >
+                              {w.weaponStatus || 'ready'}
+                            </button>
+                            {w.weaponStatus === 'jammed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleUnjamWeapon(w)}
+                                className="text-[9.5px] font-bold px-1.5 py-0.5 bg-[var(--warn)] text-white cursor-pointer"
+                              >
+                                Unjam
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -6822,6 +7845,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             onNotify={onNotify}
             targetCharacters={damageTargetCharacters}
             onApplyHitToTargetCharacter={handleApplyHitToTargetCharacter}
+            pendingHazardHit={pendingHazardHit}
+            onConsumePendingHazardHit={() => setPendingHazardHit(null)}
           />
         )}
 
@@ -6834,6 +7859,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               onNotify={onNotify}
               activeSection={playSubMode}
               hideSubNav
+              onSendHazardToHitTracker={(hz) => {
+                setPendingHazardHit(hz);
+                setPlaySubMode('damage');
+              }}
             />
 
             {playSubMode === 'combat' && rollLogs.length > 0 && (
@@ -7764,6 +8793,173 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           if (match) void handleSharePhoto(match, idx);
         }}
       />
+
+      {/* Clean Square Printable Character Dossier Modal */}
+      {printDossierOpen && (
+        <div
+          {...backdropDismissProps(() => setPrintDossierOpen(false))}
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="st-print-dossier-sheet w-full max-w-4xl max-h-[92vh] overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] p-4 space-y-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--border-strong)] pb-2">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight uppercase">
+                  {character.name || 'Unnamed Operative'} — {isTimeLords ? 'TimeLords 2E' : 'SpaceTime'} Dossier
+                </h2>
+                <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
+                  Origin: {character.origin} · Sex: {character.sex} · Age: {character.age} · Ht {derived.heightCm}cm / Wt {derived.weightKg}kg · BP {derived.bodyPoints} · BR {derived.bruisePoints} · Run {derived.runningSpeedMs} m/s
+                </div>
+              </div>
+              <div className="st-no-print flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopySheet('plain')}
+                  className="px-2.5 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copy Text
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintDossier}
+                  className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-fg)] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print Dossier
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintDossierOpen(false)}
+                  className="p-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Attributes + Derived Vitals */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-7 border border-[var(--border-strong)] p-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                  Primary Attributes &amp; Aptitudes
+                </div>
+                <div className="grid grid-cols-5 gap-1 font-mono-num text-[11px]">
+                  {ST_ATTR_KEYS.map((k) => (
+                    <div key={k} className="border border-[var(--border-line)] px-1.5 py-1">
+                      <div className="text-[9.5px] font-bold text-[var(--ink-muted)]">{k}</div>
+                      <div className="font-bold">
+                        {derived.effectiveAttrs[k]}{' '}
+                        <span className="text-[9.5px] font-normal text-[var(--ink-muted)]">(Apt {derived.aptitudes[k]})</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="md:col-span-5 border border-[var(--border-strong)] p-2 space-y-1 font-mono-num text-[11px]">
+                <div className="text-[10px] font-bold font-sans uppercase tracking-wider border-b border-[var(--border-line)] pb-1">
+                  Combat &amp; Vitals Summary
+                </div>
+                <div>Punch: <strong>{derived.punchDv}{derived.punchClass}</strong> · Kick: <strong>{derived.kickDv}{derived.kickClass}</strong></div>
+                <div>Init: <strong>{derived.quickInitValue}</strong> · Actions/Turn: <strong>{derived.activePhases.length}</strong></div>
+                <div>Carry: <strong>{derived.carriedMassKg}kg</strong> (Free {derived.freeCarryKg}kg / Max {derived.maxLiftKg}kg)</div>
+                <div>Stamina Loss: <strong>-{character.staminaLoss || 0}</strong> · Drug Impair: <strong>-{character.drugImpairment || 0}</strong></div>
+                <div>
+                  Armor (H/T/RA/LA/RL/LL):{' '}
+                  <strong>
+                    {(['head', 'torso', 'rArm', 'lArm', 'rLeg', 'lLeg'] as STArmorLocKey[])
+                      .map((z) => `${derived.armorByLocation[z].avTotal}/${derived.armorByLocation[z].avBlunt}`)
+                      .join(' · ')}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Skills & Weapons */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-6 border border-[var(--border-strong)] p-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                  Skills ({character.skills.length})
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10.5px]">
+                  {character.skills.map((sk) => (
+                    <div key={sk.id} className="flex justify-between border-b border-dotted border-[var(--border-line)]">
+                      <span className="truncate">{sk.isSpecific ? `↳ ${sk.name}` : sk.name}</span>
+                      <strong className="font-mono-num">{sk.level}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="md:col-span-6 border border-[var(--border-strong)] p-2 space-y-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                    Weapons ({character.rangedWeapons.length + character.hthWeapons.length})
+                  </div>
+                  <div className="space-y-1 text-[10.5px] font-mono-num">
+                    {character.rangedWeapons.map((w) => (
+                      <div key={w.id} className="flex justify-between gap-2 border-b border-dotted border-[var(--border-line)]">
+                        <span className="font-sans font-semibold truncate">{w.name}</span>
+                        <span>DV {w.dv}{w.dmgClass} · RC {w.aimRc}/{w.dmgRc} · {w.loaded}/{w.shots}</span>
+                      </div>
+                    ))}
+                    {character.hthWeapons.map((w) => (
+                      <div key={w.id} className="flex justify-between gap-2 border-b border-dotted border-[var(--border-line)]">
+                        <span className="font-sans font-semibold truncate">{w.name}</span>
+                        <span>DV {derived.hthWeaponStats[w.id]?.effectiveDv ?? w.dv}{w.dmgClass} · Init {w.init}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {character.traits.length > 0 && (
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                      Traits &amp; Advantages ({character.traits.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1 text-[10px]">
+                      {character.traits.map((t) => (
+                        <span key={t.id} className="px-1.5 py-0.5 border border-[var(--border-line)]">
+                          {t.name} ({t.value >= 0 ? `+${t.value}` : t.value})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Contacts & Notes */}
+            {(character.notes || (character.contacts || []).length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                {character.notes && (
+                  <div className="md:col-span-7 border border-[var(--border-strong)] p-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                      Notes
+                    </div>
+                    <div className="whitespace-pre-wrap text-[10.5px]">{character.notes}</div>
+                  </div>
+                )}
+                {(character.contacts || []).length > 0 && (
+                  <div className="md:col-span-5 border border-[var(--border-strong)] p-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider border-b border-[var(--border-line)] pb-1 mb-1">
+                      Contacts &amp; Allies
+                    </div>
+                    <div className="space-y-0.5 text-[10.5px]">
+                      {(character.contacts || []).map((c) => (
+                        <div key={c.id}>
+                          <strong>{c.name}</strong> ({c.role}, {c.relation}){c.eraTl ? ` [${c.eraTl}]` : ''}
+                          {c.notes ? ` — ${c.notes}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -20,19 +20,30 @@ import {
   STActiveCondition,
   STArmorItem,
   STArmorLocKey,
+  STCharSnapshot,
+  STCombatTrackerState,
   STCyberProgram,
   STCyberspaceState,
   STDamageClass,
+  STEnvHazard,
+  STEnvironmentState,
+  STHitHistoryEntry,
   STImpairLocKey,
   STImpairStatKey,
   STImpairmentMatrix,
   STSkill,
+  STSurvivalState,
   SpaceTimeCharacter,
   STDerived,
+  DEFAULT_ST_COMBAT_TRACKER,
+  DEFAULT_ST_ENVIRONMENT,
+  DEFAULT_ST_SURVIVAL,
   createDefaultCyberspaceState,
   createEmptyImpairments,
+  isSTUnarmedSkill,
   makeStId,
   stActionsForSpeed,
+  stApplyUmc,
   stAptitude,
   stAttrCost,
   calcSpaceTimeSkillCost,
@@ -1465,7 +1476,16 @@ function sumImpairMatrices(a: STImpairmentMatrix, b: STImpairmentMatrix): STImpa
 export function applySpaceTimeHitToCharacter(
   prev: SpaceTimeCharacter,
   hitRes: STIncomingHitResolution,
-  statsOverride?: STImpairStatKey[] | null
+  statsOverride?: STImpairStatKey[] | null,
+  meta?: {
+    source?: string;
+    sector?: string;
+    specialAmmo?: string;
+    notes?: string;
+    targetWil?: number;
+    rawDamage?: number;
+    damageType?: STDamageClass;
+  }
 ): SpaceTimeCharacter {
   const lEff = hitRes.lethalEffect;
   const bEff = hitRes.bruiseEffect;
@@ -1489,26 +1509,37 @@ export function applySpaceTimeHitToCharacter(
     }),
   };
   const nextConds: STActiveCondition[] = [...(prev.activeConditions || [])];
+  const addedConditionIds: string[] = [];
   const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  if (lEff && lEff.impairment < 0) {
+  const lethalDelta = lEff && lEff.impairment < 0 ? lEff.impairment : 0;
+  const bruiseDelta = bEff && bEff.impairment < 0 ? bEff.impairment : 0;
+
+  if (lethalDelta < 0) {
     for (const st of statsToApply) {
-      nextLethal[region][st] = (nextLethal[region][st] || 0) + lEff.impairment;
+      nextLethal[region][st] = (nextLethal[region][st] || 0) + lethalDelta;
     }
   }
-  if (bEff && bEff.impairment < 0) {
+  if (bruiseDelta < 0) {
     for (const st of statsToApply) {
-      nextBruise[region][st] = (nextBruise[region][st] || 0) + bEff.impairment;
+      nextBruise[region][st] = (nextBruise[region][st] || 0) + bruiseDelta;
     }
   }
 
+  const wasBroken = Boolean(nextBroken[region]);
+  const newlyBroken = Boolean(lEff?.brokenBone && !wasBroken);
   if (lEff?.brokenBone) {
     nextBroken[region] = true;
   }
 
+  const pushCond = (cond: STActiveCondition) => {
+    addedConditionIds.push(cond.id);
+    nextConds.unshift(cond);
+  };
+
   const pushCondFromEff = (eff: STDamageTableEffect, tag: string) => {
     if (eff.fatal) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'fatal',
         label: `FATAL WOUND (${hitRes.location.name})`,
@@ -1520,7 +1551,7 @@ export function applySpaceTimeHitToCharacter(
     }
 
     if (eff.unconsciousMod !== null) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'unconscious',
         label: `Unconscious U${eff.unconsciousMod} (${tag} · ${hitRes.location.name})`,
@@ -1530,7 +1561,7 @@ export function applySpaceTimeHitToCharacter(
         createdAt: nowStr,
       });
     } else if (eff.outOfItMod !== null) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'out_of_it',
         label: `Out of It O${eff.outOfItMod} (${tag} · ${hitRes.location.name})`,
@@ -1540,7 +1571,7 @@ export function applySpaceTimeHitToCharacter(
         createdAt: nowStr,
       });
     } else if (eff.stunMod !== null) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'stun',
         label: `Stunned S${eff.stunMod} (${tag} · ${hitRes.location.name})`,
@@ -1550,7 +1581,7 @@ export function applySpaceTimeHitToCharacter(
         createdAt: nowStr,
       });
     } else if (eff.daze) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'daze',
         label: `Dazed (${tag} · ${hitRes.location.name})`,
@@ -1561,7 +1592,7 @@ export function applySpaceTimeHitToCharacter(
     }
 
     if (eff.possibleAmputation) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'possible_amputation',
         label: `Possible Amputation / Limb Severed (${hitRes.location.name})`,
@@ -1575,7 +1606,7 @@ export function applySpaceTimeHitToCharacter(
     if (eff.eventuallyFatalCol !== null) {
       const efRoll = Math.floor(Math.random() * 10) + 1;
       const efCell = lookupEventuallyFatal(eff.eventuallyFatalCol, efRoll);
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'eventually_fatal',
         label: `Eventually Fatal E${eff.eventuallyFatalCol} (${hitRes.location.name})`,
@@ -1593,7 +1624,7 @@ export function applySpaceTimeHitToCharacter(
     }
 
     if (eff.permanentDamageCheck) {
-      nextConds.unshift({
+      pushCond({
         id: makeStId('cond'),
         kind: 'permanent_damage',
         label: `Permanent Damage Check (${hitRes.location.name}, ${eff.impairment} Lethal)`,
@@ -1609,6 +1640,50 @@ export function applySpaceTimeHitToCharacter(
   if (lEff) pushCondFromEff(lEff, 'Lethal');
   if (bEff) pushCondFromEff(bEff, 'Bruise');
 
+  const worstShockMod =
+    lEff?.unconsciousMod ??
+    lEff?.outOfItMod ??
+    lEff?.stunMod ??
+    bEff?.unconsciousMod ??
+    bEff?.outOfItMod ??
+    bEff?.stunMod ??
+    null;
+  const shockWilTarget =
+    worstShockMod !== null && meta?.targetWil !== undefined
+      ? stApplyUmc(meta.targetWil, -worstShockMod)
+      : null;
+
+  const ct = prev.combatTracker || DEFAULT_ST_COMBAT_TRACKER;
+  const historyEntry: STHitHistoryEntry = {
+    id: makeStId('hit'),
+    timestamp: nowStr,
+    turnPhase: `T${ct.turn}·P${ct.phase}`,
+    source: meta?.source?.trim() || 'Incoming Attack',
+    locationCode: hitRes.location.code,
+    locationName: hitRes.location.name,
+    sector: meta?.sector,
+    rawDamage: meta?.rawDamage ?? hitRes.dmgVsArmor,
+    damageType: meta?.damageType ?? hitRes.bluntedClass ?? 'II',
+    specialAmmo: meta?.specialAmmo && meta.specialAmmo !== 'standard' ? meta.specialAmmo : undefined,
+    armorStopped: hitRes.stoppedByBlunt,
+    bluntedPoints: hitRes.bluntedPoints,
+    penetratedDamage: hitRes.penetratedMultiplied,
+    bpTaken: hitRes.totalBpTaken,
+    brTaken: hitRes.totalBrTaken,
+    lethalCode: lEff?.code ?? '0',
+    bruiseCode: bEff?.code ?? '0',
+    shockWilTarget,
+    notes: meta?.notes?.trim() || undefined,
+    revertData: {
+      region,
+      stats: [...statsToApply],
+      lethalDelta,
+      bruiseDelta,
+      newlyBroken,
+      addedConditionIds,
+    },
+  };
+
   return {
     ...prev,
     lethalImpairments: nextLethal,
@@ -1616,6 +1691,59 @@ export function applySpaceTimeHitToCharacter(
     impairments: sumImpairMatrices(nextLethal, nextBruise),
     brokenLocations: nextBroken,
     activeConditions: nextConds,
+    hitHistory: [historyEntry, ...(prev.hitHistory || [])].slice(0, 100),
+  };
+}
+
+/** Revert a previously applied hit history entry, rolling back its exact lethal/bruise deltas, broken flag, and conditions */
+export function revertSpaceTimeHitEntry(
+  prev: SpaceTimeCharacter,
+  entryId: string
+): SpaceTimeCharacter {
+  const list = prev.hitHistory || [];
+  const entry = list.find((h) => h.id === entryId);
+  if (!entry) return prev;
+  const rev = entry.revertData;
+  const nextHistory = list.filter((h) => h.id !== entryId);
+  if (!rev) {
+    return { ...prev, hitHistory: nextHistory };
+  }
+
+  const nextLethal = cloneImpairMatrix(prev.lethalImpairments);
+  const nextBruise = cloneImpairMatrix(prev.bruiseImpairments);
+  for (const st of rev.stats) {
+    if (rev.lethalDelta < 0) {
+      nextLethal[rev.region][st] = Math.min(0, (nextLethal[rev.region][st] || 0) - rev.lethalDelta);
+    }
+    if (rev.bruiseDelta < 0) {
+      nextBruise[rev.region][st] = Math.min(0, (nextBruise[rev.region][st] || 0) - rev.bruiseDelta);
+    }
+  }
+  const nextBroken = {
+    ...(prev.brokenLocations || {
+      head: false,
+      rArm: false,
+      lArm: false,
+      torso: false,
+      rLeg: false,
+      lLeg: false,
+      all: false,
+    }),
+  };
+  if (rev.newlyBroken) {
+    nextBroken[rev.region] = false;
+  }
+  const removeIds = new Set(rev.addedConditionIds || []);
+  const nextConds = (prev.activeConditions || []).filter((c) => !removeIds.has(c.id));
+
+  return {
+    ...prev,
+    lethalImpairments: nextLethal,
+    bruiseImpairments: nextBruise,
+    impairments: sumImpairMatrices(nextLethal, nextBruise),
+    brokenLocations: nextBroken,
+    activeConditions: nextConds,
+    hitHistory: nextHistory,
   };
 }
 
@@ -1907,7 +2035,13 @@ export const ST_AREA_KNOWLEDGE_TABLE = [
 export interface STEnvironmentInput {
   tempC: number;
   gravityG: number;
-  atmosphere: 'standard' | 'high_altitude' | 'thin' | 'vacuum' | 'toxic';
+  pressureAtm?: number;
+  o2Pct?: number;
+  altitudeM?: number;
+  windKph?: number;
+  hazard?: STEnvHazard;
+  /** Legacy compatibility fallback */
+  atmosphere?: 'standard' | 'high_altitude' | 'thin' | 'vacuum' | 'toxic';
 }
 
 export interface STMovementSummary {
@@ -1923,6 +2057,15 @@ export interface STMovementSummary {
   breathHoldBaseSec: number;
   breathHoldFormula: string;
   effectiveGravityMassKg: number;
+  effectivePressureAtm: number;
+  effectivePressureKpa: number;
+  ppO2Atm: number;
+  windChillC: number;
+  throwRangeMult: number;
+  fallVelocity10mMs: number;
+  isVacuumForEnergy: boolean;
+  hypoxiaStatus: 'normal' | 'mild' | 'moderate' | 'severe' | 'vacuum';
+  hypoxiaStaPenalty: number;
   envPenalties: string[];
 }
 
@@ -1931,15 +2074,44 @@ export function calcMovementAndEnvironment(
   env: STEnvironmentInput
 ): STMovementSummary {
   const run = Math.max(1, derived.runningSpeedMs);
-  const g = Math.max(0.05, Number(env.gravityG) || 1);
+  const rawG = Math.max(0, Number(env.gravityG ?? 1));
+  const gEff = Math.max(0.01, rawG);
   const str = Math.max(1, derived.effectiveAttrs.STR);
   const dex = Math.max(1, derived.effectiveAttrs.DEX);
   const sta = Math.max(1, derived.effectiveAttrs.STA);
   const wil = Math.max(1, derived.effectiveAttrs.WIL);
 
-  // Gravity scales effective jump height/distance inversely (capped for playability)
-  const gravJumpMult = Math.min(6, Math.max(0.25, 1 / g));
-  const gravRunMult = g > 1 ? Math.max(0.4, 1 / Math.sqrt(g)) : 1;
+  // Resolve real atmospheric parameters (with legacy fallback)
+  let baseAtm = env.pressureAtm !== undefined ? Math.max(0, Number(env.pressureAtm)) : 1.0;
+  let o2Pct = env.o2Pct !== undefined ? Math.max(0, Math.min(100, Number(env.o2Pct))) : 21;
+  let altM = env.altitudeM !== undefined ? Math.max(0, Number(env.altitudeM)) : 0;
+  let hazard: STEnvHazard = env.hazard || 'none';
+  if (env.pressureAtm === undefined && env.atmosphere) {
+    if (env.atmosphere === 'high_altitude') altM = 4000;
+    else if (env.atmosphere === 'thin') { baseAtm = 0.25; hazard = 'trace'; }
+    else if (env.atmosphere === 'vacuum') { baseAtm = 0; o2Pct = 0; hazard = 'vacuum'; }
+    else if (env.atmosphere === 'toxic') { hazard = 'toxic'; }
+  }
+
+  const altFactor = altM > 0 ? Math.exp(-altM / 8500) : 1;
+  const effectivePressureAtm =
+    hazard === 'vacuum' ? 0 : Math.round(baseAtm * altFactor * 1000) / 1000;
+  const effectivePressureKpa = Math.round(effectivePressureAtm * 101.325 * 10) / 10;
+  const ppO2Atm = Math.round(effectivePressureAtm * (o2Pct / 100) * 1000) / 1000;
+  const isVacuumForEnergy = hazard === 'vacuum' || effectivePressureAtm < 0.05;
+
+  // Wind chill effective temperature (when temp <= 10°C and wind >= 5 km/h)
+  const windKph = Math.max(0, Number(env.windKph || 0));
+  const tempC = Number.isFinite(Number(env.tempC)) ? Number(env.tempC) : 20;
+  const windChillC =
+    tempC <= 10 && windKph >= 5 && effectivePressureAtm >= 0.2
+      ? Math.round((13.12 + 0.6215 * tempC - 11.37 * Math.pow(windKph, 0.16) + 0.3965 * tempC * Math.pow(windKph, 0.16)) * 10) / 10
+      : tempC;
+
+  // Gravity scales effective jump height/distance & throwing range inversely
+  const gravJumpMult = rawG <= 0.01 ? 10 : Math.min(8, Math.max(0.15, 1 / gEff));
+  const throwRangeMult = Math.round((rawG <= 0.01 ? 10 : Math.min(8, Math.max(0.2, 1 / gEff))) * 100) / 100;
+  const gravRunMult = rawG > 1 ? Math.max(0.3, 1 / Math.sqrt(rawG)) : rawG < 0.15 ? 0.6 : 1;
 
   const effRun = Math.max(1, Math.round(run * gravRunMult * 10) / 10);
   const walkMs = Math.max(0.8, Math.round(Math.min(2.2, effRun * 0.28) * 10) / 10);
@@ -1952,24 +2124,62 @@ export function calcMovementAndEnvironment(
   const jumpHorizStandingM = Math.round((str * 0.14 + 0.5) * gravJumpMult * 10) / 10;
   const jumpHorizRunningM = Math.round((str * 0.22 + effRun * 0.35) * gravJumpMult * 10) / 10;
   const jumpVertM = Math.round((str * 0.035 + dex * 0.015 + 0.15) * gravJumpMult * 100) / 100;
+  const fallVelocity10mMs = Math.round(Math.sqrt(2 * 9.81 * rawG * 10) * 10) / 10;
 
-  const breathHoldBaseSec = (sta + wil) * 4;
-  const effectiveGravityMassKg = Math.round(derived.carriedMassKg * g * 10) / 10;
+  // Breath hold scales down in thin/low-ppO2 air
+  const breathFactor = ppO2Atm >= 0.16 ? 1 : ppO2Atm >= 0.10 ? 0.65 : 0.35;
+  const breathHoldBaseSec = Math.max(10, Math.round((sta + wil) * 4 * breathFactor));
+  const effectiveGravityMassKg = Math.round(derived.carriedMassKg * rawG * 10) / 10;
+
+  let hypoxiaStatus: STMovementSummary['hypoxiaStatus'] = 'normal';
+  let hypoxiaStaPenalty = 0;
+  if (isVacuumForEnergy) {
+    hypoxiaStatus = 'vacuum';
+    hypoxiaStaPenalty = 6;
+  } else if (ppO2Atm < 0.08) {
+    hypoxiaStatus = 'severe';
+    hypoxiaStaPenalty = 6;
+  } else if (ppO2Atm < 0.12) {
+    hypoxiaStatus = 'moderate';
+    hypoxiaStaPenalty = 4;
+  } else if (ppO2Atm < 0.16 || altM >= 3000) {
+    hypoxiaStatus = 'mild';
+    hypoxiaStaPenalty = 2;
+  }
 
   const envPenalties: string[] = [];
-  if (env.tempC <= -30) envPenalties.push(`Extreme Cold (${env.tempC}°C): STA roll every 10 min or -1 Stamina & hypothermia risk (p. 87)`);
-  else if (env.tempC <= 0) envPenalties.push(`Freezing (${env.tempC}°C): STA roll every 30 min without thermal gear; -2 fine DEX tasks`);
-  else if (env.tempC >= 45) envPenalties.push(`Extreme Heat (${env.tempC}°C): STA roll every 10 min; double water consumption`);
-  else if (env.tempC >= 32) envPenalties.push(`Hot (${env.tempC}°C): STA roll every 30 min during exertion`);
+  if (windChillC <= -30) envPenalties.push(`Extreme Cold (Eff ${windChillC}°C): STA roll every 10 min or -1 Stamina & hypothermia risk (p. 87)`);
+  else if (windChillC <= 0) envPenalties.push(`Freezing (Eff ${windChillC}°C): STA roll every 30 min without thermal gear; -2 fine DEX tasks`);
+  else if (tempC >= 45) envPenalties.push(`Extreme Heat (${tempC}°C): STA roll every 10 min; double water consumption`);
+  else if (tempC >= 32) envPenalties.push(`Hot (${tempC}°C): STA roll every 30 min during exertion`);
 
-  if (g < 0.2) envPenalties.push(`Micro/Lunar Gravity (${g}G): Zero-G/Low-G skill required (-4 physical tasks without); carried mass ${effectiveGravityMassKg} kg`);
-  else if (g < 0.8) envPenalties.push(`Low Gravity (${g}G): Effective carried mass ${effectiveGravityMassKg} kg; jumps ${gravJumpMult.toFixed(1)}x`);
-  else if (g > 1.2) envPenalties.push(`High Gravity (${g}G): Effective carried mass ${effectiveGravityMassKg} kg; extra Stamina drain & reduced Run`);
+  if (rawG === 0) envPenalties.push(`Zero-G (0.00G): Free-fall movement; Zero-G skill required (-4 physical tasks without); carried mass 0 kg weight (inertia unchanged)`);
+  else if (rawG < 0.2) envPenalties.push(`Micro/Lunar Gravity (${rawG}G): Low-G skill required (-4 physical tasks without); effective weight ${effectiveGravityMassKg} kg`);
+  else if (rawG < 0.8) envPenalties.push(`Low Gravity (${rawG}G): Effective carried weight ${effectiveGravityMassKg} kg; jumps/throws ${gravJumpMult.toFixed(1)}×`);
+  else if (rawG > 1.2) envPenalties.push(`High Gravity (${rawG}G): Effective carried weight ${effectiveGravityMassKg} kg; extra Stamina drain & reduced Run (${Math.round(gravRunMult * 100)}%)`);
 
-  if (env.atmosphere === 'high_altitude') envPenalties.push('High Altitude (3,000–5,500m): -2 effective STA, exertion interval halved');
-  else if (env.atmosphere === 'thin') envPenalties.push('Thin Atmosphere: Respirator required; without air, Breath Hold then asphyxiation (Type V -> I)');
-  else if (env.atmosphere === 'vacuum') envPenalties.push('Vacuum: Pressure suit mandatory; unprotected exposure causes rapid ebullism & unconsciousness in 15 sec');
-  else if (env.atmosphere === 'toxic') envPenalties.push('Toxic/Corrosive Atmosphere: Sealed filter/suit required; unsealed breath triggers CON/STA toxin check');
+  if (isVacuumForEnergy) {
+    envPenalties.push(`Hard Vacuum (${effectivePressureAtm} atm / ${effectivePressureKpa} kPa): Pressure suit mandatory; unprotected exposure causes ebullism & unconsciousness in ~15s. 3G3 Energy weapons lose 40% less DV at range.`);
+  } else if (hypoxiaStatus === 'severe') {
+    envPenalties.push(`Severe Hypoxia (ppO₂ ${ppO2Atm} atm): Unbreathable — respirator mandatory; unconsciousness within ~30–60s (-6 STA).`);
+  } else if (hypoxiaStatus === 'moderate') {
+    envPenalties.push(`Moderate Hypoxia (ppO₂ ${ppO2Atm} atm, ${effectivePressureKpa} kPa): -4 effective STA, exertion intervals halved, respirator strongly advised.`);
+  } else if (hypoxiaStatus === 'mild') {
+    envPenalties.push(`Mild Hypoxia / High Altitude (${altM}m, ppO₂ ${ppO2Atm} atm): -2 effective STA, exertion interval halved.`);
+  } else if (ppO2Atm > 0.5) {
+    envPenalties.push(`Hyperoxic Atmosphere (ppO₂ ${ppO2Atm} atm): High fire hazard; prolonged exposure (>12h) risks O₂ toxicity.`);
+  }
+
+  if (effectivePressureAtm >= 3.0) {
+    envPenalties.push(`High Pressure (${effectivePressureAtm} atm / ${effectivePressureKpa} kPa): Nitrogen narcosis risk & decompression required when ascending.`);
+  }
+  if (hazard === 'toxic') {
+    envPenalties.push('Toxic Atmosphere: Sealed respirator/filter required; unsealed breath triggers CON/STA toxin check.');
+  } else if (hazard === 'corrosive') {
+    envPenalties.push('Corrosive Atmosphere: Sealed hazard suit required; exposed skin/gear suffers progressive acid/chemical damage.');
+  } else if (hazard === 'trace') {
+    envPenalties.push('Trace Atmosphere: Unbreathable without oxygen supply; sound barely carries.');
+  }
 
   return {
     walkMs,
@@ -1982,8 +2192,17 @@ export function calcMovementAndEnvironment(
     jumpVertM,
     swimMs,
     breathHoldBaseSec,
-    breathHoldFormula: `(${sta} STA + ${wil} WIL) × 4 + 1d10 = ${breathHoldBaseSec}s + 1d10s`,
+    breathHoldFormula: `(${sta} STA + ${wil} WIL) × 4${breathFactor < 1 ? ` × ${breathFactor}` : ''} + 1d10 = ${breathHoldBaseSec}s + 1d10s`,
     effectiveGravityMassKg,
+    effectivePressureAtm,
+    effectivePressureKpa,
+    ppO2Atm,
+    windChillC,
+    throwRangeMult,
+    fallVelocity10mMs,
+    isVacuumForEnergy,
+    hypoxiaStatus,
+    hypoxiaStaPenalty,
     envPenalties,
   };
 }
@@ -2612,5 +2831,488 @@ export function rollImprovementCheck(
     note: succeeded
       ? `Rolled ${roll1d20} (${roll1d20 === 20 ? 'Natural 20!' : `> ${currentLevel}`}) → +${pointsGained} Bank pts (${diceCount}d3: [${diceRolls.join(', ')}])`
       : `Rolled ${roll1d20} (needed > ${currentLevel} or 20) → No improvement this session.`,
+  };
+}
+
+// ── 12. COMBAT PHASE STEPPING, GLOBAL TIME, UNARMED MANEUVERS, HAZARDS & CHECKPOINTS ─
+
+/** Parse a SpaceTime EF countdown string like "45 sec", "3 min", "2 hrs" into seconds (null if stabilized/unparseable) */
+function parseCountdownToSeconds(text?: string): number | null {
+  if (!text) return null;
+  const s = text.toLowerCase().trim();
+  if (s.includes('stab') || s.includes('ok')) return null;
+  const m = /(\d+(?:\.\d+)?)\s*(ph|phase|turn|sec|s|min|m|hr|hour|h|day|d)\b/.exec(s);
+  if (!m) return null;
+  const val = parseFloat(m[1]);
+  const u = m[2];
+  if (u === 'ph' || u === 'phase') return val * 0.5;
+  if (u === 'turn') return val * 5;
+  if (u === 'sec' || u === 's') return val;
+  if (u === 'min' || u === 'm') return val * 60;
+  if (u === 'hr' || u === 'hour' || u === 'h') return val * 3600;
+  if (u === 'day' || u === 'd') return val * 86400;
+  return null;
+}
+
+function formatSecondsCompact(sec: number): string {
+  if (sec <= 0) return 'EXPIRED (0s — FATAL!)';
+  if (sec < 60) return `${Math.round(sec * 10) / 10} sec`;
+  if (sec < 3600) return `${Math.round((sec / 60) * 10) / 10} min`;
+  if (sec < 86400) return `${Math.round((sec / 3600) * 10) / 10} hr`;
+  return `${Math.round((sec / 86400) * 10) / 10} day`;
+}
+
+/**
+ * Advance Combat Phase (1 phase = 0.5 sec; 10 phases = 1 turn = 5 sec).
+ * Auto-ticks Eventually Fatal countdowns, clears Daze after 1 full turn, and resets per-turn counters on turn rollover.
+ */
+export function advanceSpaceTimeCombatPhase(
+  prev: SpaceTimeCharacter,
+  deltaPhases: number
+): { next: SpaceTimeCharacter; turnedOver: boolean; alerts: string[] } {
+  const cur: STCombatTrackerState = prev.combatTracker || DEFAULT_ST_COMBAT_TRACKER;
+  const totalPhaseIndex = (cur.turn - 1) * 10 + (cur.phase - 1) + Math.max(1, Math.round(deltaPhases));
+  const nextTurn = Math.floor(totalPhaseIndex / 10) + 1;
+  const nextPhase = (totalPhaseIndex % 10) + 1;
+  const turnedOver = nextTurn > cur.turn;
+  const elapsedSec = Math.max(1, Math.round(deltaPhases)) * 0.5;
+  const alerts: string[] = [];
+
+  const nextConds: STActiveCondition[] = [];
+  for (const c of prev.activeConditions || []) {
+    if (c.kind === 'daze' && turnedOver) {
+      alerts.push(`Daze expired (${c.label}).`);
+      continue;
+    }
+    if (c.kind === 'eventually_fatal' && !c.efStabilized && c.efCountdown) {
+      const rem = parseCountdownToSeconds(c.efCountdown);
+      if (rem !== null) {
+        const nextRem = Math.max(0, rem - elapsedSec);
+        const formatted = formatSecondsCompact(nextRem);
+        if (nextRem <= 0) {
+          alerts.push(`CRITICAL: ${c.label} countdown reached 0!`);
+        }
+        nextConds.push({ ...c, efCountdown: formatted });
+        continue;
+      }
+    }
+    nextConds.push(c);
+  }
+
+  return {
+    next: {
+      ...prev,
+      activeConditions: nextConds,
+      combatTracker: {
+        ...cur,
+        turn: nextTurn,
+        phase: nextPhase,
+        spentPhases: turnedOver ? [] : cur.spentPhases,
+        heldPhases: turnedOver ? [] : cur.heldPhases,
+        consecutiveShots: turnedOver ? 1 : cur.consecutiveShots,
+      },
+    },
+    turnedOver,
+    alerts,
+  };
+}
+
+/**
+ * Unified Global Time Advance: recovers Stamina Loss, Bruise, Lethal, Broken Limbs,
+ * Drug Impairment, and Burned Power (TL2e: 1 pt per half(Burned POW) hrs; ST: 1 pt/hr),
+ * and optionally advances survival clocks (sleep, hunger, thirst) & EF countdowns.
+ */
+export function advanceSpaceTimeGlobalTime(
+  prev: SpaceTimeCharacter,
+  derived: STDerived,
+  minutes: number,
+  recoveryOpts?: Partial<STRecoveryInput>,
+  opts?: { advanceSurvival?: boolean; restingSleep?: boolean }
+): { next: SpaceTimeCharacter; summary: string } {
+  const mins = Math.max(1, Math.round(minutes));
+  const hours = mins / 60;
+  const days = mins / 1440;
+
+  const rec = calcRecoveryRates({
+    baseCon: derived.effectiveAttrs.CON,
+    careCondition: recoveryOpts?.careCondition || 'average',
+    trainedCareSkill: recoveryOpts?.trainedCareSkill ?? 10,
+    techLevel: recoveryOpts?.techLevel ?? 12,
+    activity: recoveryOpts?.activity || 'resting',
+  });
+
+  const nextLethal = cloneImpairMatrix(prev.lethalImpairments);
+  const nextBruise = cloneImpairMatrix(prev.bruiseImpairments);
+  const nextBroken = {
+    ...(prev.brokenLocations || {
+      head: false,
+      rArm: false,
+      lArm: false,
+      torso: false,
+      rLeg: false,
+      lLeg: false,
+      all: false,
+    }),
+  };
+
+  const staminaHealed = Math.floor(mins / Math.max(1, rec.staminaMinutesPerPoint));
+  const bruisePts = Math.floor(hours / Math.max(0.1, rec.bruiseHoursPerPoint));
+  const lethalPts = Math.floor(days / Math.max(0.1, rec.lethalDaysPerPoint));
+  const drugHealed =
+    Math.floor(hours) > 0 && (prev.drugImpairment || 0) > 0
+      ? Math.max(1, Math.ceil((prev.drugImpairment || 0) * 0.1 * Math.floor(hours)))
+      : 0;
+
+  // Power recovery: TL2e = 1 pt per (burned * 0.5) hours; ST = 1 pt per hour
+  const curBurned = Math.max(0, Math.round(prev.powerBurned || 0));
+  let powerRecovered = 0;
+  if (curBurned > 0) {
+    const hrsPerPt = prev.skillCostMode === 'timelords_2e' ? Math.max(0.5, curBurned * 0.5) : 1;
+    powerRecovered = Math.min(curBurned, Math.floor(hours / hrsPerPt));
+  }
+
+  for (const loc of ST_IMPAIR_LOCS) {
+    if (bruisePts > 0) {
+      for (const st of ST_IMPAIR_STATS) {
+        if (nextBruise[loc.key][st] < 0) {
+          nextBruise[loc.key][st] = Math.min(0, nextBruise[loc.key][st] + bruisePts);
+        }
+      }
+    }
+    let effLethal = lethalPts;
+    if (nextBroken[loc.key]) {
+      if (days >= rec.brokenFirstPointDays) {
+        nextBroken[loc.key] = false;
+        effLethal = 1 + Math.floor((days - rec.brokenFirstPointDays) / Math.max(0.1, rec.lethalDaysPerPoint));
+      } else {
+        effLethal = 0;
+      }
+    }
+    if (effLethal > 0) {
+      for (const st of ST_IMPAIR_STATS) {
+        if (nextLethal[loc.key][st] < 0) {
+          nextLethal[loc.key][st] = Math.min(0, nextLethal[loc.key][st] + effLethal);
+        }
+      }
+    }
+  }
+
+  // Advance survival clocks if requested
+  const curSurv: STSurvivalState = prev.survival || DEFAULT_ST_SURVIVAL;
+  let nextSurv = curSurv;
+  if (opts?.advanceSurvival) {
+    nextSurv = {
+      ...curSurv,
+      sleepHoursAwake: opts.restingSleep
+        ? 0
+        : Math.round((curSurv.sleepHoursAwake + hours) * 10) / 10,
+      hungerHours: Math.round((curSurv.hungerHours + hours) * 10) / 10,
+      thirstHours: Math.round((curSurv.thirstHours + hours) * 10) / 10,
+    };
+  }
+
+  // Tick unstabilized EF timers by minutes * 60 seconds
+  const elapsedSec = mins * 60;
+  const nextConds = (prev.activeConditions || []).map((c) => {
+    if (c.kind === 'eventually_fatal' && !c.efStabilized && c.efCountdown) {
+      const rem = parseCountdownToSeconds(c.efCountdown);
+      if (rem !== null) {
+        return { ...c, efCountdown: formatSecondsCompact(Math.max(0, rem - elapsedSec)) };
+      }
+    }
+    return c;
+  });
+
+  const parts: string[] = [];
+  if (staminaHealed > 0 && prev.staminaLoss > 0) parts.push(`-${Math.min(prev.staminaLoss, staminaHealed)} STA loss`);
+  if (bruisePts > 0) parts.push(`+${bruisePts} Bruise heal`);
+  if (lethalPts > 0) parts.push(`+${lethalPts} Lethal heal`);
+  if (powerRecovered > 0) parts.push(`+${powerRecovered} POW recovered`);
+  if (drugHealed > 0) parts.push(`-${Math.min(prev.drugImpairment, drugHealed)} Drug`);
+
+  return {
+    next: {
+      ...prev,
+      staminaLoss: Math.max(0, (prev.staminaLoss || 0) - staminaHealed),
+      drugImpairment: Math.max(0, (prev.drugImpairment || 0) - drugHealed),
+      powerBurned: Math.max(0, curBurned - powerRecovered),
+      lethalImpairments: nextLethal,
+      bruiseImpairments: nextBruise,
+      impairments: sumImpairMatrices(nextLethal, nextBruise),
+      brokenLocations: nextBroken,
+      activeConditions: nextConds,
+      survival: nextSurv,
+    },
+    summary: parts.length > 0 ? parts.join(' · ') : 'Time advanced (no thresholds reached).',
+  };
+}
+
+export type STUnarmedManeuverId =
+  | 'punch'
+  | 'kick'
+  | 'grapple'
+  | 'throw'
+  | 'hold_pin'
+  | 'choke'
+  | 'disarm';
+
+export interface STUnarmedManeuverResult {
+  id: STUnarmedManeuverId;
+  label: string;
+  skillUsed: string;
+  skillLevel: number;
+  umcMod: number;
+  targetNumber: number;
+  dv: number;
+  dmgClass: STDamageClass;
+  effectText: string;
+}
+
+export function calcUnarmedManeuver(
+  ch: SpaceTimeCharacter,
+  derived: STDerived,
+  maneuver: STUnarmedManeuverId,
+  targetStr = 10
+): STUnarmedManeuverResult {
+  const unarmedSkills = (ch.skills || [])
+    .filter((s) => !s.isSpecific && s.level > 0 && isSTUnarmedSkill(s))
+    .sort((a, b) => b.level - a.level);
+
+  const findPreferred = (rx: RegExp) => unarmedSkills.find((s) => rx.test(`${s.name} ${s.abbr || ''}`));
+  const bestStrike =
+    findPreferred(/martial|mrts|box|boxg|brawl|brwl/i) || unarmedSkills[0] || null;
+  const bestGrapple =
+    findPreferred(/wrestl|wrts|martial|mrts|brawl|brwl/i) || unarmedSkills[0] || null;
+
+  const isGrappleMove = maneuver === 'grapple' || maneuver === 'throw' || maneuver === 'hold_pin' || maneuver === 'choke';
+  const picked = isGrappleMove ? bestGrapple : bestStrike;
+  const rawSkill = picked
+    ? Math.max(0, picked.level + (derived.totalSkillPenalty || 0))
+    : Math.max(0, Math.floor((derived.effectiveAttrs.STR + derived.effectiveAttrs.DEX) / 4) + (derived.totalSkillPenalty || 0));
+  const skillUsed = picked ? picked.name.replace(/\[[^\]]*\]/g, '').trim() : 'Unarmed Default (STR/DEX Apt)';
+  const effStr = derived.effectiveAttrs.STR;
+  const strDiff = effStr - Math.max(1, targetStr);
+
+  let label = 'Punch';
+  let umcMod = 0;
+  let dv = derived.punchDv;
+  let dmgClass: STDamageClass = derived.punchClass;
+  let effectText = 'Standard unarmed strike (blunt).';
+
+  if (maneuver === 'kick') {
+    label = 'Kick';
+    umcMod = -4;
+    dv = derived.kickDv;
+    dmgClass = derived.kickClass;
+    effectText = '2× Punch DV (blunt). Miss by ≥10 risks losing balance (DEX check).';
+  } else if (maneuver === 'grapple') {
+    label = 'Grapple / Grab';
+    umcMod = 2;
+    dv = 0;
+    dmgClass = 'V';
+    effectText = `Establishes grip on hit. Target must win STR contest (your STR ${effStr} vs ${targetStr}, diff ${strDiff >= 0 ? `+${strDiff}` : strDiff}) to break free.`;
+  } else if (maneuver === 'throw') {
+    label = 'Throw / Takedown';
+    umcMod = -4 + Math.max(-8, Math.min(8, strDiff));
+    dv = Math.max(2, Math.round(derived.punchDv * 1.25));
+    dmgClass = 'IV';
+    effectText = `Slams target prone (blunt DV ${Math.max(2, Math.round(derived.punchDv * 1.25))} Type IV vs Torso/Whole Body); target loses next action phase.`;
+  } else if (maneuver === 'hold_pin') {
+    label = 'Joint Lock / Pin';
+    umcMod = -6;
+    dv = Math.max(2, Math.round(effStr * 0.8));
+    dmgClass = 'IV';
+    effectText = `Immobilizes limb/target; wrenching deals ${Math.max(2, Math.round(effStr * 0.8))} Type IV blunt per phase held.`;
+  } else if (maneuver === 'choke') {
+    label = 'Choke / Stranglehold';
+    umcMod = -8;
+    dv = Math.max(3, effStr);
+    dmgClass = 'V';
+    effectText = 'From Grapple/Rear: blocks breathing (forces Breath Hold & unconsciousness check each turn; Type V bruise/asphyxiation).';
+  } else if (maneuver === 'disarm') {
+    label = 'Disarm';
+    umcMod = -10;
+    dv = 0;
+    dmgClass = 'V';
+    effectText = `Called shot to weapon hand (-10 UMC). On hit, target must roll ≤ STR (${targetStr}) − margin or drop weapon.`;
+  }
+
+  const targetNumber = stApplyUmc(rawSkill, umcMod);
+  return {
+    id: maneuver,
+    label,
+    skillUsed,
+    skillLevel: rawSkill,
+    umcMod,
+    targetNumber,
+    dv,
+    dmgClass,
+    effectText,
+  };
+}
+
+export type STHazardKind = 'fall' | 'explosion' | 'fire' | 'electrical';
+
+export interface STHazardInput {
+  kind: STHazardKind;
+  /** Fall height in meters */
+  fallMeters?: number;
+  /** Local gravity G (uses real environment G!) */
+  gravityG?: number;
+  /** Landing surface factor (0.5 soft/water, 1.0 earth/wood, 1.5 concrete/rock) */
+  surfaceFactor?: number;
+  /** Explosion base DV at ground zero (0–1m) */
+  blastBaseDv?: number;
+  /** Distance from blast center in meters */
+  blastDistanceM?: number;
+  /** Fire intensity (1 = torch/campfire, 2 = gasoline/napalm, 3 = plasma/thermite) */
+  fireIntensity?: 1 | 2 | 3;
+  /** Exposure phases in fire (1–10) */
+  firePhases?: number;
+  /** Electrical severity (1 = taser/120V, 2 = 240V/industrial, 3 = high-voltage/lightning) */
+  elecSeverity?: 1 | 2 | 3;
+}
+
+export interface STHazardDamageResult {
+  label: string;
+  rawDamage: number;
+  damageType: STDamageClass;
+  weaponEffect: STWeaponEffect;
+  locationCode: string;
+  detail: string;
+}
+
+export function calcHazardDamage(inp: STHazardInput): STHazardDamageResult {
+  if (inp.kind === 'fall') {
+    const h = Math.max(0.5, Number(inp.fallMeters) || 3);
+    const g = Math.max(0.01, Number(inp.gravityG ?? 1));
+    const surf = Number(inp.surfaceFactor) || 1;
+    const impactVel = Math.sqrt(2 * 9.81 * g * h);
+    // SpaceTime/TimeLords falling impact scaling: ~3m at 1G (~7.7 m/s) ≈ 10 DV Type IV, scaling with velocity
+    const rawDamage = Math.max(1, Math.round(impactVel * 1.45 * surf));
+    return {
+      label: `Fall (${h}m @ ${g}G)`,
+      rawDamage,
+      damageType: 'IV',
+      weaponEffect: 'blunt',
+      locationCode: 'whole',
+      detail: `Impact velocity ${impactVel.toFixed(1)} m/s at ${g}G (surface ×${surf}) → ${rawDamage} DV Type IV Blunt (Whole Body / Legs).`,
+    };
+  }
+  if (inp.kind === 'explosion') {
+    const base = Math.max(1, Number(inp.blastBaseDv) || 40);
+    const dist = Math.max(0, Number(inp.blastDistanceM) || 2);
+    // Inverse-distance blast attenuation (full at ≤1m, drops sharply with distance)
+    const atten = dist <= 1 ? 1 : 1 / Math.pow(dist, 0.85);
+    const rawDamage = Math.max(0, Math.round(base * atten));
+    return {
+      label: `Explosion (${dist}m from ${base} DV)`,
+      rawDamage,
+      damageType: 'III',
+      weaponEffect: 'normal',
+      locationCode: 'whole',
+      detail: `Blast wave at ${dist}m (${Math.round(atten * 100)}% of ${base} DV) → ${rawDamage} DV Type III (Whole Body; apply half DV if prone/behind cover).`,
+    };
+  }
+  if (inp.kind === 'fire') {
+    const tier = inp.fireIntensity || 1;
+    const phases = Math.max(1, Math.min(10, Math.round(inp.firePhases || 2)));
+    const basePerPhase = tier === 3 ? 12 : tier === 2 ? 6 : 3;
+    const rawDamage = basePerPhase * phases;
+    return {
+      label: `Fire / Thermal (Tier ${tier}, ${phases} ph)`,
+      rawDamage,
+      damageType: tier === 3 ? 'II' : 'III',
+      weaponEffect: 'burns',
+      locationCode: 'whole',
+      detail: `Flame exposure (${phases} phases × ${basePerPhase} DV/ph) → ${rawDamage} DV Burns (ST p. 77).`,
+    };
+  }
+  const sev = inp.elecSeverity || 1;
+  const rawDamage = sev === 3 ? 35 : sev === 2 ? 18 : 8;
+  return {
+    label: `Electrical Shock (Tier ${sev})`,
+    rawDamage,
+    damageType: sev === 3 ? 'II' : 'IV',
+    weaponEffect: 'burns',
+    locationCode: 'whole',
+    detail: `Electrical current (Tier ${sev}) → ${rawDamage} DV Type ${sev === 3 ? 'II' : 'IV'} Burns + shock/stun WIL check.`,
+  };
+}
+
+export function createSpaceTimeSnapshot(
+  ch: SpaceTimeCharacter,
+  name?: string
+): STCharSnapshot {
+  const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const weaponAmmo: STCharSnapshot['weaponAmmo'] = {};
+  for (const w of ch.rangedWeapons || []) {
+    weaponAmmo[w.id] = {
+      loaded: w.loaded,
+      spareMags: w.spareMags,
+      weaponStatus: w.weaponStatus,
+    };
+  }
+  return {
+    id: makeStId('snap'),
+    name: name?.trim() || `Checkpoint (${nowStr})`,
+    createdAt: nowStr,
+    staminaLoss: ch.staminaLoss || 0,
+    drugImpairment: ch.drugImpairment || 0,
+    powerBurned: ch.powerBurned || 0,
+    lethalImpairments: cloneImpairMatrix(ch.lethalImpairments),
+    bruiseImpairments: cloneImpairMatrix(ch.bruiseImpairments),
+    brokenLocations: {
+      ...(ch.brokenLocations || {
+        head: false,
+        rArm: false,
+        lArm: false,
+        torso: false,
+        rLeg: false,
+        lLeg: false,
+        all: false,
+      }),
+    },
+    activeConditions: (ch.activeConditions || []).map((c) => ({ ...c })),
+    weaponAmmo,
+    combatTracker: { ...(ch.combatTracker || DEFAULT_ST_COMBAT_TRACKER) },
+    survival: {
+      ...(ch.survival || DEFAULT_ST_SURVIVAL),
+      toxins: ((ch.survival || DEFAULT_ST_SURVIVAL).toxins || []).map((t) => ({ ...t })),
+    },
+  };
+}
+
+export function restoreSpaceTimeSnapshot(
+  ch: SpaceTimeCharacter,
+  snap: STCharSnapshot
+): SpaceTimeCharacter {
+  const nextLethal = cloneImpairMatrix(snap.lethalImpairments);
+  const nextBruise = cloneImpairMatrix(snap.bruiseImpairments);
+  return {
+    ...ch,
+    staminaLoss: snap.staminaLoss,
+    drugImpairment: snap.drugImpairment,
+    powerBurned: snap.powerBurned,
+    lethalImpairments: nextLethal,
+    bruiseImpairments: nextBruise,
+    impairments: sumImpairMatrices(nextLethal, nextBruise),
+    brokenLocations: { ...snap.brokenLocations },
+    activeConditions: snap.activeConditions.map((c) => ({ ...c })),
+    rangedWeapons: (ch.rangedWeapons || []).map((w) => {
+      const saved = snap.weaponAmmo[w.id];
+      if (!saved) return w;
+      return {
+        ...w,
+        loaded: saved.loaded,
+        spareMags: saved.spareMags,
+        weaponStatus: saved.weaponStatus,
+      };
+    }),
+    combatTracker: { ...snap.combatTracker },
+    survival: {
+      ...snap.survival,
+      toxins: (snap.survival.toxins || []).map((t) => ({ ...t })),
+    },
   };
 }

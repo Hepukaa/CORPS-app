@@ -103,3 +103,30 @@
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+@media print {
+  body.st-printing-dossier * {
+    visibility: hidden;
+  }
+  body.st-printing-dossier .st-print-dossier-sheet,
+  body.st-printing-dossier .st-print-dossier-sheet * {
+    visibility: visible;
+  }
+  body.st-printing-dossier .st-print-dossier-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: auto;
+    overflow: visible !important;
+    max-height: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    padding: 12px !important;
+    margin: 0 !important;
+  }
+  body.st-printing-dossier .st-no-print {
+    display: none !important;
+  }
+}
+
