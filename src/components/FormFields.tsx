@@ -386,14 +386,14 @@ export const NumField: React.FC<{
   const inputRef = useRef<HTMLInputElement>(null);
   return (
     <HelpTooltip label={label} tipKey={tipKey}>
-      <div className="flex items-center justify-between gap-2 sm:gap-3 py-1.5 sm:py-1 text-xs">
+      <div className="flex items-center justify-between gap-2 sm:gap-3 py-1.5 sm:py-1 text-xs min-w-0 max-w-full">
         <span
           onClick={() => inputRef.current?.focus()}
-          className="text-[var(--ink-main)] cursor-default hover:text-[var(--accent)] transition-colors leading-snug"
+          className="text-[var(--ink-main)] cursor-default hover:text-[var(--accent)] transition-colors leading-snug min-w-0 break-words"
         >
           {label}
         </span>
-        <div className="w-32 sm:w-32 shrink-0 min-h-[40px] sm:min-h-0 flex items-stretch bg-[var(--bg-surface)] border border-[var(--border-line)] focus-within:border-[var(--accent)]">
+        <div className="w-28 sm:w-32 shrink-0 min-h-[40px] sm:min-h-0 flex items-stretch bg-[var(--bg-surface)] border border-[var(--border-line)] focus-within:border-[var(--accent)]">
           <input
             ref={inputRef}
             type="text"
@@ -431,10 +431,10 @@ export const MiniNumField: React.FC<{
   const inputRef = useRef<HTMLInputElement>(null);
   return (
     <HelpTooltip label={label} tipKey={tipKey}>
-      <div className="flex flex-col text-[11px] text-[var(--ink-muted)]">
-        <span onClick={() => !disabled && inputRef.current?.focus()}>{label}</span>
+      <div className="flex flex-col text-[11px] text-[var(--ink-muted)] min-w-0 max-w-full">
+        <span onClick={() => !disabled && inputRef.current?.focus()} className="truncate">{label}</span>
         <div
-          className={`mt-0.5 min-h-[40px] sm:min-h-0 flex items-stretch bg-[var(--bg-surface)] border border-[var(--border-line)] focus-within:border-[var(--accent)] ${
+          className={`mt-0.5 min-h-[40px] sm:min-h-0 flex items-stretch bg-[var(--bg-surface)] border border-[var(--border-line)] focus-within:border-[var(--accent)] min-w-0 ${
             disabled ? 'opacity-40' : ''
           }`}
         >
@@ -466,14 +466,14 @@ export const SelField: React.FC<{
   tipKey?: string;
 }> = ({ label, value, options, onChange, tipKey }) => (
   <HelpTooltip label={label} tipKey={tipKey}>
-    <label className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 py-1.5 sm:py-1 text-xs">
-      <span className="text-[var(--ink-main)] hover:text-[var(--accent)] transition-colors leading-snug">
+    <label className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 py-1.5 sm:py-1 text-xs min-w-0 max-w-full">
+      <span className="text-[var(--ink-main)] hover:text-[var(--accent)] transition-colors leading-snug min-w-0 break-words">
         {label}
       </span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full sm:w-48 sm:shrink-0 min-h-[42px] sm:min-h-0 px-2 py-1.5 sm:py-1 text-base sm:text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+        className="w-full max-w-full min-w-0 sm:w-48 sm:shrink-0 min-h-[42px] sm:min-h-0 px-2 py-1.5 sm:py-1 text-base sm:text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
       >
         {options.map(([val, txt]) => (
           <option key={String(val)} value={val}>
@@ -492,8 +492,8 @@ export const CheckField: React.FC<{
   tipKey?: string;
 }> = ({ label, checked, onChange, tipKey }) => (
   <HelpTooltip label={label} tipKey={tipKey}>
-    <label className="min-h-[40px] sm:min-h-0 flex items-center justify-between gap-3 py-1.5 sm:py-1 text-xs cursor-pointer touch-manipulation">
-      <span className="text-[var(--ink-main)] hover:text-[var(--accent)] transition-colors leading-snug">
+    <label className="min-h-[40px] sm:min-h-0 flex items-center justify-between gap-3 py-1.5 sm:py-1 text-xs cursor-pointer touch-manipulation min-w-0 max-w-full">
+      <span className="text-[var(--ink-main)] hover:text-[var(--accent)] transition-colors leading-snug min-w-0 break-words">
         {label}
       </span>
       <input

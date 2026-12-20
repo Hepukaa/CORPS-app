@@ -167,7 +167,7 @@ export const TraitCostModPopover: React.FC<{
 
       {open && (
         <div
-          className="absolute left-0 top-full mt-1 z-40 w-60 border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
+          className="absolute left-0 top-full mt-1 z-40 w-60 max-w-[calc(100vw-2rem)] border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
@@ -184,7 +184,7 @@ export const TraitCostModPopover: React.FC<{
             </button>
           </div>
 
-          <div className="grid grid-cols-6 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
             {COST_PRESETS.map((p) => {
               const active = norm.kind === p.mod.kind && norm.factor === p.mod.factor;
               return (

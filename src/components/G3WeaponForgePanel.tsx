@@ -362,9 +362,9 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
       </div>
 
       {/* Asymmetric Split: Left Controls, Right Live Physics + Ready-to-Equip Stat Block */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start min-w-0 max-w-full">
         {/* LEFT: INPUT CONTROLS */}
-        <div className="lg:col-span-5 border border-[var(--border-line)] bg-[var(--bg-card)] p-4 space-y-3">
+        <div className="lg:col-span-5 min-w-0 max-w-full border border-[var(--border-line)] bg-[var(--bg-card)] p-3 sm:p-4 space-y-3">
           {builderTab === 'conventional' && (
             <>
               <div className="flex items-center justify-between gap-2">
@@ -1131,8 +1131,8 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
         </div>
 
         {/* RIGHT: LIVE STAT BLOCK + PHYSICS BREAKDOWN */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="border border-[var(--border-line)] bg-[var(--bg-card)] p-4 space-y-4">
+        <div className="lg:col-span-7 min-w-0 max-w-full space-y-4">
+          <div className="border border-[var(--border-line)] bg-[var(--bg-card)] p-3 sm:p-4 space-y-4 min-w-0 max-w-full">
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-line)] pb-3">
               <div>
                 <div className="text-[11px] uppercase tracking-wider text-[var(--accent)] font-bold">

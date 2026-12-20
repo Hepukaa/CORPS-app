@@ -21,6 +21,7 @@ import {
   convertSpaceTimeTimeLordsMode,
   convertSpaceTimeToEaba,
   eabaLevelToDice,
+  formatEabaDiceRoll,
   isLanguageSkillName,
 } from './eabaConverter';
 import {
@@ -140,7 +141,7 @@ export interface GurpsManualInput {
     HT: number;
     WIL: number;
   };
-  willFormula: 'avg' | 'strong_weak';
+  willFormula: 'avg' | 'strong_weak' | 'compendia_wil';
   strongWeakWillMod: number;
   mageryLevel: 0 | 1 | 2 | 3;
   magicalFatigueBonus: number;
@@ -609,8 +610,8 @@ export function createDefaultD20ManualInput(): D20ManualInput {
     fateFeatBonus: 0,
     bab: 5,
     weaponFeatBonus: 1,
-    babAttr: 'STR',
-    weaponAttackName: 'Melee Weapon Attack (BAB + Focus)',
+    babAttr: 'DEX',
+    weaponAttackName: 'Weapon Attack (BAB + Focus)',
     attrs: { STR: 16, DEX: 14, CON: 14, INT: 12, WIS: 13, CHA: 10 },
     saveFeatBonuses: { fort: 2, ref: 0, will: 0 },
     magicArmorBonus: 1,
@@ -648,7 +649,10 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
   const awrRes = lookupD20ToEabaCorps(avgIntWis);
   const hltRes = lookupD20ToEabaCorps(effConScore);
   const wilRes = lookupD20ToEabaCorps(rawCha);
-  const fateVal = Math.max(3, Math.round(input.level || 1) + 4 + Math.round(input.fateFeatBonus || 0));
+  // Conversions 2 pp. 1.1-1.2: d20 (Level + 4) converts through the same d20->EABA Attribute table (min Fate 3)
+  const rawFateScore = Math.max(1, Math.round(input.level || 1) + 4 + Math.round(input.fateFeatBonus || 0));
+  const fateRes = lookupD20ToEabaCorps(rawFateScore);
+  const fateVal = Math.max(3, fateRes.eabaVal);
 
   const attributes: Record<EabaAttrKey, number> = {
     STR: strRes.eabaVal,
@@ -710,11 +714,11 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
     makeRow('WIL', 'CHA', `CHA ${rawCha}`, rawCha, attributes.WIL),
     makeRow(
       'FATE',
-      'Level + 4',
-      `Lvl ${input.level} + 4${input.fateFeatBonus ? ` + ${input.fateFeatBonus} feats` : ''} = ${fateVal}`,
-      fateVal,
+      'd20 Table(Level + 4)',
+      `Lvl ${input.level} + 4${input.fateFeatBonus ? ` + ${input.fateFeatBonus} feats` : ''} = ${rawFateScore} → EABA ${fateVal}`,
+      rawFateScore,
       attributes.FATE,
-      'Double Fate dice on class-associated feats, keep best 3 (Conversions 2, p. 1.1)'
+      'Uses Attribute table (min 3); double Fate dice on class-associated feats, keep best 3 (Conversions 2, p. 1.1)'
     ),
   ];
 
@@ -741,16 +745,16 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
 
     if (rawSkillBonus >= 0) {
       skillBonusLabel = `+${rawSkillBonus}d`;
-      finalRollLabel = `${targetTotalDice}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(targetTotalDice, attrDiceInfo.pip);
     } else if (isLanguage && rawSkillBonus === -1) {
       languageExceptionApplied = true;
       skillBonusLabel = '+0d';
-      finalRollLabel = `${attrDice}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(attrDice, attrDiceInfo.pip);
       note = note ? `${note} · Language within 1d of Awareness → +0d` : 'Language within 1d of Awareness → +0d';
     } else {
       unskilled = true;
       skillBonusLabel = 'Unskilled (-1d)';
-      finalRollLabel = `${Math.max(0, attrDice - 1)}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(Math.max(0, attrDice - 1), attrDiceInfo.pip);
       const unskText = `Ranks ${ranks} (${targetTotalDice}d+) < ${EABA_ATTR_LABELS[eabaAttr]} (${attrDiceInfo.label}) → Unskilled -1d`;
       note = note ? `${note} · ${unskText}` : unskText;
     }
@@ -836,24 +840,32 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
 
   for (const tr of input.traits || []) {
     if (!tr.name.trim()) continue;
-    const modDice = tr.value === 0 ? 0 : Math.trunc(tr.value / 3);
+    // Conversions 2 p. 1.2: Zero-based d20 scores convert like Fate (|score| + 4 -> d20->EABA table -> EABA level), then divide 3:1
+    const absScore = Math.abs(Math.round(Number(tr.value) || 0));
+    const sign = tr.value < 0 ? -1 : tr.value > 0 ? 1 : 0;
+    const eabaTraitLvl = absScore > 0 ? Math.max(0, lookupD20ToEabaCorps(absScore + 4).eabaVal) : 0;
+    const modMag = Math.floor(eabaTraitLvl / 3);
+    const modDice = sign * modMag;
     const label =
-      tr.value >= 2 && modDice === 0
-        ? 'Forte (+1d minor)'
-        : tr.value <= -2 && modDice === 0
-          ? 'Weakness (-1d minor)'
-          : modDice > 0
-            ? `+${modDice}d`
-            : `${modDice}d`;
+      modDice > 0
+        ? `+${modDice}d (or +${modDice} lvl)`
+        : modDice < 0
+          ? `${modDice}d (or ${modDice} lvl)`
+          : absScore > 0
+            ? `${sign < 0 ? '-' : '+'}0d (EABA ${eabaTraitLvl} < 3)`
+            : '0d';
     traits.push({
       id: tr.id || makeStId('etr'),
       name: tr.name,
       sourceValue: tr.value,
       sourceSystem: 'corps',
-      eabaModifierDice: modDice !== 0 ? modDice : tr.value >= 2 ? 1 : tr.value <= -2 ? -1 : 0,
+      eabaModifierDice: modDice,
       eabaModifierLabel: label,
       kind: tr.value < 0 ? 'weakness' : tr.value > 0 ? 'forte' : 'note',
-      note: `3:1 level/dice trait (zero-based score +4 = ${tr.value + 4})${tr.note ? ` · ${tr.note}` : ''}`,
+      note:
+        absScore > 0
+          ? `Conversions 2 p. 1.2: ${absScore}+4=${absScore + 4} → EABA ${eabaTraitLvl} → ÷3 (3:1) = ${modDice >= 0 ? `+${modDice}` : modDice}${tr.note ? ` · ${tr.note}` : ''}`
+          : tr.note || 'Zero-based d20 trait (3:1)',
     });
   }
 
@@ -867,19 +879,23 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
   }
   if ((input.magicWeaponBonus || 0) > 0) {
     const b = Math.round(input.magicWeaponBonus);
-    const eabaDmg = Math.ceil(b / 2);
+    const eabaDmgPips = Math.ceil(b / 2);
     equipmentSummary.push({
       name: `Magic Weapon (+${b})`,
-      notes: `+${eabaDmg}d/+${eabaDmg} EABA damage (ceil(${b}/2)) & +${b} Hits bonus`,
+      notes: `+${eabaDmgPips} pip${eabaDmgPips === 1 ? '' : 's'} EABA damage (⌈${b}/2⌉), +${b} Armor & +${b} Hits (Conversions 2, p. 1.2)`,
     });
   }
   for (const g of input.convertedGear || []) {
     equipmentSummary.push(g.eabaSummary);
   }
 
+  const fateDiceInfo = eabaLevelToDice(fateVal);
+  const dailyTotalPips = fateVal * 4;
+  const dailyPoolInfo = eabaLevelToDice(dailyTotalPips);
+
   const specialBadges: string[] = [
     'Pathfinder 1e (PF1 / d20) · Raw Ability Scores & Skill Ranks (Conversions 2, pp. 1.1–1.2)',
-    `Fate = Level ${input.level} + 4 = ${fateVal} (double Fate dice on class-associated feats, keep best 3)`,
+    `Fate = d20Table(Lvl ${input.level} + 4 = ${rawFateScore}) → EABA ${fateVal} (${fateDiceInfo.label}; double Fate dice on class feats, keep best 3)`,
     `BAB (${input.bab}) + Weapon Feat (${input.weaponFeatBonus}) = ${babTotal} ranks → ${d20RanksToEabaDice(babTotal)}d+ total (${babAttr})`,
   ];
   if (input.isCreature) {
@@ -887,7 +903,7 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
   }
   if (input.hasSpellcasting) {
     specialBadges.push(
-      `Powers / Magic: Pool = 4×Fate/day (${fateVal * 4}, −10 mod); Max Power = Fate (${fateVal}) − 10; Pushing = half-lethal (−20)`
+      `Powers / Magic: Daily Limit = 4× Fate roll (${dailyPoolInfo.label}/day, −10 cost); Max Power Ceiling = ${fateDiceInfo.label} (−10 cost); Pushing = half-lethal (−20 cost)`
     );
   }
 
@@ -908,7 +924,7 @@ export function convertD20ToEaba(input: D20ManualInput): EabaConversionPreview {
     traits,
     equipmentSummary,
     combatConversionReminder:
-      'Conversions 2 Magic Gear & Powers: +N Magic Armor grants +N Armor & Hits; +N Weapon grants ceil(N/2) EABA dmg; Powers cost 4×Fate/day (-10), max = Fate (-10), Pushing half-lethal (-20).',
+      'Conversions 2 Magic Gear & Powers (p. 1.2): +N Magic Armor grants +N Armor & +N Hits; +N Magic Weapon grants +⌈N/2⌉ pips EABA damage, +N Armor & +N Hits; Powers: 4× Fate die roll/day (-10), power ceiling = Fate roll (-10), pushing = half-lethal (-20).',
     notes: input.notes || '',
   };
 
@@ -1093,23 +1109,31 @@ export function convertGurps3eToEaba(input: GurpsManualInput): EabaConversionPre
   const iq = input.attrs.IQ;
   const ht = input.attrs.HT;
 
+  const wilAttr = Number(input.attrs.WIL) || iq;
   const wilSource =
-    input.willFormula === 'strong_weak'
-      ? Math.max(1, iq + (Number(input.strongWeakWillMod) || 0))
-      : Math.ceil((iq + ht) / 2);
+    input.willFormula === 'compendia_wil'
+      ? Math.max(1, wilAttr)
+      : input.willFormula === 'strong_weak'
+        ? Math.max(1, iq + (Number(input.strongWeakWillMod) || 0))
+        : Math.ceil((iq + ht) / 2);
 
-  const baseFatigueSource = Math.ceil((st + dx) / 2) + (Number(input.magicalFatigueBonus) || 0);
+  // Conversions 3 p. 1.1: Extra levels of magical fatigue count on GURPS ST before averaging with DX
+  const magicFatigue = Math.max(0, Math.round(Number(input.magicalFatigueBonus) || 0));
+  const baseFatigueSource = Math.ceil((st + magicFatigue + dx) / 2);
   const baseFateFromTable = lookupGurps3ToEaba(baseFatigueSource);
   const mageryMinFate =
     input.mageryLevel === 3 ? 11 : input.mageryLevel === 2 ? 8 : input.mageryLevel === 1 ? 5 : 3;
   const finalFate = Math.max(3, mageryMinFate, baseFateFromTable);
 
   const trade = input.tradeAdvPlus4Attr || { STR: 0, AGL: 0, AWR: 0, HLT: 0, WIL: 0 };
+  // Conversions 3 p. 1.1: Each 2 levels of Strong/Weak Will can add +/-1 to the converted EABA Will level
+  const strongWillPostConvMod =
+    input.willFormula !== 'strong_weak' ? Math.trunc((Number(input.strongWeakWillMod) || 0) / 2) : 0;
   const eabaStr = lookupGurps3ToEaba(st) + (trade.STR || 0);
   const eabaAgl = lookupGurps3ToEaba(dx) + (trade.AGL || 0);
   const eabaAwr = lookupGurps3ToEaba(iq) + (trade.AWR || 0);
   const eabaHlt = lookupGurps3ToEaba(ht) + (trade.HLT || 0);
-  const eabaWil = lookupGurps3ToEaba(wilSource) + (trade.WIL || 0);
+  const eabaWil = lookupGurps3ToEaba(wilSource) + (trade.WIL || 0) + strongWillPostConvMod;
 
   const attributes: Record<EabaAttrKey, number> = {
     STR: eabaStr,
@@ -1150,17 +1174,23 @@ export function convertGurps3eToEaba(input: GurpsManualInput): EabaConversionPre
     makeRow('HLT', 'HT', `HT ${ht}${trade.HLT ? ` (+${trade.HLT} from +4 adv trade)` : ''}`, ht, eabaHlt),
     makeRow(
       'WIL',
-      input.willFormula === 'strong_weak' ? 'IQ + Strong/Weak Will' : 'ceil((IQ+HT)/2)',
-      input.willFormula === 'strong_weak'
-        ? `IQ ${iq} ${input.strongWeakWillMod >= 0 ? `+${input.strongWeakWillMod}` : input.strongWeakWillMod} = ${wilSource}`
-        : `⌈(${iq}+${ht})/2⌉ = ${wilSource}`,
+      input.willFormula === 'compendia_wil'
+        ? 'GURPS Compendia Will'
+        : input.willFormula === 'strong_weak'
+          ? 'IQ + Strong/Weak Will'
+          : 'ceil((IQ+HT)/2)',
+      input.willFormula === 'compendia_wil'
+        ? `Compendia WIL ${wilAttr}${trade.WIL ? ` (+${trade.WIL} from +4 adv trade)` : ''}${strongWillPostConvMod ? ` (${strongWillPostConvMod > 0 ? `+${strongWillPostConvMod}` : strongWillPostConvMod} from Strong/Weak Will 2:1)` : ''}`
+        : input.willFormula === 'strong_weak'
+          ? `IQ ${iq} ${input.strongWeakWillMod >= 0 ? `+${input.strongWeakWillMod}` : input.strongWeakWillMod} = ${wilSource}`
+          : `⌈(${iq}+${ht})/2⌉ = ${wilSource}${strongWillPostConvMod ? ` (${strongWillPostConvMod > 0 ? `+${strongWillPostConvMod}` : strongWillPostConvMod} from Strong/Weak Will 2:1)` : ''}`,
       wilSource,
       eabaWil
     ),
     makeRow(
       'FATE',
-      'ceil((ST+DX)/2) + Magery',
-      `⌈(${st}+${dx})/2⌉${input.magicalFatigueBonus ? `+${input.magicalFatigueBonus}` : ''} → ${baseFateFromTable}${input.mageryLevel > 0 ? ` (Magery ${input.mageryLevel} min ${mageryMinFate})` : ''}`,
+      'ceil((ST+MagFatigue+DX)/2) + Magery',
+      `⌈(${st}${magicFatigue ? `+${magicFatigue}` : ''}+${dx})/2⌉ = ${baseFatigueSource} → ${baseFateFromTable}${input.mageryLevel > 0 ? ` (Magery ${input.mageryLevel} min ${mageryMinFate})` : ''}`,
       baseFatigueSource,
       finalFate,
       input.mageryLevel > 0
@@ -1191,16 +1221,16 @@ export function convertGurps3eToEaba(input: GurpsManualInput): EabaConversionPre
 
     if (rawSkillBonus >= 0) {
       skillBonusLabel = `+${rawSkillBonus}d`;
-      finalRollLabel = `${targetTotalDice}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(targetTotalDice, attrDiceInfo.pip);
     } else if (isLang && rawSkillBonus === -1) {
       languageExceptionApplied = true;
       skillBonusLabel = '+0d';
-      finalRollLabel = `${attrDice}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(attrDice, attrDiceInfo.pip);
       note = 'Language exception: within 1d of Awareness → +0d';
     } else {
       unskilled = true;
       skillBonusLabel = 'Unskilled (-1d)';
-      finalRollLabel = `${Math.max(0, attrDice - 1)}d+${attrDiceInfo.pip}`;
+      finalRollLabel = formatEabaDiceRoll(Math.max(0, attrDice - 1), attrDiceInfo.pip);
       note = `Target ${targetTotalDice}d+ < ${EABA_ATTR_LABELS[eabaAttr]} (${attrDiceInfo.label}) → Unskilled -1d`;
     }
 
@@ -1279,28 +1309,83 @@ export function convertGurps3eToEaba(input: GurpsManualInput): EabaConversionPre
     traits,
     equipmentSummary: [],
     combatConversionReminder:
-      'GURPS ↔ EABA Combat Scale (Conversions 3): 1d GURPS dmg ≈ 1d EABA (2d GURPS ≈ 2d+1 EABA, 6d ≈ 4d EABA); GURPS PD/DR scales directly into EABA Armor dice/rating.',
+      'GURPS ↔ EABA Combat Scale (Conversions 3, p. 1.3, round GURPS down): 1d→1d+0, 2d→2d+0, 3d→3d+0, 6d-1→4d+1, 7d→4d+2, 14d→6d+1. Armor: count (DR+PD) as GURPS pips (6 pips = 1d, 2 pips = +1; remainder 1 pushes "+2" up to next die "-1", e.g. 17 pips → 3d-1 → 2d+2; 37 pips → 6d+0 → 4d+1).',
     notes: input.notes || '',
   };
 
   return { eabaCharacter, specialBadges, corpsTieGroups: [] };
 }
 
+/** Exact Conversions 3 p. 1.3 GURPS Damage/Armor pip scale (6 pips = 1d, 2 pips = +1; 1 pip rem pushes +2 to next die -1, so Nd-1 = 6N-1 pips) */
+const GURPS_COMBAT_SCALE_P13: { gurpsPips: number; gurpsLabel: string; eabaLabel: string; example: string; corpsApprox: string; stApprox: string }[] = [
+  { gurpsPips: 6, gurpsLabel: '1d', eabaLabel: '1d+0', example: 'Light pistol / blade', corpsApprox: '2 DV', stApprox: '4–6 DV' },
+  { gurpsPips: 8, gurpsLabel: '1d+1', eabaLabel: '1d+1', example: 'Medium blade / light pistol', corpsApprox: '2–3 DV', stApprox: '6–7 DV' },
+  { gurpsPips: 11, gurpsLabel: '2d-1', eabaLabel: '1d+2', example: '.22 pistol', corpsApprox: '3 DV', stApprox: '8 DV' },
+  { gurpsPips: 12, gurpsLabel: '2d', eabaLabel: '2d+0', example: 'Heavy knife / .380', corpsApprox: '3–4 DV', stApprox: '9–10 DV' },
+  { gurpsPips: 14, gurpsLabel: '2d+1', eabaLabel: '2d+1', example: '9mm pistol', corpsApprox: '4 DV', stApprox: '11–12 DV' },
+  { gurpsPips: 17, gurpsLabel: '3d-1', eabaLabel: '2d+2', example: '.357 / 17-pip armor', corpsApprox: '5 DV', stApprox: '13–14 DV' },
+  { gurpsPips: 18, gurpsLabel: '3d', eabaLabel: '3d+0', example: '.44 Magnum', corpsApprox: '6 DV', stApprox: '16–18 DV' },
+  { gurpsPips: 22, gurpsLabel: '3d+2', eabaLabel: '3d+1', example: 'Heavy handgun / light carbine', corpsApprox: '7 DV', stApprox: '20 DV' },
+  { gurpsPips: 26, gurpsLabel: '4d+1', eabaLabel: '3d+2', example: '.30 carbine', corpsApprox: '8 DV', stApprox: '23 DV' },
+  { gurpsPips: 29, gurpsLabel: '5d-1', eabaLabel: '4d+0', example: 'Intermediate rifle', corpsApprox: '9 DV', stApprox: '26 DV' },
+  { gurpsPips: 35, gurpsLabel: '6d-1', eabaLabel: '4d+1', example: '5.56mm assault rifle', corpsApprox: '10 DV', stApprox: '30 DV' },
+  { gurpsPips: 40, gurpsLabel: '6d+2', eabaLabel: '4d+2', example: '7.62mm assault rifle', corpsApprox: '12 DV', stApprox: '36 DV' },
+  { gurpsPips: 44, gurpsLabel: '7d+1', eabaLabel: '5d+0', example: 'Heavy rifle', corpsApprox: '14 DV', stApprox: '42 DV' },
+  { gurpsPips: 54, gurpsLabel: '9d', eabaLabel: '5d+1', example: 'Magnum sniper', corpsApprox: '16 DV', stApprox: '48 DV' },
+  { gurpsPips: 62, gurpsLabel: '10d+1', eabaLabel: '5d+2', example: '.460 Magnum', corpsApprox: '18 DV', stApprox: '54 DV' },
+  { gurpsPips: 71, gurpsLabel: '12d-1', eabaLabel: '6d+0', example: 'Anti-materiel', corpsApprox: '20 DV', stApprox: '60 DV' },
+  { gurpsPips: 84, gurpsLabel: '14d', eabaLabel: '6d+1', example: '12.7mm machine gun', corpsApprox: '24 DV', stApprox: '72 DV' },
+];
+
+/** Convert GURPS armor (DR + PD) total pips to GURPS die equivalent & EABA Armor per Conversions 3 p. 1.3 */
+export function gurpsArmorPipsToEaba(drPlusPd: number): { gurpsDiceLabel: string; eabaArmor: string } {
+  const pips = Math.max(0, Math.floor(Number(drPlusPd) || 0));
+  const fullDice = Math.floor(pips / 6);
+  const rem = pips % 6;
+  let dispDice = fullDice;
+  let dispMod = Math.floor(rem / 2);
+  let effectivePips = fullDice * 6 + dispMod * 2;
+  // Conversions 3 p. 1.3: remainder of 1 pushes "+2" up to next highest die type with "-1" (e.g. 17 pips -> 3d-1, whereas 16 pips stays 2d+2)
+  if (rem === 5) {
+    dispDice = fullDice + 1;
+    dispMod = -1;
+    effectivePips = dispDice * 6 - 1;
+  }
+  const gurpsDiceLabel =
+    dispMod === 0 ? `${dispDice}d` : dispMod > 0 ? `${dispDice}d+${dispMod}` : `${dispDice}d${dispMod}`;
+  let matched = GURPS_COMBAT_SCALE_P13[0];
+  for (const row of GURPS_COMBAT_SCALE_P13) {
+    if (effectivePips >= row.gurpsPips) matched = row;
+    else break;
+  }
+  return {
+    gurpsDiceLabel,
+    eabaArmor: effectivePips < GURPS_COMBAT_SCALE_P13[0].gurpsPips ? '0d+2 or less' : matched.eabaLabel,
+  };
+}
+
 export const GURPS_EABA_DAMAGE_ARMOR_TABLE = [
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: '1d-2 cr / imp (light)', eabaMetric: '1d-1', corpsMetric: '1–2 DV', spacetimeMetric: '2–3 DV' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: '1d dmg (pistol / sword)', eabaMetric: '1d+1', corpsMetric: '3 DV', spacetimeMetric: '4–5 DV' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: '2d dmg (heavy pistol / bow)', eabaMetric: '2d+1', corpsMetric: '5 DV', spacetimeMetric: '8–10 DV' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: '3d dmg (carbine / rifle)', eabaMetric: '3d+0', corpsMetric: '7 DV', spacetimeMetric: '12–14 DV' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: '5d dmg (battle rifle)', eabaMetric: '3d+2', corpsMetric: '9 DV', spacetimeMetric: '18–20 DV' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: 'DR 2–4 (Leather / Kevlar vest)', eabaMetric: 'Armor 1d–1d+2', corpsMetric: 'AV 3–5', spacetimeMetric: 'AV 5–8' },
-  { sourceSystem: 'GURPS / Conversions 3', sourceMetric: 'DR 12–18 (Tac Vest / Plate)', eabaMetric: 'Armor 2d+2–3d', corpsMetric: 'AV 8–11', spacetimeMetric: 'AV 14–18' },
+  ...GURPS_COMBAT_SCALE_P13.map((row) => ({
+    sourceSystem: 'GURPS (Conversions 3 p. 1.3)',
+    sourceMetric: `${row.gurpsLabel} (${row.example})`,
+    eabaMetric: row.eabaLabel,
+    corpsMetric: row.corpsApprox,
+    spacetimeMetric: row.stApprox,
+  })),
+  {
+    sourceSystem: 'GURPS Armor (Conversions 3 p. 1.3)',
+    sourceMetric: 'Armor (DR + PD) pips: 6=1d, 2=+1, rem 1 pushes +2→next d-1 (e.g. 17→3d-1, 37→6d)',
+    eabaMetric: '17 pips→2d+2 · 37 pips→4d+1',
+    corpsMetric: 'Round GURPS down',
+    spacetimeMetric: '3G3 scale',
+  },
 ];
 
 export const D20_DAMAGE_ARMOR_TABLE = [
   { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d4–1d6 weapon', eabaMetric: '1d+0 to 1d+1', corpsMetric: '2–3 DV (sqrt)', spacetimeMetric: '6–9 DV (×3)' },
   { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '1d8+3 to 2d6+7', eabaMetric: '2d+0 to 2d+2', corpsMetric: '3–4 DV (sqrt)', spacetimeMetric: '9–12 DV (×3)' },
   { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: '6d10 to 40d6 spell/breath', eabaMetric: '3d+1 to 5d+0', corpsMetric: '6–12 DV (sqrt)', spacetimeMetric: '18–36 DV (×3)' },
-  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Weapon +N', eabaMetric: '+ceil(N/2) dmg & +N Hits', corpsMetric: '+ceil(N/2) DV', spacetimeMetric: '+ceil(N/2)×3 DV' },
+  { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Weapon +N', eabaMetric: '+⌈N/2⌉ pips dmg, +N Armor & +N Hits', corpsMetric: '+⌈N/2⌉ DV', spacetimeMetric: '+⌈N/2⌉×3 DV' },
   { sourceSystem: 'PF1 / d20 (Conversions 2)', sourceMetric: 'Magic Armor +N', eabaMetric: '+N Armor & +N Hits', corpsMetric: '+N AV (Soak)', spacetimeMetric: '+N×1.5–2 AV' },
 ];
 
@@ -1923,8 +2008,9 @@ export function manualEabaToCharacter(m: EabaManualInput): EabaCharacter {
   });
   const skills: EabaConvertedSkill[] = (m.skills || []).map((sk) => {
     const attrVal = m.attrs[sk.attr] ?? 6;
-    const attrDice = Math.max(0, Math.floor(attrVal / 3));
-    const attrPip = attrVal >= 0 ? attrVal % 3 : 0;
+    const attrDiceInfo = eabaLevelToDice(attrVal);
+    const attrDice = Math.max(0, attrDiceInfo.dice);
+    const attrPip = attrDiceInfo.pip;
     const isLang = Boolean(sk.isLanguage || isLanguageSkillName(sk.name));
     const bonus = Math.round(sk.bonusDice);
     const unskilled = bonus < 0;
@@ -1941,7 +2027,7 @@ export function manualEabaToCharacter(m: EabaManualInput): EabaCharacter {
       targetTotalDice: totalDice,
       rawSkillBonus: bonus,
       skillBonusLabel: unskilled ? 'Unskilled (-1d)' : `+${bonus}d`,
-      finalRollLabel: `${totalDice}d+${attrPip}`,
+      finalRollLabel: formatEabaDiceRoll(totalDice, attrPip),
       unskilled,
       isLanguage: isLang,
       languageExceptionApplied: false,

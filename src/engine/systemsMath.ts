@@ -221,14 +221,14 @@ export function calcExplosion(v: ExplosionInput): CalcResult {
   const sfDiaMm = Math.max(2, v.warheadDiaMm * 0.25);
   const sfEnergyJ = energyJ * 0.25;
   const sfDv3 = Math.sqrt((sfEnergyJ * 0.735) / (sfDiaMm / 10));
-  const sfDvCorps = Math.round(sfDv3 / 3);
+  const sfDvCorps = Math.floor(sfDv3 / 3);
 
   // Fragmentation (3G3 p. 25: 60mm sphere = 113cc scaled by (vol/113)^0.67)
   const baseFragCount = FRAG_BASE_60MM[v.fragSizeMm] || 700;
   const fragCount = Math.max(1, Math.round(baseFragCount * Math.pow(volCc / 113, 0.67)));
   const fragEnergyEach = energyJ / fragCount;
   const fragDv3 = Math.sqrt((fragEnergyEach * 0.735) / (v.fragSizeMm / 10));
-  const fragDvCorps = Math.max(1, Math.floor(Math.round(fragDv3 / 3) / 2));
+  const fragDvCorps = Math.max(1, Math.floor(Math.floor(fragDv3 / 3) / 2));
   const fragHitsAt = (d: number) => r(fragCount / (25 * d * d), 1);
 
   // Complete munition weight, fuse & estimated Cr cost
@@ -289,7 +289,7 @@ export function calcExplosion(v: ExplosionInput): CalcResult {
     if (v.shapedCharge) {
       rows.push(
         { type: 'section', label: 'Shaped Charge / HEAT Jet (CORPS p. 70 & 3G3 p. 24)' },
-        { type: 'data', label: '3G3 Shaped Charge DV (AP)', value: `${r(g3ShapedDv, 0)} 3G3 DV → ${Math.round(g3ShapedDv / 3)} CORPS DV (AP, cap ${r(g3ShapedCap, 0)})`, accent: true },
+        { type: 'data', label: '3G3 Shaped Charge DV (AP)', value: `${r(g3ShapedDv, 0)} 3G3 DV → ${Math.floor(g3ShapedDv / 3)} CORPS DV (AP, cap ${r(g3ShapedCap, 0)})`, accent: true },
         { type: 'data', label: 'CORPS Rule-of-Thumb Shaped Charge', value: `${corpsShapedDv} DV (×100 contact DV, AP vs single contact point)` }
       );
     }
@@ -1144,7 +1144,9 @@ export const POWER_PLANT_PRESETS: { name: string; input: PowerPlantInput }[] = [
 
 export function calcPowerPlant(v: PowerPlantInput): CalcResult {
   const tl = Math.max(1, Math.min(19, Math.round(v.tl || 10)));
-  const perPlantKw = Math.max(0.1, v.outputKw || 10);
+  const isMagicPlant = v.specialPlant === 'magic';
+  const magicPow = Math.max(1, Math.round(v.magicPow || 10));
+  const perPlantKw = isMagicPlant && magicPow > 0 ? magicPow * magicPow : Math.max(0.1, v.outputKw || 10);
   const count = Math.max(1, Math.min(12, Math.round(v.plantCount || 1)));
   const totalRatedKw = perPlantKw * count;
   const endH = Math.max(0, v.enduranceH || 0);
@@ -1210,21 +1212,27 @@ export function calcPowerPlant(v: PowerPlantInput): CalcResult {
     singlePlantVolM3 = singlePlantMassKg / 1000;
     singlePlantCost = singlePlantMassKg * 200;
   } else if (sp.id === 'magic') {
-    // VDS p. 22: Magic plant output = POW² × 1000 W (1 kW × POW²), negligible mass/fuel
-    const mPow = Math.max(1, Math.round(v.magicPow || 10));
-    const magicKw = mPow * mPow;
-    magicOutputNote = `POW ${mPow} → ${magicKw.toLocaleString()} kW (${r(magicKw / 1000, 2)} MW) arcane core`;
-    singlePlantMassKg = Math.max(1, perPlantKw * 2);
-    singlePlantVolM3 = singlePlantMassKg / 1000;
-    singlePlantCost = perPlantKw * 500;
-  } else {
-    const bioMult = sp.id === 'bio_bred' ? 1.5 : 1.0;
-    singlePlantMassKg = (perPlantKw * 1000) / Math.max(1, wPerKg * bioMult);
+    // VDS p. 22: Magic plant output = POW² kW, uses standard tier power-to-weight at ×10 cost (matches vehicleMath.ts)
+    const magicKw = magicPow * magicPow;
+    magicOutputNote = `POW ${magicPow} → ${magicKw.toLocaleString()} kW (${r(magicKw / 1000, 2)} MW) arcane core`;
+    singlePlantMassKg = (perPlantKw * 1000) / Math.max(1, wPerKg);
     singlePlantVolM3 = singlePlantMassKg / (v.cramped ? 2000 : 1000);
     singlePlantCost =
       singlePlantMassKg *
       baseTier.costPerKg *
-      (sp.id === 'bio_bred' ? 4 : sp.id === 'undead' ? 2 : 1) *
+      10 *
+      (v.boost ? 1.5 : 1) *
+      (v.tweak ? 1.5 : 1) *
+      Math.pow(2, v.durabilityShift || 0);
+  } else {
+    // VDS p. 22: Bio-bred living engines use fixed 13 w/kg multiplier (TL1-equivalent biologic baseline ×13, matches vehicleMath.ts)
+    const effWPerKg = sp.id === 'bio_bred' ? effTl * effTl * 13 : wPerKg;
+    singlePlantMassKg = (perPlantKw * 1000) / Math.max(1, effWPerKg);
+    singlePlantVolM3 = singlePlantMassKg / (v.cramped ? 2000 : 1000);
+    singlePlantCost =
+      singlePlantMassKg *
+      baseTier.costPerKg *
+      (sp.id === 'bio_bred' ? 2 : sp.id === 'undead' ? 2 : 1) *
       (v.boost ? 1.5 : 1) *
       (v.tweak ? 1.5 : 1) *
       Math.pow(2, v.durabilityShift || 0);
@@ -3507,8 +3515,8 @@ export function calcVehicleCombat(v: VehicleCombatInput): CalcResult {
 
   // 3. Ramming Resolver (VDS p. 99)
   const ramSpd = Math.max(0, v.ramSpeedMs || 0);
-  // CORPS falling/impact DV ≈ speed(m/s) / 2 (e.g. 20 m/s = 10 DV, 40 m/s = 20 DV)
-  const baseImpactDv = Math.max(1, Math.round(ramSpd * 0.5));
+  // CORPS p. 93 / VDS p. 99: falling/collision impact DV = ceil(v / sqrt(20)) (matches vehicleMath.ts)
+  const baseImpactDv = ramSpd > 0 ? Math.max(1, Math.ceil(ramSpd / Math.sqrt(20))) : 0;
   const rammerSize = Math.max(-8, Math.min(-1, Math.round(v.rammerSizeMod || -2)));
   const rammerTough = VEH_TOUGHNESS_BY_SIZE[rammerSize] || VEH_TOUGHNESS_BY_SIZE[-2];
   const ramDvOnTarget = Math.round(baseImpactDv / rammerTough.mult);

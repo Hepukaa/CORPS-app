@@ -1005,7 +1005,7 @@ const ModifierBlockEditor: React.FC<{
                 {(mods.customEnhancements || []).map((cenh, idx) => (
                   <div
                     key={cenh.id}
-                    className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                    className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
                   >
                     <input
                       type="text"
@@ -1018,7 +1018,7 @@ const ModifierBlockEditor: React.FC<{
                         })
                       }
                       placeholder={`Enhancement #${idx + 1} (e.g. Armor Piercing)…`}
-                      className="col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                      className="col-span-2 sm:col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                     />
                     <input
                       type="text"
@@ -1031,9 +1031,9 @@ const ModifierBlockEditor: React.FC<{
                         })
                       }
                       placeholder="Custom value (e.g. ½ AV, +2 DV)…"
-                      className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                      className="col-span-2 sm:col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                     />
-                    <div className="col-span-3 flex items-center gap-1">
+                    <div className="col-span-1 sm:col-span-3 flex items-center gap-1">
                       <span className="text-[10px] text-[var(--accent)] font-mono-num font-bold shrink-0">+SP</span>
                       <CompactNumInput
                         ariaLabel={`Custom enhancement ${idx + 1} SP cost`}
@@ -1057,7 +1057,7 @@ const ModifierBlockEditor: React.FC<{
                           customEnhancements: (mods.customEnhancements || []).filter((c) => c.id !== cenh.id),
                         })
                       }
-                      className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      className="col-span-1 flex justify-end sm:justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer p-1"
                       title="Remove custom enhancement"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1094,7 +1094,7 @@ const ModifierBlockEditor: React.FC<{
                 {(mods.customLimitations || []).map((clim, idx) => (
                   <div
                     key={clim.id}
-                    className="grid grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
+                    className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center p-1.5 bg-[var(--bg-well)] border border-[var(--border-line)]"
                   >
                     <input
                       type="text"
@@ -1107,7 +1107,7 @@ const ModifierBlockEditor: React.FC<{
                         })
                       }
                       placeholder={`Limitation #${idx + 1} (e.g. Only at Night)…`}
-                      className="col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                      className="col-span-2 sm:col-span-5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                     />
                     <input
                       type="text"
@@ -1120,9 +1120,9 @@ const ModifierBlockEditor: React.FC<{
                         })
                       }
                       placeholder="Custom value / condition…"
-                      className="col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
+                      className="col-span-2 sm:col-span-3 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
                     />
-                    <div className="col-span-3 flex items-center gap-1">
+                    <div className="col-span-1 sm:col-span-3 flex items-center gap-1">
                       <span className="text-[10px] text-[var(--ok)] font-mono-num font-bold shrink-0">−SP</span>
                       <CompactNumInput
                         ariaLabel={`Custom limitation ${idx + 1} SP discount`}
@@ -1146,7 +1146,7 @@ const ModifierBlockEditor: React.FC<{
                           customLimitations: (mods.customLimitations || []).filter((c) => c.id !== clim.id),
                         })
                       }
-                      className="col-span-1 flex justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      className="col-span-1 flex justify-end sm:justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer p-1"
                       title="Remove custom limitation"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1524,9 +1524,9 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 min-w-0 max-w-full">
         {/* LEFT COLUMN: Configuration */}
-        <div className="xl:col-span-8 space-y-3">
+        <div className="xl:col-span-8 min-w-0 max-w-full space-y-3">
           {/* 1. Core Power Selection & Campaign Multipliers */}
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -2342,7 +2342,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
         </div>
 
         {/* RIGHT COLUMN: Live Ledger & Conditional States Summary */}
-        <div className="xl:col-span-4 space-y-3">
+        <div className="xl:col-span-4 min-w-0 max-w-full space-y-3">
           <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3 space-y-2.5 sticky top-2">
             <div className="border-b border-[var(--border-line)] pb-2">
               <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent)]">

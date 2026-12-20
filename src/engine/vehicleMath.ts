@@ -3189,7 +3189,7 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
     const netAuxFinal = Math.max(0, auxKw + activeJumpFinal - auxPlantElecKw);
     const motiveFinal = Math.max(0, outputKw - netAuxFinal);
     const wingDragFinal = wingAreaM2 > 0 ? wingAreaM2 * 2 : 0;
-    const effDriveFinal = Math.max(0, motiveFinal - wingDragFinal - (drive.id === 'hover' ? hoverLiftKw : 0));
+    const effDriveFinal = Math.max(0, motiveFinal - wingDragFinal - spoilerDragKw - (drive.id === 'hover' ? hoverLiftKw : 0));
     const towPowerW = effDriveFinal * 1000;
     const gContactFinal = Math.max(-3, Math.min(3, inp.groundContact || 0));
     const towStrmIdx = Math.min(effStrmIdx, Math.max(0, Math.min(4, Math.round(inp.towedStreamline || 0))));
@@ -3217,7 +3217,8 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
       towTurnMode = Math.max(1, Math.round(towAccelMs2));
     } else if (drive.id === 'antigrav') {
       const baseAg = Math.sqrt(Math.max(0, towPowerW) * combMassKg * 0.1) / (combMassKg * 0.5);
-      const proxMult = medium.id === 'vacuum' ? 1.0 : 4.0;
+      const towAgAltOpt = ANTIGRAV_ALT_OPTS.find((a) => a.id === (inp.antigravAlt || 0)) || ANTIGRAV_ALT_OPTS[0];
+      const proxMult = towAgAltOpt.mult > 0 ? towAgAltOpt.mult : medium.id === 'vacuum' ? 1.0 : 4.0;
       const hoverSub = medium.id === 'vacuum' ? 0 : 10;
       towAccelMs2 = Math.max(0, baseAg * proxMult - hoverSub);
       towDecelMs2 = Math.max(0.5, towAccelMs2);
@@ -3700,7 +3701,7 @@ export function calcVehicle(inp: VehicleInput): VehicleResult {
   rows.push({
     type: 'data',
     label: 'Charter, Insurance, Tax & Resale (VDS p. 105)',
-    value: `Charter ~${Math.round(totalCost * 0.002).toLocaleString()} Cr/day (0.2%) · Ins. ~${Math.round(totalCost * 0.001).toLocaleString()} Cr/day (0.1%) · Tax ${Math.round(totalCost * 0.02).toLocaleString()} Cr/yr (2%) · Yr1/Yr5 Resale ${Math.round(totalCost * 0.8).toLocaleString()} / ${Math.round(totalCost * Math.pow(0.8, 5)).toLocaleString()} Cr`,
+    value: `Charter ~${Math.round(totalCost * 0.002).toLocaleString()} Cr/day (0.2%) · Ins. ~${Math.round(totalCost * 0.001).toLocaleString()} Cr/mo (0.1%) · Tax ${Math.round(totalCost * 0.02).toLocaleString()} Cr/yr (2%) · Yr1/Yr5 Resale ${Math.round(totalCost * 0.8).toLocaleString()} / ${Math.round(totalCost * Math.pow(0.8, 5)).toLocaleString()} Cr`,
   });
   if (isVacuumSpaceDrive && accelMs2 > 0.01) {
     const moonHrs = (2 * Math.sqrt(4e8 / accelMs2)) / 3600;

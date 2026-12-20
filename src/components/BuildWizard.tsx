@@ -1324,7 +1324,7 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
               )}
 
               {/* Full Specification Table */}
-              <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-x-auto">
                 <table className="w-full border-collapse text-sm">
                   <tbody>
                     {rows.map((row, i) => {

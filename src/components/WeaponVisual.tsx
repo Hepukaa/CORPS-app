@@ -170,7 +170,7 @@ export const WeaponVisual: React.FC<WeaponVisualProps> = ({ hud }) => {
       {hud.relRow !== undefined && (
         <div className="mt-2 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1 text-xs">
           <span className="sm:w-20 shrink-0 text-[var(--ink-muted)]">Reliability</span>
-          <div className="grid grid-cols-6 gap-1 flex-1 min-w-[160px] font-mono-num">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 flex-1 min-w-0 w-full sm:w-auto font-mono-num">
             {REL_LABELS.map((lbl, idx) => {
               const active = idx === hud.relRow;
               const highRisk = idx >= 4;

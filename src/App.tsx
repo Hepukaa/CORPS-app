@@ -5099,21 +5099,21 @@ function WorkbenchApp() {
   }, [tab, sysSub]);
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-main)]">
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-main)]">
       {/* Top Field Workbench Header */}
       <header ref={headerRef} className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)]">
-        <div className="w-full max-w-[2560px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="w-full max-w-[2560px] mx-auto px-2.5 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 max-w-full">
             <button
               type="button"
               onClick={() => setWorkspaceMode('start')}
-              className="text-sm sm:text-base font-bold tracking-tight text-[var(--ink-main)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
+              className="text-sm sm:text-base font-bold tracking-tight text-[var(--ink-main)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap shrink-0"
             >
               3G3 &amp; CORPS Workbench
             </button>
 
             {/* 8-Way Top-Level Workspace Switcher */}
-            <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
+            <div className="flex flex-nowrap sm:flex-wrap items-stretch overflow-x-auto no-scrollbar max-w-full border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
                   ['start', 'Start'],
@@ -5135,7 +5135,7 @@ function WorkbenchApp() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setWorkspaceMode(mode)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium cursor-pointer border-r last:border-r-0 border-[var(--border-line)] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-xs font-medium cursor-pointer border-r last:border-r-0 border-[var(--border-line)] whitespace-nowrap shrink-0 touch-manipulation transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
@@ -5154,7 +5154,7 @@ function WorkbenchApp() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
             <PWAInstallButton compact />
             {user ? (
               <button
@@ -5452,7 +5452,7 @@ function WorkbenchApp() {
             aria-label="Forge sections"
             className="border-t border-[var(--border-line)] bg-[var(--bg-well)]"
           >
-            <div className="w-full max-w-[2560px] mx-auto px-3 sm:px-5 py-1 flex flex-wrap items-center gap-1">
+            <div className="w-full max-w-[2560px] mx-auto px-2.5 sm:px-5 py-1 flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto no-scrollbar">
               {TABS.map((t) => {
                 const active = !wizardOpen && tab === t.key;
                 const baseLbl = t.shortLabel || t.label;
@@ -5492,8 +5492,8 @@ function WorkbenchApp() {
         }`}
       >
         <main
-          className={`w-full max-w-[2560px] mx-auto pl-3 sm:pl-5 ${
-            sidebarOpen && sidebarSticky ? 'pr-8 sm:pr-5' : 'pr-8 sm:pr-9'
+          className={`w-full max-w-[2560px] min-w-0 overflow-x-clip mx-auto pl-2.5 sm:pl-5 ${
+            sidebarOpen && sidebarSticky ? 'pr-5 sm:pr-5' : 'pr-6 sm:pr-9'
           } pt-3 sm:pt-4 ${workspaceMode === 'forge' ? 'pb-24 lg:pb-6' : 'pb-8'}`}
         >
         {workspaceMode === 'start' ? (
@@ -6048,13 +6048,13 @@ function WorkbenchApp() {
         )}
 
         {/* Compact Workspace Utility Toolbar */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pb-2.5 mb-3 border-b border-[var(--border-line)]">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pb-2.5 mb-3 border-b border-[var(--border-line)] min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] min-w-0 max-w-full">
             <span className="hidden sm:inline font-mono-num whitespace-nowrap">3G3 v1.1 · CORPS &amp; VDS 1.0</span>
             {activeForgePresets.length > 0 && (
               <>
                 <span className="hidden sm:inline" aria-hidden="true">·</span>
-                <label className="inline-flex items-center gap-1.5">
+                <label className="inline-flex items-center gap-1.5 min-w-0 max-w-full flex-1 sm:flex-initial">
                   <span className="shrink-0 font-medium">Preset:</span>
                   <select
                     aria-label="Load Forge Preset"
@@ -6065,7 +6065,7 @@ function WorkbenchApp() {
                         activeForgePresets[idx].apply();
                       }
                     }}
-                    className="px-2.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] focus:outline-none focus:border-[var(--accent)] max-w-[240px] cursor-pointer"
+                    className="px-2.5 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] focus:outline-none focus:border-[var(--accent)] min-w-0 w-full sm:w-auto max-w-full sm:max-w-[240px] cursor-pointer"
                   >
                     <option value="">Choose a preset ({activeForgePresets.length})…</option>
                     {activeForgePresets.map((p, idx) => (
@@ -6079,7 +6079,7 @@ function WorkbenchApp() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
             <button
               type="button"
               onClick={() => {
@@ -6345,12 +6345,12 @@ function WorkbenchApp() {
 
         {/* Asymmetric 2-Column Split Console (desktop side-by-side; mobile pane-switched) */}
         {!isFullWidthForgeTab && (
-        <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-5 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-5 items-start min-w-0 max-w-full">
           {/* Left Parameter Controls */}
           <section
             className={`${
               mobilePane === 'params' ? 'block' : 'hidden lg:block'
-            } border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 sm:p-4`}
+            } min-w-0 max-w-full border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 sm:p-4`}
           >
             <div className="flex items-baseline justify-between gap-2 pb-2 mb-3 border-b border-[var(--border-line)]">
               <h2 className="text-sm font-semibold text-[var(--ink-main)]">
@@ -6586,21 +6586,23 @@ function WorkbenchApp() {
                         </button>
                       </div>
                     </div>
-                    <table className="w-full border-collapse text-sm">
-                      <tbody>
-                        {tlCard.stats.map(([label, val], idx) => (
-                          <tr key={idx} className="border-b border-[var(--border-line)] last:border-b-0">
-                            <td className="px-3 py-1.5 text-xs text-[var(--ink-muted)] w-[45%]">{label}</td>
-                            <td className="px-3 py-1.5 font-mono-num text-xs font-semibold text-[var(--ink-main)]">{val}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="w-full overflow-x-auto">
+                      <table className="w-full border-collapse text-sm">
+                        <tbody>
+                          {tlCard.stats.map(([label, val], idx) => (
+                            <tr key={idx} className="border-b border-[var(--border-line)] last:border-b-0">
+                              <td className="px-3 py-1.5 text-xs text-[var(--ink-muted)] w-[45%]">{label}</td>
+                              <td className="px-3 py-1.5 font-mono-num text-xs font-semibold text-[var(--ink-main)] break-words">{val}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 );
               })()
             ) : (
-            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] overflow-x-auto">
               <table className="w-full border-collapse text-sm">
                 <tbody>
                   {rows.map((row, i) => {
@@ -8671,7 +8673,7 @@ const VehicleForm: React.FC<{
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-5 gap-1 text-[11px]">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-1 text-[11px]">
                     <label className="block">
                       <span className="text-[var(--ink-muted)]">Qty</span>
                       <CompactNumInput

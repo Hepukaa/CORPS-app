@@ -990,7 +990,14 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                                 {sk.isFree ? ' · Free' : ''})
                               </span>
                             </span>
-                            <span className="font-mono-num font-bold text-[var(--accent)]">Lvl {sk.level}</span>
+                            <span className="font-mono-num font-bold text-[var(--accent)]">
+                              Lvl {sk.effectiveLevel}
+                              {sk.powerSkillBoost !== 0 && (
+                                <span className="ml-1 text-[10px] font-normal text-[var(--ink-muted)]">
+                                  (base {sk.level} {sk.powerSkillBoost > 0 ? `+${sk.powerSkillBoost}` : sk.powerSkillBoost})
+                                </span>
+                              )}
+                            </span>
                           </div>
                           {sk.secondaryComputed.length > 0 && (
                             <div className="mt-1 pl-3 space-y-0.5 text-[11px]">
@@ -998,14 +1005,14 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                                 <div key={sec.id}>
                                   <span className="text-[var(--ink-main)]">↳ {sec.name}</span>{' '}
                                   <span className="font-mono-num text-[var(--ink-muted)]">
-                                    ({sk.level}+{sec.level} = <strong>{sk.level + sec.level}</strong>)
+                                    ({sk.effectiveLevel}+{sec.level} = <strong>{sec.totalLevel}</strong>)
                                   </span>
                                   {sec.tertiaryComputed.length > 0 && (
                                     <div className="pl-3 text-[10px] text-[var(--ink-muted)]">
                                       {sec.tertiaryComputed.map((ter) => (
                                         <div key={ter.id}>
-                                          ↳ {ter.name} ({sk.level + sec.level}+{ter.level} ={' '}
-                                          <strong>{sk.level + sec.level + ter.level}</strong>)
+                                          ↳ {ter.name} ({sec.totalLevel}+{ter.level} ={' '}
+                                          <strong>{ter.totalLevel}</strong>)
                                         </div>
                                       ))}
                                     </div>

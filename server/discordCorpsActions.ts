@@ -96,6 +96,8 @@ interface CharEquipmentState {
   soak?: number;
   bt?: number;
   hardened?: boolean;
+  isShield?: boolean;
+  coveredLimbs?: CorpsHitLocKey[];
   locArmor?: Partial<Record<CorpsHitLocKey, { soak: number; bt: number }>>;
   weaponAv?: number;
   avPer10mm?: number;
@@ -445,7 +447,7 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
   stunWilMod: number;
   stunWilModSource: string | null;
 } {
-  let toughnessMult = 1.0;
+  let multDelta = 0;
   let hasPainTolerance = false;
   let stunWilMod = 0;
   let stunWilModSource: string | null = null;
@@ -454,7 +456,8 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
     const rawName = String(trait?.name || '').trim();
     const n = rawName.toLowerCase();
     const notes = String(trait?.notes || '').toLowerCase();
-    const ap = safeParseNum(trait?.ap, 0);
+    const totalPts =
+      Math.abs(safeParseNum(trait?.ap, 0)) + Math.abs(safeParseNum((trait as { sp?: unknown })?.sp, 0));
 
     if (/pain\s*tol/.test(n)) {
       hasPainTolerance = true;
@@ -465,36 +468,36 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
       if (multMatch) {
         const parsedMult = Number(multMatch[1]);
         if (parsedMult > 0 && parsedMult < 1) {
-          toughnessMult = Math.max(0.1, parsedMult);
+          const lvl = Math.max(1, Math.min(9, Math.round((1 - parsedMult) / 0.1)));
+          multDelta -= lvl * 0.1;
         }
       } else {
         const lvlMatch = n.match(/tough(?:ness)?[-\s]*(\d+)/i);
+        // CORPS Basic p. 27: Toughness costs 5 AP or SP per level (−0.1 mult each, max 9 levels = ×0.1)
         const lvl = lvlMatch
-          ? Math.max(1, parseInt(lvlMatch[1], 10))
-          : Math.abs(ap) >= 35
-            ? 3
-            : Math.abs(ap) >= 15
-              ? 2
-              : 1;
-        toughnessMult = Math.max(0.1, Math.round((1 - 0.1 * lvl) * 10) / 10);
+          ? Math.max(1, Math.min(9, parseInt(lvlMatch[1], 10)))
+          : totalPts > 0
+            ? Math.max(1, Math.min(9, Math.round(totalPts / 5)))
+            : 1;
+        multDelta -= lvl * 0.1;
       }
     } else if (/\bfrail(?:ness)?\b/.test(n)) {
       const multMatch = n.match(/[×x]\s*(1\.\d+|[2-9](?:\.\d+)?)/i);
       if (multMatch) {
         const parsedMult = Number(multMatch[1]);
         if (parsedMult > 1) {
-          toughnessMult = Math.round(parsedMult * 10) / 10;
+          const lvl = Math.max(1, Math.round((parsedMult - 1) / 0.1));
+          multDelta += lvl * 0.1;
         }
       } else {
         const lvlMatch = n.match(/frail(?:ness)?[-\s]*(\d+)/i);
+        // CORPS Basic p. 22: Frailness grants 5 AP or SP per level (+0.1 mult each)
         const lvl = lvlMatch
           ? Math.max(1, parseInt(lvlMatch[1], 10))
-          : Math.abs(ap) >= 15
-            ? 3
-            : Math.abs(ap) >= 10
-              ? 2
-              : 1;
-        toughnessMult = Math.round((1 + 0.1 * lvl) * 10) / 10;
+          : totalPts > 0
+            ? Math.max(1, Math.round(totalPts / 5))
+            : 1;
+        multDelta += lvl * 0.1;
       }
     }
 
@@ -515,6 +518,7 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
     }
   }
 
+  const toughnessMult = Math.max(0.1, Math.round((1.0 + multDelta) * 10) / 10);
   return { toughnessMult, hasPainTolerance, stunWilMod, stunWilModSource };
 }
 
@@ -648,12 +652,31 @@ function computeActiveArmorForLoc(
   calledShot: CalledShot = 'none',
 ): { soak: number; bt: number } {
   const hl = state.hitLocs?.[loc];
-  let soak = calledShot === 'eye' ? 0 : safeParseNum(hl?.modSoak, 0) + safeParseNum(hl?.manualArmor, 0);
-  let bt = calledShot === 'eye' ? 0 : safeParseNum(hl?.modBt, 0);
+  const wb = state.hitLocs?.wholeBody;
+  // Use modSoak when explicitly set, falling back to legacy manualArmor (never sum both!)
+  const ownModSoak =
+    hl?.modSoak !== undefined && hl?.modSoak !== null
+      ? safeParseNum(hl.modSoak, 0)
+      : safeParseNum(hl?.manualArmor, 0);
+  const ownModBt = safeParseNum(hl?.modBt, 0);
+  const wbModSoak =
+    loc !== 'wholeBody'
+      ? wb?.modSoak !== undefined && wb?.modSoak !== null
+        ? safeParseNum(wb.modSoak, 0)
+        : safeParseNum(wb?.manualArmor, 0)
+      : 0;
+  const wbModBt = loc !== 'wholeBody' ? safeParseNum(wb?.modBt, 0) : 0;
+
+  const manualSoak = calledShot === 'eye' ? 0 : ownModSoak + wbModSoak;
+  const manualBt = calledShot === 'eye' ? 0 : ownModBt + wbModBt;
+
+  let equipSoak = 0;
+  let equipBt = 0;
+  const bodyLimbKeys: CorpsHitLocKey[] = ['head', 'torso', 'rArm', 'lArm', 'abdomen', 'rLeg', 'lLeg'];
 
   for (const eq of state.equipment || []) {
     const r = resolveReadiness(eq);
-    if (r !== 'drawn' || eq.slot === 'stowed' || eq.slot === 'carried') continue;
+    if (r !== 'drawn' || eq.slot === 'stowed' || eq.slot === 'carried' || eq.isShield) continue;
 
     // Eye bypasses unsealed armor; Face bypasses "All but face" armor (CORPS p. 130)
     if (loc === 'head') {
@@ -661,28 +684,46 @@ function computeActiveArmorForLoc(
       if (calledShot === 'face' && armorExcludesFace(eq)) continue;
     }
 
+    if (Array.isArray(eq.coveredLimbs)) {
+      if (loc === 'wholeBody') {
+        if (!bodyLimbKeys.every((k) => eq.coveredLimbs!.includes(k))) continue;
+      } else if (!eq.coveredLimbs.includes(loc)) {
+        continue;
+      }
+    }
+
     if (eq.locArmor && Object.keys(eq.locArmor).length > 0) {
       const specific =
         eq.locArmor[loc] ??
+        (loc !== 'wholeBody' && !Array.isArray(eq.coveredLimbs) ? eq.locArmor.wholeBody : undefined) ??
         (loc === 'wholeBody' && eq.slot === 'full_suit' ? eq.locArmor.torso : undefined);
       if (specific) {
-        soak += safeParseNum(specific.soak, 0);
-        bt += safeParseNum(specific.bt, 0);
+        equipSoak = Math.max(equipSoak, safeParseNum(specific.soak, 0));
+        equipBt = Math.max(equipBt, safeParseNum(specific.bt, 0));
+      } else if (Array.isArray(eq.coveredLimbs) && loc !== 'wholeBody' && eq.coveredLimbs.includes(loc)) {
+        const sVal = resolveItemSoak(eq);
+        const bVal = safeParseNum(eq.bt, 0);
+        if (sVal > 0 || bVal > 0) {
+          equipSoak = Math.max(equipSoak, sVal);
+          equipBt = Math.max(equipBt, bVal);
+        }
       }
       continue;
     }
 
-    if (slotCoversLoc(eq.slot, loc)) {
-      const sVal = resolveItemSoak(eq);
-      const bVal = safeParseNum(eq.bt, 0);
-      if (sVal > 0 || bVal > 0) {
-        soak += sVal;
-        bt += bVal;
-      }
+    if (!Array.isArray(eq.coveredLimbs) && !slotCoversLoc(eq.slot, loc)) continue;
+    const sVal = resolveItemSoak(eq);
+    const bVal = safeParseNum(eq.bt, 0);
+    if (sVal > 0 || bVal > 0) {
+      equipSoak = Math.max(equipSoak, sVal);
+      equipBt = Math.max(equipBt, bVal);
     }
   }
 
-  return { soak: Math.max(0, Math.round(soak)), bt: Math.max(0, Math.round(bt)) };
+  return {
+    soak: Math.max(0, Math.round(equipSoak + manualSoak)),
+    bt: Math.max(0, Math.round(equipBt + manualBt)),
+  };
 }
 
 function formatActiveArmorSummary(state: CorpsBotState): string {
@@ -733,12 +774,25 @@ function computeCarriedMassAndEnc(state: CorpsBotState): {
       carriedMassKg += itemTotal;
     }
   }
+  // CORPS Basic p. 83 Encumbrance Table: Normal Full Load = STR² kg
   const str = Math.max(1, safeParseNum(state.attrs?.STR, 5));
-  const freeCarryKg = Math.max(5, str * 3);
-  let encPenalty = 0;
-  if (carriedMassKg > freeCarryKg) {
-    encPenalty = -Math.ceil((carriedMassKg - freeCarryKg) / Math.max(5, str * 2));
-  }
+  const fullLoadKg = str * str;
+  const encPenalty =
+    carriedMassKg <= fullLoadKg * 0.25
+      ? 0
+      : carriedMassKg <= fullLoadKg * 0.5
+        ? -1
+        : carriedMassKg <= fullLoadKg
+          ? -2
+          : carriedMassKg <= fullLoadKg * 2
+            ? -4
+            : carriedMassKg <= fullLoadKg * 3
+              ? -6
+              : carriedMassKg <= fullLoadKg * 4
+                ? -8
+                : carriedMassKg <= fullLoadKg * 5
+                  ? -10
+                  : -12;
 
   let totalImp = 0;
   for (const k of HIT_LOC_KEYS) {
@@ -1219,7 +1273,8 @@ export function executeDiscordCorpsDamage(
     parsed.loc === 'rArm' || parsed.loc === 'lArm' || parsed.loc === 'rLeg' || parsed.loc === 'lLeg';
 
   const baseWil = Math.max(1, Math.round(safeParseNum(state.attrs?.WIL, 5)));
-  const wilApt = Math.max(1, Math.round(baseWil / 4));
+  // CORPS Basic p. 6: Aptitude = round(Attr / 4); WIL 1 has Aptitude 0
+  const wilApt = Math.max(0, Math.round(baseWil / 4));
   const effWil = Math.max(1, baseWil + traits.stunWilMod);
 
   const rawArmor = computeActiveArmorForLoc(state, parsed.loc, parsed.calledShot);
@@ -1262,22 +1317,27 @@ export function executeDiscordCorpsDamage(
   const atkImpMod = parsed.special === 'ap' ? -2 : parsed.special === 'hp' ? 1 : 0;
   const atkEfMod = parsed.special === 'ap' ? -1 : parsed.special === 'hp' ? 1 : 0;
 
-  // Impairment Formula (p. 47):
+  // Impairment Formula (CORPS Basic p. 47 & Sample Combat p. 68):
   // - Lethal > 0: clamp(lethalTaken + impMod + atkImpMod, 1, maxImpPerHit)
-  // - NL boxes: Math.ceil(nlEffective / 10)
-  // - Turn impairment: apply impMod ONCE to total (lethalTaken + nlEffective), NOT per component
+  // - Lasting NL (`nl` box): ceil(nlEffective / 10), NO location modifier
+  // - Turn impairment / shock: apply impMod ONCE per hit, capped at maxImpPerHit (10 Head, 5 elsewhere)
   const rawLethalImpUnclamped = lethalTaken > 0 ? lethalTaken + locCfg.impMod + atkImpMod : 0;
   const hitLethalImp =
     lethalTaken > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, rawLethalImpUnclamped)) : 0;
   const nlLastingImp = nlEffective > 0 ? Math.min(locCfg.maxImpPerHit, Math.ceil(nlEffective / 10)) : 0;
-  // Shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
-  // Only lasting NL damage (`nl` box) is divided by 10.
   const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImp);
-  const nlTurnShock = nlEffective > 0 ? Math.min(10, nlEffective) : 0;
-  const hitTurnImp =
-    lethalTaken > 0 || nlEffective > 0
-      ? Math.min(10, Math.max(hitLastingImp, hitLethalImp + nlTurnShock))
-      : 0;
+  let nlTurnShock = 0;
+  let hitTurnImp = 0;
+  if (lethalTaken > 0 && nlEffective > 0) {
+    const rawCombinedTurn = Math.max(1, lethalTaken + nlEffective + locCfg.impMod + atkImpMod);
+    hitTurnImp = Math.min(locCfg.maxImpPerHit, Math.max(hitLastingImp, rawCombinedTurn));
+    nlTurnShock = Math.max(0, hitTurnImp - hitLethalImp);
+  } else if (nlEffective > 0) {
+    nlTurnShock = Math.max(0, Math.min(locCfg.maxImpPerHit, nlEffective + locCfg.impMod));
+    hitTurnImp = Math.min(locCfg.maxImpPerHit, Math.max(hitLastingImp, nlTurnShock));
+  } else if (lethalTaken > 0) {
+    hitTurnImp = hitLastingImp;
+  }
 
   const hitLocs: Record<CorpsHitLocKey, HitLocDamageState> = {
     head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
@@ -1297,9 +1357,10 @@ export function executeDiscordCorpsDamage(
   const prevImp =
     prevLoc.exactImp && Number.isFinite(Number(prevLoc.imp))
       ? Math.max(0, safeParseNum(prevLoc.imp, 0))
-      : prevLt + prevNl > 0
-        ? Math.min(10, Math.max(1, prevLt + prevNl + locCfg.impMod))
-        : 0;
+      : Math.min(
+          10,
+          (prevLt > 0 ? Math.max(1, prevLt + locCfg.impMod) : 0) + prevNl,
+        );
   const prevLethalImp = Math.max(0, prevImp - prevNl);
   const prevMaxLethalImp = Math.max(
     0,

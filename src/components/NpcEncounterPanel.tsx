@@ -772,8 +772,8 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                 </div>
 
                 {/* Archetype, Move, Size */}
-                <div className="grid grid-cols-12 gap-2 items-center text-[11px]">
-                  <div className="col-span-6">
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center text-[11px]">
+                  <div className="col-span-2 sm:col-span-6">
                     <input
                       type="text"
                       value={entry.archetype}
@@ -782,7 +782,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                       className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]"
                     />
                   </div>
-                  <label className="col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
+                  <label className="col-span-1 sm:col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
                     <span>Move</span>
                     <CompactNumInput
                       value={entry.moveM}
@@ -791,7 +791,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                     />
                     <span>m</span>
                   </label>
-                  <label className="col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
+                  <label className="col-span-1 sm:col-span-3 flex items-center gap-1 text-[var(--ink-muted)]">
                     <span>Size</span>
                     <CompactNumInput
                       value={entry.size}
@@ -802,7 +802,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                 </div>
 
                 {/* 6 Core Attributes with 1-Click Roll */}
-                <div className="grid grid-cols-6 gap-1">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
                   {ATTR_LIST.map((attr) => (
                     <div
                       key={attr}
@@ -841,8 +841,8 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                 </div>
 
                 {/* Damage / Impairment / Bleeding Strip */}
-                <div className="grid grid-cols-12 gap-1.5 items-center bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 text-[11px]">
-                  <label className="col-span-2 flex flex-col">
+                <div className="grid grid-cols-3 sm:grid-cols-12 gap-1.5 items-center bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 text-[11px]">
+                  <label className="col-span-1 sm:col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-[var(--ink-muted)] font-semibold">NL</span>
                     <CompactNumInput
                       min={0}
@@ -853,7 +853,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                     />
                   </label>
-                  <label className="col-span-2 flex flex-col">
+                  <label className="col-span-1 sm:col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-[var(--danger)] font-semibold">LT</span>
                     <CompactNumInput
                       min={0}
@@ -864,7 +864,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] font-bold"
                     />
                   </label>
-                  <label className="col-span-2 flex flex-col">
+                  <label className="col-span-1 sm:col-span-2 flex flex-col">
                     <span className="text-[9px] uppercase text-amber-600 dark:text-amber-400 font-semibold">Imp</span>
                     <CompactNumInput
                       min={0}
@@ -877,7 +877,7 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
                       className="w-full px-1 py-0.5 font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
                     />
                   </label>
-                  <label className="col-span-6 flex flex-col">
+                  <label className="col-span-3 sm:col-span-6 flex flex-col">
                     <span className="text-[9px] uppercase text-[var(--ink-muted)] font-semibold">
                       Bleeding / Conditions
                     </span>

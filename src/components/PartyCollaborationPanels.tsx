@@ -205,7 +205,7 @@ export const PartyMemberSimplifiedSheet: React.FC<{
   const d = useMemo(() => calcCharacter(ch, carryAdj), [ch, carryAdj]);
   const topSkills = useMemo(() => {
     return [...d.skillsComputed]
-      .sort((a, b) => b.level - a.level)
+      .sort((a, b) => b.effectiveLevel - a.effectiveLevel)
       .slice(0, 8);
   }, [d.skillsComputed]);
   const equippedGear = useMemo(
@@ -305,7 +305,7 @@ export const PartyMemberSimplifiedSheet: React.FC<{
                   key={sk.id}
                   className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)]"
                 >
-                  {sk.name} <strong>{sk.level}</strong>
+                  {sk.name} <strong>{sk.effectiveLevel}</strong>
                 </span>
               ))}
             </div>
@@ -1142,20 +1142,20 @@ export const PartySplitPurchasePanel: React.FC<{
           </div>
 
           {/* Party Pool Row */}
-          <div className="grid grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
-            <div className="col-span-5 min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5">
+            <div className="col-span-2 sm:col-span-5 min-w-0">
               <div className="font-semibold truncate flex items-center gap-1">
-                <Coins className="w-3 h-3 text-[var(--accent)]" />
-                <span>Party Credits Pool</span>
+                <Coins className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                <span className="truncate">Party Credits Pool</span>
               </div>
               <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
                 Avail: {partyMeta.partyCreditsCr.toLocaleString()} Cr
               </div>
             </div>
-            <div className="col-span-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
+            <div className="col-span-1 sm:col-span-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
               Shared Pool
             </div>
-            <div className="col-span-4">
+            <div className="col-span-1 sm:col-span-4">
               <input
                 type="text"
                 inputMode="decimal"
@@ -1178,9 +1178,9 @@ export const PartySplitPurchasePanel: React.FC<{
             return (
               <div
                 key={m.snap.id}
-                className="grid grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5"
+                className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5"
               >
-                <div className="col-span-4 min-w-0">
+                <div className="col-span-2 sm:col-span-4 min-w-0">
                   <div className="font-semibold truncate">{m.snap.name}</div>
                   <div
                     className={`text-[10px] font-mono-num ${
@@ -1190,7 +1190,7 @@ export const PartySplitPurchasePanel: React.FC<{
                     Avail: {avail.toLocaleString()} Cr
                   </div>
                 </div>
-                <div className="col-span-4">
+                <div className="col-span-1 sm:col-span-4 min-w-0">
                   <select
                     value={src}
                     onChange={(e) =>
@@ -1206,7 +1206,7 @@ export const PartySplitPurchasePanel: React.FC<{
                     <option value="income">Monthly Income ({m.income.toLocaleString()})</option>
                   </select>
                 </div>
-                <div className="col-span-4">
+                <div className="col-span-1 sm:col-span-4">
                   <input
                     type="text"
                     inputMode="decimal"
@@ -1969,16 +1969,16 @@ function detectBestMedicalSkill(ch: CorpsCharacter): { name: string; level: numb
   let best = { name: 'AWR Aptitude (Untrained First Aid)', level: derived.attrApt.AWR };
   const medRegex = /first\s*aid|med|surg|trauma|paramed|doctor|heal|treat|triage/i;
   for (const sk of derived.skillsComputed) {
-    if (medRegex.test(sk.name) && sk.level >= best.level) {
-      best = { name: sk.name, level: sk.level };
+    if (medRegex.test(sk.name) && sk.effectiveLevel >= best.level) {
+      best = { name: sk.name, level: sk.effectiveLevel };
     }
     for (const sec of sk.secondaryComputed) {
-      const secLvl = sk.level + sec.level;
+      const secLvl = sec.totalLevel;
       if ((medRegex.test(sec.name) || medRegex.test(sk.name)) && secLvl >= best.level) {
         best = { name: `${sk.name} → ${sec.name}`, level: secLvl };
       }
       for (const ter of sec.tertiaryComputed) {
-        const terLvl = secLvl + ter.level;
+        const terLvl = ter.totalLevel;
         if ((medRegex.test(ter.name) || medRegex.test(sec.name)) && terLvl >= best.level) {
           best = { name: `${sk.name} → ${sec.name} → ${ter.name}`, level: terLvl };
         }
@@ -2191,8 +2191,8 @@ export const PartyMedicalAidModal: React.FC<{
               </div>
 
               {/* Medic Skill & Level */}
-              <div className="grid grid-cols-12 gap-2">
-                <div className="col-span-8">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div className="sm:col-span-8">
                   <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
                     Medical / First Aid Skill
                   </label>
@@ -2204,7 +2204,7 @@ export const PartyMedicalAidModal: React.FC<{
                     className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)]"
                   />
                 </div>
-                <div className="col-span-4">
+                <div className="sm:col-span-4">
                   <label className="block text-[10px] font-bold uppercase text-[var(--ink-muted)] mb-0.5">
                     Skill Level
                   </label>

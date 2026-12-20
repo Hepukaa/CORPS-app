@@ -1672,7 +1672,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
               <MapPin className="w-3.5 h-3.5 text-[var(--accent)]" /> Place Tokens on Map
             </div>
 
-            <div className="grid grid-cols-4 border border-[var(--border-line)] text-[11px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 border border-[var(--border-line)] text-[11px]">
               {(
                 [
                   ['builds', 'Builds'],

@@ -2,6 +2,7 @@
 node_modules/
 dev-dist/
 private-docs/
+public/assets/aistudio/*.txt
 .aistudio/
 coverage/
 *.log

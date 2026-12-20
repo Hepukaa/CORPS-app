@@ -224,7 +224,7 @@ export function calcWeaponCorpsSize(inp: WeaponSizeInput): WeaponSizeResult {
       threshold *= 8;
     }
     tierLabel = `Large+ (Tier ${tier}, ≤${threshold} kg/loc)`;
-    baseSize = tier + (tier + 1) * (locations - 1);
+    baseSize = tier + tier * (locations - 1);
   }
 
   let modifiersTotal = 0;

@@ -507,14 +507,14 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
                 {ammo.extraMags.map((mag) => (
                   <div
                     key={mag.id}
-                    className="grid grid-cols-12 gap-1 items-center border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-1"
+                    className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 sm:gap-1 items-center border border-[var(--border-line)] bg-[var(--bg-canvas)] px-1.5 py-1.5 sm:py-1"
                   >
                     <input
                       type="text"
                       value={mag.label}
                       aria-label="Spare magazine label"
                       onChange={(e) => updateSpareMag(mag.id, { label: e.target.value })}
-                      className="col-span-3 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] min-w-0"
+                      className="col-span-1 sm:col-span-3 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] min-w-0"
                     />
                     <input
                       type="text"
@@ -522,9 +522,9 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
                       aria-label="Spare magazine ammo type"
                       placeholder="Ball"
                       onChange={(e) => updateSpareMag(mag.id, { ammoType: e.target.value })}
-                      className="col-span-3 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] min-w-0"
+                      className="col-span-1 sm:col-span-3 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] min-w-0"
                     />
-                    <div className="col-span-3 flex items-center gap-0.5 font-mono-num">
+                    <div className="col-span-1 sm:col-span-3 flex items-center gap-0.5 font-mono-num min-w-0">
                       <CompactNumInput
                         value={mag.loaded}
                         min={0}
@@ -535,9 +535,9 @@ export const AmmoTrackerBar: React.FC<AmmoTrackerBarProps> = ({
                         }
                         className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-center text-[11px]"
                       />
-                      <span className="text-[var(--ink-muted)]">/{mag.capacity}</span>
+                      <span className="text-[var(--ink-muted)] shrink-0">/{mag.capacity}</span>
                     </div>
-                    <div className="col-span-3 flex items-center justify-end gap-1">
+                    <div className="col-span-1 sm:col-span-3 flex items-center justify-end gap-1">
                       <button
                         type="button"
                         disabled={mag.loaded >= mag.capacity}

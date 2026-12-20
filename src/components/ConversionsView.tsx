@@ -505,9 +505,9 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
         </div>
 
         {/* Source vs Target Routing Bar */}
-        <div className="pt-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <div className="lg:col-span-5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+        <div className="pt-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end min-w-0">
+          <div className="lg:col-span-5 min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                 1. Source Input
               </span>
@@ -610,9 +610,9 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
       </div>
 
       {/* Main Split Workspace: Left = Source Editor, Right = Live Step-by-Step Breakdown */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0 max-w-full">
         {/* LEFT COLUMN: Source Form or Active Character Summary */}
-        <div className="xl:col-span-5 border-2 border-[var(--border-strong)] bg-[var(--bg-surface)]">
+        <div className="xl:col-span-5 min-w-0 max-w-full border-2 border-[var(--border-strong)] bg-[var(--bg-surface)]">
           {sourceMode === 'saved' && selectedSavedEntry ? (
             <div className="p-3 space-y-3">
               <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
@@ -869,7 +869,7 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
                 <div className="text-[10.5px] font-bold text-[var(--ink-muted)] mb-1">
                   Feat Save Bonuses Only (ignore base class saves: ≥ +2 Forte, ≤ −2 Weakness) &amp; Magic Gear
                 </div>
-                <div className="grid grid-cols-5 gap-1.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-xs">
                   {(
                     [
                       ['fort', 'Fort Feat +'],
@@ -1650,7 +1650,7 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
               </div>
 
               {/* Attributes */}
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                 {(['ST', 'DX', 'IQ', 'HT', 'WIL'] as const).map((k) => (
                   <label
                     key={k}
@@ -1683,13 +1683,14 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
                         onChange={(e) =>
                           setActiveGurpsInput((p) => ({
                             ...p,
-                            willFormula: e.target.value as 'avg' | 'strong_weak',
+                            willFormula: e.target.value as 'avg' | 'strong_weak' | 'compendia_wil',
                           }))
                         }
                         className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[11px]"
                       >
                         <option value="avg">ceil((IQ + HT) / 2)</option>
                         <option value="strong_weak">IQ + Strong/Weak Will</option>
+                        <option value="compendia_wil">Compendia Will (5th Attr)</option>
                       </select>
                       {activeGurpsInput.willFormula === 'strong_weak' && (
                         <CompactNumInput
@@ -1708,7 +1709,7 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
                     <div className="text-[10.5px] font-semibold text-[var(--ink-muted)] mb-1">
                       +4 Advantages → +1 EABA Attribute Trade
                     </div>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
                       {(['STR', 'AGL', 'AWR', 'HLT', 'WIL'] as const).map((ek) => (
                         <label key={ek} className="block text-[10px]">
                           <span className="text-[var(--ink-muted)]">{ek} +</span>
@@ -2077,7 +2078,7 @@ export const ConversionsView: React.FC<ConversionsViewProps> = ({
         </div>
 
         {/* RIGHT COLUMN: Step-by-Step Conversion Breakdown */}
-        <div className="xl:col-span-7 space-y-3">
+        <div className="xl:col-span-7 min-w-0 max-w-full space-y-3">
           {/* Chain Hops Summary */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
             <div className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">

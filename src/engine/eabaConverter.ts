@@ -132,18 +132,23 @@ export function lookupCorpsToEabaOptions(corpsVal: number): {
   };
 }
 
+/** Format an EABA dice roll cleanly (handles negative pips without producing "2d+-2") */
+export function formatEabaDiceRoll(dice: number, pip: number): string {
+  const d = Math.max(0, Math.round(Number(dice) || 0));
+  const p = Math.round(Number(pip) || 0);
+  return p >= 0 ? `${d}d+${p}` : `${d}d${p}`;
+}
+
 /** EABA Attribute Dice & Modifier from EABA level (e.g., 8 -> 2d+2, 12 -> 4d+0, 7 -> 2d+1) */
 export function eabaLevelToDice(level: number): { dice: number; pip: number; label: string } {
   const n = Math.round(Number(level) || 0);
   if (n >= 0) {
     const dice = Math.floor(n / 3);
     const pip = n % 3;
-    return { dice, pip, label: `${dice}d+${pip}` };
+    return { dice, pip, label: formatEabaDiceRoll(dice, pip) };
   }
   // Negative EABA attribute levels (sub-human)
-  const dice = Math.floor(n / 3);
-  const pip = n - dice * 3;
-  return { dice: 0, pip: n, label: `0d${n}` };
+  return { dice: 0, pip: n, label: formatEabaDiceRoll(0, n) };
 }
 
 /** TimeLords / SpaceTime skill level -> EABA total Skill + Attribute dice (p. 1.1: ceil(level / 3)) */
@@ -433,17 +438,17 @@ export function convertSpaceTimeToEaba(ch: SpaceTimeCharacter): EabaConversionPr
 
       if (rawSkillBonus >= 0) {
         skillBonusLabel = `+${rawSkillBonus}d`;
-        finalRollLabel = `${targetTotalDice}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(targetTotalDice, attrDiceInfo.pip);
       } else if (isLang && rawSkillBonus === -1) {
         languageExceptionApplied = true;
         skillBonusLabel = '+0d';
-        finalRollLabel = `${attrDice}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(attrDice, attrDiceInfo.pip);
         note = 'Language exception: within 1d of Awareness → +0d (p. 1.1)';
       } else {
         unskilled = true;
         skillBonusLabel = 'Unskilled (-1d)';
         const defDice = Math.max(0, attrDice - 1);
-        finalRollLabel = `${defDice}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(defDice, attrDiceInfo.pip);
         note = `Target ${targetTotalDice}d+ is below ${EABA_ATTR_LABELS[bestEabaAttr]} (${attrDiceInfo.label}) → Unskilled default -1d`;
       }
 
@@ -598,9 +603,11 @@ export function convertCorpsToEaba(
     { corpsKey: 'POW', eabaKey: 'FATE', corpsVal: eff.POW },
   ];
 
-  // Group attributes that share an ambiguous CORPS level (matchedCorps with 2+ EABA values)
+  // Group attributes that share an ambiguous CORPS level (matchedCorps with 2+ EABA values).
+  // Mundane CORPS characters have POW = 0, which floors directly to Fate 3 (not a CORPS level-1 tie).
   const byMatchedCorps = new Map<number, { eabaKey: EabaAttrKey; low: number; high: number }[]>();
   for (const item of sourceEntries) {
+    if (item.eabaKey === 'FATE' && item.corpsVal <= 0) continue;
     const opt = lookupCorpsToEabaOptions(item.corpsVal);
     if (opt.isAmbiguous) {
       const list = byMatchedCorps.get(opt.matchedCorps) || [];
@@ -656,9 +663,11 @@ export function convertCorpsToEaba(
   const attributeRows: EabaConvertedAttributeRow[] = [];
 
   for (const item of sourceEntries) {
+    const isMundanePowZero = item.eabaKey === 'FATE' && item.corpsVal <= 0;
     const opt = lookupCorpsToEabaOptions(item.corpsVal);
-    const useHigh = opt.isAmbiguous && chosenHighSet.has(item.eabaKey);
-    const rawConverted = useHigh ? opt.high : opt.low;
+    const isAmbig = !isMundanePowZero && opt.isAmbiguous;
+    const useHigh = isAmbig && chosenHighSet.has(item.eabaKey);
+    const rawConverted = isMundanePowZero ? 0 : useHigh ? opt.high : opt.low;
     const finalLevel = item.eabaKey === 'FATE' ? Math.max(3, rawConverted) : rawConverted;
     attributes[item.eabaKey] = finalLevel;
     const d = eabaLevelToDice(finalLevel);
@@ -666,7 +675,7 @@ export function convertCorpsToEaba(
     let specialNote: string | undefined;
     if (item.eabaKey === 'FATE' && rawConverted < 3) {
       specialNote = 'Minimum Fate 3 applied (Conversions 1, p. 1.1)';
-    } else if (opt.isAmbiguous) {
+    } else if (isAmbig) {
       specialNote = useHigh
         ? `Tie-breaker: higher EABA slot (${opt.high}) of [${opt.low}/${opt.high}]`
         : `Tie-breaker: lower EABA slot (${opt.low}) of [${opt.low}/${opt.high}]`;
@@ -683,22 +692,22 @@ export function convertCorpsToEaba(
       dice: d.dice,
       pip: d.pip,
       specialNote,
-      corpsTieGroup: opt.isAmbiguous ? opt.matchedCorps : undefined,
-      corpsOptions: opt.isAmbiguous ? [opt.low, opt.high] : undefined,
+      corpsTieGroup: isAmbig ? opt.matchedCorps : undefined,
+      corpsOptions: isAmbig ? [opt.low, opt.high] : undefined,
       isUsingHigherSlot: useHigh,
     });
   }
 
-  // Skills conversion from CORPS primary skills
-  const skills: EabaConvertedSkill[] = (ch.skills || [])
-    .filter((sk) => (Number(sk.level) || 0) > 0)
+  // Skills conversion from CORPS computed primary skills (respecting Power Aptitude boosts/reductions)
+  const skills: EabaConvertedSkill[] = (derived.skillsComputed || [])
+    .filter((sk) => sk.effectiveLevel > 0)
     .map((sk) => {
       const isLang = isLanguageSkillName(sk.name);
       const eabaAttr: EabaAttrKey = isLang ? 'AWR' : mapCorpsAttrToEaba(sk.attr);
       const attrVal = attributes[eabaAttr];
       const attrDiceInfo = eabaLevelToDice(attrVal);
       const attrDice = Math.max(0, attrDiceInfo.dice);
-      const targetTotalDice = corpsSkillToEabaDice(sk.level);
+      const targetTotalDice = corpsSkillToEabaDice(sk.effectiveLevel);
       const rawSkillBonus = targetTotalDice - attrDice;
 
       let unskilled = false;
@@ -709,23 +718,23 @@ export function convertCorpsToEaba(
 
       if (rawSkillBonus >= 0) {
         skillBonusLabel = `+${rawSkillBonus}d`;
-        finalRollLabel = `${targetTotalDice}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(targetTotalDice, attrDiceInfo.pip);
       } else if (isLang && rawSkillBonus === -1) {
         languageExceptionApplied = true;
         skillBonusLabel = '+0d';
-        finalRollLabel = `${attrDice}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(attrDice, attrDiceInfo.pip);
         note = 'Language exception: within 1d of Awareness → +0d (p. 1.1)';
       } else {
         unskilled = true;
         skillBonusLabel = 'Unskilled (-1d)';
-        finalRollLabel = `${Math.max(0, attrDice - 1)}d+${attrDiceInfo.pip}`;
+        finalRollLabel = formatEabaDiceRoll(Math.max(0, attrDice - 1), attrDiceInfo.pip);
         note = `Target ${targetTotalDice}d+ is below ${EABA_ATTR_LABELS[eabaAttr]} (${attrDiceInfo.label}) → Unskilled default -1d`;
       }
 
       return {
         id: makeStId('esk'),
         name: sk.name,
-        sourceLevel: sk.level,
+        sourceLevel: sk.effectiveLevel,
         sourceAttrLabel: sk.attr,
         eabaAttr,
         eabaAttrLevel: attrVal,
@@ -742,28 +751,40 @@ export function convertCorpsToEaba(
       };
     });
 
-  // CORPS Advantages & Disadvantages (advDisads: positive ap/sp = advantage, negative = disadvantage)
+  // CORPS Advantages & Disadvantages (Conversions 1 p. 1.1: level-based traits convert 2:1, NOT raw AP/SP points)
   const traits: EabaConvertedTrait[] = (ch.advDisads || []).map((t) => {
     const pts = Math.round((Number(t.ap) || 0) + (Number(t.sp) || 0));
     const isDisad = pts < 0;
     const absPts = Math.abs(pts);
-    const modMag = absPts === 0 ? 0 : Math.max(1, Math.round(absPts / 2));
-    const modDice = isDisad ? -modMag : modMag;
-    const modLabel = modDice > 0 ? `+${modDice}d` : modDice < 0 ? `${modDice}d` : '0d (narrative)';
+    // Extract explicit level from trait name (e.g., "Toughness-3", "Phobia 2"), else estimate 5 pts/level
+    const explicitLvlMatch = (t.name || '').match(/(?:[-–—\s]|lvl\.?\s*|level\s*)(\d+)(?:\s*\)|\s*$)/i);
+    const parsedAbsLvl = explicitLvlMatch ? Math.max(1, parseInt(explicitLvlMatch[1], 10)) : 0;
+    const estAbsLvl = parsedAbsLvl > 0 ? parsedAbsLvl : absPts > 0 ? Math.max(1, Math.round(absPts / 5)) : 0;
+    const signedLvl = pts === 0 ? 0 : isDisad ? -estAbsLvl : estAbsLvl;
+    const modDice = Math.trunc(signedLvl / 2);
+    const absDice = Math.abs(modDice);
+    const sign = signedLvl < 0 ? '-' : signedLvl > 0 ? '+' : '';
+    const modLabel =
+      signedLvl === 0
+        ? '0d (narrative)'
+        : absDice === 0
+          ? `${sign}0d (minor, Lvl ${estAbsLvl})`
+          : `${sign}${absDice}d${estAbsLvl % 2 === 1 ? ` (from Lvl ${estAbsLvl})` : ''}`;
     const kind: EabaConvertedTrait['kind'] = isDisad ? 'disadvantage' : pts > 0 ? 'advantage' : 'note';
     const costParts: string[] = [];
     if (t.ap) costParts.push(`${t.ap > 0 ? '+' : ''}${t.ap} AP`);
     if (t.sp) costParts.push(`${t.sp > 0 ? '+' : ''}${t.sp} SP`);
     const costLabel = costParts.length > 0 ? costParts.join(', ') : '0 pts';
+    const lvlSourceNote = parsedAbsLvl > 0 ? `Lvl ${estAbsLvl}` : `est. Lvl ${estAbsLvl} from ${costLabel}`;
     return {
       id: makeStId('etr'),
       name: t.name,
-      sourceValue: pts,
+      sourceValue: signedLvl,
       sourceSystem: 'corps' as const,
       eabaModifierDice: modDice,
       eabaModifierLabel: modLabel,
       kind,
-      note: `Converted from CORPS ${isDisad ? 'Disadvantage' : 'Advantage'} (${costLabel})${t.note ? ` · ${t.note}` : ''}`,
+      note: `2:1 level-based CORPS ${isDisad ? 'Disadvantage' : 'Advantage'} (${lvlSourceNote})${t.note ? ` · ${t.note}` : ''}`,
     };
   });
 

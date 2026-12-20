@@ -984,8 +984,8 @@ export function normalizeManualHitLocEdit(
     let nextMaxLt = prev.maxLt ?? 0;
     if (nextLt === 0) nextMaxLt = 0;
     else if (nextLt > nextMaxLt) nextMaxLt = Math.min(locCap, nextLt);
-    const totalRaw = nextNl + nextLt;
-    const nextImp = totalRaw > 0 ? Math.min(10, Math.max(1, totalRaw + locImpMod)) : 0;
+    const lethalImp = nextLt > 0 ? Math.min(10, Math.max(1, nextLt + locImpMod)) : 0;
+    const nextImp = Math.min(10, lethalImp + nextNl);
     const nextMaxLethalImp =
       nextLt === 0 ? 0 : Math.min(locCap, Math.max(1, nextMaxLt + locImpMod));
     return {
@@ -1001,8 +1001,8 @@ export function normalizeManualHitLocEdit(
   // field === 'nl'
   const curLt = Math.max(0, Math.min(10, Math.round(prev.lt || 0)));
   const nextNl = Math.max(0, Math.min(10 - curLt, Math.round(val)));
-  const totalRaw = nextNl + curLt;
-  const nextImp = totalRaw > 0 ? Math.min(10, Math.max(1, totalRaw + locImpMod)) : 0;
+  const lethalImp = curLt > 0 ? Math.min(10, Math.max(1, curLt + locImpMod)) : 0;
+  const nextImp = Math.min(10, lethalImp + nextNl);
   return {
     ...prev,
     nl: nextNl,
@@ -1088,12 +1088,11 @@ export function applyCorpsHitToLocation(
   const curNl = Math.max(0, Math.min(10, Math.round(cur.nl || 0)));
   const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
   const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(10, curLt) : 0);
+  const defaultCurLethalImp = curLt > 0 ? Math.min(10, Math.max(1, curLt + locMod)) : 0;
   const curImp =
     cur.exactImp && Number.isFinite(Number(cur.imp))
       ? Math.max(0, Math.min(10, Math.round(Number(cur.imp))))
-      : curNl + curLt > 0
-        ? Math.min(10, Math.max(1, curNl + curLt + locMod))
-        : 0;
+      : Math.min(10, defaultCurLethalImp + curNl);
   const curLethalImp = Math.max(0, curImp - curNl);
   const curMaxLethalImp =
     cur.maxLethalImp ??
@@ -1214,14 +1213,23 @@ export function applyCorpsHitToLocation(
     nextNl = Math.min(room, nextNl + nlGain);
   }
 
-  // Non-Lethal shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
-  // Only lasting NL damage (`nl` box) is divided by 10.
-  const lastingFromHit = (lethalPen > 0 ? cappedLtImp : 0) + nlGain;
-  const shockFromHit = effectiveNl > 0 ? Math.min(10, effectiveNl) : 0;
-  const totalTurnImp =
-    lethalPen > 0 || effectiveNl > 0
-      ? Math.min(10, Math.max(lastingFromHit, (lethalPen > 0 ? cappedLtImp : 0) + shockFromHit))
-      : 0;
+  // CORPS Basic p. 47 & Sample Combat p. 68:
+  // - Lasting NL impairment (`nl` box) = ceil(effectiveNl / 10), NO location modifier.
+  // - Turn impairment / shock applies hit location modifier (Head −1, Limbs +1, Torso/Abd/WB 0)
+  //   ONCE per hit and is capped at locCap (10 Head, 5 elsewhere).
+  const lastingFromHit = Math.min(locCap, (lethalPen > 0 ? cappedLtImp : 0) + nlGain);
+  let shockFromHit = 0;
+  let totalTurnImp = 0;
+  if (lethalPen > 0 && effectiveNl > 0) {
+    const rawCombinedTurn = Math.max(1, lethalPen + effectiveNl + locMod + ammoImpMod);
+    totalTurnImp = Math.min(locCap, Math.max(lastingFromHit, rawCombinedTurn));
+    shockFromHit = Math.max(0, totalTurnImp - cappedLtImp);
+  } else if (effectiveNl > 0) {
+    shockFromHit = Math.max(0, Math.min(locCap, effectiveNl + locMod));
+    totalTurnImp = Math.min(locCap, Math.max(lastingFromHit, shockFromHit));
+  } else if (lethalPen > 0) {
+    totalTurnImp = lastingFromHit;
+  }
   if (shockFromHit > 0) {
     nextShock = Math.max(nextShock, shockFromHit);
   }
@@ -2464,6 +2472,8 @@ export interface CharDerived {
   plusBoth: string;
   punchSkillEffective: number;
   kickSkillEffective: number;
+  /** Pure STR Aptitude base DV for armed melee weapons (CORPS Basic p. 45: round(STR / 4), without Martial Arts). */
+  meleeBaseDamage: number;
   punchDamage: number;
   kickDamage: number;
   punchSecondaryDamage?: number;
@@ -2765,7 +2775,13 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         : undefined;
 
     const lvl = Math.max(0, Math.round(Number(sk.level) || 0));
-    const effectiveSkillLevel = Math.max(0, lvl + powerSkillBoost);
+    // CORPS Basic p. 7 & p. 104: Trained skills shift by Power Aptitude delta; Familiarity-only (lvl 0) uses current Aptitude.
+    const effectiveSkillLevel =
+      lvl === 0
+        ? sk.familiarity
+          ? Math.max(0, apt)
+          : 0
+        : Math.max(0, lvl + powerSkillBoost);
     const shift = Number(sk.costShift) || 0;
     const effectiveLvl = Math.max(0, lvl + shift);
     // SP cost uses bought skill level & pre-power Aptitude so active buff Powers don't distort spent SP
@@ -3057,7 +3073,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   let bestPunchSkill = 0;
   let bestKickSkill = 0;
   for (const ms of maSkills) {
-    const base = Math.max(0, Math.round(Number(ms.level) || 0));
+    const base = Math.max(0, Math.round(Number(ms.effectiveLevel ?? ms.level) || 0));
     const punchSub = ms.secondaryComputed
       .filter((s) => /punch|jab|fist|strike/i.test(s.name))
       .reduce((mx, s) => Math.max(mx, Math.round(Number(s.level) || 0)), 0);
@@ -3092,6 +3108,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   const punchTraitMod = Math.round(getMod('punchDv'));
   const kickTraitMod = Math.round(getMod('kickDv'));
+  // CORPS Basic p. 45: Armed melee weapons add their DV bonus to STR Aptitude (round(STR/4)), NOT Martial Arts Punch DV
+  const meleeBaseDamage = Math.max(0, Math.round(dmgEffectiveAttrs.STR / 4));
   const punchDamage = Math.max(0, punchEval.total + punchTraitMod);
   const kickDamage = Math.max(0, kickEval.total + kickTraitMod);
   const fmtSignedVal = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
@@ -3303,7 +3321,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     const locImpMod = getHitLocImpMod(meta.key);
     const lt = Math.max(0, Math.min(10, Math.round(Number(raw.lt) || 0)));
     const nl = Math.max(0, Math.min(10 - lt, Math.round(Number(raw.nl) || 0)));
-    const defaultImp = nl + lt > 0 ? Math.min(10, Math.max(1, nl + lt + locImpMod)) : 0;
+    const defaultLethalImp = lt > 0 ? Math.min(10, Math.max(1, lt + locImpMod)) : 0;
+    const defaultImp = Math.min(10, defaultLethalImp + nl);
     const rawImpNum = Number(raw.imp);
     const hasExplicitImp =
       Boolean(raw.exactImp) ||
@@ -3420,7 +3439,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       (it.sourceCategory === 'core:melee' && !/\d+\s*E\b/i.test(rawDvStr));
     const parsedDv = parseBaseDvFromSummary(rawDvStr);
     if (parsedDv <= 0 && !isRelativeMelee) continue;
-    const totalWpnDv = isRelativeMelee ? effectiveAttrs.STR + parsedDv : parsedDv;
+    // CORPS Basic p. 45: Armed melee +DV adds to pure STR Aptitude (round(STR/4)), not Martial Arts Punch DV
+    const totalWpnDv = isRelativeMelee ? meleeBaseDamage + parsedDv : parsedDv;
     const isExplosive = /\d+\s*E\b/i.test(rawDvStr) || /grenade|bomb|dynamite|c-?4|mine|rocket|missile|explosive/i.test(it.name || '');
     const isMelee = isRelativeMelee || it.meleeLength !== undefined || it.sourceCategory === 'core:melee';
     const sensitivity: WeaponFearSensitivity = isExplosive
@@ -3528,6 +3548,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     plusBoth,
     punchSkillEffective,
     kickSkillEffective,
+    meleeBaseDamage,
     punchDamage,
     kickDamage,
     punchSecondaryDamage,
@@ -3595,6 +3616,10 @@ function splitArmorSoakBt(av: number, construction: ArmorInput['construction']):
   }
   if (construction === 'chain') {
     const soak = Math.ceil(clean * 0.5);
+    return { soak, bt: Math.max(0, clean - soak) };
+  }
+  if (construction === 'scale_lamellar') {
+    const soak = Math.round(clean * 0.7);
     return { soak, bt: Math.max(0, clean - soak) };
   }
   const soak = Math.max(1, Math.round(clean * 0.85));
@@ -4293,6 +4318,9 @@ export function computeItemTotalDv(
   defaultFormula: AttackFormulaConfig;
   isCustomFormula: boolean;
 } {
+  // CORPS Basic p. 45: Armed melee weapons add their +DV bonus to pure STR Aptitude (round(STR/4)),
+  // NOT Punch DV with Martial Arts (users can still switch baseMode to 'punch' in a custom dvFormula).
+  const meleeBase = Math.max(0, Number(derived.meleeBaseDamage ?? Math.round((derived.effectiveAttrs?.STR || 4) / 4)) || 0);
   const punchBase = Math.max(0, Number(derived.punchDamage) || 0);
   const raw = (item.dvSummary || '').trim();
   const cleaned = raw.replace(/^(?:CORPS\s+)?DV\s*[:=]?\s*/i, '').trim();
@@ -4316,18 +4344,18 @@ export function computeItemTotalDv(
   if (meleeDualMatch) {
     const b1 = Number(meleeDualMatch[1].replace(/\s+/g, '')) || 0;
     const b2 = Number(meleeDualMatch[2].replace(/\s+/g, '')) || 0;
-    const t1 = Math.max(0, punchBase + b1);
-    const t2 = Math.max(0, punchBase + b2);
+    const t1 = Math.max(0, meleeBase + b1);
+    const t2 = Math.max(0, meleeBase + b2);
     computedTotalText = `${t1}/${t2}DV`;
-    computedFormulaText = `Punch(${punchBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}/${b2 >= 0 ? `+${b2}` : b2}) = ${computedTotalText}`;
+    computedFormulaText = `STR Apt(${meleeBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}/${b2 >= 0 ? `+${b2}` : b2}) = ${computedTotalText}`;
     defaultFormula = {
       label: item.attackDisplayName || item.name,
-      baseMode: 'punch',
+      baseMode: 'attr',
       attr: 'STR',
       flatBase: 0,
       preAdd: 0,
-      op: 'none',
-      factor: 1,
+      op: 'divide',
+      factor: 4,
       roundMode: 'nearest',
       postAdd: b1,
       dualEnabled: true,
@@ -4337,17 +4365,17 @@ export function computeItemTotalDv(
     };
   } else if (meleeSingleMatch) {
     const b1 = Number(meleeSingleMatch[1].replace(/\s+/g, '')) || 0;
-    const t1 = Math.max(0, punchBase + b1);
+    const t1 = Math.max(0, meleeBase + b1);
     computedTotalText = `${t1}DV`;
-    computedFormulaText = `Punch(${punchBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1}DV`;
+    computedFormulaText = `STR Apt(${meleeBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1}DV`;
     defaultFormula = {
       label: item.attackDisplayName || item.name,
-      baseMode: 'punch',
+      baseMode: 'attr',
       attr: 'STR',
       flatBase: 0,
       preAdd: 0,
-      op: 'none',
-      factor: 1,
+      op: 'divide',
+      factor: 4,
       roundMode: 'nearest',
       postAdd: b1,
       dualEnabled: false,
@@ -4514,9 +4542,10 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   let swimSkillSource = `HLT Apt (${hltApt})`;
   for (const sk of derived.skillsComputed || []) {
     if (/swim/i.test(sk.name)) {
-      if (sk.level > swimSkillLevel) {
-        swimSkillLevel = sk.level;
-        swimSkillSource = `${sk.name} (${sk.level})`;
+      const skEff = sk.effectiveLevel ?? sk.level;
+      if (skEff > swimSkillLevel) {
+        swimSkillLevel = skEff;
+        swimSkillSource = `${sk.name} (${skEff})`;
       }
     }
     for (const sec of sk.secondaryComputed || []) {
@@ -4682,9 +4711,10 @@ export function calcIncomingHit(inp: {
     isLimb &&
     inp.attackType !== 'non_lethal' &&
     nonLethal === 0 &&
-    rawDv >= effSoak &&
-    (rawDv > 0 || effSoak === 0)
+    (rawDv > effSoak || (rawDv === 0 && effSoak === 0))
   ) {
+    // CORPS Basic p. 46: If rawDv <= effSoak, armor stops the attack completely (no effect).
+    // Only a penetrating hit reduced to 0 by Toughness or an unarmored 0-DV limb graze inflicts +1 Imp.
     rawLethalImpUnclamped = Math.max(1, 0 + locImpMod + atkImpMod);
     lethalImp = Math.min(maxLocImp, rawLethalImpUnclamped);
   }
@@ -4696,10 +4726,20 @@ export function calcIncomingHit(inp: {
   const effNonLethal = Math.max(0, nonLethal - painIgnored);
   const nlLastingImp = effNonLethal > 0 ? Math.min(maxLocImp, Math.ceil(effNonLethal / 10)) : 0;
 
-  // Shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
+  // CORPS Basic p. 47 & Sample Combat p. 68:
+  // Turn impairment / shock applies hit location modifier (Head −1, Limbs +1, Torso/Abd/WB 0)
+  // ONCE per hit and is capped at maxLocImp (10 Head, 5 elsewhere).
   const totalImp = Math.min(maxLocImp, lethalImp + nlLastingImp);
-  const nlTurnImp = effNonLethal > 0 ? Math.min(10, effNonLethal) : 0;
-  const turnImpairment = Math.min(10, Math.max(totalImp, lethalImp + nlTurnImp));
+  let nlTurnImp = 0;
+  let turnImpairment = totalImp;
+  if (lethal > 0 && effNonLethal > 0) {
+    const rawCombinedTurn = Math.max(1, lethal + effNonLethal + locImpMod + atkImpMod);
+    turnImpairment = Math.min(maxLocImp, Math.max(totalImp, rawCombinedTurn));
+    nlTurnImp = Math.max(0, turnImpairment - lethalImp);
+  } else if (effNonLethal > 0) {
+    nlTurnImp = Math.max(0, Math.min(maxLocImp, effNonLethal + locImpMod));
+    turnImpairment = Math.min(maxLocImp, Math.max(totalImp, nlTurnImp));
+  }
 
   // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
   // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
@@ -6094,6 +6134,8 @@ export function calcMeleeCombat(inp: {
   isLethalWeapon: boolean;
   attackerMoveMs: number;
   targetSpeedMs: number;
+  /** Optional unarmed Punch DV (including Martial Arts / traits) when isUnarmed is true */
+  unarmedBaseDv?: number;
 }) {
   const atkSkill = Math.round(Number(inp.attackerSkill) || 0);
   const str = Math.max(1, Math.round(Number(inp.attackerStr) || 4));
@@ -6113,7 +6155,13 @@ export function calcMeleeCombat(inp: {
   // Maneuver modifiers (Basic pp. 56–60)
   let maneuverDiff = 0;
   let maneuverNote = '';
-  let damageDv = Math.max(1, (inp.isUnarmed ? strApt : str) + Math.round(Number(inp.attackerWeaponDvBonus) || 0));
+  // CORPS Basic p. 45: Armed melee adds weapon DV bonus to pure STR Aptitude (round(STR/4));
+  // Unarmed strikes use Punch DV (which includes Martial Arts skill / unarmed traits if supplied).
+  const baseStrikeDv =
+    inp.isUnarmed && inp.unarmedBaseDv !== undefined && Number.isFinite(Number(inp.unarmedBaseDv))
+      ? Math.max(0, Math.round(Number(inp.unarmedBaseDv)))
+      : strApt;
+  let damageDv = Math.max(1, baseStrikeDv + Math.round(Number(inp.attackerWeaponDvBonus) || 0));
   let damageTypeLabel = inp.isLethalWeapon ? 'Lethal' : inp.isUnarmed ? 'Non-Lethal' : 'Combination';
   let owSelfDamageNl = 0;
 
@@ -6316,13 +6364,13 @@ export function parseToughnessAndPainTraits(
         toughnessLvls += lvls;
         mult -= lvls * 0.1;
       } else {
-        // Core p. 25 / Exp p. 3: Toughness costs 5 (lvl 1), 15 (lvl 2), 35 (lvl 3) or ~5-10 per lvl
-        const lvls = totalPts >= 35 ? 3 : totalPts >= 15 ? 2 : 1;
+        // CORPS Basic p. 27: Toughness costs 5 AP or SP per level (−0.1 mult each, min ×0.1 = max 9 levels)
+        const lvls = totalPts > 0 ? Math.max(1, Math.min(9, Math.round(totalPts / 5))) : 1;
         toughnessLvls += lvls;
         mult -= lvls * 0.1;
       }
     } else if (nm.includes('frailness')) {
-      const multMatch = nm.match(/[×x]\s*(1\.\d+)/i);
+      const multMatch = nm.match(/[×x]\s*(1\.\d+|[2-9](?:\.\d+)?)/i);
       const lvlMatch = nm.match(/frailness[-\s]*(\d+)/i);
       if (multMatch) {
         const parsedMult = Number(multMatch[1]);
@@ -6338,7 +6386,8 @@ export function parseToughnessAndPainTraits(
         frailnessLvls += lvls;
         mult += lvls * 0.1;
       } else {
-        const lvls = totalPts >= 15 ? 3 : totalPts >= 10 ? 2 : 1;
+        // CORPS Basic p. 22: Each level of Frailness grants 5 AP or SP (+0.1 mult each)
+        const lvls = totalPts > 0 ? Math.max(1, Math.round(totalPts / 5)) : 1;
         frailnessLvls += lvls;
         mult += lvls * 0.1;
       }
@@ -6346,7 +6395,8 @@ export function parseToughnessAndPainTraits(
       hasPainTolerance = true;
       const lvlMatch = nm.match(/pain\s*tolerance[-\s]*(\d+)/i);
       const lvls = lvlMatch ? Math.max(1, Number(lvlMatch[1])) : Math.max(1, Math.round((totalPts || 5) / 5));
-      painToleranceIgnore += Math.max(1, Math.round(wilApt || 1)) * lvls;
+      // CORPS Basic p. 6: WIL 1 has Aptitude 0; do not inflate WIL Apt 0 to 1
+      painToleranceIgnore += Math.max(0, Math.round(Number(wilApt) || 0)) * lvls;
     }
   }
 

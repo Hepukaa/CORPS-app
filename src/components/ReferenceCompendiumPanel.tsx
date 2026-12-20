@@ -349,7 +349,7 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                   </div>
 
                   {/* Primary 6 Stats Strip */}
-                  <div className="grid grid-cols-6 gap-1 text-center font-mono-num bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 text-[11px]">
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 text-center font-mono-num bg-[var(--bg-well)] border border-[var(--border-line)] p-1.5 text-[11px]">
                     <div><div className="text-[var(--ink-muted)]">STR</div><div className="font-bold">{c.str}</div></div>
                     <div><div className="text-[var(--ink-muted)]">AGL</div><div className="font-bold">{c.agl}</div></div>
                     <div><div className="text-[var(--ink-muted)]">AWR</div><div className="font-bold">{c.awr}</div></div>
@@ -543,26 +543,28 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
             <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
               Task Difficulty &amp; 1d10 Probability (11 − 2×(Diff − Skill))
             </h3>
-            <table className="w-full border-collapse font-mono-num text-[11px]">
-              <thead>
-                <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
-                  <th className="p-1.5">Diff − Skill</th>
-                  <th className="p-1.5">1d10 Target</th>
-                  <th className="p-1.5">Odds</th>
-                  <th className="p-1.5 font-sans">Notes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {TASK_DIFFICULTY_CHART.map((row) => (
-                  <tr key={row.delta} className="border-b border-[var(--border-line)]">
-                    <td className="p-1.5 font-bold">{row.delta}</td>
-                    <td className="p-1.5 text-[var(--accent)] font-semibold">{row.roll}</td>
-                    <td className="p-1.5">{row.pct}</td>
-                    <td className="p-1.5 font-sans text-[var(--ink-muted)]">{row.note}</td>
+            <div className="w-full overflow-x-auto">
+              <table className="w-full border-collapse font-mono-num text-[11px]">
+                <thead>
+                  <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
+                    <th className="p-1.5">Diff − Skill</th>
+                    <th className="p-1.5">1d10 Target</th>
+                    <th className="p-1.5">Odds</th>
+                    <th className="p-1.5 font-sans">Notes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {TASK_DIFFICULTY_CHART.map((row) => (
+                    <tr key={row.delta} className="border-b border-[var(--border-line)]">
+                      <td className="p-1.5 font-bold">{row.delta}</td>
+                      <td className="p-1.5 text-[var(--accent)] font-semibold">{row.roll}</td>
+                      <td className="p-1.5">{row.pct}</td>
+                      <td className="p-1.5 font-sans text-[var(--ink-muted)]">{row.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <div className="space-y-1">
               <div className="font-bold text-xs text-[var(--ink-main)]">Sample Task Difficulties (p. 41)</div>
               {SAMPLE_TASK_DIFFICULTIES.map((s) => (
@@ -709,24 +711,26 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
               <p className="text-[11px] text-[var(--ink-muted)]">
                 Single AV subtracted directly from incoming DV (NOT Soak/BT).
               </p>
-              <table className="w-full border-collapse text-[11px]">
-                <thead>
-                  <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
-                    <th className="p-1.5">Cover / Structure</th>
-                    <th className="p-1.5">AV</th>
-                    <th className="p-1.5">Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {COVER_AV_TABLE.map((c) => (
-                    <tr key={c.cover} className="border-b border-[var(--border-line)]">
-                      <td className="p-1.5 font-semibold">{c.cover}</td>
-                      <td className="p-1.5 font-mono-num font-bold text-[var(--accent)] whitespace-nowrap">{c.av}</td>
-                      <td className="p-1.5 text-[var(--ink-muted)]">{c.note}</td>
+              <div className="w-full overflow-x-auto">
+                <table className="w-full border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
+                      <th className="p-1.5">Cover / Structure</th>
+                      <th className="p-1.5">AV</th>
+                      <th className="p-1.5">Notes</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {COVER_AV_TABLE.map((c) => (
+                      <tr key={c.cover} className="border-b border-[var(--border-line)]">
+                        <td className="p-1.5 font-semibold">{c.cover}</td>
+                        <td className="p-1.5 font-mono-num font-bold text-[var(--accent)] whitespace-nowrap">{c.av}</td>
+                        <td className="p-1.5 text-[var(--ink-muted)]">{c.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
               <div className="pt-1 space-y-1">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   Material Thickness Reference (CORPS p. 47)
@@ -995,26 +999,28 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
             <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
               Law, Crime &amp; Influence (CORPS pp. 84–87)
             </h3>
-            <table className="w-full border-collapse text-[11px]">
-              <thead>
-                <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
-                  <th className="p-1.5">Offense</th>
-                  <th className="p-1.5">Bail</th>
-                  <th className="p-1.5">Sentence</th>
-                  <th className="p-1.5">Influence</th>
-                </tr>
-              </thead>
-              <tbody>
-                {LAW_CRIME_REF.map((r) => (
-                  <tr key={r.offense} className="border-b border-[var(--border-line)]">
-                    <td className="p-1.5 font-semibold">{r.offense}</td>
-                    <td className="p-1.5 font-mono-num">{r.bail}</td>
-                    <td className="p-1.5">{r.sentence}</td>
-                    <td className="p-1.5 font-mono-num text-[var(--accent)]">{r.influence}</td>
+            <div className="w-full overflow-x-auto">
+              <table className="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
+                    <th className="p-1.5">Offense</th>
+                    <th className="p-1.5">Bail</th>
+                    <th className="p-1.5">Sentence</th>
+                    <th className="p-1.5">Influence</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {LAW_CRIME_REF.map((r) => (
+                    <tr key={r.offense} className="border-b border-[var(--border-line)]">
+                      <td className="p-1.5 font-semibold">{r.offense}</td>
+                      <td className="p-1.5 font-mono-num">{r.bail}</td>
+                      <td className="p-1.5">{r.sentence}</td>
+                      <td className="p-1.5 font-mono-num text-[var(--accent)]">{r.influence}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             <h4 className="font-bold text-xs text-[var(--ink-main)] pt-2">False IDs &amp; Forged Papers (CORPS p. 87)</h4>
             <div className="space-y-1">
@@ -1031,26 +1037,28 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
             <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
               Travel Fares &amp; Transit Reference (CORPS p. 92)
             </h3>
-            <table className="w-full border-collapse text-[11px]">
-              <thead>
-                <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
-                  <th className="p-1.5">Mode</th>
-                  <th className="p-1.5">Fare</th>
-                  <th className="p-1.5">Speed</th>
-                  <th className="p-1.5">Notes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {TRAVEL_FARES_REF.map((t) => (
-                  <tr key={t.mode} className="border-b border-[var(--border-line)]">
-                    <td className="p-1.5 font-semibold">{t.mode}</td>
-                    <td className="p-1.5 font-mono-num text-[var(--accent)] font-semibold">{t.cost}</td>
-                    <td className="p-1.5 font-mono-num">{t.speed}</td>
-                    <td className="p-1.5 text-[var(--ink-muted)]">{t.note}</td>
+            <div className="w-full overflow-x-auto">
+              <table className="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-left">
+                    <th className="p-1.5">Mode</th>
+                    <th className="p-1.5">Fare</th>
+                    <th className="p-1.5">Speed</th>
+                    <th className="p-1.5">Notes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {TRAVEL_FARES_REF.map((t) => (
+                    <tr key={t.mode} className="border-b border-[var(--border-line)]">
+                      <td className="p-1.5 font-semibold">{t.mode}</td>
+                      <td className="p-1.5 font-mono-num text-[var(--accent)] font-semibold">{t.cost}</td>
+                      <td className="p-1.5 font-mono-num">{t.speed}</td>
+                      <td className="p-1.5 text-[var(--ink-muted)]">{t.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1149,76 +1157,82 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                     </div>
                   ))}
                 </div>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Matrix Jump Modifier</th>
-                      <th className="p-1">Diff</th>
-                      <th className="p-1">Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {TIMELORDS_MATRIX_MODS.map((m) => (
-                      <tr key={m.mod} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-semibold">{m.mod}</td>
-                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{m.value}</td>
-                        <td className="p-1 text-[var(--ink-muted)]">{m.note}</td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Matrix Jump Modifier</th>
+                        <th className="p-1">Diff</th>
+                        <th className="p-1">Notes</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {TIMELORDS_MATRIX_MODS.map((m) => (
+                        <tr key={m.mod} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-semibold">{m.mod}</td>
+                          <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{m.value}</td>
+                          <td className="p-1 text-[var(--ink-muted)]">{m.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
                 <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
                   TimeLords — Matrix Jump Miss / Scatter Table (p. 38)
                 </h3>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Miss</th>
-                      <th className="p-1">Time Error</th>
-                      <th className="p-1">Space Error</th>
-                      <th className="p-1">Timelines</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {TIMELORDS_MATRIX_SCATTER.map((s) => (
-                      <tr key={s.miss} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-mono-num font-bold text-[var(--accent)]">{s.miss}</td>
-                        <td className="p-1 font-mono-num">{s.time}</td>
-                        <td className="p-1 font-mono-num">{s.space}</td>
-                        <td className="p-1 font-mono-num">{s.timeline}</td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Miss</th>
+                        <th className="p-1">Time Error</th>
+                        <th className="p-1">Space Error</th>
+                        <th className="p-1">Timelines</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {TIMELORDS_MATRIX_SCATTER.map((s) => (
+                        <tr key={s.miss} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-mono-num font-bold text-[var(--accent)]">{s.miss}</td>
+                          <td className="p-1 font-mono-num">{s.time}</td>
+                          <td className="p-1 font-mono-num">{s.space}</td>
+                          <td className="p-1 font-mono-num">{s.timeline}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
                 <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
                   TimeLords — Temporal Divergence (p. 41) &amp; Self-STR Calibration (p. 15)
                 </h3>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Effect</th>
-                      <th className="p-1">Div. Pts</th>
-                      <th className="p-1">Window</th>
-                      <th className="p-1">Outcome</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {TIMELORDS_DIVERGENCE.map((d) => (
-                      <tr key={d.effect} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-mono-num font-bold">{d.effect}</td>
-                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{d.points}</td>
-                        <td className="p-1 font-mono-num">{d.timeframe}</td>
-                        <td className="p-1 text-[var(--ink-muted)]">{d.note}</td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Effect</th>
+                        <th className="p-1">Div. Pts</th>
+                        <th className="p-1">Window</th>
+                        <th className="p-1">Outcome</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {TIMELORDS_DIVERGENCE.map((d) => (
+                        <tr key={d.effect} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-mono-num font-bold">{d.effect}</td>
+                          <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{d.points}</td>
+                          <td className="p-1 font-mono-num">{d.timeframe}</td>
+                          <td className="p-1 text-[var(--ink-muted)]">{d.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 <div className="pt-1 border-t border-[var(--border-line)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-main)] mb-1">
                     Optional “Playing Yourself” STR Calibration (p. 15 — Core STR remains canonical)
@@ -1244,24 +1258,26 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <p className="text-[11px] text-[var(--ink-muted)]">
                   Quick Haggling: Roll 1d10 (+1 if stranger, +1 if visibly wealthy); price shifts ±10% per point above/below 5.
                 </p>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Era / Year</th>
-                      <th className="p-1">2000 Cr Buying Power</th>
-                      <th className="p-1">Avg Wage</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {TIMELORDS_BUYING_POWER.map((b) => (
-                      <tr key={b.year} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-semibold">{b.year}</td>
-                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{b.mult}</td>
-                        <td className="p-1 font-mono-num">{b.wage}</td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Era / Year</th>
+                        <th className="p-1">2000 Cr Buying Power</th>
+                        <th className="p-1">Avg Wage</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {TIMELORDS_BUYING_POWER.map((b) => (
+                        <tr key={b.year} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-semibold">{b.year}</td>
+                          <td className="p-1 font-mono-num text-[var(--accent)] font-semibold">{b.mult}</td>
+                          <td className="p-1 font-mono-num">{b.wage}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -1298,26 +1314,28 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
                   Dreamtime — Herbalism (pp. 11–12) &amp; Talismans (p. 22)
                 </h3>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Herb</th>
-                      <th className="p-1">Find / Time</th>
-                      <th className="p-1">Effect</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {DREAMTIME_HERBS_REF.map((h) => (
-                      <tr key={h.name} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-semibold whitespace-nowrap">{h.name}</td>
-                        <td className="p-1 font-mono-num text-[var(--accent)] whitespace-nowrap">
-                          {h.diff} · {h.time}
-                        </td>
-                        <td className="p-1 text-[var(--ink-muted)]">{h.effect}</td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Herb</th>
+                        <th className="p-1">Find / Time</th>
+                        <th className="p-1">Effect</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {DREAMTIME_HERBS_REF.map((h) => (
+                        <tr key={h.name} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-semibold whitespace-nowrap">{h.name}</td>
+                          <td className="p-1 font-mono-num text-[var(--accent)] whitespace-nowrap">
+                            {h.diff} · {h.time}
+                          </td>
+                          <td className="p-1 text-[var(--ink-muted)]">{h.effect}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 <div className="pt-1 border-t border-[var(--border-line)] space-y-1">
                   <div className="text-[11px] font-semibold text-[var(--ink-main)]">Sacred Talismans (p. 22)</div>
                   {DREAMTIME_TALISMANS_REF.map((t) => (
@@ -1338,29 +1356,31 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 <h3 className="font-bold text-sm text-[var(--ink-main)] border-b border-[var(--border-line)] pb-1">
                   Apocalypse — Playable Races &amp; Point Budgets (pp. 8–14)
                 </h3>
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
-                      <th className="p-1">Race / Origin</th>
-                      <th className="p-1">Budget</th>
-                      <th className="p-1">Framework / Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {APOCALYPSE_RACES_REF.map((r) => (
-                      <tr key={r.race} className="border-b border-[var(--border-line)]">
-                        <td className="p-1 font-semibold">
-                          <div>{r.race}</div>
-                          <div className="text-[10px] text-[var(--ink-muted)]">{r.lifespan}</div>
-                        </td>
-                        <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{r.budget}</td>
-                        <td className="p-1 text-[var(--ink-muted)]">
-                          <span className="font-semibold text-[var(--ink-main)]">{r.magic}.</span> {r.notes}
-                        </td>
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)]">
+                        <th className="p-1">Race / Origin</th>
+                        <th className="p-1">Budget</th>
+                        <th className="p-1">Framework / Notes</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {APOCALYPSE_RACES_REF.map((r) => (
+                        <tr key={r.race} className="border-b border-[var(--border-line)]">
+                          <td className="p-1 font-semibold">
+                            <div>{r.race}</div>
+                            <div className="text-[10px] text-[var(--ink-muted)]">{r.lifespan}</div>
+                          </td>
+                          <td className="p-1 font-mono-num text-[var(--accent)] font-semibold whitespace-nowrap">{r.budget}</td>
+                          <td className="p-1 text-[var(--ink-muted)]">
+                            <span className="font-semibold text-[var(--ink-main)]">{r.magic}.</span> {r.notes}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
@@ -1379,7 +1399,7 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                   <div className="text-[11px] font-semibold text-[var(--ink-main)] mb-1">
                     Weather Control Area Multiples (Apocalypse p. 41)
                   </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-5 gap-1 text-[10.5px] font-mono-num">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 text-[10.5px] font-mono-num">
                     {APOCALYPSE_WEATHER_AREA.map((w) => (
                       <div key={w.mult} className="px-1.5 py-0.5 bg-[var(--bg-well)] border border-[var(--border-line)] flex justify-between">
                         <span className="text-[var(--ink-muted)]">×{w.mult}</span>

@@ -300,7 +300,7 @@ export const initOf = (m: number): number => {
 function bulk(unG: number, len: number, TL: number, bpd: number[]) {
   const L = Math.max(1, Math.ceil(len / 15));
   const m = unG / 1000 / L;
-  const i = m < 0.5 ? 0 : m <= 4 ? 1 : m <= 32 ? 2 : 3;
+  const i = m <= 0.5 ? 0 : m <= 4 ? 1 : m <= 32 ? 2 : 3;
   const t = TL > 15 ? 30 - TL : TL;
   return {
     L,
@@ -418,7 +418,14 @@ const TUR = [0, 0, 3, 9, 16, 26, 38, 52, 68];
 const FIX = [0, 1, 7, 16, 30, 47, 68, 93, 122];
 
 export const csize = (sz: string, L: number, per: number, ext = 0): number => {
-  let s = sz === 'VS' ? L : sz === 'S' ? 1 + 2 * (L - 1) : 3 + 3 * (L - 1);
+  let s =
+    sz === 'VS'
+      ? L
+      : sz === 'S'
+        ? 1 + 2 * (L - 1)
+        : sz === 'M'
+          ? 3 + 3 * (L - 1)
+          : 4 + 4 * (L - 1);
   if (sz === 'VS' && per < 0.25) s -= 1;
   if (sz === 'S' && per > 0.75) s += 1;
   s += ext;
@@ -888,8 +895,10 @@ export function calcConventional(v: ConventionalInput): CalcResult {
   const clipFullCost = clipHwCost + n * acost;
 
   const recFactor = (v.mbrake ? 0.85 : 1) * (smartG > 0 ? 0.9 : 1);
-  const rec1 = 5 * Math.round((DV * recFactor) / Math.max(1, v.str || 10));
-  const two = 5 * Math.round((DV * recFactor) / Math.max(1, (v.str || 10) * 1.5));
+  // v.str is CORPS STR (default 4); convert to 3G3/TimeLords STR (×2, e.g. CORPS 4 -> 3G3 8, CORPS 5 -> 3G3 10) for 3G3 recoil %
+  const g3Str = Math.max(1, Math.round((v.str || 4) * 2));
+  const rec1 = 5 * Math.round((DV * recFactor) / g3Str);
+  const two = 5 * Math.round((DV * recFactor) / (g3Str * 1.5));
   const extSz = (mg === 'E' ? 2 : mg === 'C' && n >= 30 ? 1 : 0) + (extClipMode === 'oversized' ? 1 : 0);
   const clipCode = `${mg === 'none' ? 0 : n}${{ I: 'i', C: 'c', E: 'e', R: 'i' }[mg] || ''}`;
 
@@ -958,7 +967,7 @@ export function calcConventional(v: ConventionalInput): CalcResult {
     { type: 'data', label: 'RPG conversions', value: convSummary(DV) },
     {
       type: 'data',
-      label: `3G3 Recoil (STR ${v.str || 10}, 1H / 2H)`,
+      label: `3G3 Recoil (3G3 STR ${g3Str} / CORPS ${v.str || 4}, 1H / 2H)`,
       value: `−${rec1}% / −${two}%${v.mbrake ? ' (muzzle brake −15%)' : ''}`,
     },
     { type: 'section', label: 'Weapon Hardware' },
@@ -1577,12 +1586,13 @@ export function calcEnergy(v: EnergyInput): CalcResult {
     },
     { type: 'data', label: 'Magazine power mass', value: `${massFmt(pw)} for ${n} shots` }
   );
+  const g3Str = Math.max(1, Math.round((v.str || 4) * 2));
   if (k === 'rail') {
     const coolantG = Math.max(1, tm * 0.2);
     const wasteHeatJ = Math.max(0, stor - E);
     const tempRiseC = wasteHeatJ / (coolantG * 4.2);
     const shotsToBoil = tempRiseC > 0 ? Math.max(1, Math.floor(80 / tempRiseC)) : 999;
-    const exactRec = sq(E * 0.735) / Math.max(1, v.str || 4);
+    const exactRec = sq(E * 0.735) / g3Str;
     rows.push(
       {
         type: 'data',
@@ -1596,8 +1606,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
       },
       {
         type: 'data',
-        label: `3G3 Exact Recoil (STR ${v.str})`,
-        value: `−${5 * Math.round(exactRec)}% (exact √(0.735E)/STR = ${r(exactRec, 2)}; DV/STR = ${r(DV / Math.max(1, v.str || 4), 2)})`,
+        label: `3G3 Exact Recoil (3G3 STR ${g3Str} / CORPS ${v.str || 4})`,
+        value: `−${5 * Math.round(exactRec)}% (exact √(0.735E)/STR = ${r(exactRec, 2)}; DV/STR = ${r(DV / g3Str, 2)})`,
       },
       {
         type: 'data',
@@ -1609,8 +1619,8 @@ export function calcEnergy(v: EnergyInput): CalcResult {
   if (k === 'plasma') {
     rows.push({
       type: 'data',
-      label: `Plasma Bolt Recoil (STR ${v.str})`,
-      value: `−${5 * Math.round(DV / Math.max(1, v.str))}% (full kinetic recoil)`,
+      label: `Plasma Bolt Recoil (3G3 STR ${g3Str} / CORPS ${v.str || 4})`,
+      value: `−${5 * Math.round(DV / g3Str)}% (full kinetic recoil)`,
     });
   }
   if ((k === 'laser' || k === 'pb') && v.stun) {
@@ -2821,12 +2831,8 @@ export function calcReverse(v: ReverseInput): CalcResult {
       if (tst <= v.crm) aim = k;
     }
     const av3 = Math.ceil(v.cav * 1.5);
-    const iniRange =
-      v.cini === 0
-        ? '−1 to +1'
-        : v.cini > 0
-          ? `${signed(v.cini * 2)} to ${signed(v.cini * 2 + 1)}`
-          : `${signed(v.cini * 2)} to ${signed(v.cini * 2 - 1)}`;
+    // Exact inverse of corpsIni = Math.ceil(ini3g3 / 2): ini3g3 in [2*c - 1, 2*c]
+    const iniRange = `${signed(v.cini * 2 - 1)} to ${signed(v.cini * 2)}`;
     const effR = Math.pow(v.crm + 8, 2);
     const recC = corpsRecoil(dvC, v.rstr || 4, 0, v.cstk);
     const locs = v.csz <= 1 ? 1 : Math.max(1, Math.round((v.csz - 1) / 2 + 1));
@@ -2963,8 +2969,8 @@ export function corpsRangeCheck(distanceM: number, rmod: number, baseDv = 0): {
   const effMaxM = effMaxBand * effMaxBand;
   const beyondEff = rangeBand > effMaxBand;
   const extraBeyond = beyondEff ? rangeBand - effMaxBand : 0;
-  // RMod cancels range Difficulty up to RMod (minimum base 2 at 0m); beyond effMax adds +1 per band (CORPS p. 61)
-  const netDiff = Math.max(2, baseDiff - Math.min(rm, rangeBand)) + extraBeyond;
+  // RMod cancels base range Difficulty down to 0 (CORPS pp. 61 & 65); beyond effMax adds +1 per band
+  const netDiff = Math.max(0, baseDiff - rm) + extraBeyond;
   const dvDrop = Math.floor(rangeBand / 6);
   const dvAtRange = Math.max(0, Math.round(baseDv) - dvDrop);
   const maxCalledShot = Math.max(0, 4 - Math.floor(rangeBand / Math.max(1, rm + 1)));

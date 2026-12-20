@@ -1098,8 +1098,8 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
           )}
 
           {onUpdatePermanentInjuries && (
-            <div className="grid grid-cols-12 gap-1.5 items-end pt-1 border-t border-[var(--border-line)]">
-              <label className="col-span-6">
+            <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-end pt-1 border-t border-[var(--border-line)]">
+              <label className="col-span-2 sm:col-span-6">
                 <span className="text-[10px] text-[var(--ink-muted)] block">Injury / Scarring / Physical Lim</span>
                 <input
                   type="text"
@@ -1109,7 +1109,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                   className="w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
                 />
               </label>
-              <label className="col-span-2">
+              <label className="col-span-1 sm:col-span-2">
                 <span className="text-[10px] text-[var(--ink-muted)] block">Attr</span>
                 <select
                   value={newPermAttr}
@@ -1124,7 +1124,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                   ))}
                 </select>
               </label>
-              <label className="col-span-2">
+              <label className="col-span-1 sm:col-span-2">
                 <span className="text-[10px] text-[var(--ink-muted)] block">AP Lost</span>
                 <CompactNumInput
                   value={newPermApLost}
@@ -1150,7 +1150,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                   setNewPermDesc('');
                   setLiveStatus(`Logged permanent injury: ${desc} (−${entry.apLost} AP).`);
                 }}
-                className="col-span-2 px-2 py-1 min-h-[28px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+                className="col-span-2 sm:col-span-2 px-2 py-1 min-h-[30px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
               >
                 + Log
               </button>
