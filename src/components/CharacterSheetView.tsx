@@ -1720,6 +1720,28 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       };
     });
 
+  const toggleHitLocBroken = (loc: HitLocKey) => {
+    const locMeta = HIT_LOCATION_META.find((m) => m.key === loc);
+    const label = locMeta ? locMeta.label : loc;
+    const curRow = derived.hitLocRows.find((r) => r.key === loc);
+    const nextVal = !(curRow?.brokenBone ?? false);
+    setCharacter((prev) => {
+      const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      return {
+        ...prev,
+        hitLocs: {
+          ...prev.hitLocs,
+          [loc]: {
+            ...cur,
+            brokenBone: nextVal,
+            ...(nextVal ? {} : { ltHealProgress: 0 }),
+          },
+        },
+      };
+    });
+    announce(nextVal ? `${label}: marked as Broken Bone (4 HLT/LT to heal).` : `${label}: cleared Broken Bone tag.`);
+  };
+
   const handleApplyQuickHit = (locKey: HitLocKey) => {
     const locRow = derived.hitLocRows.find((r) => r.key === locKey);
     const soak = locRow?.soak ?? 0;
@@ -1842,6 +1864,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         .filter((w) => w.brokenBone)
         .map((w) => w.location.toLowerCase());
       const isLocBroken = (k: HitLocKey, ltVal: number): boolean => {
+        const rawBroken = nextLocs[k]?.brokenBone;
+        if (rawBroken !== undefined) return Boolean(rawBroken);
         if (k !== 'head' && k !== 'wholeBody' && ltVal > 5) return true;
         const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
         return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
@@ -2474,10 +2498,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         nlInc = Math.max(1, Math.ceil(addNl / 10));
         nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
       }
-      const lastingFromHit = hitLtImp + nlInc;
-      const effTurnImp = turnImp !== undefined ? turnImp : addImp;
-      const extraShock = addNl > 0 ? Math.max(0, Math.min(locCap, effTurnImp) - lastingFromHit) : 0;
+      // Shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
+      const extraShock = addNl > 0 ? Math.min(10, Math.round(addNl)) : 0;
       const nextShock = Math.min(10, Math.max(0, Math.max(cur.turnShock || 0, extraShock)));
+      void turnImp;
       const locMetaLabel = (HIT_LOCATION_META.find((m) => m.key === loc)?.label || loc).toLowerCase();
       const existingBleeders = Array.isArray(prev.bleedingWounds) ? prev.bleedingWounds : [];
       const updatedBleeders = existingBleeders.map((w) => {
@@ -7625,35 +7649,60 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 </span>
                               )}
                               {!loc.ampFatal && loc.brokenBone && (
-                                <span
-                                  className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
-                                  title={`Broken Bone (non-head LT > 5, CORPS p. 48) — requires 4 HLT per 1 pt of lethal impairment healed${
-                                    brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
-                                  }`}
-                                >
-                                  Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
-                                </span>
+                                isLocked ? (
+                                  <span
+                                    className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
+                                    title={`Broken Bone (CORPS p. 48) — requires 4 HLT per 1 pt of lethal impairment healed${
+                                      brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
+                                    }`}
+                                  >
+                                    Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleHitLocBroken(loc.key)}
+                                    className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] cursor-pointer shrink-0 hover:bg-[var(--danger)] hover:text-white"
+                                    title={`Broken Bone (click to remove tag) — requires 4 HLT per 1 pt of lethal impairment healed${
+                                      brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
+                                    }`}
+                                  >
+                                    Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
+                                  </button>
+                                )
                               )}
                               {!isLocked && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isQuickHitOpen) {
-                                      setQuickHitLoc(null);
-                                    } else {
-                                      setQuickHitLoc(loc.key);
-                                      setQuickHitDv(5);
-                                    }
-                                  }}
-                                  title={`Quick apply incoming hit to ${isWhole ? 'Entire Body (All)' : loc.label} (CORPS pp. 47–48 stacking)`}
-                                  className={`ml-auto px-1 text-[9.5px] font-semibold border cursor-pointer shrink-0 ${
-                                    isQuickHitOpen
-                                      ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
-                                      : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
-                                  }`}
-                                >
-                                  +Hit
-                                </button>
+                                <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                                  {!isWhole && !loc.ampFatal && !loc.brokenBone && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleHitLocBroken(loc.key)}
+                                      title={`Mark ${loc.label} as Broken Bone (can happen from any lethal hit; 4 HLT/LT to heal)`}
+                                      className="px-1 text-[9px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer"
+                                    >
+                                      Brk
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isQuickHitOpen) {
+                                        setQuickHitLoc(null);
+                                      } else {
+                                        setQuickHitLoc(loc.key);
+                                        setQuickHitDv(5);
+                                      }
+                                    }}
+                                    title={`Quick apply incoming hit to ${isWhole ? 'Entire Body (All)' : loc.label} (CORPS pp. 47–48 stacking)`}
+                                    className={`px-1 text-[9.5px] font-semibold border cursor-pointer shrink-0 ${
+                                      isQuickHitOpen
+                                        ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
+                                    }`}
+                                  >
+                                    +Hit
+                                  </button>
+                                </div>
                               )}
                             </div>
                             <BufferedNumInput
@@ -7694,9 +7743,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               {loc.turnShock > 0 && (
                                 <span
                                   className="text-[9.5px] font-bold text-[var(--danger)]"
-                                  title={`+${loc.turnShock} temporary blunt shock this turn`}
+                                  title={`Shock ${loc.turnShock} for 1 turn (effective NL DV before ÷10; replaces lasting NL ${loc.nl} until End Turn)`}
                                 >
-                                  +{loc.turnShock}s
+                                  S{loc.turnShock}
                                 </span>
                               )}
                               {!isWhole && loc.totalSkillPenalty > 0 && (

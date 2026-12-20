@@ -18,8 +18,11 @@ import {
   persistCorpsMutationToFirestoreAdmin,
 } from './discordFirestoreHelpers.ts';
 import {
+  executeDiscordCorpsBroken,
   executeDiscordCorpsDamage,
+  executeDiscordCorpsExertion,
   executeDiscordCorpsForge,
+  executeDiscordCorpsHeal,
   executeDiscordCorpsInventory,
   queuePendingChannelDefault,
   recordCorpsOverlayMutation,
@@ -78,6 +81,15 @@ type PendingPrompt =
       args: string;
       linkKey: string;
       builds: SyncedDiscordBuild[];
+      createdAt: number;
+    }
+  | {
+      kind: 'corps_char';
+      corpsKind: 'heal' | 'exertion' | 'broken';
+      options: SyncedDiscordCharacter[];
+      args: string;
+      linkKey: string;
+      brokenMode?: 'on' | 'off' | 'toggle';
       createdAt: number;
     };
 
@@ -314,7 +326,10 @@ type ParsedCommand =
   | { kind: 'roll'; charQuery: string | null; x: number; statQuery: string | null }
   | { kind: 'damage'; charQuery: string | null; args: string }
   | { kind: 'inventory'; charQuery: string | null; args: string }
-  | { kind: 'forge'; charQuery: string | null; args: string };
+  | { kind: 'forge'; charQuery: string | null; args: string }
+  | { kind: 'heal'; charQuery: string | null; args: string }
+  | { kind: 'exertion'; charQuery: string | null; args: string }
+  | { kind: 'broken'; charQuery: string | null; args: string; mode: 'on' | 'off' | 'toggle' };
 
 function parseRollTail(
   tail: ParsedToken[],
@@ -416,10 +431,26 @@ export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
     const args = tail.map((t) => t.value).join(' ').trim();
     return { kind: 'forge', charQuery, args };
   }
+  if (verb === 'heal' || verb === 'rest') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'heal', charQuery, args };
+  }
+  if (verb === 'exertion' || verb === 'exert' || verb === 'ex') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'exertion', charQuery, args };
+  }
+  if (verb === 'break' || verb === 'broken' || verb === 'brk') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'broken', charQuery, args, mode: 'on' };
+  }
+  if (verb === 'unbreak' || verb === 'mend' || verb === 'splint') {
+    const args = tail.map((t) => t.value).join(' ').trim();
+    return { kind: 'broken', charQuery, args, mode: 'off' };
+  }
 
   return {
     kind: 'error',
-    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), \`damage\` (\`dam\`), \`inventory\` (\`inv\`), \`forge\`, or \`!corps "Name"\` to search characters.`,
+    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`roll\` (\`r\`), \`damage\` (\`dam\`), \`heal\`, \`exertion\` (\`ex\`), \`break\`/\`unbreak\`, \`inventory\` (\`inv\`), \`forge\`, or \`!corps "Name"\` to search characters.`,
   };
 }
 
@@ -459,6 +490,11 @@ function buildHelpReply(): DiscordBotReply {
             name: 'Forge & Catalog (CORPS Only)',
             value:
               '`!corps ["Mandy"] forge [list|find|equip|carry|stow] [X] <item>`\nSearches your synced Forge builds & CORPS Core/Expansion gear.\nExamples: `!corps forge find Beretta` · `!corps forge equip 2 Beretta 92F`',
+          },
+          {
+            name: 'Heal, Exertion & Broken Bones (CORPS Only)',
+            value:
+              '`!corps ["Mandy"] heal <shock|1hr|1day|30days|all|amount [lt|nl] [loc]>`\n`!corps ["Mandy"] exertion <n|-n|set n|reset>` (alias `ex`)\n`!corps ["Mandy"] break <loc>` · `unbreak <loc>` · `broken [loc] [on|off|toggle]`',
           },
         ],
         footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps & /co' },
@@ -848,14 +884,15 @@ function formatCorpsActionReply(res: DiscordCorpsActionResult, cmdTag: string): 
 }
 
 function executeCorpsOnlyCommand(params: {
-  kind: 'damage' | 'inventory' | 'forge';
+  kind: 'damage' | 'inventory' | 'forge' | 'heal' | 'exertion' | 'broken';
   discordUserId: string;
   linkKey: string;
   char: SyncedDiscordCharacter;
   args: string;
   builds: SyncedDiscordBuild[];
+  brokenMode?: 'on' | 'off' | 'toggle';
 }): DiscordBotReply {
-  const { kind, discordUserId, linkKey, char, args, builds } = params;
+  const { kind, discordUserId, linkKey, char, args, builds, brokenMode } = params;
   const sys = char.system || 'CORPS';
   if (sys !== 'CORPS') {
     return {
@@ -893,6 +930,12 @@ function executeCorpsOnlyCommand(params: {
       ? executeDiscordCorpsDamage(parsedState, args, char.embed, char.discordText)
       : kind === 'inventory'
       ? executeDiscordCorpsInventory(parsedState, args, char.embed, char.discordText)
+      : kind === 'heal'
+      ? executeDiscordCorpsHeal(parsedState, args, char.embed, char.discordText)
+      : kind === 'exertion'
+      ? executeDiscordCorpsExertion(parsedState, args, char.embed, char.discordText)
+      : kind === 'broken'
+      ? executeDiscordCorpsBroken(parsedState, args, char.embed, char.discordText, brokenMode ?? 'on')
       : executeDiscordCorpsForge(parsedState, builds, args, char.embed, char.discordText);
 
   if (res.mutated && res.nextState) {
@@ -1135,14 +1178,29 @@ export async function handleDiscordBotMessage(params: {
       );
     }
 
-    // CORPS-Only commands: damage/dam, inventory/inv, forge
-    if (parsed.kind === 'damage' || parsed.kind === 'inventory' || parsed.kind === 'forge') {
+    // CORPS-Only commands: damage/dam, inventory/inv, forge, heal, exertion/ex, break/broken/unbreak/mend
+    if (
+      parsed.kind === 'damage' ||
+      parsed.kind === 'inventory' ||
+      parsed.kind === 'forge' ||
+      parsed.kind === 'heal' ||
+      parsed.kind === 'exertion' ||
+      parsed.kind === 'broken'
+    ) {
       const actionHint =
         parsed.kind === 'damage'
           ? `!corps "Mandy" dam ${parsed.args || '10 LT 3'}`
           : parsed.kind === 'inventory'
           ? `!corps "Mandy" inv ${parsed.args || 'find knife'}`
+          : parsed.kind === 'heal'
+          ? `!corps "Mandy" heal ${parsed.args || '1day'}`
+          : parsed.kind === 'exertion'
+          ? `!corps "Mandy" ex ${parsed.args || '2'}`
+          : parsed.kind === 'broken'
+          ? `!corps "Mandy" break ${parsed.args || 'rarm'}`
           : `!corps "Mandy" forge ${parsed.args || 'equip Beretta 92F'}`;
+
+      const brokenMode = parsed.kind === 'broken' ? parsed.mode : undefined;
 
       if (parsed.charQuery === null) {
         const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
@@ -1154,6 +1212,7 @@ export async function handleDiscordBotMessage(params: {
           char: def,
           args: parsed.args,
           builds: roster.builds,
+          brokenMode,
         });
       }
 
@@ -1167,6 +1226,7 @@ export async function handleDiscordBotMessage(params: {
           char: matches[0],
           args: parsed.args,
           builds: roster.builds,
+          brokenMode,
         });
       }
       if (parsed.kind === 'damage') {
@@ -1185,13 +1245,23 @@ export async function handleDiscordBotMessage(params: {
           linkKey: roster.linkKey,
           createdAt: Date.now(),
         });
-      } else {
+      } else if (parsed.kind === 'forge') {
         setPendingPrompt(promptKey, {
           kind: 'forge_char',
           options: matches.slice(0, 25),
           args: parsed.args,
           linkKey: roster.linkKey,
           builds: roster.builds,
+          createdAt: Date.now(),
+        });
+      } else {
+        setPendingPrompt(promptKey, {
+          kind: 'corps_char',
+          corpsKind: parsed.kind,
+          options: matches.slice(0, 25),
+          args: parsed.args,
+          linkKey: roster.linkKey,
+          brokenMode,
           createdAt: Date.now(),
         });
       }
@@ -1296,6 +1366,19 @@ export async function handleDiscordBotMessage(params: {
       char: chosen,
       args: pending.args,
       builds: pending.builds,
+    });
+  }
+
+  if (pending.kind === 'corps_char') {
+    const chosen = pending.options[idx];
+    return executeCorpsOnlyCommand({
+      kind: pending.corpsKind,
+      discordUserId,
+      linkKey: pending.linkKey,
+      char: chosen,
+      args: pending.args,
+      builds: [],
+      brokenMode: pending.brokenMode,
     });
   }
 
@@ -1506,13 +1589,81 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       },
       {
         type: 1,
+        name: 'heal',
+        description: '[CORPS Only] Rest, clear shock, or heal LT/NL damage on a CORPS character',
+        options: [
+          {
+            type: 3,
+            name: 'action',
+            description: 'e.g. shock, 1hr, 1day, 30days, all, or "2 lt rarm" / "1 nl head"',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'exertion',
+        description: '[CORPS Only] View, add, recover, set, or reset Exertion on a CORPS character',
+        options: [
+          {
+            type: 3,
+            name: 'value',
+            description: 'e.g. 2, +2, -1, "set 4", reset, or omit for status',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'broken',
+        description: '[CORPS Only] Tag, clear, or list broken bones on individual body parts',
+        options: [
+          {
+            type: 3,
+            name: 'location',
+            description: 'Body part (head, torso, abd, rarm, larm, rleg, lleg) — omit to list broken parts',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Mark as broken, clear tag, or toggle',
+            required: false,
+            choices: [
+              { name: 'Mark Broken (on)', value: 'on' },
+              { name: 'Clear Tag (off)', value: 'off' },
+              { name: 'Toggle', value: 'toggle' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
         name: 'cmd',
         description: 'Run exact !corps command syntax (e.g. "Mandy" dam 10 LT 3 ap)',
         options: [
           {
             type: 3,
             name: 'text',
-            description: 'Everything after !corps (e.g. dam 10 LT 3 ap, inv equip 2 knife, forge find Beretta)',
+            description: 'Everything after !corps (e.g. dam 10 LT 3 ap, heal 1day, ex 2, break rarm)',
             required: true,
           },
         ],
@@ -1798,6 +1949,26 @@ export async function handleDiscordInteraction(
         syntheticCmd = ch
           ? `!corps "${escapeQuotedArg(ch)}" forge ${action}${countPart}${itemPart}`
           : `!corps forge ${action}${countPart}${itemPart}`;
+      } else if (subName === 'heal') {
+        const action = (getStringOpt(subOpts, 'action') ?? '').trim();
+        const ch = getStringOpt(subOpts, 'character');
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" heal${action ? ` ${action}` : ''}`
+          : `!corps heal${action ? ` ${action}` : ''}`;
+      } else if (subName === 'exertion') {
+        const value = (getStringOpt(subOpts, 'value') ?? '').trim();
+        const ch = getStringOpt(subOpts, 'character');
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" exertion${value ? ` ${value}` : ''}`
+          : `!corps exertion${value ? ` ${value}` : ''}`;
+      } else if (subName === 'broken') {
+        const loc = (getStringOpt(subOpts, 'location') ?? '').trim();
+        const mode = (getStringOpt(subOpts, 'mode') ?? '').trim();
+        const ch = getStringOpt(subOpts, 'character');
+        const tail = [loc, mode].filter(Boolean).join(' ');
+        syntheticCmd = ch
+          ? `!corps "${escapeQuotedArg(ch)}" broken${tail ? ` ${tail}` : ''}`
+          : `!corps broken${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'cmd') {
         const text = (getStringOpt(subOpts, 'text') || '').trim();
         syntheticCmd = /^!(?:corps|co)(?:\s|$)/i.test(text) ? text : `!corps ${text}`;

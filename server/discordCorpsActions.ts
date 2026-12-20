@@ -41,6 +41,7 @@ interface HitLocDamageState {
   maxLethalImp?: number;
   turnShock?: number;
   ltHealProgress?: number;
+  brokenBone?: boolean;
   manualArmor?: number;
   modSoak?: number;
   modBt?: number;
@@ -742,7 +743,16 @@ function computeCarriedMassAndEnc(state: CorpsBotState): {
   let totalImp = 0;
   for (const k of HIT_LOC_KEYS) {
     const hl = state.hitLocs?.[k];
-    if (hl) totalImp += Math.max(0, safeParseNum(hl.imp, 0));
+    if (!hl) continue;
+    const imp = Math.max(0, safeParseNum(hl.imp, 0));
+    const nl = Math.max(0, safeParseNum(hl.nl, 0));
+    const shock = Math.max(0, Math.min(10, safeParseNum(hl.turnShock, 0)));
+    if (shock > 0) {
+      const lethalImpPart = Math.max(0, imp - nl);
+      totalImp += Math.min(10, Math.max(imp, lethalImpPart + shock));
+    } else {
+      totalImp += imp;
+    }
   }
 
   // CORPS pp. 47-49: Taking damage to hit locations does NOT subtract from HLT!
@@ -794,7 +804,12 @@ function rebuildUpdatedCorpsEmbedAndText(
     const lt = hl?.lt || 0;
     const nl = hl?.nl || 0;
     const imp = hl?.imp || 0;
-    if (arm.soak > 0 || arm.bt > 0 || lt > 0 || nl > 0 || imp > 0) {
+    const shock = Math.max(0, Math.min(10, safeParseNum(hl?.turnShock, 0)));
+    const isBroken =
+      hl?.brokenBone !== undefined
+        ? Boolean(hl.brokenBone)
+        : k !== 'head' && k !== 'wholeBody' && lt > 5;
+    if (arm.soak > 0 || arm.bt > 0 || lt > 0 || nl > 0 || imp > 0 || shock > 0 || isBroken) {
       const shortLbl =
         k === 'head'
           ? 'Head'
@@ -812,7 +827,7 @@ function rebuildUpdatedCorpsEmbedAndText(
           ? 'LLeg'
           : 'Body';
       armorTraumaParts.push(
-        `${shortLbl}: ${arm.soak}/${arm.bt}${lt || nl ? ` (${lt}LT/${nl}NL)` : ''}${imp ? ` -${imp}` : ''}`,
+        `${shortLbl}: ${arm.soak}/${arm.bt}${lt || nl ? ` (${lt}LT/${nl}NL)` : ''}${imp ? ` -${imp}` : ''}${shock ? ` S${shock}` : ''}${isBroken ? ' [BRK]' : ''}`,
       );
     }
   }
@@ -1255,18 +1270,14 @@ export function executeDiscordCorpsDamage(
   const hitLethalImp =
     lethalTaken > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, rawLethalImpUnclamped)) : 0;
   const nlLastingImp = nlEffective > 0 ? Math.min(locCfg.maxImpPerHit, Math.ceil(nlEffective / 10)) : 0;
+  // Shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
+  // Only lasting NL damage (`nl` box) is divided by 10.
   const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImp);
+  const nlTurnShock = nlEffective > 0 ? Math.min(10, nlEffective) : 0;
   const hitTurnImp =
     lethalTaken > 0 || nlEffective > 0
-      ? Math.min(
-          locCfg.maxImpPerHit,
-          Math.max(
-            lethalTaken > 0 ? 1 : 0,
-            lethalTaken + nlEffective + locCfg.impMod + (lethalTaken > 0 ? atkImpMod : 0),
-          ),
-        )
+      ? Math.min(10, Math.max(hitLastingImp, hitLethalImp + nlTurnShock))
       : 0;
-  const nlTurnShockExtra = Math.max(0, hitTurnImp - hitLastingImp);
 
   const hitLocs: Record<CorpsHitLocKey, HitLocDamageState> = {
     head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
@@ -1339,7 +1350,9 @@ export function executeDiscordCorpsDamage(
   }
 
   const nextImp = Math.min(10, nextLethalImp + nextNl);
-  const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShockExtra));
+  const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShock));
+  const freshlyBroken =
+    parsed.loc !== 'head' && parsed.loc !== 'wholeBody' && prevLt <= 5 && nextLt > 5;
 
   if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlEffective > 0)) {
     // Called shot notes preserved without distorting base location imp unless critical
@@ -1354,6 +1367,7 @@ export function executeDiscordCorpsDamage(
     turnShock: nextTurnShock,
     imp: nextImp,
     exactImp: true,
+    ...(freshlyBroken ? { brokenBone: true } : {}),
   };
   state.hitLocs = hitLocs;
 
@@ -1379,7 +1393,7 @@ export function executeDiscordCorpsDamage(
   );
   const impDetail =
     nlEffective > 0
-      ? `Turn Imp **-${hitTurnImp}** → Lasting **-${hitLastingImp}**`
+      ? `Shock **${nlTurnShock}** (1 turn, turn Imp **-${hitTurnImp}**) → Lasting **-${hitLastingImp}**`
       : `Hit Imp **-${hitLastingImp}**`;
   details.push(
     `**Applied Trauma:** **${lethalTaken}LT** / **${nlEffective}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} of ${nlRaw} NL)` : ''} · ${impDetail} → Loc now **${nextLt}LT / ${nextNl}NL** (Imp **-${nextImp}**)`,
@@ -1399,8 +1413,12 @@ export function executeDiscordCorpsDamage(
   );
   const injuries: InjuryEntryState[] = Array.isArray(state.injuries) ? [...state.injuries] : [];
 
-  const brokenBone = lethalTaken > 0 && rawLethalImpUnclamped > locCfg.maxImpPerHit;
-  if (brokenBone) {
+  const autoBroken = parsed.loc !== 'head' && parsed.loc !== 'wholeBody' && nextLt > 5;
+  const brokenBone =
+    freshlyBroken ||
+    (lethalTaken > 0 && rawLethalImpUnclamped > locCfg.maxImpPerHit) ||
+    (prevLoc.brokenBone !== undefined ? Boolean(prevLoc.brokenBone) : autoBroken);
+  if (freshlyBroken || (lethalTaken > 0 && rawLethalImpUnclamped > locCfg.maxImpPerHit)) {
     const label = isLimb
       ? `Broken Bone / Crippled — ${parsed.locLabel} (DV ${parsed.dv})`
       : `Severe Trauma — ${parsed.locLabel} (DV ${parsed.dv})`;
@@ -2096,3 +2114,614 @@ export function executeDiscordCorpsForge(
     nextDiscordText: rebuilt.discordText,
   };
 }
+
+// ── HEAL, EXERTION & BROKEN BONE COMMANDS ────────────────────────────────────
+
+function createEmptyHitLocs(state: CorpsBotState): Record<CorpsHitLocKey, HitLocDamageState> {
+  return {
+    head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
+    torso: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.torso || {}) },
+    rArm: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.rArm || {}) },
+    lArm: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.lArm || {}) },
+    abdomen: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.abdomen || {}) },
+    rLeg: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.rLeg || {}) },
+    lLeg: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.lLeg || {}) },
+    wholeBody: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.wholeBody || {}) },
+  };
+}
+
+function isHitLocBroken(
+  key: CorpsHitLocKey,
+  loc: HitLocDamageState | undefined,
+  bleedBrokenLocs: string[] = [],
+): boolean {
+  if (loc?.brokenBone !== undefined) return Boolean(loc.brokenBone);
+  const ltVal = Math.max(0, Math.round(safeParseNum(loc?.lt, 0)));
+  if (key !== 'head' && key !== 'wholeBody' && ltVal > 5) return true;
+  const metaFirstWord = HIT_LOC_LABELS[key].toLowerCase().split(' ')[0];
+  return bleedBrokenLocs.some((bl) => bl.includes(metaFirstWord));
+}
+
+export function executeDiscordCorpsHeal(
+  stateInput: CorpsBotState,
+  rawArgs: string,
+  prevEmbed?: Record<string, unknown>,
+  prevDiscordText?: string,
+): DiscordCorpsActionResult {
+  const state: CorpsBotState = JSON.parse(JSON.stringify(stateInput || {}));
+  const charName = String(state.name || 'Unnamed Operative');
+  const trimmed = (rawArgs || '').trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const hitLocs = createEmptyHitLocs(state);
+
+  const preVitals = computeCarriedMassAndEnc(state);
+  const rawCurHlt = Math.round(preVitals.currentHlt);
+  const curHlt = Math.max(1, rawCurHlt || preVitals.baseHlt);
+
+  const formatDamageLines = () => {
+    const lines: string[] = [];
+    for (const k of HIT_LOC_KEYS) {
+      const hl = hitLocs[k];
+      const lt = Math.max(0, safeParseNum(hl.lt, 0));
+      const nl = Math.max(0, safeParseNum(hl.nl, 0));
+      const imp = Math.max(0, safeParseNum(hl.imp, 0));
+      const shock = Math.max(0, safeParseNum(hl.turnShock, 0));
+      const brk = isHitLocBroken(k, hl);
+      if (lt > 0 || nl > 0 || imp > 0 || shock > 0 || brk) {
+        const prog = Math.max(0, Math.min(3, Math.round(safeParseNum(hl.ltHealProgress, 0))));
+        lines.push(
+          `• **${HIT_LOC_LABELS[k]}**: ${lt}LT / ${nl}NL (Imp -${imp}${shock ? `, Shock ${shock}` : ''}${brk ? `, Broken${prog > 0 ? ` ${prog}/4` : ''}` : ''})`,
+        );
+      }
+    }
+    return lines;
+  };
+
+  if (tokens.length === 0) {
+    const lines = formatDamageLines();
+    return {
+      ok: true,
+      mutated: false,
+      title: `💚 ${charName} — Heal & Rest`,
+      summary: `Eff HLT **${preVitals.currentHlt}**/${preVitals.baseHlt} · Exertion Used **${Math.max(0, Math.round(safeParseNum(state.exertionUsed, 0)))}** · Total Imp **-${preVitals.totalImp}**`,
+      details: [
+        ...(lines.length > 0 ? lines : ['No current hit-location trauma.']),
+        '**Usage:** `heal shock` · `heal 1hr` · `heal 1day` · `heal 30days` · `heal all` · `heal <amount> [lt|nl] [loc]`',
+      ],
+      color: 0x10b981,
+    };
+  }
+
+  const first = tokens[0].toLowerCase();
+
+  // Clear turn shock only
+  if (first === 'shock' || first === 'turn' || first === 'endturn' || first === 'end') {
+    let cleared = 0;
+    for (const k of HIT_LOC_KEYS) {
+      const s = Math.max(0, safeParseNum(hitLocs[k].turnShock, 0));
+      if (s > 0) {
+        hitLocs[k] = { ...hitLocs[k], turnShock: 0 };
+        cleared++;
+      }
+    }
+    state.hitLocs = hitLocs;
+    const vitals = computeCarriedMassAndEnc(state);
+    const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+    return {
+      ok: true,
+      mutated: cleared > 0,
+      title: `💚 ${charName} — End Turn (Shock Cleared)`,
+      summary: cleared > 0 ? `Cleared temporary blunt shock on **${cleared}** location(s).` : 'No active turn shock to clear.',
+      details: [`**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`],
+      color: 0x10b981,
+      nextState: cleared > 0 ? state : undefined,
+      nextEmbed: cleared > 0 ? rebuilt.embed : undefined,
+      nextDiscordText: cleared > 0 ? rebuilt.discordText : undefined,
+    };
+  }
+
+  // Full heal / reset
+  if (first === 'all' || first === 'full' || first === 'reset') {
+    for (const k of HIT_LOC_KEYS) {
+      hitLocs[k] = {
+        ...hitLocs[k],
+        nl: 0,
+        lt: 0,
+        imp: 0,
+        exactImp: true,
+        maxLt: 0,
+        maxLethalImp: 0,
+        turnShock: 0,
+        ltHealProgress: 0,
+        brokenBone: false,
+      };
+    }
+    state.hitLocs = hitLocs;
+    state.exertionUsed = 0;
+    const vitals = computeCarriedMassAndEnc(state);
+    const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+    return {
+      ok: true,
+      mutated: true,
+      title: `💚 ${charName} — Fully Healed`,
+      summary: `Cleared all NL/LT damage, impairment, turn shock, broken bone tags, and exertion.`,
+      details: [`**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`],
+      color: 0x10b981,
+      nextState: state,
+      nextEmbed: rebuilt.embed,
+      nextDiscordText: rebuilt.discordText,
+    };
+  }
+
+  // 1 Hour / 1 Day / 30 Days rest (matches CharacterSheetView handleHealRest)
+  if (
+    first === '1hr' || first === '1h' || first === 'hr' || first === 'hour' ||
+    first === '1day' || first === '1d' || first === 'day' ||
+    first === '30days' || first === '30day' || first === '30d' || first === 'month'
+  ) {
+    for (const k of HIT_LOC_KEYS) {
+      if (safeParseNum(hitLocs[k].turnShock, 0) > 0) {
+        hitLocs[k] = { ...hitLocs[k], turnShock: 0 };
+      }
+    }
+
+    if (first === '1hr' || first === '1h' || first === 'hr' || first === 'hour') {
+      const prevEx = Math.max(0, Math.round(safeParseNum(state.exertionUsed, 0)));
+      state.exertionUsed = Math.max(0, prevEx - curHlt);
+      state.hitLocs = hitLocs;
+      const vitals = computeCarriedMassAndEnc(state);
+      const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+      return {
+        ok: true,
+        mutated: true,
+        title: `💚 ${charName} — Rested 1 Hour`,
+        summary: `Cleared turn shock and recovered up to **${curHlt}** Exertion (**${prevEx}** → **${state.exertionUsed}**).`,
+        details: [`**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`],
+        color: 0x10b981,
+        nextState: state,
+        nextEmbed: rebuilt.embed,
+        nextDiscordText: rebuilt.discordText,
+      };
+    }
+
+    if (first === '1day' || first === '1d' || first === 'day') {
+      let nlBudget = curHlt;
+      let healedNl = 0;
+      while (nlBudget > 0) {
+        let bestKey: CorpsHitLocKey | null = null;
+        let bestNl = 0;
+        for (const k of HIT_LOC_KEYS) {
+          const nl = Math.max(0, Math.round(safeParseNum(hitLocs[k].nl, 0)));
+          if (nl > bestNl) {
+            bestNl = nl;
+            bestKey = k;
+          }
+        }
+        if (!bestKey || bestNl <= 0) break;
+        const cur = hitLocs[bestKey];
+        const nextNl = Math.max(0, safeParseNum(cur.nl, 0) - 1);
+        const curLt = Math.max(0, safeParseNum(cur.lt, 0));
+        hitLocs[bestKey] = {
+          ...cur,
+          nl: nextNl,
+          imp: Math.min(10, nextNl + curLt),
+        };
+        nlBudget--;
+        healedNl++;
+      }
+      state.exertionUsed = 0;
+      state.hitLocs = hitLocs;
+      const vitals = computeCarriedMassAndEnc(state);
+      const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+      return {
+        ok: true,
+        mutated: true,
+        title: `💚 ${charName} — Rested 1 Day`,
+        summary: `Cleared Exertion & turn shock, healed **${healedNl}** NL (budget **${curHlt}** HLT).`,
+        details: [
+          `**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`,
+        ],
+        color: 0x10b981,
+        nextState: state,
+        nextEmbed: rebuilt.embed,
+        nextDiscordText: rebuilt.discordText,
+      };
+    }
+
+    // 30 days (CORPS Basic p. 51)
+    if (rawCurHlt <= 0) {
+      return {
+        ok: false,
+        mutated: false,
+        title: `⚠️ ${charName} — Cannot Heal Naturally`,
+        summary: `Current Effective HLT is **${rawCurHlt}** (≤ 0). Per CORPS p. 51, wounds cannot heal naturally until bleeding/exertion are treated.`,
+        details: [],
+        color: 0xf59e0b,
+      };
+    }
+    const bleedBrokenLocs = (state.bleedingWounds || [])
+      .filter((w) => w.brokenBone)
+      .map((w) => String(w.location || '').toLowerCase());
+    for (const k of HIT_LOC_KEYS) {
+      const cur = hitLocs[k];
+      const ltVal = Math.max(0, Math.round(safeParseNum(cur.lt, 0)));
+      const modImp = ltVal > 0 ? Math.min(10, Math.max(1, ltVal + CORPS_LOC_MODS[k].impMod)) : 0;
+      hitLocs[k] = { ...cur, nl: 0, imp: modImp, exactImp: true };
+    }
+    let ltBudget = curHlt;
+    let healedLt = 0;
+    let bankedHlt = 0;
+    while (ltBudget > 0) {
+      let bestKey: CorpsHitLocKey | null = null;
+      let bestLt = 0;
+      let bestCost = 1;
+      for (const k of HIT_LOC_KEYS) {
+        const cur = hitLocs[k];
+        const lt = Math.max(0, Math.round(safeParseNum(cur.lt, 0)));
+        if (lt <= 0) continue;
+        const broken = isHitLocBroken(k, cur, bleedBrokenLocs);
+        const progress = Math.max(0, Math.min(3, Math.round(safeParseNum(cur.ltHealProgress, 0))));
+        const needed = broken ? Math.max(1, 4 - progress) : 1;
+        if (needed <= ltBudget && lt > bestLt) {
+          bestLt = lt;
+          bestKey = k;
+          bestCost = needed;
+        }
+      }
+      if (bestKey && bestLt > 0) {
+        const cur = hitLocs[bestKey];
+        const nextLt = Math.max(0, Math.round(safeParseNum(cur.lt, 0)) - 1);
+        const nextMaxLt = nextLt === 0 ? 0 : Math.min(safeParseNum(cur.maxLt, nextLt), nextLt);
+        const locMod = CORPS_LOC_MODS[bestKey].impMod;
+        const curImp = Math.max(0, Math.min(10, Math.round(safeParseNum(cur.imp, nextLt + 1 + locMod))));
+        const nextImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1, nextLt + locMod)));
+        const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(safeParseNum(cur.maxLethalImp, nextImp), nextImp);
+        hitLocs[bestKey] = {
+          ...cur,
+          lt: nextLt,
+          imp: nextImp,
+          exactImp: true,
+          maxLt: nextMaxLt,
+          maxLethalImp: nextMaxLethalImp,
+          ltHealProgress: 0,
+        };
+        ltBudget -= bestCost;
+        healedLt++;
+        continue;
+      }
+      let bankKey: CorpsHitLocKey | null = null;
+      let bankLt = 0;
+      for (const k of HIT_LOC_KEYS) {
+        const lt = Math.max(0, Math.round(safeParseNum(hitLocs[k].lt, 0)));
+        if (lt > bankLt && isHitLocBroken(k, hitLocs[k], bleedBrokenLocs)) {
+          bankLt = lt;
+          bankKey = k;
+        }
+      }
+      if (!bankKey) break;
+      const cur = hitLocs[bankKey];
+      const prevProg = Math.max(0, Math.min(3, Math.round(safeParseNum(cur.ltHealProgress, 0))));
+      hitLocs[bankKey] = { ...cur, ltHealProgress: Math.min(3, prevProg + ltBudget) };
+      bankedHlt += ltBudget;
+      ltBudget = 0;
+    }
+    state.exertionUsed = 0;
+    state.hitLocs = hitLocs;
+    const vitals = computeCarriedMassAndEnc(state);
+    const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+    return {
+      ok: true,
+      mutated: true,
+      title: `💚 ${charName} — Rested 30 Days`,
+      summary: `Cleared Exertion, NL & shock. Healed **${healedLt} LT** (${curHlt} HLT budget; Broken Bones = 4 HLT/LT${bankedHlt > 0 ? `, +${bankedHlt} HLT banked` : ''}).`,
+      details: [`**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`],
+      color: 0x10b981,
+      nextState: state,
+      nextEmbed: rebuilt.embed,
+      nextDiscordText: rebuilt.discordText,
+    };
+  }
+
+  // Direct healing: `<amount> [lt|nl] [loc]` or `[lt|nl] <amount> [loc]`
+  let amount = NaN;
+  let dmgType: 'lt' | 'nl' | null = null;
+  let locTokens: string[] = [];
+  for (const tok of tokens) {
+    const low = tok.toLowerCase();
+    if (Number.isNaN(amount) && /^\d+$/.test(low)) {
+      amount = Number(low);
+    } else if (dmgType === null && (low === 'lt' || low === 'lethal' || low === 'l')) {
+      dmgType = 'lt';
+    } else if (dmgType === null && (low === 'nl' || low === 'nonlethal' || low === 'non-lethal' || low === 'blunt')) {
+      dmgType = 'nl';
+    } else {
+      locTokens.push(tok);
+    }
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      ok: false,
+      mutated: false,
+      title: `CORPS Heal — Invalid Syntax`,
+      summary: `Try \`!corps heal shock\`, \`!corps heal 1hr\`, \`!corps heal 1day\`, \`!corps heal 30days\`, \`!corps heal all\`, or \`!corps heal <amount> [lt|nl] [loc]\`.`,
+      details: [],
+      color: 0xef4444,
+    };
+  }
+
+  let targetLoc: CorpsHitLocKey | null = null;
+  if (locTokens.length > 0) {
+    const parsedLoc = parseDamageLocation(locTokens.join(' '));
+    if (!parsedLoc) {
+      return {
+        ok: false,
+        mutated: false,
+        title: `CORPS Heal — Unknown Location`,
+        summary: `Could not recognize body part **"${locTokens.join(' ')}"**. Use e.g. \`head\`, \`torso\`, \`abd\`, \`rarm\`, \`larm\`, \`rleg\`, \`lleg\`, or \`body\`.`,
+        details: [],
+        color: 0xef4444,
+      };
+    }
+    targetLoc = parsedLoc.loc;
+  } else {
+    // Pick highest injured location matching type
+    let bestScore = 0;
+    for (const k of HIT_LOC_KEYS) {
+      const hl = hitLocs[k];
+      const score =
+        dmgType === 'nl'
+          ? Math.max(0, safeParseNum(hl.nl, 0))
+          : dmgType === 'lt'
+          ? Math.max(0, safeParseNum(hl.lt, 0))
+          : Math.max(0, safeParseNum(hl.lt, 0)) + Math.max(0, safeParseNum(hl.nl, 0));
+      if (score > bestScore) {
+        bestScore = score;
+        targetLoc = k;
+      }
+    }
+    if (!targetLoc) {
+      return {
+        ok: true,
+        mutated: false,
+        title: `💚 ${charName} — Nothing to Heal`,
+        summary: `No ${dmgType ? dmgType.toUpperCase() : 'NL/LT'} damage found on any body part.`,
+        details: [],
+        color: 0x10b981,
+      };
+    }
+  }
+
+  const cur = hitLocs[targetLoc];
+  const curLt = Math.max(0, Math.round(safeParseNum(cur.lt, 0)));
+  const curNl = Math.max(0, Math.round(safeParseNum(cur.nl, 0)));
+  const effType: 'lt' | 'nl' = dmgType ?? (curLt > 0 ? 'lt' : 'nl');
+  const locMod = CORPS_LOC_MODS[targetLoc].impMod;
+
+  let nextLt = curLt;
+  let nextNl = curNl;
+  let nextMaxLt = Math.max(0, safeParseNum(cur.maxLt, curLt));
+  let healedActual = 0;
+  if (effType === 'lt') {
+    healedActual = Math.min(curLt, Math.round(amount));
+    nextLt = Math.max(0, curLt - healedActual);
+    nextMaxLt = nextLt === 0 ? 0 : Math.min(nextMaxLt, nextLt);
+  } else {
+    healedActual = Math.min(curNl, Math.round(amount));
+    nextNl = Math.max(0, curNl - healedActual);
+  }
+  const totalRaw = nextLt + nextNl;
+  const nextImp = totalRaw > 0 ? Math.min(10, Math.max(1, totalRaw + locMod)) : 0;
+  const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(safeParseNum(cur.maxLethalImp, nextImp), nextImp);
+
+  hitLocs[targetLoc] = {
+    ...cur,
+    lt: nextLt,
+    nl: nextNl,
+    imp: nextImp,
+    exactImp: true,
+    maxLt: nextMaxLt,
+    maxLethalImp: nextMaxLethalImp,
+    ...(effType === 'lt' && nextLt < curLt ? { ltHealProgress: 0 } : {}),
+  };
+  state.hitLocs = hitLocs;
+
+  const vitals = computeCarriedMassAndEnc(state);
+  const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+  return {
+    ok: true,
+    mutated: healedActual > 0,
+    title: `💚 ${charName} — Healed ${HIT_LOC_LABELS[targetLoc]}`,
+    summary: `Healed **${healedActual}${effType.toUpperCase()}** on **${HIT_LOC_LABELS[targetLoc]}** → now **${nextLt}LT / ${nextNl}NL** (Imp **-${nextImp}**).`,
+    details: [`**Vitals:** Eff HLT **${vitals.currentHlt}**/${vitals.baseHlt} · Total Imp **-${vitals.totalImp}**`],
+    color: 0x10b981,
+    nextState: healedActual > 0 ? state : undefined,
+    nextEmbed: healedActual > 0 ? rebuilt.embed : undefined,
+    nextDiscordText: healedActual > 0 ? rebuilt.discordText : undefined,
+  };
+}
+
+export function executeDiscordCorpsExertion(
+  stateInput: CorpsBotState,
+  rawArgs: string,
+  prevEmbed?: Record<string, unknown>,
+  prevDiscordText?: string,
+): DiscordCorpsActionResult {
+  const state: CorpsBotState = JSON.parse(JSON.stringify(stateInput || {}));
+  const charName = String(state.name || 'Unnamed Operative');
+  const baseHlt = Math.max(1, Math.round(safeParseNum(state.attrs?.HLT, 5)));
+  const exertionMax = Math.max(1, Math.round((baseHlt * (baseHlt + 1)) / 2));
+  const prevUsed = Math.max(0, Math.min(exertionMax, Math.round(safeParseNum(state.exertionUsed, 0))));
+  const trimmed = (rawArgs || '').trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+
+  if (tokens.length === 0 || tokens[0].toLowerCase() === 'status' || tokens[0].toLowerCase() === 'show') {
+    const vitals = computeCarriedMassAndEnc(state);
+    const rem = Math.max(0, exertionMax - prevUsed);
+    return {
+      ok: true,
+      mutated: false,
+      title: `💪 ${charName} — Exertion Status`,
+      summary: `Used **${prevUsed}/${exertionMax}** (Remaining **${rem}**) · Exertion HLT Lost **-${vitals.exertionHltLost}** · Eff HLT **${vitals.currentHlt}/${vitals.baseHlt}**.`,
+      details: ['**Usage:** `exertion <n>` / `+<n>` (add) · `exertion -<n>` (recover) · `exertion set <n>` · `exertion reset`'],
+      color: 0x0284c7,
+    };
+  }
+
+  let nextUsed = prevUsed;
+  const first = tokens[0].toLowerCase();
+  let actionLabel = '';
+
+  if (first === 'reset' || first === 'clear' || first === '0') {
+    nextUsed = 0;
+    actionLabel = `Reset Exertion (**${prevUsed}** → **0**)`;
+  } else if (first === 'set' && tokens[1] !== undefined && /^\d+$/.test(tokens[1])) {
+    nextUsed = Math.max(0, Math.min(exertionMax, Math.round(Number(tokens[1]))));
+    actionLabel = `Set Exertion to **${nextUsed}** (was **${prevUsed}**)`;
+  } else if ((first === 'add' || first === 'spend' || first === 'use') && tokens[1] !== undefined && /^\d+$/.test(tokens[1])) {
+    const delta = Math.round(Number(tokens[1]));
+    nextUsed = Math.max(0, Math.min(exertionMax, prevUsed + delta));
+    actionLabel = `Added **+${delta}** Exertion (**${prevUsed}** → **${nextUsed}**)`;
+  } else if ((first === 'sub' || first === 'remove' || first === 'recover' || first === 'rest') && tokens[1] !== undefined && /^\d+$/.test(tokens[1])) {
+    const delta = Math.round(Number(tokens[1]));
+    nextUsed = Math.max(0, Math.min(exertionMax, prevUsed - delta));
+    actionLabel = `Recovered **${prevUsed - nextUsed}** Exertion (**${prevUsed}** → **${nextUsed}**)`;
+  } else if (/^[+-]?\d+$/.test(first)) {
+    const delta = Math.round(Number(first));
+    nextUsed = Math.max(0, Math.min(exertionMax, prevUsed + delta));
+    actionLabel =
+      delta >= 0
+        ? `Added **+${delta}** Exertion (**${prevUsed}** → **${nextUsed}**)`
+        : `Recovered **${prevUsed - nextUsed}** Exertion (**${prevUsed}** → **${nextUsed}**)`;
+  } else {
+    return {
+      ok: false,
+      mutated: false,
+      title: `CORPS Exertion — Invalid Syntax`,
+      summary: `Use \`!corps exertion <n>\`, \`!corps exertion -<n>\`, \`!corps exertion set <n>\`, or \`!corps exertion reset\`.`,
+      details: [],
+      color: 0xef4444,
+    };
+  }
+
+  state.exertionUsed = nextUsed;
+  const vitals = computeCarriedMassAndEnc(state);
+  const rem = Math.max(0, exertionMax - nextUsed);
+  const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+
+  return {
+    ok: true,
+    mutated: true,
+    title: `💪 ${charName} — Exertion Updated`,
+    summary: `${actionLabel} · Pool **${nextUsed}/${exertionMax}** (Remaining **${rem}**).`,
+    details: [
+      `**Exertion HLT Penalty:** **-${vitals.exertionHltLost}** · **Current Eff HLT:** **${vitals.currentHlt}/${vitals.baseHlt}**`,
+    ],
+    color: vitals.exertionHltLost > 0 ? 0xf59e0b : 0x10b981,
+    nextState: state,
+    nextEmbed: rebuilt.embed,
+    nextDiscordText: rebuilt.discordText,
+  };
+}
+
+export function executeDiscordCorpsBroken(
+  stateInput: CorpsBotState,
+  rawArgs: string,
+  prevEmbed?: Record<string, unknown>,
+  prevDiscordText?: string,
+  defaultMode: 'on' | 'off' | 'toggle' = 'on',
+): DiscordCorpsActionResult {
+  const state: CorpsBotState = JSON.parse(JSON.stringify(stateInput || {}));
+  const charName = String(state.name || 'Unnamed Operative');
+  const hitLocs = createEmptyHitLocs(state);
+  const trimmed = (rawArgs || '').trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+
+  if (tokens.length === 0 || tokens[0].toLowerCase() === 'list' || tokens[0].toLowerCase() === 'status') {
+    const brokenList: string[] = [];
+    for (const k of HIT_LOC_KEYS) {
+      if (k === 'wholeBody') continue;
+      if (isHitLocBroken(k, hitLocs[k])) {
+        const prog = Math.max(0, Math.min(3, Math.round(safeParseNum(hitLocs[k].ltHealProgress, 0))));
+        brokenList.push(`• **${HIT_LOC_LABELS[k]}** (${hitLocs[k].lt}LT${prog > 0 ? `, ${prog}/4 HLT banked` : ''})`);
+      }
+    }
+    return {
+      ok: true,
+      mutated: false,
+      title: `🦴 ${charName} — Broken Bones`,
+      summary: brokenList.length > 0 ? `**${brokenList.length}** broken body part(s):` : 'No body parts currently marked as broken.',
+      details: [
+        ...brokenList,
+        '**Usage:** `!corps break <loc>` · `!corps unbreak <loc>` · `!corps broken <loc> [on|off|toggle]`',
+      ],
+      color: brokenList.length > 0 ? 0xdc2626 : 0x10b981,
+    };
+  }
+
+  let mode: 'on' | 'off' | 'toggle' = defaultMode;
+  const last = tokens[tokens.length - 1].toLowerCase();
+  let locTokens = tokens;
+  if (tokens.length >= 2) {
+    if (last === 'on' || last === 'add' || last === 'true' || last === 'set' || last === 'break') {
+      mode = 'on';
+      locTokens = tokens.slice(0, -1);
+    } else if (last === 'off' || last === 'clear' || last === 'false' || last === 'remove' || last === 'unbreak' || last === 'mend' || last === 'heal') {
+      mode = 'off';
+      locTokens = tokens.slice(0, -1);
+    } else if (last === 'toggle') {
+      mode = 'toggle';
+      locTokens = tokens.slice(0, -1);
+    }
+  }
+
+  const parsedLoc = parseDamageLocation(locTokens.join(' '));
+  if (!parsedLoc) {
+    return {
+      ok: false,
+      mutated: false,
+      title: `CORPS Broken Bone — Unknown Location`,
+      summary: `Could not recognize body part **"${locTokens.join(' ')}"**. Use e.g. \`head\`, \`torso\`, \`abd\`, \`rarm\`, \`larm\`, \`rleg\`, or \`lleg\`.`,
+      details: [],
+      color: 0xef4444,
+    };
+  }
+  if (parsedLoc.loc === 'wholeBody') {
+    return {
+      ok: false,
+      mutated: false,
+      title: `CORPS Broken Bone — Pick a Body Part`,
+      summary: `Broken bone tags must be applied to an individual body part (\`head\`, \`torso\`, \`abd\`, \`rarm\`, \`larm\`, \`rleg\`, \`lleg\`), not Whole Body.`,
+      details: [],
+      color: 0xf59e0b,
+    };
+  }
+
+  const cur = hitLocs[parsedLoc.loc];
+  const wasBroken = isHitLocBroken(parsedLoc.loc, cur);
+  const nextBroken = mode === 'toggle' ? !wasBroken : mode === 'on';
+
+  hitLocs[parsedLoc.loc] = {
+    ...cur,
+    brokenBone: nextBroken,
+    ...(nextBroken ? {} : { ltHealProgress: 0 }),
+  };
+  state.hitLocs = hitLocs;
+
+  const rebuilt = rebuildUpdatedCorpsEmbedAndText(state, prevEmbed, prevDiscordText);
+  return {
+    ok: true,
+    mutated: true,
+    title: `🦴 ${charName} — ${HIT_LOC_LABELS[parsedLoc.loc]} ${nextBroken ? 'Marked Broken' : 'Broken Tag Cleared'}`,
+    summary: nextBroken
+      ? `**${HIT_LOC_LABELS[parsedLoc.loc]}** is now tagged as a **Broken Bone** (4 HLT per 1 LT to heal naturally).`
+      : `Cleared the **Broken Bone** tag from **${HIT_LOC_LABELS[parsedLoc.loc]}**.`,
+    details: [
+      `**Location:** ${cur.lt}LT / ${cur.nl}NL (Imp **-${cur.imp}**)`,
+    ],
+    color: nextBroken ? 0xdc2626 : 0x10b981,
+    nextState: state,
+    nextEmbed: rebuilt.embed,
+    nextDiscordText: rebuilt.discordText,
+  };
+}
+

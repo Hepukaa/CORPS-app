@@ -929,6 +929,8 @@ export interface HitLocationDamage {
   turnShock?: number;
   /** Partial healing progress (0..3 HLT) banked toward healing 1 pt of Broken Bone lethal impairment (4 HLT per 1 LT) */
   ltHealProgress?: number;
+  /** Manual broken bone tag override (allows tagging broken bones even when LT <= 5, or clearing automatic lt > 5) */
+  brokenBone?: boolean;
   manualArmor: number; // legacy Soak modifier fallback
   modSoak?: number;    // +/- power / innate / environmental Soak modifier
   modBt?: number;      // +/- power / innate / environmental Blunt Trauma modifier
@@ -1106,7 +1108,10 @@ export function applyCorpsHitToLocation(
       addedNl: 0,
       addedLt: 0,
       turnShockAdded: 0,
-      brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+      brokenBone:
+        cur.brokenBone !== undefined
+          ? Boolean(cur.brokenBone)
+          : locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
       ampFatal: curLt >= 10,
       summary: 'No damage applied.',
     };
@@ -1151,7 +1156,10 @@ export function applyCorpsHitToLocation(
       addedNl: 0,
       addedLt: 0,
       turnShockAdded: 0,
-      brokenBone: locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
+      brokenBone:
+        cur.brokenBone !== undefined
+          ? Boolean(cur.brokenBone)
+          : locKey !== 'head' && locKey !== 'wholeBody' && curLt > 5,
       ampFatal: curLt >= 10,
       summary: stoppedNote,
     };
@@ -1206,25 +1214,26 @@ export function applyCorpsHitToLocation(
     nextNl = Math.min(room, nextNl + nlGain);
   }
 
-  // CORPS p. 47: Turn impairment applies location modifier ONCE to combined (LT + effective NL)
+  // Non-Lethal shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
+  // Only lasting NL damage (`nl` box) is divided by 10.
   const lastingFromHit = (lethalPen > 0 ? cappedLtImp : 0) + nlGain;
+  const shockFromHit = effectiveNl > 0 ? Math.min(10, effectiveNl) : 0;
   const totalTurnImp =
     lethalPen > 0 || effectiveNl > 0
-      ? Math.min(
-          locCap,
-          Math.max(
-            lethalPen > 0 ? 1 : 0,
-            lethalPen + effectiveNl + locMod + (lethalPen > 0 ? ammoImpMod : 0)
-          )
-        )
+      ? Math.min(10, Math.max(lastingFromHit, (lethalPen > 0 ? cappedLtImp : 0) + shockFromHit))
       : 0;
-  const shockFromHit = Math.max(0, totalTurnImp - lastingFromHit);
   if (shockFromHit > 0) {
     nextShock = Math.max(nextShock, shockFromHit);
   }
 
   const nextImp = Math.min(10, nextLethalImp + nextNl);
-  const brokenBone = locKey !== 'head' && locKey !== 'wholeBody' && nextLt > 5;
+  const autoBroken = locKey !== 'head' && locKey !== 'wholeBody' && nextLt > 5;
+  const freshlyBroken = locKey !== 'head' && locKey !== 'wholeBody' && curLt <= 5 && nextLt > 5;
+  const brokenBone = freshlyBroken
+    ? true
+    : cur.brokenBone !== undefined
+      ? Boolean(cur.brokenBone)
+      : autoBroken;
   const ampFatal = nextLt >= 10;
   const appliedAs: CorpsHitResult['appliedAs'] =
     lethalPen > 0 && effectiveNl > 0 ? 'both' : lethalPen > 0 ? 'lt' : 'nl';
@@ -1235,7 +1244,7 @@ export function applyCorpsHitToLocation(
   }
   if (effectiveNl > 0) {
     const ptNote = painIgnoredOnHit > 0 ? `PT −${painIgnoredOnHit} of ${nlPen}` : '';
-    const shockNote = shockFromHit > 0 ? ` (+${shockFromHit} shock, turn Imp ${totalTurnImp})` : '';
+    const shockNote = shockFromHit > 0 ? ` (Shock ${shockFromHit} for 1 turn, turn Imp ${totalTurnImp})` : '';
     summaryParts.push(`NL ${effectiveNl} → NL ${curNl}→${nextNl}${shockNote}${ptNote ? ` (${ptNote})` : ''}`);
   } else if (painIgnoredOnHit > 0) {
     summaryParts.push(`Pain Tol ignored ${painIgnoredOnHit} NL`);
@@ -1254,6 +1263,7 @@ export function applyCorpsHitToLocation(
       maxLt: nextMaxLt,
       maxLethalImp: nextMaxLethalImp,
       turnShock: nextShock,
+      ...(freshlyBroken ? { brokenBone: true } : {}),
     },
     dmgAfterArmor: cappedLtImp + effectiveNl,
     appliedAs,
@@ -2372,6 +2382,7 @@ export interface CharHitLocComputed {
   totalSkillPenalty: number;
   skillPenaltyBreakdown: string;
   brokenBone: boolean;
+  manualBrokenBone?: boolean;
   ampFatal: boolean;
   /** User's own raw manual modifier stored on this specific hit location */
   ownModSoak: number;
@@ -3305,6 +3316,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
           : defaultImp;
     const maxLt = Math.max(0, Math.min(10, Math.round(Number(raw.maxLt ?? (lt > 0 ? lt : 0)) || 0)));
     const turnShock = Math.max(0, Math.min(10, Math.round(Number(raw.turnShock) || 0)));
+    const autoBroken = meta.key !== 'head' && meta.key !== 'wholeBody' && lt > 5;
+    const manualBrokenBone = raw.brokenBone !== undefined ? Boolean(raw.brokenBone) : undefined;
+    const brokenBone = manualBrokenBone !== undefined ? manualBrokenBone : autoBroken;
 
     return {
       key: meta.key,
@@ -3314,6 +3328,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       imp,
       maxLt,
       turnShock,
+      brokenBone,
+      manualBrokenBone,
       ownModSoak,
       ownModBt,
       traitModSoak,
@@ -3347,7 +3363,12 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         }
       }
     }
-    const ownEffImp = autoDamageDisabled ? 0 : Math.min(10, row.imp + row.turnShock);
+    const lethalImpPart = Math.max(0, row.imp - row.nl);
+    const ownEffImp = autoDamageDisabled
+      ? 0
+      : row.turnShock > 0
+        ? Math.min(10, Math.max(row.imp, lethalImpPart + row.turnShock))
+        : Math.min(10, row.imp);
     const totalSkillPenalty = autoDamageDisabled
       ? 0
       : row.key === 'wholeBody'
@@ -3355,8 +3376,12 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         : ownEffImp + adjSpillover + globalPenalty;
     const parts: string[] = [];
     if (!autoDamageDisabled) {
-      if (row.key !== 'wholeBody' && row.imp > 0) parts.push(`Own Imp ${row.imp}`);
-      if (row.key !== 'wholeBody' && row.turnShock > 0) parts.push(`Turn Shock +${row.turnShock}`);
+      if (row.key !== 'wholeBody' && row.turnShock > 0) {
+        if (lethalImpPart > 0) parts.push(`LT Imp ${lethalImpPart}`);
+        parts.push(`Shock ${row.turnShock} (1 turn; replaces NL ${row.nl})`);
+      } else if (row.key !== 'wholeBody' && row.imp > 0) {
+        parts.push(`Own Imp ${row.imp}`);
+      }
       if (adjSpillover > 0) parts.push(`Adj Spillover ${adjSpillover} (${adjParts.join(', ')})`);
       if (wholeBodyImp > 0) parts.push(`Entire Body ${wholeBodyImp}`);
       if (lostHltPenalty > 0) parts.push(`Lost HLT ${lostHltPenalty}`);
@@ -3373,7 +3398,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       globalPenalty,
       totalSkillPenalty,
       skillPenaltyBreakdown,
-      brokenBone: row.key !== 'head' && row.key !== 'wholeBody' && row.lt > 5,
+      brokenBone: row.brokenBone,
+      manualBrokenBone: row.manualBrokenBone,
       ampFatal: row.lt >= 10,
     };
   });
@@ -4670,20 +4696,10 @@ export function calcIncomingHit(inp: {
   const effNonLethal = Math.max(0, nonLethal - painIgnored);
   const nlLastingImp = effNonLethal > 0 ? Math.min(maxLocImp, Math.ceil(effNonLethal / 10)) : 0;
 
-  // CORPS p. 47: Location modifier applies ONCE to total (LT + effective NL) turn impairment, not separately per component
+  // Shock equals effective NL DV (after Soak, Toughness, BT/type split, and Pain Tolerance) BEFORE dividing by 10.
   const totalImp = Math.min(maxLocImp, lethalImp + nlLastingImp);
-  const combinedTurnImp =
-    lethal > 0 || effNonLethal > 0
-      ? Math.min(
-          maxLocImp,
-          Math.max(
-            lethal > 0 ? 1 : 0,
-            lethal + effNonLethal + locImpMod + (lethal > 0 ? atkImpMod : 0)
-          )
-        )
-      : 0;
-  const turnImpairment = Math.min(maxLocImp, Math.max(totalImp, combinedTurnImp));
-  const nlTurnImp = effNonLethal > 0 ? Math.max(nlLastingImp, turnImpairment - lethalImp) : 0;
+  const nlTurnImp = effNonLethal > 0 ? Math.min(10, effNonLethal) : 0;
+  const turnImpairment = Math.min(10, Math.max(totalImp, lethalImp + nlTurnImp));
 
   // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
   // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
