@@ -45,7 +45,10 @@ import {
   adminUpdateCharacterDoc,
   appendAdminAuditLog,
   clearUserRestriction,
+  createSystemAnnouncement,
   createUserWarning,
+  deleteLegacyAnnouncementConfig,
+  deleteSystemAnnouncement,
   deleteUserWarning,
   discoverAllUsersForAdminFull,
   evaluateCloudStorageStatus,
@@ -57,14 +60,16 @@ import {
   listAdminAuditLogs,
   listAllRestrictions,
   listAllUserStorageUsage,
+  listSystemAnnouncements,
   listUserWarnings,
   loadAnnouncementConfig,
   loadCloudLimitsConfig,
   removeAdminAccount,
-  saveAnnouncementConfig,
   saveCloudLimitsConfig,
   subscribeAdminLiveCharacterDoc,
   subscribeAdminUserCharacters,
+  subscribeAllAnnouncements,
+  updateSystemAnnouncement,
   updateUserWarningStatus,
   upsertAdminAccount,
   upsertUserRestriction,
@@ -79,6 +84,7 @@ import {
   type CloudLimitsConfig,
   type InspectedRawDoc,
   type RestrictionFeatureKey,
+  type SystemAnnouncementRecord,
   type UserDirectoryEntry,
   type UserRestrictionRecord,
   type UserStorageUsageRecord,
@@ -144,7 +150,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const canInspectFiles = adminCtx.isSuperAdmin || adminCtx.perms.canInspectFiles;
   const canEditFiles = adminCtx.isSuperAdmin || adminCtx.perms.canEditFiles;
   const canManageQuotas = adminCtx.isSuperAdmin || canBanCloud || canEditFiles;
-  const canManageAnnouncement = adminCtx.isSuperAdmin || canBanSocial || canEditFiles;
+  const canManageAnnouncement = adminCtx.isStaff;
   const canReviewWarnings =
     adminCtx.isSuperAdmin || canInspectFiles || canBanSocial || canBanCloud;
   const canFullClearRestriction =
@@ -214,10 +220,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const [quotaUserSearch, setQuotaUserSearch] = useState('');
 
   // Announcements & Audit tab state
-  const [annEnabledInput, setAnnEnabledInput] = useState(false);
+  const [announcementsList, setAnnouncementsList] = useState<SystemAnnouncementRecord[]>([]);
   const [annSeverityInput, setAnnSeverityInput] = useState<AnnouncementSeverity>('info');
   const [annTitleInput, setAnnTitleInput] = useState('');
   const [annMessageInput, setAnnMessageInput] = useState('');
+  const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
 
   // Admins tab state (Super Admin only)
@@ -311,12 +318,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         loadAnnouncementConfig()
           .then((ann) => {
             setAnnouncement(ann);
-            setAnnEnabledInput(ann.enabled);
-            setAnnSeverityInput(ann.severity);
-            setAnnTitleInput(ann.title);
-            setAnnMessageInput(ann.message);
           })
           .catch(() => {}),
+        listSystemAnnouncements(false).then(setAnnouncementsList).catch(() => {}),
         listAdminAuditLogs(150).then(setAuditLogs).catch(() => {}),
       ];
       await Promise.all(tasks);
@@ -331,6 +335,12 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, adminCtx.isStaff, adminCtx.isSuperAdmin]);
+
+  useEffect(() => {
+    if (!open || !adminCtx.isStaff) return;
+    const unsub = subscribeAllAnnouncements(setAnnouncementsList);
+    return unsub;
+  }, [open, adminCtx.isStaff]);
 
   // Real-time subscription to selected user's characters when moderating
   useEffect(() => {
@@ -994,28 +1004,109 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     }
   };
 
-  const handleSaveAnnouncement = async () => {
+  const handleCreateAnnouncement = async () => {
     if (!canManageAnnouncement) return;
-    setBusyMsg('Saving announcement banner…');
+    const cleanMsg = annMessageInput.trim();
+    const cleanTitle = annTitleInput.trim();
+    if (!cleanMsg && !cleanTitle) {
+      onToast('Enter an announcement title or message first.', 'err');
+      return;
+    }
+    setBusyMsg('Publishing announcement…');
     try {
-      const saved = await saveAnnouncementConfig(user, userDisplayName, {
-        enabled: annEnabledInput,
+      const created = await createSystemAnnouncement({
+        actor: user,
+        actorName: userDisplayName,
+        actorRole: adminCtx.roleLabel,
         severity: annSeverityInput,
-        title: annTitleInput,
-        message: annMessageInput,
+        title: cleanTitle,
+        message: cleanMsg || cleanTitle,
+        active: true,
       });
-      setAnnouncement(saved);
+      setAnnouncementsList((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      setAnnTitleInput('');
+      setAnnMessageInput('');
       void appendAdminAuditLog({
         actor: user,
         actorName: userDisplayName,
         actorRole: adminCtx.roleLabel,
-        action: 'update_announcement',
-        summary: `Enabled=${saved.enabled} (${saved.severity}): ${saved.title || saved.message || '(empty)'}`,
+        action: 'create_announcement',
+        summary: `[${created.severity.toUpperCase()}] ${created.title ? `${created.title}: ` : ''}${created.message}`,
       });
       onConfigChanged?.();
-      onToast('System announcement updated.', 'ok');
+      onToast('Announcement published live to all users.', 'ok');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save announcement.', 'err');
+      onToast(err instanceof Error ? err.message : 'Failed to publish announcement.', 'err');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleToggleAnnouncementActive = async (item: SystemAnnouncementRecord) => {
+    if (!canManageAnnouncement) return;
+    setBusyMsg(item.active ? 'Hiding announcement…' : 'Showing announcement…');
+    try {
+      const nextActive = !item.active;
+      await updateSystemAnnouncement(item.id, { active: nextActive });
+      setAnnouncementsList((prev) =>
+        prev.map((a) => (a.id === item.id ? { ...a, active: nextActive, updatedAtMs: Date.now() } : a)),
+      );
+      void appendAdminAuditLog({
+        actor: user,
+        actorName: userDisplayName,
+        actorRole: adminCtx.roleLabel,
+        action: nextActive ? 'show_announcement' : 'hide_announcement',
+        summary: `${nextActive ? 'Shown' : 'Hidden'}: ${item.title || item.message.slice(0, 80)}`,
+      });
+      onConfigChanged?.();
+      onToast(nextActive ? 'Announcement is now visible to all users.' : 'Announcement hidden.', 'ok');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to update announcement.', 'err');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (item: SystemAnnouncementRecord) => {
+    if (!canManageAnnouncement) return;
+    setBusyMsg('Deleting announcement…');
+    try {
+      await deleteSystemAnnouncement(item.id);
+      setAnnouncementsList((prev) => prev.filter((a) => a.id !== item.id));
+      setConfirmDeleteAnnId(null);
+      void appendAdminAuditLog({
+        actor: user,
+        actorName: userDisplayName,
+        actorRole: adminCtx.roleLabel,
+        action: 'delete_announcement',
+        summary: `Deleted (${item.severity}): ${item.title || item.message.slice(0, 100)}`,
+      });
+      onConfigChanged?.();
+      onToast('Announcement deleted.', 'ok');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to delete announcement.', 'err');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleDeleteLegacyAnnouncement = async () => {
+    if (!canManageAnnouncement) return;
+    setBusyMsg('Removing legacy announcement banner…');
+    try {
+      await deleteLegacyAnnouncementConfig();
+      setAnnouncement({ ...DEFAULT_ANNOUNCEMENT });
+      void appendAdminAuditLog({
+        actor: user,
+        actorName: userDisplayName,
+        actorRole: adminCtx.roleLabel,
+        action: 'delete_legacy_announcement',
+        summary: `Deleted legacy banner: ${announcement.title || announcement.message || '(empty)'}`,
+      });
+      onConfigChanged?.();
+      onToast('Legacy announcement banner removed.', 'ok');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to delete legacy banner.', 'err');
     } finally {
       setBusyMsg(null);
     }
@@ -1246,7 +1337,12 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             }`}
           >
             <Megaphone className="h-3.5 w-3.5" />
-            Banners &amp; Audit Log
+            Announcements &amp; Audit
+            {announcementsList.filter((a) => a.active).length > 0 && (
+              <span className="rounded-full bg-[var(--accent-fg)]/20 px-1.5 py-0 text-[10px] font-bold">
+                {announcementsList.filter((a) => a.active).length}
+              </span>
+            )}
           </button>
           {adminCtx.isSuperAdmin && (
             <button
@@ -2485,69 +2581,214 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           {/* ===================== TAB 5: BANNERS & AUDIT LOG ===================== */}
           {activeTab === 'comms' && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Left: System Announcement Banner */}
+              {/* Left: Global Announcements Manager (Admins & Mods) */}
               <div className="space-y-3 rounded-lg border border-[var(--border-line)] bg-[var(--bg-well)] p-3.5 lg:col-span-5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
-                  <Megaphone className="h-4 w-4" />
-                  Global System Announcement Banner
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
+                    <Megaphone className="h-4 w-4" />
+                    Global App Announcements
+                  </div>
+                  <span className="text-[10px] text-[var(--ink-muted)]">
+                    {announcementsList.filter((a) => a.active).length} live
+                  </span>
                 </div>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    disabled={!canManageAnnouncement}
-                    checked={annEnabledInput}
-                    onChange={(e) => setAnnEnabledInput(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  Show announcement banner to all users
-                </label>
-                <div className="text-xs">
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">Severity</label>
-                  <select
-                    disabled={!canManageAnnouncement}
-                    value={annSeverityInput}
-                    onChange={(e) => setAnnSeverityInput(e.target.value as AnnouncementSeverity)}
-                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1.5 text-xs"
-                  >
-                    <option value="info">Info (Azure)</option>
-                    <option value="warn">Warning (Amber)</option>
-                    <option value="alert">Urgent Alert (Red)</option>
-                  </select>
+
+                {/* New Announcement Composer */}
+                <div className="space-y-2.5 rounded-md border border-[var(--border-line)] bg-[var(--bg-card)] p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                    Post New Announcement
+                  </div>
+                  <div className="text-xs">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">Severity</label>
+                    <select
+                      disabled={!canManageAnnouncement}
+                      value={annSeverityInput}
+                      onChange={(e) => setAnnSeverityInput(e.target.value as AnnouncementSeverity)}
+                      className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1.5 text-xs"
+                    >
+                      <option value="info">Info / Notice (Azure)</option>
+                      <option value="warn">Warning (Amber)</option>
+                      <option value="alert">Urgent Alert (Red)</option>
+                    </select>
+                  </div>
+                  <div className="text-xs">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
+                      Title <span className="opacity-70">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      disabled={!canManageAnnouncement}
+                      value={annTitleInput}
+                      onChange={(e) => setAnnTitleInput(e.target.value)}
+                      placeholder="e.g., Scheduled Maintenance or Patch Notes"
+                      className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="text-xs">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                      <label className="font-medium">Message</label>
+                      <span className="font-mono text-[10px]">{annMessageInput.length}/1200</span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      maxLength={1200}
+                      disabled={!canManageAnnouncement}
+                      value={annMessageInput}
+                      onChange={(e) => setAnnMessageInput(e.target.value)}
+                      placeholder="Write the announcement shown live across the top of the app for all users…"
+                      className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  {canManageAnnouncement && (
+                    <button
+                      type="button"
+                      onClick={handleCreateAnnouncement}
+                      disabled={Boolean(busyMsg) || (!annMessageInput.trim() && !annTitleInput.trim())}
+                      className="flex w-full items-center justify-center gap-1.5 rounded bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                    >
+                      <Megaphone className="h-3.5 w-3.5" />
+                      Publish Announcement
+                    </button>
+                  )}
                 </div>
-                <div className="text-xs">
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">Title</label>
-                  <input
-                    type="text"
-                    disabled={!canManageAnnouncement}
-                    value={annTitleInput}
-                    onChange={(e) => setAnnTitleInput(e.target.value)}
-                    placeholder="e.g., Scheduled Maintenance or Discord Update"
-                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
-                  />
+
+                {/* Published Announcements List */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                    Posted Announcements ({announcementsList.length})
+                  </div>
+                  {announcementsList.length === 0 ? (
+                    <div className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-3 py-5 text-center text-xs text-[var(--ink-muted)]">
+                      No announcements posted yet.
+                    </div>
+                  ) : (
+                    <div className="max-h-[36vh] space-y-2 overflow-y-auto pr-1">
+                      {announcementsList.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`rounded-md border p-2.5 text-xs ${
+                            !item.active
+                              ? 'border-[var(--border-line)] bg-[var(--bg-card)] opacity-75'
+                              : item.severity === 'alert'
+                                ? 'border-rose-500/70 bg-rose-500/10'
+                                : item.severity === 'warn'
+                                  ? 'border-amber-500/70 bg-amber-500/10'
+                                  : 'border-[var(--accent)] bg-[var(--bg-card)]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                  item.severity === 'alert'
+                                    ? 'bg-rose-600 text-white'
+                                    : item.severity === 'warn'
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                }`}
+                              >
+                                {item.severity === 'alert' ? 'Alert' : item.severity === 'warn' ? 'Warning' : 'Notice'}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                  item.active
+                                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {item.active ? 'Visible' : 'Hidden'}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                              {item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : 'Just now'}
+                            </span>
+                          </div>
+
+                          {item.title && <div className="mt-1.5 font-semibold text-[var(--ink-main)]">{item.title}</div>}
+                          <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--ink-main)]">
+                            {item.message}
+                          </p>
+
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-line)] pt-2">
+                            <span className="text-[10px] text-[var(--ink-muted)]">
+                              By <strong>{item.authorName}</strong> ({item.authorRole})
+                            </span>
+                            {canManageAnnouncement && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyMsg)}
+                                  onClick={() => handleToggleAnnouncementActive(item)}
+                                  className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 text-[10px] font-medium hover:border-[var(--accent)] disabled:opacity-50"
+                                >
+                                  {item.active ? 'Hide' : 'Show'}
+                                </button>
+                                {confirmDeleteAnnId === item.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(busyMsg)}
+                                      onClick={() => handleDeleteAnnouncement(item)}
+                                      className="rounded border border-rose-500 bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                                    >
+                                      Confirm Delete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(busyMsg)}
+                                      onClick={() => setConfirmDeleteAnnId(null)}
+                                      className="rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 text-[10px] text-[var(--ink-muted)]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(busyMsg)}
+                                    onClick={() => setConfirmDeleteAnnId(item.id)}
+                                    className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/10 px-2 py-1 text-[10px] font-medium text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="text-xs">
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">Message</label>
-                  <textarea
-                    rows={4}
-                    disabled={!canManageAnnouncement}
-                    value={annMessageInput}
-                    onChange={(e) => setAnnMessageInput(e.target.value)}
-                    placeholder="Announcement text shown cleanly across the top of the app…"
-                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                {canManageAnnouncement && (
-                  <button
-                    type="button"
-                    onClick={handleSaveAnnouncement}
-                    disabled={Boolean(busyMsg)}
-                    className="w-full rounded bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
-                  >
-                    Save Announcement
-                  </button>
-                )}
-                {announcement.updatedByName && (
-                  <p className="text-[10px] text-[var(--ink-muted)]">Last updated by {announcement.updatedByName}</p>
+
+                {/* Legacy Single-Banner Cleanup (if an older singleton banner exists) */}
+                {(announcement.enabled || announcement.title || announcement.message) && (
+                  <div className="space-y-1.5 rounded-md border border-amber-500/50 bg-[var(--bg-card)] p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Legacy Top Banner {announcement.enabled ? '(Active)' : '(Disabled)'}
+                      </span>
+                      {canManageAnnouncement && (
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMsg)}
+                          onClick={handleDeleteLegacyAnnouncement}
+                          className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete Legacy Banner
+                        </button>
+                      )}
+                    </div>
+                    {(announcement.title || announcement.message) && (
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        {announcement.title ? <strong>{announcement.title}: </strong> : null}
+                        {announcement.message}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
 

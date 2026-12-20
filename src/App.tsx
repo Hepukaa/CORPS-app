@@ -390,17 +390,21 @@ import {
   isMessagesBlocked,
   isPartiesBlocked,
   isViewSheetsBlocked,
+  listSystemAnnouncements,
   loadAnnouncementConfig,
   loadCloudLimitsConfig,
   loadMyAdminContext,
   loadMyRestriction,
   loadMyStorageUsage,
   saveUserStorageUsageSummary,
+  subscribeActiveAnnouncements,
+  subscribeLegacyAnnouncementConfig,
   syncMyDirectoryEntry,
   utf8Len,
   type AdminRoleContext,
   type AnnouncementConfig,
   type CloudLimitsConfig,
+  type SystemAnnouncementRecord,
   type UserRestrictionRecord,
   type UserStorageUsageRecord,
 } from './lib/adminStore';
@@ -1067,8 +1071,28 @@ function WorkbenchApp() {
   const [myRestriction, setMyRestriction] = useState<UserRestrictionRecord | null>(null);
   const [cloudLimits, setCloudLimits] = useState<CloudLimitsConfig>({ ...DEFAULT_CLOUD_LIMITS });
   const [announcement, setAnnouncement] = useState<AnnouncementConfig>({ ...DEFAULT_ANNOUNCEMENT });
+  const [activeAnnouncements, setActiveAnnouncements] = useState<SystemAnnouncementRecord[]>([]);
   const [myStorageUsage, setMyStorageUsage] = useState<UserStorageUsageRecord | null>(null);
   const lastSyncedUsageSigRef = useRef<string>('');
+
+  const visibleAnnouncements = useMemo<SystemAnnouncementRecord[]>(() => {
+    const items = [...activeAnnouncements];
+    if (announcement.enabled && (announcement.title.trim() || announcement.message.trim())) {
+      items.push({
+        id: 'legacy_banner',
+        severity: announcement.severity,
+        title: announcement.title.trim(),
+        message: announcement.message.trim(),
+        active: true,
+        authorUid: announcement.updatedByUid || '',
+        authorName: announcement.updatedByName || 'Staff',
+        authorRole: 'Staff',
+        createdAtMs: announcement.updatedAtMs || 0,
+        updatedAtMs: announcement.updatedAtMs || 0,
+      });
+    }
+    return items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [activeAnnouncements, announcement]);
 
   const liveCloudUsage = useMemo(() => {
     const charactersBytes =
@@ -1329,8 +1353,9 @@ function WorkbenchApp() {
         showToast(err instanceof Error ? err.message : 'Google Sign-In redirect failed.');
       });
     void loadCloudLimitsConfig().then(setCloudLimits);
-    void loadAnnouncementConfig().then(setAnnouncement);
-    const unsub = subscribeAuth((u) => {
+    const unsubActiveAnnouncements = subscribeActiveAnnouncements(setActiveAnnouncements);
+    const unsubLegacyAnnouncement = subscribeLegacyAnnouncementConfig(setAnnouncement);
+    const unsubAuth = subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
       if (u) {
@@ -1339,6 +1364,7 @@ function WorkbenchApp() {
         void loadMyRestriction(u.uid).then(setMyRestriction);
         void loadMyStorageUsage(u.uid).then(setMyStorageUsage);
         void loadCloudLimitsConfig().then(setCloudLimits);
+        void listSystemAnnouncements(true).then(setActiveAnnouncements);
         void loadAnnouncementConfig().then(setAnnouncement);
       } else {
         setMyAdminCtx(emptyAdminContext());
@@ -1348,7 +1374,11 @@ function WorkbenchApp() {
         setAdminModalOpen(false);
       }
     });
-    return unsub;
+    return () => {
+      unsubAuth();
+      unsubActiveAnnouncements();
+      unsubLegacyAnnouncement();
+    };
   }, []);
 
   // Load Cloud builds, maps, characters, shares & parties whenever user signs in
@@ -5316,20 +5346,54 @@ function WorkbenchApp() {
           </div>
         </div>
 
-        {/* Global System Announcement Banner */}
-        {announcement.enabled && (announcement.title || announcement.message) && (
-          <div
-            className={`border-t px-3 sm:px-5 py-2 text-xs flex flex-wrap items-center gap-2 ${
-              announcement.severity === 'alert'
-                ? 'border-rose-500 bg-rose-950/90 text-rose-100'
-                : announcement.severity === 'warn'
-                  ? 'border-amber-500 bg-amber-950/90 text-amber-100'
-                  : 'border-[var(--accent)] bg-[var(--bg-well)] text-[var(--ink-main)]'
-            }`}
-          >
-            <Megaphone className="w-3.5 h-3.5 shrink-0" />
-            {announcement.title && <span className="font-bold uppercase tracking-wide">{announcement.title}:</span>}
-            <span>{announcement.message}</span>
+        {/* Global System Announcements (Live to all users) */}
+        {visibleAnnouncements.length > 0 && (
+          <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-line)]">
+            {visibleAnnouncements.map((ann) => (
+              <div
+                key={ann.id}
+                role="status"
+                className={`border-t border-l-4 px-3 sm:px-5 py-2 text-xs ${
+                  ann.severity === 'alert'
+                    ? 'border-t-rose-500/40 border-l-rose-500 bg-rose-50 text-rose-950 dark:bg-rose-950/90 dark:text-rose-100'
+                    : ann.severity === 'warn'
+                      ? 'border-t-amber-500/40 border-l-amber-500 bg-amber-50 text-amber-950 dark:bg-amber-950/90 dark:text-amber-100'
+                      : 'border-t-[var(--accent)]/40 border-l-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
+                }`}
+              >
+                <div className="w-full max-w-[2560px] mx-auto flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <Megaphone className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded ${
+                            ann.severity === 'alert'
+                              ? 'bg-rose-600 text-white'
+                              : ann.severity === 'warn'
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          }`}
+                        >
+                          {ann.severity === 'alert' ? 'Alert' : ann.severity === 'warn' ? 'Warning' : 'Announcement'}
+                        </span>
+                        {ann.title && <span className="font-bold tracking-wide break-words">{ann.title}</span>}
+                      </div>
+                      {ann.message && (
+                        <p className="whitespace-pre-wrap break-words leading-relaxed opacity-95">{ann.message}</p>
+                      )}
+                    </div>
+                  </div>
+                  {(ann.authorName || ann.createdAtMs > 0) && (
+                    <div className="shrink-0 text-[10px] opacity-75 font-mono-num">
+                      {ann.authorName ? `${ann.authorName} (${ann.authorRole || 'Staff'})` : ''}
+                      {ann.authorName && ann.createdAtMs > 0 ? ' · ' : ''}
+                      {ann.createdAtMs > 0 ? new Date(ann.createdAtMs).toLocaleDateString() : ''}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -6939,6 +7003,7 @@ function WorkbenchApp() {
           onConfigChanged={() => {
             void loadCloudLimitsConfig().then(setCloudLimits);
             void loadAnnouncementConfig().then(setAnnouncement);
+            void listSystemAnnouncements(true).then(setActiveAnnouncements);
             if (user) void loadMyStorageUsage(user.uid).then(setMyStorageUsage);
           }}
         />

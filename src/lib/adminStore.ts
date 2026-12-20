@@ -190,6 +190,19 @@ export interface AnnouncementConfig {
   updatedAtMs: number;
 }
 
+export interface SystemAnnouncementRecord {
+  id: string;
+  severity: AnnouncementSeverity;
+  title: string;
+  message: string;
+  active: boolean;
+  authorUid: string;
+  authorName: string;
+  authorRole: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface AdminAuditLogRecord {
   id: string;
   actorUid: string;
@@ -1905,6 +1918,33 @@ export async function loadAnnouncementConfig(): Promise<AnnouncementConfig> {
   }
 }
 
+export function subscribeLegacyAnnouncementConfig(
+  onChange: (cfg: AnnouncementConfig) => void,
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'app_config', 'announcement'),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange({ ...DEFAULT_ANNOUNCEMENT });
+        return;
+      }
+      const d = snap.data();
+      onChange({
+        enabled: d.enabled === true,
+        severity: d.severity === 'warn' || d.severity === 'alert' ? d.severity : 'info',
+        title: String(d.title || ''),
+        message: String(d.message || ''),
+        updatedByUid: String(d.updatedByUid || ''),
+        updatedByName: String(d.updatedByName || ''),
+        updatedAtMs: tsToMs(d.updatedAt),
+      });
+    },
+    () => {
+      onChange({ ...DEFAULT_ANNOUNCEMENT });
+    },
+  );
+}
+
 export async function saveAnnouncementConfig(
   actor: User,
   actorName: string,
@@ -1930,6 +1970,187 @@ export async function saveAnnouncementConfig(
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+
+export async function deleteLegacyAnnouncementConfig(): Promise<void> {
+  const path = 'app_config/announcement';
+  try {
+    await withFirestoreTimeout(deleteDoc(doc(db, 'app_config', 'announcement')), 12_000, 'deleting legacy announcement');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    throw err;
+  }
+}
+
+function parseSystemAnnouncementDoc(id: string, d: Record<string, unknown>): SystemAnnouncementRecord {
+  return {
+    id: String(d.id || id),
+    severity: d.severity === 'warn' || d.severity === 'alert' ? d.severity : 'info',
+    title: String(d.title || ''),
+    message: String(d.message || ''),
+    active: d.active === true,
+    authorUid: String(d.authorUid || ''),
+    authorName: String(d.authorName || 'Staff'),
+    authorRole: String(d.authorRole || 'Staff'),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export async function listSystemAnnouncements(activeOnly = false): Promise<SystemAnnouncementRecord[]> {
+  try {
+    const q = activeOnly
+      ? query(collection(db, 'announcements'), where('active', '==', true), limit(25))
+      : query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(50));
+    const snap = await withFirestoreTimeout(getDocs(q), 12_000, 'loading announcements');
+    return snap.docs
+      .map((d) => parseSystemAnnouncementDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeActiveAnnouncements(
+  onChange: (items: SystemAnnouncementRecord[]) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'announcements'), where('active', '==', true), limit(25));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => parseSystemAnnouncementDoc(d.id, d.data() as Record<string, unknown>))
+        .filter((item) => item.active && (item.title.trim().length > 0 || item.message.trim().length > 0))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(items);
+    },
+    (err) => {
+      console.warn('[announcements] live listener error:', err);
+      onChange([]);
+    },
+  );
+}
+
+export function subscribeAllAnnouncements(
+  onChange: (items: SystemAnnouncementRecord[]) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => parseSystemAnnouncementDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(items);
+    },
+    (err) => {
+      console.warn('[announcements] staff live listener error:', err);
+      onChange([]);
+    },
+  );
+}
+
+export async function createSystemAnnouncement(params: {
+  actor: User;
+  actorName: string;
+  actorRole: string;
+  severity: AnnouncementSeverity;
+  title: string;
+  message: string;
+  active?: boolean;
+}): Promise<SystemAnnouncementRecord> {
+  const message = clampStr(params.message, 1200);
+  const title = clampStr(params.title, 120);
+  const finalMessage = message || title;
+  if (!finalMessage) {
+    throw new Error('Please enter an announcement message.');
+  }
+  const id = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `announcements/${id}`;
+  const severity: AnnouncementSeverity =
+    params.severity === 'warn' || params.severity === 'alert' ? params.severity : 'info';
+  const authorName = clampStr(params.actorName, 80) || 'Staff';
+  const authorRole = clampStr(params.actorRole, 32) || 'Staff';
+  const active = params.active !== false;
+  const now = Date.now();
+  try {
+    await withFirestoreTimeout(
+      setDoc(doc(db, 'announcements', id), {
+        id,
+        severity,
+        title,
+        message: finalMessage,
+        active,
+        authorUid: params.actor.uid,
+        authorName,
+        authorRole,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      15_000,
+      'creating announcement',
+    );
+    return {
+      id,
+      severity,
+      title,
+      message: finalMessage,
+      active,
+      authorUid: params.actor.uid,
+      authorName,
+      authorRole,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+
+export async function updateSystemAnnouncement(
+  id: string,
+  patch: {
+    severity?: AnnouncementSeverity;
+    title?: string;
+    message?: string;
+    active?: boolean;
+  },
+): Promise<void> {
+  const path = `announcements/${id}`;
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.severity !== undefined) {
+    updates.severity = patch.severity === 'warn' || patch.severity === 'alert' ? patch.severity : 'info';
+  }
+  if (patch.title !== undefined) {
+    updates.title = clampStr(patch.title, 120);
+  }
+  if (patch.message !== undefined) {
+    const cleanMsg = clampStr(patch.message, 1200);
+    if (!cleanMsg) throw new Error('Announcement message cannot be empty.');
+    updates.message = cleanMsg;
+  }
+  if (patch.active !== undefined) {
+    updates.active = Boolean(patch.active);
+  }
+  try {
+    await withFirestoreTimeout(updateDoc(doc(db, 'announcements', id), updates), 15_000, 'updating announcement');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
+  }
+}
+
+export async function deleteSystemAnnouncement(id: string): Promise<void> {
+  const path = `announcements/${id}`;
+  try {
+    await withFirestoreTimeout(deleteDoc(doc(db, 'announcements', id)), 12_000, 'deleting announcement');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
     throw err;
   }
 }

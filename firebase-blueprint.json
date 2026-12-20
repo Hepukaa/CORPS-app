@@ -2024,6 +2024,27 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "actorUid", "actorName", "actorRole", "action", "targetUid", "targetName", "summary", "createdAt"]
+    },
+    "SystemAnnouncement": {
+      "title": "SystemAnnouncement",
+      "description": "Global announcement posted by administrators or moderators and displayed live to all users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "severity": { "type": "string", "enum": ["info", "warn", "alert"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "active": { "type": "boolean" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorRole": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "severity", "title", "message", "active",
+        "authorUid", "authorName", "authorRole", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2213,7 +2234,11 @@
     },
     "/app_config/announcement": {
       "schema": { "$ref": "#/entities/AnnouncementConfig" },
-      "description": "Global system announcement banner config."
+      "description": "Legacy single-banner global system announcement config."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/SystemAnnouncement" },
+      "description": "Live global announcements created, toggled, and deleted by administrators and moderators."
     },
     "/user_storage_usage/{uid}": {
       "schema": { "$ref": "#/entities/UserStorageUsage" },

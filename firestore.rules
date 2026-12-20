@@ -1430,6 +1430,28 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidSystemAnnouncement(data, announcementId) {
+      return data.keys().hasAll([
+        'id', 'severity', 'title', 'message', 'active',
+        'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'severity', 'title', 'message', 'active',
+        'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == announcementId &&
+      data.severity is string && data.severity in ['info', 'warn', 'alert'] &&
+      data.title is string && data.title.size() <= 120 &&
+      data.message is string && data.message.size() >= 1 && data.message.size() <= 1200 &&
+      data.active is bool &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+      data.authorRole is string && data.authorRole.size() >= 1 && data.authorRole.size() <= 32 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidUserStorageUsage(data, uid) {
       return data.keys().hasAll([
         'uid', 'totalBytes', 'charactersBytes', 'buildsBytes', 'mapsBytes',
@@ -1552,12 +1574,38 @@ service cloud.firestore {
     }
 
     match /app_config/announcement {
-      allow get: if isSignedIn();
+      allow get: if true;
       allow list: if isStaff();
-      allow create, update: if (isSuperAdmin() || hasAdminPerm('canBanSocial') || hasAdminPerm('canEditFiles'))
+      allow create, update: if isStaff()
         && isValidAnnouncementConfig(incoming())
         && incoming().updatedAt == request.time;
-      allow delete: if isSuperAdmin();
+      allow delete: if isStaff();
+    }
+
+    // Live global announcements created, toggled, and deleted by active staff (Super Admins, Admins, Mods)
+    match /announcements/{announcementId} {
+      allow get: if isValidDocId(announcementId)
+        && (resource == null || existing().active == true || isStaff());
+      allow list: if resource.data.active == true || isStaff();
+      allow create: if isStaff()
+        && isValidDocId(announcementId)
+        && isValidSystemAnnouncement(incoming(), announcementId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidDocId(announcementId)
+        && isValidSystemAnnouncement(incoming(), announcementId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorName == existing().authorName
+        && incoming().authorRole == existing().authorRole
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'severity', 'title', 'message', 'active', 'updatedAt'
+        ]);
+      allow delete: if isStaff() && isValidDocId(announcementId);
     }
 
     // Per-account cloud storage byte usage summary (read by owner & staff; enforced by isGlobalCloudHardLocked)
