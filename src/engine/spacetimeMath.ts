@@ -1224,9 +1224,24 @@ export function stBodyPoints(massKg: number): number {
   return Math.max(1, Math.ceil(Math.sqrt(Math.max(1, massKg)) * 3.3));
 }
 
-/** SpaceTime p. 42: 10-Phase Action Sequence & Off-Phase Penalty */
-export function stActionsForSpeed(physSpeed: number): { phases: number[]; offPhaseMod: number } {
+/** SpaceTime p. 42 / TimeLords 2e p. 44: 10-Phase Action Sequence & Off-Phase Penalty */
+export function stActionsForSpeed(
+  physSpeed: number,
+  isTimeLords = false
+): { phases: number[]; offPhaseMod: number } {
   const s = Math.max(1, Math.round(physSpeed));
+  if (isTimeLords) {
+    if (s <= 2) return { phases: [5], offPhaseMod: -9 };
+    if (s <= 4) return { phases: [3, 7], offPhaseMod: -8 };
+    if (s <= 6) return { phases: [2, 5, 8], offPhaseMod: -7 };
+    if (s <= 8) return { phases: [1, 3, 7, 9], offPhaseMod: -6 };
+    if (s <= 10) return { phases: [1, 2, 5, 8, 10], offPhaseMod: -5 };
+    if (s <= 12) return { phases: [1, 2, 4, 6, 8, 10], offPhaseMod: -4 };
+    if (s <= 14) return { phases: [1, 2, 3, 5, 7, 8, 10], offPhaseMod: -3 };
+    if (s <= 16) return { phases: [1, 2, 3, 4, 6, 7, 9, 10], offPhaseMod: -2 };
+    if (s <= 18) return { phases: [1, 2, 3, 4, 5, 7, 8, 9, 10], offPhaseMod: -1 };
+    return { phases: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], offPhaseMod: 0 };
+  }
   if (s <= 2) return { phases: [5], offPhaseMod: -9 };
   if (s <= 4) return { phases: [3, 8], offPhaseMod: -8 };
   if (s <= 6) return { phases: [2, 5, 8], offPhaseMod: -7 };
@@ -1249,51 +1264,111 @@ export function stPowerLevel(pow: number): number {
   return 4;
 }
 
-/** SpaceTime p. 55 / TimeLords p. 70 Melee Weapon DV with Strength: baseDV + (STR - 10)*2 + (+10 if 1/2H used 2H, -6 if 2H used 1H) */
+/**
+ * SpaceTime p. 55 / TimeLords 2e p. 70 / 3G3 p. 67 Melee Weapon DV with Strength & Grip:
+ * Every point of STR above/below 10 is a ±2 UMC modifier (±10% per STR pt).
+ * Using a 1H/2H weapon two-handed adds +10 UMC (+50% = ×1.5 DV); 2H used 1H is -6 UMC (-30%).
+ */
 export function stMeleeWeaponWithStr(
   baseDv: number,
   strVal: number,
   hands: string,
   useTwoHanded?: boolean
 ): number {
-  const strBonus = (Math.round(strVal) - 10) * 2;
+  const strUmcMod = (Math.round(strVal) - 10) * 2;
   const h = (hands || '1H').toUpperCase();
-  let gripMod = 0;
-  if (h.includes('1/2') && useTwoHanded) gripMod = 10;
-  else if (h === '2H' && useTwoHanded === false) gripMod = -6;
-  return Math.max(1, Math.round(baseDv + strBonus + gripMod));
+  let gripUmcMod = 0;
+  if ((h.includes('1/2') || h.includes('1H/2H')) && useTwoHanded) gripUmcMod = 10;
+  else if (h === '2H' && useTwoHanded === false) gripUmcMod = -6;
+  return Math.max(1, stApplyUmc(baseDv, strUmcMod + gripUmcMod));
 }
 
-const WEAPON_SKILL_ALIASES: Record<string, string[]> = {
-  pist: ['pistol', 'handgun', 'pist'],
-  rifl: ['rifle', 'shotgun', 'carbine', 'rifl'],
+export const WEAPON_SKILL_ALIASES: Record<string, string[]> = {
+  pist: ['pistol', 'handgun', 'revolver', 'pist'],
+  rifl: ['rifle', 'shotgun', 'carbine', 'musket', 'rifl'],
   shot: ['shotgun', 'rifle', 'shot', 'rifl'],
-  autw: ['automatic weapon', 'auto', 'smg', 'autw'],
-  hmg: ['heavy machine gun', 'machine gun', 'hmg'],
-  lrkt: ['light rocket', 'rocket', 'lrkt'],
+  autw: ['automatic weapon', 'automatic', 'auto', 'smg', 'submachine', 'assault rifle', 'autw'],
+  hmg: ['heavy machine gun', 'machine gun', 'lmg', 'hmg'],
+  lrkt: ['light rocket', 'rocket', 'rpg', 'atgm', 'lrkt'],
   hrkt: ['heavy rocket', 'hrkt'],
-  glch: ['grenade launcher', 'glch'],
+  glch: ['grenade launcher', 'launcher', 'glch', 'lchr'],
+  lchr: ['launcher', 'grenade launcher', 'lchr', 'glch'],
   fthr: ['flamethrower', 'fthr'],
-  bow: ['bow', 'archery', 'longbow', 'shortbow'],
+  aart: ['archaic artillery', 'artillery', 'cannon', 'aart'],
+  mart: ['modern artillery', 'artillery', 'mart'],
+  lmrt: ['light mortar', 'mortar', 'lmrt'],
+  hmrt: ['heavy mortar', 'mortar', 'hmrt'],
+  bow: ['bow', 'archery', 'longbow', 'shortbow', 'recurve', 'compound'],
   cbow: ['crossbow', 'cbow'],
   slng: ['sling', 'slng'],
+  slst: ['slingshot', 'slst'],
+  shrk: ['shuriken', 'throwing star', 'shrk'],
   thkn: ['throwing knife', 'thrown knife', 'thkn'],
-  thax: ['throwing axe', 'thax'],
+  thax: ['throwing axe', 'thrown axe', 'tomahawk', 'thax'],
+  dart: ['dart', 'throwing dart', 'dart'],
+  bola: ['bola', 'bolas', 'bola'],
   tspr: ['thrown spear', 'javelin', 'tspr'],
-  swrd: ['sword', 'swrd', 'swd', 'blade', 'rapier', 'katana'],
+  bmrg: ['boomerang', 'bmrg'],
+  blgn: ['blowgun', 'blgn'],
+  swrd: ['sword', 'swrd', 'swd', 'blade', 'katana', 'broadsword', 'longsword', 'saber', 'sabre'],
   swd: ['sword', 'swrd', 'swd', 'blade'],
-  knfe: ['knife', 'dagger', 'knfe', 'knif'],
-  axe: ['axe', 'hatchet', 'tomahawk', 'axe'],
-  mace: ['mace', 'club', 'baton', 'hammer', 'mace'],
-  pole: ['polearm', 'spear', 'halberd', 'staff', 'quarterstaff', 'pole'],
-  flal: ['flail', 'nunchaku', 'chain', 'flal'],
+  rapr: ['rapier', 'foil', 'epee', 'fencing', 'rapr', 'sword'],
+  knfe: ['knife', 'dagger', 'dirk', 'bayonet', 'knfe', 'knif'],
+  ax: ['axe', 'ax', 'hatchet', 'tomahawk', 'battleaxe', 'halberd'],
+  axe: ['axe', 'ax', 'hatchet', 'tomahawk', 'battleaxe'],
+  club: ['club', 'mace', 'baton', 'stick', 'tonfa', 'billy', 'bludgeon', 'club'],
+  mace: ['mace', 'club', 'baton', 'hammer', 'war hammer', 'whmr', 'mace'],
+  whmr: ['war hammer', 'warhammer', 'hammer', 'maul', 'mace', 'whmr'],
+  plrm: ['polearm', 'pole arm', 'spear', 'halberd', 'pike', 'glaive', 'lance', 'naginata', 'plrm', 'pole'],
+  pole: ['polearm', 'spear', 'halberd', 'staff', 'quarterstaff', 'plrm', 'pole'],
+  staf: ['staff', 'quarterstaff', 'bo staff', 'staf'],
+  whip: ['whip', 'bullwhip', 'lasso', 'whip'],
+  flal: ['flail', 'nunchaku', 'chain', 'morningstar', 'flal'],
   shld: ['shield', 'buckler', 'shld'],
-  brwl: ['brawling', 'brawl', 'unarmed', 'hth', 'brwl'],
-  mart: ['martial arts', 'martial', 'karate', 'judo', 'ma'],
-  mele: ['melee', 'sword', 'knife', 'club', 'mace', 'axe', 'brawling'],
+  imhw: ['improvised hand weapons', 'improvised', 'imhw'],
+  brwl: ['brawling', 'brawl', 'brawling / hth', 'unarmed', 'hth', 'hand-to-hand', 'brwl'],
+  boxg: ['boxing', 'boxer', 'punching', 'boxg'],
+  mrts: ['martial arts', 'martial art', 'martial', 'karate', 'judo', 'kung fu', 'taekwondo', 'mrts'],
+  wrts: ['wrestling', 'wrestle', 'grappling', 'grapple', 'jujitsu', 'sambo', 'wrts'],
+  mele: ['melee', 'melee weapon', 'sword', 'knife', 'club', 'mace', 'axe', 'ax', 'polearm', 'plrm', 'brawling'],
 };
 
-function findMatchingWeaponSkill(
+const COMBAT_SKILL_ABBRS = new Set([
+  'awpl', 'autw', 'pist', 'rifl', 'shot', 'hmg', 'lrkt', 'glch', 'fthr', 'hrkt',
+  'aart', 'mart', 'lmrt', 'hmrt', 'lchr',
+  'bow', 'cbow', 'slng', 'slst', 'shrk', 'thkn', 'thax', 'dart', 'bola', 'tspr',
+  'bmrg', 'blgn', 'ssgw', 'msgw', 'lsgw',
+  'ax', 'axe', 'plrm', 'pole', 'knfe', 'swrd', 'swd', 'shld', 'rapr', 'club',
+  'mace', 'whmr', 'staf', 'whip', 'flal', 'imhw',
+  'brwl', 'boxg', 'mrts', 'wrts',
+]);
+
+const COMBAT_SKILL_NAME_RE =
+  /martial|brawl|wrestl|boxin|hth|unarm|pistol|rifle|shotgun|automatic weapon|smg|machine gun|rocket|grenade|launcher|flamethrower|artillery|mortar|laser|beam|plasma|energy weapon|gauss|railgun|bow|crossbow|sling|shuriken|throw|dart|bola|boomerang|blowgun|siege|knife|dagger|sword|blade|rapier|fenc|axe|hatchet|polearm|spear|staff|club|mace|hammer|whip|flail|shield|improvised hand|melee/i;
+
+export function isSTCombatSkill(sk: STSkill): boolean {
+  if (!sk || sk.isSpecific) return false;
+  const abbr = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toLowerCase();
+  if (abbr && COMBAT_SKILL_ABBRS.has(abbr)) return true;
+  const clean = (sk.name || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .trim();
+  return COMBAT_SKILL_NAME_RE.test(clean);
+}
+
+export function isSTUnarmedSkill(sk: STSkill): boolean {
+  if (!sk || sk.isSpecific) return false;
+  const abbr = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toLowerCase();
+  if (abbr === 'brwl' || abbr === 'boxg' || abbr === 'mrts' || abbr === 'wrts') return true;
+  const clean = (sk.name || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .trim();
+  return /martial art|brawl|wrestl|boxing|unarm|hand-to-hand|\bhth\b/i.test(clean);
+}
+
+export function findMatchingWeaponSkill(
   weaponSkillLabel: string,
   weaponName: string,
   skills: STSkill[],
@@ -1446,19 +1521,20 @@ export function calcSpaceTimeHthLiveStats(
   const strBonus = (Math.round(effectiveAttrs.STR) - 10) * 2;
   const h = (w.hands || '1H').toUpperCase();
   let gripMod = 0;
-  if (h.includes('1/2') && w.useTwoHanded) gripMod = 10;
+  if ((h.includes('1/2') || h.includes('1H/2H')) && w.useTwoHanded) gripMod = 10;
   else if (h === '2H' && w.useTwoHanded === false) gripMod = -6;
 
-  const healthyDv = Math.max(1, Math.round(w.dv + healthyStrBonus + gripMod));
+  // SpaceTime p. 55 / TimeLords 2e p. 70 / 3G3 p. 67: STR ±2/pt & Grip (+10 2H / -6 1H) are UMC modifiers (±5%/pt), NOT flat additions!
+  const healthyDv = Math.max(1, stApplyUmc(w.dv, healthyStrBonus + gripMod));
   const healthyDvSecondary =
     w.dvSecondary !== undefined
-      ? Math.max(1, Math.round(w.dvSecondary + healthyStrBonus + gripMod))
+      ? Math.max(1, stApplyUmc(w.dvSecondary, healthyStrBonus + gripMod))
       : undefined;
 
-  const effectiveDv = Math.max(1, Math.round(w.dv + strBonus + gripMod));
+  const effectiveDv = Math.max(1, stApplyUmc(w.dv, strBonus + gripMod));
   const effectiveDvSecondary =
     w.dvSecondary !== undefined
-      ? Math.max(1, Math.round(w.dvSecondary + strBonus + gripMod))
+      ? Math.max(1, stApplyUmc(w.dvSecondary, strBonus + gripMod))
       : undefined;
 
   const skillInfo = findMatchingWeaponSkill(
@@ -1533,11 +1609,13 @@ export function calcSpaceTimeRangedLiveStats(
   initiativeMod: number,
   skills: STSkill[],
   staminaLoss: number,
-  globalSkillUmcImp: number
+  globalSkillUmcImp: number,
+  isTimeLords = false
 ): STLiveRangedStats {
-  const text = `${w.name || ''} ${w.skill || ''} ${w.caliber || ''}`;
+  const text = `${w.name || ''} ${w.skill || ''} ${w.caliber || ''} ${w.notes || ''}`;
   const isCrossbow = /\bcrossbow\b|\bcbow\b/i.test(text);
   const isBow = !isCrossbow && /\bbow\b|longbow|shortbow|recurve|compound/i.test(text);
+  const isEnergy = /\blaser\b|\bplasma\b|\bbeam\b|\bparticle\b|\bblaster\b|\bmaser\b|\bphaser\b|\brecoilless\b|\benergy\b/i.test(text);
   const isArchaic =
     isBow ||
     isCrossbow ||
@@ -1578,25 +1656,39 @@ export function calcSpaceTimeRangedLiveStats(
   const healthyAttackSkill = Math.max(0, skillInfo.healthyLevel + iaVal);
   const effectiveAttackSkill = Math.max(0, skillInfo.effectiveSkill + iaVal);
 
+  // Firearm minimum base initiative: 10 in TimeLords 2e (p. 44), 12 in SpaceTime 1988 (p. 47)
+  const firearmMinInit = isTimeLords ? 10 : 12;
   const healthyRawInit = Math.floor((skillInfo.healthyLevel + physicalSpeedUnimpaired) / 2);
-  const healthyBaseInit = isArchaic ? healthyRawInit : Math.max(12, healthyRawInit);
+  const healthyBaseInit = isArchaic ? healthyRawInit : Math.max(firearmMinInit, healthyRawInit);
   const healthyInit = healthyBaseInit + initVal + initModVal;
 
   const liveRawInit = Math.floor((skillInfo.effectiveSkill + physicalSpeedEff) / 2);
-  // Firearms floor at 12 before weapon Init mod (SpaceTime p. 47 / TimeLords); archaic weapons use raw floor
-  const liveBaseInit = isArchaic ? liveRawInit : Math.max(12, liveRawInit);
+  const liveBaseInit = isArchaic ? liveRawInit : Math.max(firearmMinInit, liveRawInit);
   const liveInit = liveBaseInit + initVal + initModVal;
 
   const handsUp = (w.hands || '').toUpperCase();
   const isTwoHanded =
     w.useTwoHanded !== undefined
       ? Boolean(w.useTwoHanded)
-      : handsUp.includes('2H') && !handsUp.includes('1/2');
-  // SpaceTime p. 48 Consecutive Shot Recoil: -round(DV / (effectiveSTR + (twoHanded ? 10 : 0)))
-  const healthyRecoilDenom = Math.max(1, Math.round(healthyAttrs.STR) + (isTwoHanded ? 10 : 0));
-  const healthyRecoilMod = isArchaic || healthyDv <= 0 ? 0 : -Math.round(healthyDv / healthyRecoilDenom);
-  const recoilDenom = Math.max(1, Math.round(effectiveAttrs.STR) + (isTwoHanded ? 10 : 0));
-  const recoilMod = isArchaic || effectiveDv <= 0 ? 0 : -Math.round(effectiveDv / recoilDenom);
+      : handsUp.includes('2H') && !handsUp.includes('1/2') && !handsUp.includes('1H/2H');
+  const isTwoHandedWeaponFiredOneHanded =
+    handsUp === '2H' && !isTwoHanded;
+
+  // TimeLords 2e pp. 57, 136 & 3G3 p. 21 Consecutive Shot Recoil:
+  // 1H: -round(DV / STR) · 2H grip: -round(DV / (STR * 1.5)) · 2H weapon used 1H: -round(DV / max(1, STR - 6))
+  // Energy / recoilless weapons (3G3 pp. 44, 52): 0 recoil
+  const recoilDenomFor = (s: number) => {
+    const baseStr = Math.max(1, Math.round(s));
+    if (isTwoHanded) return Math.max(1, baseStr * 1.5);
+    if (isTwoHandedWeaponFiredOneHanded) return Math.max(1, baseStr - 6);
+    return baseStr;
+  };
+  const healthyRecoilDenom = recoilDenomFor(healthyAttrs.STR);
+  const healthyRecoilMod =
+    isArchaic || isEnergy || healthyDv <= 0 ? 0 : -Math.round(healthyDv / healthyRecoilDenom);
+  const recoilDenom = recoilDenomFor(effectiveAttrs.STR);
+  const recoilMod =
+    isArchaic || isEnergy || effectiveDv <= 0 ? 0 : -Math.round(effectiveDv / recoilDenom);
 
   const isImpaired =
     effectiveDv !== healthyDv ||
@@ -2509,9 +2601,28 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     physicalSpeedBase - encumbranceSpeedPenalty - staminaSpeedPenalty
   );
   const mentalSpeed = Math.max(1, effectiveAttrs.INT);
-  const { phases: activePhases, offPhaseMod } = stActionsForSpeed(physicalSpeedEff);
-  // SpaceTime pp. 35, 61, 70: Normal unencumbered human base running speed is 9 m/s, reduced by encumbrance/exhaustion and leg+global RUN UMC impairment
-  const runningSpeedBase = Math.max(0, 9 - encumbranceSpeedPenalty - staminaSpeedPenalty);
+  const { phases: activePhases, offPhaseMod } = stActionsForSpeed(
+    physicalSpeedEff,
+    ch.skillCostMode === 'timelords_2e'
+  );
+  // SpaceTime pp. 35, 70 / TimeLords 2e pp. 23, 30, 82, 138:
+  // Normal unencumbered human base running speed is 9 m/s, +1 m/s per 5 pts(d) of Running skill (cap 13 m/s),
+  // reduced by -1 m/s per 10%(u) encumbrance step (and exhaustion / RUN UMC impairments).
+  const runningSkillLevel = (ch.skills || []).reduce((mx, s) => {
+    if (s.isSpecific) return mx;
+    const abbr = (s.abbr || /\[([^\]]+)\]/.exec(s.name || '')?.[1] || '').trim().toUpperCase();
+    const clean = (s.name || '').replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
+    if (abbr === 'RUNN' || clean === 'running' || clean.startsWith('running ')) {
+      return Math.max(mx, s.level || 0);
+    }
+    return mx;
+  }, 0);
+  const runningSkillBonusMs = Math.min(4, Math.floor(runningSkillLevel / 5));
+  const encumbranceRunPenalty = encumbranceSteps + (ch.armorVsSpeedRule ? armorSteps : 0);
+  const runningSpeedBase = Math.max(
+    0,
+    Math.min(13, 9 + runningSkillBonusMs) - encumbranceRunPenalty - staminaSpeedPenalty
+  );
   const runningSpeedMs = runningImpairment <= -20 ? 0 : Math.max(1, stApplyImpairmentUmc(runningSpeedBase, runningImpairment));
 
   // 7. Traits & Disadvantage Category Cap Tracking (ST pp. 22-23 / TL pp. 38-40)
@@ -2641,20 +2752,19 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     spSpentSkills += res.spCost;
 
     const lower = (sk.name || '').toLowerCase();
-    if (lower.includes('martial art') && !sk.isSpecific) {
+    const skAbbrUp = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toUpperCase();
+    if ((lower.includes('martial art') || skAbbrUp === 'MRTS') && !sk.isSpecific) {
       martialArtsLevel = Math.max(martialArtsLevel, sk.level);
     }
-    if (lower.includes('computer') && !sk.isSpecific) {
+    if ((lower.includes('computer') || skAbbrUp === 'COSC') && !sk.isSpecific) {
       computerSkillLevel = Math.max(computerSkillLevel, sk.level);
     }
-    if (
-      !bestCombatSkill ||
-      sk.id === ch.initSkillId ||
-      (ch.initSkillId == null &&
-        sk.level > bestCombatSkill.level &&
-        /martial|pistol|rifle|knife|sword|melee|brawl|hth|boxing|smg|shotgun|bow/i.test(sk.name))
-    ) {
-      if (ch.initSkillId == null || sk.id === ch.initSkillId) {
+    // Only consider actual combat skills (including Brawling, Wrestling, Boxing, Martial Arts, firearms, melee, archaic)
+    // unless the user explicitly pinned initSkillId!
+    if (sk.id === ch.initSkillId) {
+      bestCombatSkill = sk;
+    } else if (ch.initSkillId == null && isSTCombatSkill(sk)) {
+      if (!bestCombatSkill || sk.level > bestCombatSkill.level) {
         bestCombatSkill = sk;
       }
     }
@@ -2746,7 +2856,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       ch.initiativeMod || 0,
       ch.skills || [],
       staminaLoss,
-      globalSkillAndDrugImp
+      globalSkillAndDrugImp,
+      isTimeLords
     );
   }
 

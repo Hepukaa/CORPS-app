@@ -66,16 +66,17 @@ export function stCompetenceTier(level: number): string {
 }
 
 /**
- * SpaceTime p. 31 Universal Modifier Chart target calculation.
- * Each +1 mod = +5% (e.g., +20 = 200%, +30 = 250%).
- * Each -1 mod = -5% down to -19 (5%); -20 to -30 scale below 5% toward 1% (natural 1 always succeeds).
+ * SpaceTime p. 31 / TimeLords 2e p. 34 / 3G3 Universal Modifier Chart target calculation.
+ * Each +1 mod = +5% (e.g., +20 = 200%, +80 = 500% point-blank 0m, +100 = 600%).
+ * Each -1 mod = -5% down to -19 (5%); -20 or worse scales to 0 (Natural 1 adds +20 and recalculates per TL2e p. 58).
  */
 export function stUmcMultiplier(mod: number): number {
-  const m = Math.max(-30, Math.min(30, Math.round(Number(mod) || 0)));
+  const m = Math.max(-100, Math.min(200, Math.round(Number(mod) || 0)));
   if (m >= -19) {
     return Math.round((1 + m * 0.05) * 1000) / 1000;
   }
-  // Below -19: -20 = 4%, -22 = 3%, -25 = 2%, -30 = 1%
+  // Below -19: -20 = 4%, -22 = 3%, -25 = 2%, -30 = 1%, below -30 = 0 (impossible shot -> Nat 1 +20 rule)
+  if (m < -30) return 0;
   const extra = -19 - m; // 1..11
   return Math.max(0.01, Math.round((0.05 - extra * 0.004) * 1000) / 1000);
 }
@@ -87,7 +88,7 @@ export function stCalcUmcTaskTarget(
 ): STUmcTaskResult {
   const base = Math.max(0, Math.round(Number(baseValue) || 0));
   const effBase = nonCombat2x ? base * 2 : base;
-  const mod = Math.max(-30, Math.min(30, Math.round(Number(modifier) || 0)));
+  const mod = Math.max(-100, Math.min(200, Math.round(Number(modifier) || 0)));
   const mult = stUmcMultiplier(mod);
   let target: number;
   if (mod === 0) {
@@ -98,8 +99,10 @@ export function stCalcUmcTaskTarget(
   } else if (mod >= -19) {
     const delta = Math.floor(effBase * Math.abs(mod) * 0.05 + 0.5);
     target = Math.max(1, effBase - delta);
-  } else {
+  } else if (mod >= -30) {
     target = Math.max(1, Math.round(effBase * mult));
+  } else {
+    target = 0;
   }
   return {
     baseValue: base,
@@ -2013,14 +2016,16 @@ export interface STWeaponInitInput {
   charInitMod: number;
   holding: boolean; // +5
   nonCombat: boolean; // -3
-  hipfire: boolean; // -3
-  lengthAdvantage: boolean; // +5
+  hipfire: boolean; // -3 (Unready / partially ready / quick-draw)
+  lengthAdvantage: boolean; // +5 (>=30cm reach advantage)
   sector: STCombatSector;
+  ruleset?: STDamageRuleset; // timelords: firearm min 10 (TL p. 44); spacetime: firearm min 12 (ST p. 47)
 }
 
 export interface STWeaponInitResult {
   rawAvg: number;
   firearmFloorApplied: boolean;
+  firearmMinUsed: number;
   baseBeforeMods: number;
   totalMods: number;
   finalInit: number;
@@ -2028,19 +2033,20 @@ export interface STWeaponInitResult {
 }
 
 /**
- * SpaceTime p. 42 Per-Weapon Initiative:
- * base = floor((WeaponSkill + PhysicalSpeed) / 2); minimum 12 for firearms BEFORE modifiers.
- * Then add WeaponInit + Holding(+5) + Non-Combat(-3) + Hipfire(-3) + LengthAdv(+5) + Sector(-1/-3/-5) + CharInitMod.
+ * SpaceTime p. 42, 47 / TimeLords 2e p. 44 Per-Weapon Initiative:
+ * base = floor((WeaponSkill + PhysicalSpeed) / 2); minimum 10 (TimeLords 2e) or 12 (SpaceTime 1988) for firearms BEFORE modifiers.
+ * Then add WeaponInit + Holding(+5) + Non-Combat(-3) + Unready(-3) + LengthAdv(+5) + Sector(-1/-3/-5) + CharInitMod.
  */
 export function calcWeaponInitiative(inp: STWeaponInitInput): STWeaponInitResult {
   const rawAvg = Math.floor((inp.skillLevel + inp.physicalSpeedEff) / 2);
-  const firearmFloorApplied = inp.isFirearm && rawAvg < 12;
-  const baseBeforeMods = firearmFloorApplied ? 12 : rawAvg;
+  const firearmMinUsed = inp.ruleset === 'timelords' ? 10 : 12;
+  const firearmFloorApplied = inp.isFirearm && rawAvg < firearmMinUsed;
+  const baseBeforeMods = firearmFloorApplied ? firearmMinUsed : rawAvg;
 
   let mods = (inp.weaponInit || 0) + (inp.charInitMod || 0);
   const parts: string[] = [
     firearmFloorApplied
-      ? `Base 12 (Firearm min; raw ⌊(${inp.skillLevel}+${inp.physicalSpeedEff})/2⌋=${rawAvg})`
+      ? `Base ${firearmMinUsed} (Firearm min; raw ⌊(${inp.skillLevel}+${inp.physicalSpeedEff})/2⌋=${rawAvg})`
       : `Base ${baseBeforeMods} (⌊(${inp.skillLevel}+${inp.physicalSpeedEff})/2⌋)`,
   ];
   if (inp.weaponInit) parts.push(`Wpn ${inp.weaponInit >= 0 ? '+' : ''}${inp.weaponInit}`);
@@ -2055,7 +2061,7 @@ export function calcWeaponInitiative(inp: STWeaponInitInput): STWeaponInitResult
   }
   if (inp.hipfire) {
     mods -= 3;
-    parts.push('Hipfire -3');
+    parts.push('Unready -3');
   }
   if (inp.lengthAdvantage) {
     mods += 5;
@@ -2070,6 +2076,7 @@ export function calcWeaponInitiative(inp: STWeaponInitInput): STWeaponInitResult
   return {
     rawAvg,
     firearmFloorApplied,
+    firearmMinUsed,
     baseBeforeMods,
     totalMods: mods,
     finalInit: baseBeforeMods + mods,
@@ -2077,39 +2084,335 @@ export function calcWeaponInitiative(inp: STWeaponInitInput): STWeaponInitResult
   };
 }
 
-export function calcConsecutiveRecoilPenalty(dv: number, effStr: number): number {
-  return -Math.max(1, Math.round(Math.max(0, dv) / Math.max(1, effStr)));
+export type STRecoilStance = '1h' | '2h' | '2h_as_1h' | 'bipod' | 'tripod';
+
+/**
+ * TimeLords 2e pp. 57, 136 / 3G3 p. 21 Consecutive Shot Recoil Penalty:
+ * 1H: -round(DV / STR) · 2H grip: -round(DV / (STR × 1.5)) · 2H weapon 1-handed: -round(DV / max(1, STR - 6))
+ * Bipod: -round(DV / (STR × 2)) · Tripod: -round(DV / (STR × 4)) · Energy/recoilless: 0.
+ */
+export function calcConsecutiveRecoilPenalty(
+  dv: number,
+  effStr: number,
+  stance: STRecoilStance = '1h',
+  isEnergy = false
+): number {
+  if (isEnergy || dv <= 0) return 0;
+  const s = Math.max(1, Math.round(effStr));
+  let denom = s;
+  if (stance === '2h') denom = s * 1.5;
+  else if (stance === '2h_as_1h') denom = Math.max(1, s - 6);
+  else if (stance === 'bipod') denom = s * 2;
+  else if (stance === 'tripod') denom = s * 4;
+  return -Math.round(Math.max(0, dv) / Math.max(1, denom));
 }
 
+// ── OFFICIAL TIMELORDS 2e (pp. 55, 136) / SPACETIME / 3G3 (Aid Sheet 2) RANGE TABLES ──
+
+export interface STRangeBandDef {
+  label: string;
+  minM: number;
+  maxM: number;
+}
+
+export const ST_RANGE_BANDS: STRangeBandDef[] = [
+  { label: '0m', minM: 0, maxM: 0 },
+  { label: '1m', minM: 1, maxM: 1 },
+  { label: '2–3', minM: 2, maxM: 3 },
+  { label: '4–5', minM: 4, maxM: 5 },
+  { label: '6–7', minM: 6, maxM: 7 },
+  { label: '8–10', minM: 8, maxM: 10 },
+  { label: '11–15', minM: 11, maxM: 15 },
+  { label: '16–20', minM: 16, maxM: 20 },
+  { label: '21–25', minM: 21, maxM: 25 },
+  { label: '26–35', minM: 26, maxM: 35 },
+  { label: '36–50', minM: 36, maxM: 50 },
+  { label: '51–70', minM: 51, maxM: 70 },
+  { label: '71–100', minM: 71, maxM: 100 },
+  { label: '101–150', minM: 101, maxM: 150 },
+  { label: '151–200', minM: 151, maxM: 200 },
+  { label: '201–300', minM: 201, maxM: 300 },
+  { label: '301–400', minM: 301, maxM: 400 },
+  { label: '401–600', minM: 401, maxM: 600 },
+  { label: '601–800', minM: 601, maxM: 800 },
+  { label: '801–1K', minM: 801, maxM: 1000 },
+  { label: '1–1.5K', minM: 1001, maxM: 1500 },
+  { label: '1.5–2K', minM: 1501, maxM: 2000 },
+  { label: '2–3K', minM: 2001, maxM: 3000 },
+  { label: '3–4K', minM: 3001, maxM: 4000 },
+  { label: '4–6K', minM: 4001, maxM: 6000 },
+  { label: '6–8K', minM: 6001, maxM: 8000 },
+  { label: '8–10K', minM: 8001, maxM: 10000 },
+];
+
+/**
+ * Official Aiming Range Modifiers (TimeLords 2e pp. 55, 136 & 3G3 Design Aid Sheet 2).
+ * 0m point-blank = +80 across ALL RCs; 1m = +30 (RC1) up to +55 (RC7–8).
+ * Values are UMC modifiers applied directly to the character's ranged skill!
+ */
+export const ST_AIM_RC_TABLE: Record<number, (number | null)[]> = {
+  1: [80, 30,  8,  4,  1,  0, -1, -3, -6, -13, -30, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+  2: [80, 35, 13,  8,  3,  2,  1,  0, -1,  -2,  -5,  -9, -17, -30, null, null, null, null, null, null, null, null, null, null, null, null, null],
+  3: [80, 40, 18, 12,  6,  4,  2,  1,  0,   0,  -1,  -2,  -4,  -7, -12, -20, -30, null, null, null, null, null, null, null, null, null, null],
+  4: [80, 45, 20, 16,  9,  6,  4,  2,  1,   1,   0,   0,  -1,  -2,  -4,  -6,  -9, -14, -20, -30, null, null, null, null, null, null, null],
+  5: [80, 50, 26, 19, 13,  9,  6,  4,  3,   2,   1,   1,   0,  -1,  -1,  -2,  -3,  -5,  -8, -11, -16, -24, -34, -48, null, null, null],
+  6: [80, 50, 30, 23, 16, 12,  9,  6,  4,   3,   2,   1,   1,   0,   0,  -1,  -1,  -2,  -3,  -5,  -7,  -9, -13, -18, -25, -34, -47],
+  7: [80, 55, 33, 26, 19, 15, 11,  8,  6,   4,   3,   2,   1,   1,   0,   0,   0,  -1,  -1,  -2,  -3,  -4,  -6,  -8, -11, -15, -20],
+  8: [80, 55, 36, 29, 21, 17, 13, 10,  9,   6,   4,   3,   2,   1,   1,   1,   0,   0,   0,  -1,  -1,  -2,  -2,  -3,  -5,  -7,  -9],
+};
+
+/**
+ * Official Damage Range Modifiers (TimeLords 2e p. 136 & 3G3 Design Aid Sheet 2).
+ * Values are UMC modifiers applied to base DV (0 = full damage, -10 = -50% DV, -20 = 0 DV / max range).
+ */
+export const ST_DMG_RC_TABLE: Record<number, (number | null)[]> = {
+  1: [0, 0, -1, -2, -3, -5, -8, -11, -16, -20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+  2: [0, 0,  0, -1, -1, -2, -3,  -5,  -7,  -9, -13, -17, -20, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+  3: [0, 0,  0,  0,  0, -1, -1,  -2,  -3,  -4,  -6,  -8, -11, -15, -19, -20, null, null, null, null, null, null, null, null, null, null, null],
+  4: [0, 0,  0,  0,  0,  0,  0,  -1,  -1,  -2,  -2,  -4,  -5,  -8, -10, -14, -18, -20, null, null, null, null, null, null, null, null, null],
+  5: [0, 0,  0,  0,  0,  0,  0,   0,   0,  -1,  -1,  -1,  -2,  -3,  -5,  -7,  -9, -13, -17, -20, null, null, null, null, null, null, null],
+  6: [0, 0,  0,  0,  0,  0,  0,   0,   0,   0,   0,   0,  -1,  -1,  -2,  -3,  -4,  -6,  -8, -10, -14, -18, -20, null, null, null, null],
+  7: [0, 0,  0,  0,  0,  0,  0,   0,   0,   0,   0,   0,   0,   0,  -1,  -1,  -2,  -3,  -4,  -5,  -7,  -9, -13, -17, -20, null, null],
+  8: [0, 0,  0,  0,  0,  0,  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,  -1,  -1,  -2,  -2,  -3,  -4,  -6,  -8, -12, -16, -20],
+};
+
+export function lookupRangeBandIndex(rangeMeters: number): number {
+  const r = Math.max(0, Math.round(Number(rangeMeters) || 0));
+  for (let i = 0; i < ST_RANGE_BANDS.length; i++) {
+    if (r >= ST_RANGE_BANDS[i].minM && r <= ST_RANGE_BANDS[i].maxM) return i;
+  }
+  return ST_RANGE_BANDS.length - 1;
+}
+
+export function lookupRangeModifiers(
+  aimRc: number,
+  dmgRc: number,
+  rangeMeters: number
+): {
+  bandLabel: string;
+  aimMod: number | null;
+  dmgMod: number | null;
+  outOfAimRange: boolean;
+  outOfDmgRange: boolean;
+} {
+  const aRc = Math.max(1, Math.min(8, Math.round(aimRc || 3)));
+  const dRc = Math.max(1, Math.min(8, Math.round(dmgRc || aRc)));
+  const idx = lookupRangeBandIndex(rangeMeters);
+  const aimMod = ST_AIM_RC_TABLE[aRc]?.[idx] ?? null;
+  const dmgMod = ST_DMG_RC_TABLE[dRc]?.[idx] ?? null;
+  return {
+    bandLabel: ST_RANGE_BANDS[idx].label,
+    aimMod,
+    dmgMod,
+    outOfAimRange: aimMod === null,
+    outOfDmgRange: dmgMod === null || dmgMod <= -20,
+  };
+}
+
+export interface STRangedAttackInput {
+  skillLevel: number;
+  weaponIa: number;
+  weaponDv: number;
+  aimRc: number;
+  dmgRc: number;
+  rangeMeters: number;
+  /** Energy weapon (+4 UMC / +20% to hit & reduced range dmg drop-off per 3G3 pp. 44, 52) */
+  isEnergyWeapon?: boolean;
+  /** In vacuum (energy weapons reduce range damage loss by 40% instead of 10%, 3G3 p. 44) */
+  inVacuum?: boolean;
+  /** Phases spent steadying: +5/phase up to +15 (+20 if 2H on 1H firearm) */
+  steadyPhases?: number;
+  twoHandsOn1H?: boolean;
+  /** Phases spent bracing: +10/phase up to +20 (replaces steadying if higher) */
+  bracePhases?: number;
+  laserSight?: boolean; // +5 and negates hipfire
+  scopePower?: number; // 1 = iron sights, 2/4/8x divides effective range for aiming when aimed >=1 phase
+  hipfire?: boolean; // -15 (reduced by 3 per prior shot seen, min -5; negated by laser sight)
+  priorShotsSeen?: number;
+  visualCover?: boolean; // -5
+  camouflage?: boolean; // -4
+  firerMoveMeters?: number; // -4 per meter (doubled if dodging; halved if gyro)
+  firerDodging?: boolean;
+  gyroStabilized?: boolean; // halves firer movement penalty (3G3 p. 28)
+  targetMoveMeters?: number; // -2 per meter (doubled if dodging)
+  targetDodging?: boolean;
+  firingArc?: 'I' | 'II_VI' | 'III_V' | 'IV'; // 0 / -2 / -4 / -8
+  firingTwoWeapons?: boolean; // -15
+  twoHandedFired1H?: boolean; // -15
+  calledShot?: boolean; // -10
+  consecutiveShotIndex?: number; // 1 = first shot (0 recoil), 2+ applies recoil*(n-1)
+  recoilPerShot?: number; // negative number e.g. -2
+  rofBurst?: number; // >=2 for autofire average hits
+  extraMod?: number;
+}
+
+export interface STRangedAttackResult {
+  effectiveAimRangeM: number;
+  bandLabel: string;
+  rangeAimMod: number | null;
+  rangeDmgMod: number | null;
+  totalSkillMod: number;
+  finalTarget: number;
+  impossibleShot: boolean;
+  effectiveDv: number;
+  avgAutofireHits: number | null;
+  breakdown: { label: string; value: number }[];
+}
+
+export function calcRangedAttackResolution(inp: STRangedAttackInput): STRangedAttackResult {
+  const scope = Math.max(1, Number(inp.scopePower) || 1);
+  const aimedWithScope = scope > 1 && ((inp.steadyPhases || 0) > 0 || (inp.bracePhases || 0) > 0);
+  const effectiveAimRangeM = aimedWithScope
+    ? Math.max(1, Math.round(inp.rangeMeters / scope))
+    : Math.max(0, Math.round(inp.rangeMeters));
+
+  const aimLookup = lookupRangeModifiers(inp.aimRc, inp.dmgRc, effectiveAimRangeM);
+  const dmgLookup = lookupRangeModifiers(inp.aimRc, inp.dmgRc, inp.rangeMeters);
+
+  const breakdown: { label: string; value: number }[] = [];
+
+  if (aimLookup.aimMod !== null) {
+    breakdown.push({
+      label: `Range ${aimLookup.bandLabel} (RC${inp.aimRc}${aimedWithScope ? `, ${scope}× scope` : ''})`,
+      value: aimLookup.aimMod,
+    });
+  }
+  if (inp.weaponIa) {
+    breakdown.push({ label: 'Weapon IA', value: inp.weaponIa });
+  }
+  if (inp.isEnergyWeapon) {
+    breakdown.push({ label: 'Energy Weapon (3G3 +20%)', value: 4 });
+  }
+
+  // Steadying (+5/phase, max +15; +20 with 2H on 1H) vs Bracing (+10/phase, max +20)
+  const steadyMax = inp.twoHandsOn1H ? 20 : 15;
+  const steadyBonus = Math.min(steadyMax, Math.max(0, Math.round(inp.steadyPhases || 0)) * 5);
+  const braceBonus = Math.min(20, Math.max(0, Math.round(inp.bracePhases || 0)) * 10);
+  if (braceBonus > 0 && braceBonus >= steadyBonus) {
+    breakdown.push({ label: `Bracing (${inp.bracePhases} ph)`, value: braceBonus });
+  } else if (steadyBonus > 0) {
+    breakdown.push({
+      label: `Steadying (${inp.steadyPhases} ph${inp.twoHandsOn1H ? ', 2H' : ''})`,
+      value: steadyBonus,
+    });
+  } else if (inp.twoHandsOn1H) {
+    breakdown.push({ label: '2 Hands on 1H Firearm', value: 5 });
+  }
+
+  if (inp.laserSight) {
+    breakdown.push({ label: 'Laser Sight', value: 5 });
+  }
+  if (inp.hipfire && !inp.laserSight) {
+    const hipPen = Math.min(-5, -15 + Math.max(0, Math.round(inp.priorShotsSeen || 0)) * 3);
+    breakdown.push({ label: 'Hipfiring', value: hipPen });
+  }
+  if (inp.visualCover) breakdown.push({ label: 'Visual Cover', value: -5 });
+  if (inp.camouflage) breakdown.push({ label: 'Camouflage', value: -4 });
+
+  if ((inp.firerMoveMeters || 0) > 0) {
+    let fMod = -Math.round(inp.firerMoveMeters || 0) * 4 * (inp.firerDodging ? 2 : 1);
+    if (inp.gyroStabilized) fMod = Math.ceil(fMod / 2);
+    breakdown.push({
+      label: `Firer Move (${inp.firerMoveMeters}m${inp.firerDodging ? ' dodge' : ''}${inp.gyroStabilized ? ', gyro' : ''})`,
+      value: fMod,
+    });
+  }
+  if ((inp.targetMoveMeters || 0) > 0) {
+    const tMod = -Math.round(inp.targetMoveMeters || 0) * 2 * (inp.targetDodging ? 2 : 1);
+    breakdown.push({
+      label: `Target Move (${inp.targetMoveMeters}m${inp.targetDodging ? ' dodge' : ''})`,
+      value: tMod,
+    });
+  }
+
+  const arcMap: Record<NonNullable<STRangedAttackInput['firingArc']>, number> = {
+    I: 0,
+    II_VI: -2,
+    III_V: -4,
+    IV: -8,
+  };
+  if (inp.firingArc && arcMap[inp.firingArc] !== 0) {
+    breakdown.push({ label: `Firing Arc ${inp.firingArc.replace('_', '/')}`, value: arcMap[inp.firingArc] });
+  }
+  if (inp.firingTwoWeapons) breakdown.push({ label: 'Firing 2 Weapons', value: -15 });
+  if (inp.twoHandedFired1H) breakdown.push({ label: '2H Weapon Fired 1H', value: -15 });
+  if (inp.calledShot) breakdown.push({ label: 'Called Shot', value: -10 });
+
+  const shotIdx = Math.max(1, Math.round(inp.consecutiveShotIndex || 1));
+  if (shotIdx > 1 && inp.recoilPerShot && inp.recoilPerShot < 0) {
+    const recTot = inp.recoilPerShot * (shotIdx - 1);
+    breakdown.push({ label: `Consecutive Recoil (Shot #${shotIdx})`, value: recTot });
+  }
+  if (inp.extraMod) {
+    breakdown.push({ label: 'Other Mod', value: Math.round(inp.extraMod) });
+  }
+
+  const totalSkillMod = breakdown.reduce((s, b) => s + b.value, 0);
+  const umcRes = stCalcUmcTaskTarget(inp.skillLevel, totalSkillMod, false);
+  const impossibleShot = aimLookup.outOfAimRange || umcRes.target <= 0;
+
+  // Damage at range (3G3 pp. 44, 52: energy weapons lose 10% less DV at range, 40% less in vacuum)
+  let effectiveDmgMod = dmgLookup.dmgMod;
+  if (effectiveDmgMod !== null && effectiveDmgMod < 0 && inp.isEnergyWeapon) {
+    const reductionFactor = inp.inVacuum ? 0.6 : 0.9;
+    effectiveDmgMod = Math.round(effectiveDmgMod * reductionFactor);
+  }
+  let effectiveDv = 0;
+  if (effectiveDmgMod !== null && effectiveDmgMod > -20) {
+    effectiveDv = Math.max(1, stCalcUmcTaskTarget(inp.weaponDv, effectiveDmgMod, false).target);
+  }
+
+  // Autofire Average Hits (TL2e p. 57 / 3G3 p. 23): ROF * min(19, target) / 20
+  let avgAutofireHits: number | null = null;
+  if ((inp.rofBurst || 0) >= 2 && !impossibleShot) {
+    const effChance = Math.min(19, Math.max(1, umcRes.target));
+    avgAutofireHits = Math.round(((inp.rofBurst || 0) * effChance) / 20 * 10) / 10;
+  }
+
+  return {
+    effectiveAimRangeM,
+    bandLabel: aimLookup.bandLabel,
+    rangeAimMod: aimLookup.aimMod,
+    rangeDmgMod: effectiveDmgMod,
+    totalSkillMod,
+    finalTarget: impossibleShot ? 0 : umcRes.target,
+    impossibleShot,
+    effectiveDv,
+    avgAutofireHits,
+    breakdown,
+  };
+}
+
+/** Compact summary rows derived directly from official ST_AIM_RC_TABLE (TL2e pp. 55, 136 / 3G3 Aid Sheet 2) */
 export const ST_RANGE_CLASSES = [
-  { rc: 'RC 1', short: '1–5 m', med: '6–10 m', long: '11–20 m', extreme: '21–40 m', note: 'Thrown / Holdout' },
-  { rc: 'RC 2', short: '1–10 m', med: '11–25 m', long: '26–50 m', extreme: '51–100 m', note: 'Compact Pistol / Shotgun' },
-  { rc: 'RC 3', short: '1–20 m', med: '21–50 m', long: '51–100 m', extreme: '101–200 m', note: 'Service Pistol / SMG' },
-  { rc: 'RC 4', short: '1–40 m', med: '41–100 m', long: '101–250 m', extreme: '251–500 m', note: 'Carbine / Assault Rifle' },
-  { rc: 'RC 5', short: '1–80 m', med: '81–200 m', long: '201–500 m', extreme: '501–1,000 m', note: 'Battle Rifle / LMG' },
-  { rc: 'RC 6', short: '1–150 m', med: '151–400 m', long: '401–1,000 m', extreme: '1–2 km', note: 'Sniper / Heavy MG' },
-  { rc: 'RC 7', short: '1–300 m', med: '301–800 m', long: '801–2,000 m', extreme: '2–5 km', note: 'Autocannon / Heavy Laser' },
+  { rc: 'RC 1', zeroM: '+80', oneM: '+30', zeroMod: '8–10m', minus5: '16–25m', maxRange: '36–50m (-30)', note: 'Thrown / Holdout' },
+  { rc: 'RC 2', zeroM: '+80', oneM: '+35', zeroMod: '16–20m', minus5: '36–50m', maxRange: '101–150m (-30)', note: 'Compact Pistol / Shotgun' },
+  { rc: 'RC 3', zeroM: '+80', oneM: '+40', zeroMod: '21–35m', minus5: '101–150m', maxRange: '301–400m (-30)', note: 'Service Pistol / SMG' },
+  { rc: 'RC 4', zeroM: '+80', oneM: '+45', zeroMod: '36–70m', minus5: '201–300m', maxRange: '801–1K (-30)', note: 'Carbine / Assault Rifle' },
+  { rc: 'RC 5', zeroM: '+80', oneM: '+50', zeroMod: '71–100m', minus5: '401–600m', maxRange: '3–4K (-48)', note: 'Battle Rifle / LMG' },
+  { rc: 'RC 6', zeroM: '+80', oneM: '+50', zeroMod: '101–200m', minus5: '801–1K', maxRange: '8–10K (-47)', note: 'Sniper / Heavy MG' },
+  { rc: 'RC 7', zeroM: '+80', oneM: '+55', zeroMod: '151–400m', minus5: '2–3K', maxRange: '10K+ (-20)', note: 'Autocannon / Heavy Laser' },
+  { rc: 'RC 8', zeroM: '+80', oneM: '+55', zeroMod: '301–800m', minus5: '4–6K', maxRange: '10K+ (-9)', note: 'Tank Cannon / Railgun' },
 ];
 
 export const ST_COMBAT_MODIFIERS_REF = [
-  { category: 'Aim & Optics', items: [
-    'Aiming: +2 per consecutive phase aimed (max +6 or weapon IA limit)',
-    'Steady / Two-Handed Brace: +2; Prone / Bipod / Sandbag Brace: +4',
-    'Laser Sight: +6 (up to 100m; reveals firing line in dust/smoke)',
-    'Telescopic Scope: halves range penalties when aimed ≥ 1 full turn (+2 to +6)',
+  { category: 'Ranged Aiming & Optics (TL2e pp. 55–58, 136 / 3G3)', items: [
+    'Point-Blank (0m): +80 UMC across all RCs · 1m: +30 (RC1) to +55 (RC7–8)',
+    'Steadying: +5/phase (max +15; +20 with 2H on 1H firearm) · Bracing: +10/phase (max +20)',
+    'Laser Sight: +5 & negates hipfire · Energy Weapons (3G3): +4 (+20%) to hit, 0 recoil',
+    'Hipfiring: -15 (reduces by +3/shot to min -5 if impact visible) · 2 Weapons / 2H-as-1H: -15',
   ]},
-  { category: 'Called Shots & Recoil', items: [
-    'Called Shot (specific Hit Location 1–31): -10 to hit; miss by 1–4 scatters 1d10 to adjacent location',
-    'Consecutive Shots Recoil: -round(DV / eff STR) per extra shot in same phase',
-    'Autofire Hit Increments: every 2–3 pts made under target scores +1 additional round hit (up to ROF)',
-    'Hipfire / Snap Shot: -3 Init & -4 to hit',
+  { category: 'Movement, Cover, Recoil & Autofire (TL2e pp. 56–58 / 3G3)', items: [
+    'Firer Moving: -4/m (×2 dodging; ÷2 with 3G3 Gyro) · Target Moving: -2/m (×2 dodging)',
+    'Visual Cover: -5 · Camouflage: -4 · Firing Arc: I (0), II/VI (-2), III/V (-4), IV (-8)',
+    'Consecutive Recoil: -round(DV / STR) [2H: STR×1.5 · Bipod: STR×2 · Tripod: STR×4 · 2H-as-1H: STR-6]',
+    'Called Shot: -10 · Impossible Shots (target ≤ 0): Natural 1 adds +20 and recalculates',
   ]},
-  { category: 'HTH Facing & Defense', items: [
-    'Facing: Front (0), Flank (-1), Side (-3), Rear (-5 to defend / +5 attacker)',
-    'Blocking (Unarmed/Shield): opposes attack roll; absorbed damage applies to arm/shield AV',
-    'Parrying (Melee Weapon): uses Weapon Skill; heavy weapons risk breakage vs higher DV',
-    'Dodging: uses Dodge/DEX; -4 vs ranged unless diving for cover',
-    'Feints: opposed Skill roll — success grants +2 to +6 on next phase attack',
+  { category: 'HTH Facing, Melee STR & Defense (TL2e pp. 44–46, 70 / 3G3)', items: [
+    'Melee STR Mod: ±2 UMC (±10%) per STR above/below 10 · 1H/2H used 2H: +10 UMC (×1.5 DV)',
+    'Attacking Target Sector: I (+0), II/VI (+4), III/V (+8), IV (+14)',
+    'Target in Attacker Sector: I (+0), II/VI (-6), III/V (-12), IV (-18)',
+    'Initiative Mods: Holding (+5), Length ≥30cm (+5), Non-Combat (-3), Unready (-3), Sector II/VI (-1), III/V (-3), IV (-5)',
   ]},
 ];
 

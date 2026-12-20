@@ -13,8 +13,8 @@ import {
   Copy,
   Dices,
   Download,
+  Film,
   FolderOpen,
-  Grid2x2,
   GripVertical,
   Image as ImageIcon,
   Lock,
@@ -26,12 +26,13 @@ import {
   Shield,
   Sliders,
   Sparkles,
-  Square,
   Star,
   Swords,
   Trash2,
   Unlock,
   Upload,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -169,7 +170,8 @@ interface SpaceTimeSheetViewProps {
   onDeleteEabaRecord?: (id: string, storage?: 'local' | 'cloud') => Promise<void> | void;
 }
 
-type STSubTab = 'sheet' | 'damage' | 'combat' | 'equipment' | 'cyberspace' | 'roster';
+type STSubTab = 'sheet' | 'equipment' | 'play' | 'roster';
+type STPlaySubMode = 'combat' | 'damage' | 'movement' | 'skills_umc' | 'xp' | 'cyberspace';
 
 interface RollLogEntry {
   id: string;
@@ -410,6 +412,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   onDeleteEabaRecord,
 }) => {
   const [subTab, setSubTab] = useState<STSubTab>('sheet');
+  const [playSubMode, setPlaySubMode] = useState<STPlaySubMode>('combat');
+  const [walletOpen, setWalletOpen] = useState<boolean>(false);
+  const [equipDropZone, setEquipDropZone] = useState<'equipped' | 'stowed' | null>(null);
   const [savedRecords, setSavedRecords] = useState<SavedSpaceTimeRecord[]>(() =>
     loadLocalSpaceTimeChars()
   );
@@ -450,12 +455,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [walletNote, setWalletNote] = useState<string>('');
   const [buyPaymentMode, setBuyPaymentMode] = useState<'creation' | STWalletAccount>('creation');
 
-  // Photo gallery state (confirm-before-delete + share/copy/download parity with CORPS sheet)
+  // Photo gallery state (exact CORPS parity: drag+drop files/URLs, video, reorder, permanent URL copies)
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const internalGalleryDragRef = useRef(false);
   const importJsonRef = useRef<HTMLInputElement | null>(null);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
-  const [photoUrlOpen, setPhotoUrlOpen] = useState(false);
-  const [photoUrlImporting, setPhotoUrlImporting] = useState(false);
+  const [photoCaptionInput, setPhotoCaptionInput] = useState('');
+  const [showMediaUploader, setShowMediaUploader] = useState(false);
+  const [photoDragOver, setPhotoDragOver] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  const [photoUploadProgress, setPhotoUploadProgress] = useState('');
+  const [videoMuted, setVideoMuted] = useState(true);
+  const [photoActionDone, setPhotoActionDone] = useState('');
   const [pendingDeletePhotoIdx, setPendingDeletePhotoIdx] = useState<number | null>(null);
   const [pendingDeleteRecordId, setPendingDeleteRecordId] = useState<string | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string>('');
@@ -979,89 +990,229 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     };
   };
 
-  // ── PHOTO GALLERY HANDLERS (UNLIMITED, CONFIRM-DELETE, SHARE/COPY/DOWNLOAD) ─
+  // ── PHOTO GALLERY HANDLERS (EXACT CORPS PARITY: DRAG+DROP FILES/URLS, VIDEO, REORDER, PERMANENT URL COPIES) ─
 
   const validPhotos = character.photos || [];
   const activePhotoIdx = Math.max(0, Math.min(character.activePhotoIdx || 0, Math.max(0, validPhotos.length - 1)));
   const activePhoto = validPhotos[activePhotoIdx] || null;
 
-  const handleUploadPhotos = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const isVideoMediaItem = (item: CharPhoto | null | undefined): boolean => {
+    if (!item) return false;
+    if (item.mediaType === 'video') return true;
+    const d = item.imageData || '';
+    return d.startsWith('data:video/') || /\.(mp4|webm|mov|ogg)(\?|$)/i.test(d);
+  };
+
+  const flashPhotoAction = (msg: string) => {
+    setPhotoActionDone(msg);
+    setTimeout(() => setPhotoActionDone((cur) => (cur === msg ? '' : cur)), 2000);
+  };
+
+  const processPhotoFiles = async (files: File[]) => {
     if (locked) {
       onNotify(`"${character.name}" is locked. Unlock to add pictures.`);
       return;
     }
-    const added: CharPhoto[] = [];
-    for (const file of Array.from(files)) {
-      try {
-        const dataUrl = await readImagePreservingGif(file, 450000, 960);
-        added.push({
-          id: makeStId('ph'),
-          imageData: dataUrl,
-          caption: file.name.replace(/\.[^.]+$/, ''),
-          mediaType: 'image',
-        });
-      } catch (err) {
-        onNotify(err instanceof Error ? err.message : `Could not read ${file.name}.`);
-      }
+    setPhotoError('');
+    const mediaFiles = files.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'));
+    if (!mediaFiles.length) {
+      setPhotoError('Please choose image, GIF, or video files (PNG, JPG, WebP, GIF, MP4, WebM).');
+      return;
     }
-    if (added.length > 0) {
-      updateChar((prev) => ({
-        ...prev,
-        photos: [...(prev.photos || []), ...added],
-        activePhotoIdx: (prev.photos || []).length,
-      }));
-      onNotify(`Added ${added.length} picture${added.length > 1 ? 's' : ''}.`);
+    const added: CharPhoto[] = [];
+    const errors: string[] = [];
+    try {
+      for (let i = 0; i < mediaFiles.length; i++) {
+        const f = mediaFiles[i];
+        setPhotoUploadProgress(mediaFiles.length > 1 ? `Processing ${i + 1} / ${mediaFiles.length}…` : 'Processing media…');
+        try {
+          if (f.type.startsWith('video/')) {
+            if (f.size > 560_000) {
+              errors.push(`"${f.name}" is over 550 KB (use an https:// .mp4 or .webm URL for larger videos).`);
+              continue;
+            }
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+              reader.onerror = () => reject(new Error(`Could not read "${f.name}".`));
+              reader.readAsDataURL(f);
+            });
+            if (dataUrl) {
+              added.push({
+                id: makeStId('ph'),
+                imageData: dataUrl,
+                caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+                mediaType: 'video',
+              });
+            }
+          } else {
+            const dataUrl = await readImagePreservingGif(f, 380_000, 960);
+            added.push({
+              id: makeStId('ph'),
+              imageData: dataUrl,
+              caption: photoCaptionInput.trim() || f.name.replace(/\.[^.]+$/, ''),
+              mediaType: 'image',
+            });
+          }
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : `Could not read "${f.name}".`);
+        }
+      }
+      if (added.length > 0) {
+        updateChar((prev) => ({
+          ...prev,
+          photos: [...(prev.photos || []), ...added],
+          activePhotoIdx: (prev.photos || []).length,
+        }));
+        setPhotoCaptionInput('');
+        onNotify(`Added ${added.length} media item${added.length > 1 ? 's' : ''}.`);
+      }
+      if (errors.length > 0) {
+        setPhotoError(errors.length === 1 ? errors[0] : `${errors[0]} (+${errors.length - 1} more skipped)`);
+      }
+    } finally {
+      setPhotoUploadProgress('');
+    }
+  };
+
+  const handlePhotoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setPhotoDragOver(false);
+    if (internalGalleryDragRef.current) {
+      internalGalleryDragRef.current = false;
+      return;
+    }
+    if (locked) {
+      onNotify(`"${character.name}" is locked. Unlock to add pictures.`);
+      return;
+    }
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length) {
+      await processPhotoFiles(files);
+      return;
+    }
+    const rawDrop = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '';
+    const firstUrl =
+      rawDrop
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.startsWith('https://') || line.startsWith('http://')) || '';
+    if (firstUrl) {
+      setPhotoError('');
+      setPhotoUploadProgress('Saving copy from dropped link…');
+      try {
+        const imported = await importImageUrlAsStoredMedia(firstUrl, {
+          maxImageBytes: 380_000,
+          maxGifBytes: 740_000,
+          maxDim: 960,
+          allowVideo: true,
+        });
+        const cleanCaption =
+          imported.filename.replace(/\.[^.]+$/, '') ||
+          (imported.mediaType === 'video' ? 'Dropped Video' : 'Dropped Image');
+        updateChar((prev) => {
+          if ((prev.photos || []).some((p) => p.imageData === imported.dataUrl)) return prev;
+          return {
+            ...prev,
+            photos: [
+              ...(prev.photos || []),
+              {
+                id: makeStId('ph'),
+                imageData: imported.dataUrl,
+                caption: cleanCaption,
+                mediaType: imported.mediaType,
+              },
+            ],
+            activePhotoIdx: (prev.photos || []).length,
+          };
+        });
+        if (imported.notice) setPhotoError(imported.notice);
+        onNotify('Saved permanent copy from dropped link.');
+      } catch (err) {
+        setPhotoError(err instanceof Error ? err.message : 'Could not copy image from that link.');
+      } finally {
+        setPhotoUploadProgress('');
+      }
     }
   };
 
   const handleAddPhotoUrl = async () => {
+    if (locked) {
+      onNotify(`"${character.name}" is locked. Unlock to add pictures.`);
+      return;
+    }
+    setPhotoError('');
     const url = photoUrlDraft.trim();
     if (!url) {
-      onNotify('Enter a valid http(s):// image URL.');
+      setPhotoError('Enter a valid http:// or https:// image, GIF, or video URL.');
       return;
     }
-    if (url.startsWith('data:image/')) {
-      updateChar((prev) => ({
-        ...prev,
-        photos: [...(prev.photos || []), { id: makeStId('ph'), imageData: url, caption: '', mediaType: 'image' }],
-        activePhotoIdx: (prev.photos || []).length,
-      }));
-      setPhotoUrlDraft('');
-      return;
-    }
-    if (!url.startsWith('https://') && !url.startsWith('http://')) {
-      onNotify('Enter a valid http(s):// image URL.');
-      return;
-    }
-    setPhotoUrlImporting(true);
-    try {
-      const imported = await importImageUrlAsStoredMedia(url, {
-        maxImageBytes: 450_000,
-        maxGifBytes: 740_000,
-        maxDim: 960,
-        allowVideo: false,
-      });
-      const caption = imported.filename.replace(/\.[^.]+$/, '');
+    if (url.startsWith('data:image/') || url.startsWith('data:video/')) {
       updateChar((prev) => ({
         ...prev,
         photos: [
           ...(prev.photos || []),
-          { id: makeStId('ph'), imageData: imported.dataUrl, caption, mediaType: 'image' },
+          {
+            id: makeStId('ph'),
+            imageData: url,
+            caption: photoCaptionInput.trim(),
+            mediaType: url.startsWith('data:video/') ? 'video' : 'image',
+          },
         ],
         activePhotoIdx: (prev.photos || []).length,
       }));
       setPhotoUrlDraft('');
-      onNotify(imported.notice || 'Saved a permanent copy of that image.');
+      setPhotoCaptionInput('');
+      return;
+    }
+    if (!url.startsWith('https://') && !url.startsWith('http://')) {
+      setPhotoError('Please enter a valid http:// or https:// image, GIF, or video URL.');
+      return;
+    }
+    setPhotoUploadProgress('Saving permanent copy from link…');
+    try {
+      const imported = await importImageUrlAsStoredMedia(url, {
+        maxImageBytes: 380_000,
+        maxGifBytes: 740_000,
+        maxDim: 960,
+        allowVideo: true,
+      });
+      const caption = photoCaptionInput.trim() || imported.filename.replace(/\.[^.]+$/, '');
+      updateChar((prev) => ({
+        ...prev,
+        photos: [
+          ...(prev.photos || []),
+          {
+            id: makeStId('ph'),
+            imageData: imported.dataUrl,
+            caption,
+            mediaType: imported.mediaType,
+          },
+        ],
+        activePhotoIdx: (prev.photos || []).length,
+      }));
+      setPhotoUrlDraft('');
+      setPhotoCaptionInput('');
+      if (imported.notice) setPhotoError(imported.notice);
+      onNotify(imported.notice || 'Saved a permanent copy of that media.');
     } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : 'Could not save a copy from that image link.',
+      setPhotoError(
+        err instanceof Error ? err.message : 'Could not save a copy from that image link.'
       );
     } finally {
-      setPhotoUrlImporting(false);
+      setPhotoUploadProgress('');
     }
+  };
+
+  const movePhoto = (idx: number, delta: number) => {
+    const target = idx + delta;
+    if (target < 0 || target >= validPhotos.length) return;
+    updateChar((prev) => {
+      const list = [...(prev.photos || [])];
+      const [item] = list.splice(idx, 1);
+      list.splice(target, 0, item);
+      return { ...prev, photos: list, activePhotoIdx: target };
+    }, true);
   };
 
   const confirmDeletePhoto = (idx: number) => {
@@ -1435,7 +1586,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   const canBuyNow = !locked || buyPaymentMode !== 'creation';
 
-  const handleImportForgeBuild = (b: SavedBuild) => {
+  const handleImportForgeBuild = (b: SavedBuild, targetCarry: STCarryState = 'equipped') => {
     if (!canBuyNow) {
       onNotify(`"${character.name}" is locked. Select a Wallet account (Credit/Debit/Last) to buy during play, or unlock sheet.`);
       return;
@@ -1445,22 +1596,23 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       conv.ranged?.costCr ?? conv.hth?.costCr ?? conv.armor?.costCr ?? conv.gear?.costCr ?? b.summary.costCr ?? 0;
     const buyTx = makeBuyTxIfNeeded(b.name, itemCost);
     const paidViaWallet = Boolean(buyTx);
+    const eq = targetCarry === 'equipped';
     updateChar((prev) => ({
       ...prev,
-      rangedWeapons: conv.ranged ? [{ ...conv.ranged, paidViaWallet }, ...prev.rangedWeapons] : prev.rangedWeapons,
-      hthWeapons: conv.hth ? [{ ...conv.hth, paidViaWallet }, ...prev.hthWeapons] : prev.hthWeapons,
-      armors: conv.armor ? [{ ...conv.armor, paidViaWallet }, ...prev.armors] : prev.armors,
-      equipment: conv.gear ? [{ ...conv.gear, paidViaWallet }, ...prev.equipment] : prev.equipment,
+      rangedWeapons: conv.ranged ? [{ ...conv.ranged, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.rangedWeapons] : prev.rangedWeapons,
+      hthWeapons: conv.hth ? [{ ...conv.hth, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.hthWeapons] : prev.hthWeapons,
+      armors: conv.armor ? [{ ...conv.armor, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.armors] : prev.armors,
+      equipment: conv.gear ? [{ ...conv.gear, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.equipment] : prev.equipment,
       walletTxs: buyTx ? [buyTx, ...(prev.walletTxs || [])] : prev.walletTxs,
     }), paidViaWallet);
     onNotify(
       buyTx
         ? `Bought "${b.name}" (${itemCost.toLocaleString()} Cr from ${WALLET_ACCOUNT_LABELS[buyTx.account]})!`
-        : `Converted & added "${b.name}" (${conv.systemLabel}) to ${character.name}!`
+        : `Converted & ${targetCarry === 'stowed' ? 'stowed' : 'equipped'} "${b.name}" (${conv.systemLabel})!`
     );
   };
 
-  const handleImportCorpsItem = (it: CharEquipmentItem) => {
+  const handleImportCorpsItem = (it: CharEquipmentItem, targetCarry: STCarryState = 'equipped') => {
     if (!canBuyNow) {
       onNotify(`"${character.name}" is locked. Select a Wallet account to purchase during play, or unlock sheet.`);
       return;
@@ -1469,18 +1621,19 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     const itemCost = conv.ranged?.costCr ?? conv.hth?.costCr ?? conv.armor?.costCr ?? conv.gear?.costCr ?? it.costCr ?? 0;
     const buyTx = makeBuyTxIfNeeded(it.name, itemCost);
     const paidViaWallet = Boolean(buyTx);
+    const eq = targetCarry === 'equipped';
     updateChar((prev) => ({
       ...prev,
-      rangedWeapons: conv.ranged ? [{ ...conv.ranged, paidViaWallet }, ...prev.rangedWeapons] : prev.rangedWeapons,
-      hthWeapons: conv.hth ? [{ ...conv.hth, paidViaWallet }, ...prev.hthWeapons] : prev.hthWeapons,
-      armors: conv.armor ? [{ ...conv.armor, paidViaWallet }, ...prev.armors] : prev.armors,
-      equipment: conv.gear ? [{ ...conv.gear, paidViaWallet }, ...prev.equipment] : prev.equipment,
+      rangedWeapons: conv.ranged ? [{ ...conv.ranged, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.rangedWeapons] : prev.rangedWeapons,
+      hthWeapons: conv.hth ? [{ ...conv.hth, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.hthWeapons] : prev.hthWeapons,
+      armors: conv.armor ? [{ ...conv.armor, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.armors] : prev.armors,
+      equipment: conv.gear ? [{ ...conv.gear, carryState: targetCarry, equipped: eq, paidViaWallet }, ...prev.equipment] : prev.equipment,
       walletTxs: buyTx ? [buyTx, ...(prev.walletTxs || [])] : prev.walletTxs,
     }), paidViaWallet);
     onNotify(`Converted CORPS item "${it.name}" into SpaceTime/TimeLords stats!`);
   };
 
-  const handleAddCustomItem = () => {
+  const handleAddCustomItem = (targetCarry: STCarryState = 'equipped') => {
     if (!customName.trim()) {
       onNotify('Enter an item name first.');
       return;
@@ -1491,6 +1644,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
     const buyTx = makeBuyTxIfNeeded(customName.trim(), customCost);
     const paidViaWallet = Boolean(buyTx);
+    const eq = targetCarry === 'equipped';
     updateChar((prev) => {
       const nextTxs = buyTx ? [buyTx, ...(prev.walletTxs || [])] : prev.walletTxs;
       if (customKind === 'ranged') {
@@ -1517,7 +1671,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           clipMassKg: 0.2,
           av: 6,
           bp: 8,
-          equipped: true,
+          carryState: targetCarry,
+          equipped: eq,
           paidViaWallet,
         };
         return { ...prev, rangedWeapons: [w, ...prev.rangedWeapons], walletTxs: nextTxs };
@@ -1539,7 +1694,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           hands: '1H',
           av: 8,
           bp: 8,
-          equipped: true,
+          carryState: targetCarry,
+          equipped: eq,
           paidViaWallet,
         };
         return { ...prev, hthWeapons: [w, ...prev.hthWeapons], walletTxs: nextTxs };
@@ -1555,7 +1711,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           massKg: customMass,
           tl: 10,
           costCr: customCost,
-          equipped: true,
+          carryState: targetCarry,
+          equipped: eq,
           paidViaWallet,
         };
         return { ...prev, armors: [a, ...prev.armors], walletTxs: nextTxs };
@@ -1581,14 +1738,62 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
         size: 'S',
         tl: 10,
         costCr: customCost,
-        location: 'Carried',
-        equipped: true,
+        location: targetCarry === 'stowed' ? 'Stowed' : 'Carried',
+        carryState: targetCarry,
+        equipped: eq,
         paidViaWallet,
       };
       return { ...prev, equipment: [g, ...prev.equipment], walletTxs: nextTxs };
     }, paidViaWallet);
     setCustomName('');
     onNotify('Added custom item to SpaceTime sheet.');
+  };
+
+  const setSTItemCarryState = (
+    kind: 'ranged' | 'hth' | 'armor' | 'gear',
+    id: string,
+    cs: STCarryState
+  ) => {
+    const eq = cs === 'equipped';
+    updateChar(
+      (p) => {
+        if (kind === 'ranged') {
+          return { ...p, rangedWeapons: p.rangedWeapons.map((x) => (x.id === id ? { ...x, carryState: cs, equipped: eq } : x)) };
+        }
+        if (kind === 'hth') {
+          return { ...p, hthWeapons: p.hthWeapons.map((x) => (x.id === id ? { ...x, carryState: cs, equipped: eq } : x)) };
+        }
+        if (kind === 'armor') {
+          return { ...p, armors: p.armors.map((x) => (x.id === id ? { ...x, carryState: cs, equipped: eq } : x)) };
+        }
+        return { ...p, equipment: p.equipment.map((x) => (x.id === id ? { ...x, carryState: cs, equipped: eq } : x)) };
+      },
+      true
+    );
+  };
+
+  const handleEquipZoneDrop = (e: React.DragEvent, targetZone: 'equipped' | 'stowed') => {
+    e.preventDefault();
+    setEquipDropZone(null);
+    const raw = e.dataTransfer.getData('application/x-st-equip');
+    if (!raw) return;
+    try {
+      const payload = JSON.parse(raw) as
+        | { source: 'forge'; buildId: string }
+        | { source: 'corps'; itemId: string }
+        | { source: 'owned'; kind: 'ranged' | 'hth' | 'armor' | 'gear'; id: string };
+      if (payload.source === 'forge') {
+        const b = savedBuilds.find((x) => x.id === payload.buildId);
+        if (b) handleImportForgeBuild(b, targetZone);
+      } else if (payload.source === 'corps') {
+        const it = corpsCharacter.equipment.find((x) => x.id === payload.itemId);
+        if (it) handleImportCorpsItem(it, targetZone);
+      } else if (payload.source === 'owned') {
+        setSTItemCarryState(payload.kind, payload.id, targetZone);
+      }
+    } catch {
+      // ignore invalid drag payload
+    }
   };
 
   // ── RENDER ─────────────────────────────────────────────────────────────────
@@ -1607,30 +1812,27 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
         />
       )}
 
-      {/* Top SpaceTime Sheet Action & Sub-Tab Bar */}
-      <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      {/* Top SpaceTime Sheet Action & Sub-Tab Bar (Compacted to 4 CORPS-style tabs) */}
+      <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Sub-Tab Switcher */}
+          {/* Sub-Tab Switcher (4 clean tabs) */}
           <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
             {(
               [
                 ['sheet', 'Main Sheet'],
+                ['equipment', `Equipment & Wallet (${wireframeEquipRows.length})`],
                 [
-                  'damage',
-                  `Damage & Healing${
+                  'play',
+                  `Combat, Damage & Tools${
                     (character.activeConditions?.length || 0) > 0 ||
                     Object.values(derived.impairmentTotals).some((v) => v < 0)
                       ? ` (${character.activeConditions?.length || '!'})`
-                      : ''
+                      : character.cyberspace?.jackedIn
+                        ? ' (CYBER)'
+                        : ''
                   }`,
                 ],
-                ['combat', 'Combat, Move & XP'],
-                ['equipment', `Equipment & Wallet (${wireframeEquipRows.length})`],
-                [
-                  'cyberspace',
-                  `Cyberspace${character.cyberspace?.jackedIn ? ' (LIVE)' : ''}`,
-                ],
-                ['roster', `Roster & Converter (${combinedRosterRecords.length})`],
+                ['roster', `Roster & Convert (${combinedRosterRecords.length})`],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -1851,8 +2053,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB 1: MAIN SHEET — WIDE 3-COLUMN UPPER ROW + FULL-WIDTH BOTTOM NOTES */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      <div className={subTab === 'sheet' ? 'space-y-4' : 'hidden'}>
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(430px,1.14fr)_minmax(310px,0.88fr)_minmax(490px,1.44fr)] gap-4 items-stretch">
+      <div className={subTab === 'sheet' ? 'space-y-3' : 'hidden'}>
+        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(400px,1.08fr)_minmax(290px,0.82fr)_minmax(470px,1.38fr)] gap-3 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
             {/* Title Bar */}
@@ -2205,7 +2407,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <span className="font-mono-num font-bold text-[var(--ink-main)]">{derived.bruisePoints}</span>
                 </div>
               </div>
-              {/* In-Play Stamina / Exertion Loss (ALWAYS interactive even when locked) */}
+              {/* In-Play Stamina / Exertion Loss — Fixed slot layout so '+' NEVER shifts when clicking from 0 to 1+ */}
               <div className="px-2 py-1 flex items-center justify-between gap-1.5 bg-[var(--bg-surface)]">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-bold text-[var(--ink-main)]">Stamina Loss</span>
@@ -2217,13 +2419,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </span>
                   ) : null}
                 </div>
-                <div className="flex items-center gap-1 font-mono-num">
+                <div className="flex items-center gap-1 font-mono-num shrink-0">
+                  <button
+                    type="button"
+                    disabled={(character.staminaLoss || 0) <= 0}
+                    onClick={() => updateChar((p) => ({ ...p, staminaLoss: 0 }), true)}
+                    className="px-1.5 py-0.5 text-[10px] border border-[var(--ok)]/60 text-[var(--ok)] hover:border-[var(--ok)] disabled:opacity-30 disabled:border-[var(--border-line)] disabled:text-[var(--ink-muted)] disabled:cursor-default cursor-pointer"
+                    title="Full rest (clear Stamina loss)"
+                  >
+                    Rest
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
                       updateChar((p) => ({ ...p, staminaLoss: Math.max(0, (p.staminaLoss || 0) - 1) }), true)
                     }
-                    className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--ok)] cursor-pointer"
+                    className="w-6 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--ok)] cursor-pointer text-center"
                     title="Recover 1 Stamina"
                   >
                     −
@@ -2243,21 +2454,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     onClick={() =>
                       updateChar((p) => ({ ...p, staminaLoss: Math.max(0, (p.staminaLoss || 0) + 1) }), true)
                     }
-                    className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--warn)] cursor-pointer"
+                    className="w-6 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--warn)] cursor-pointer text-center"
                     title="Spend 1 Stamina / take 1 Exertion"
                   >
                     +
                   </button>
-                  {(character.staminaLoss || 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => updateChar((p) => ({ ...p, staminaLoss: 0 }), true)}
-                      className="px-1.5 py-0.5 text-[10px] border border-[var(--ok)]/60 text-[var(--ok)] hover:border-[var(--ok)] cursor-pointer"
-                      title="Full rest (clear Stamina loss)"
-                    >
-                      Rest
-                    </button>
-                  )}
                 </div>
               </div>
             </div>
@@ -3166,211 +3367,288 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
           {/* ── COLUMN 2: CHARACTER PORTRAIT GALLERY + READ-ONLY POINT TOTALS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col justify-between">
-            {/* Portrait Gallery Header & Controls */}
-            <div className="flex-1 flex flex-col min-h-[340px]">
+            {/* Portrait Gallery (Exact CORPS Parity: Drag+Drop Files/URLs, Permanent URL Copy, Video, Reorder, Single/Multi-Grid) */}
+            <div
+              onDragStartCapture={() => {
+                internalGalleryDragRef.current = true;
+              }}
+              onDragEndCapture={() => {
+                internalGalleryDragRef.current = false;
+              }}
+              onDragOver={(e) => {
+                if (internalGalleryDragRef.current) return;
+                e.preventDefault();
+                if (!photoDragOver) setPhotoDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setPhotoDragOver(false);
+                }
+              }}
+              onDrop={(e) => void handlePhotoDrop(e)}
+              className={`flex-1 flex flex-col min-h-[340px] transition-colors ${
+                photoDragOver ? 'bg-[var(--accent-soft)]/30 ring-2 ring-inset ring-[var(--accent)]' : ''
+              }`}
+            >
+              {/* Header Bar */}
               <div className="px-2.5 py-1.5 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-1.5">
-                <span className="text-xs font-bold text-[var(--ink-main)] flex items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-main)] flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
                   <span>Pictures ({validPhotos.length})</span>
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  {!locked && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMediaUploader((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer ${
+                        showMediaUploader
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-canvas)] text-[var(--ink-main)] border-[var(--border-line)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      <Upload className="w-3 h-3" />
+                      {showMediaUploader ? 'Hide Add' : 'Add Media'}
+                    </button>
+                  )}
                   {validPhotos.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPhotoFitMode((m) => (m === 'cover' ? 'contain' : 'cover'))}
-                      title={photoFitMode === 'cover' ? 'Filling frame automatically — click to Fit full image inside frame' : 'Fitting full image — click to Fill frame'}
-                      className="px-1.5 py-0.5 text-[10.5px] font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                      title={photoFitMode === 'cover' ? 'Filling frame — click to Fit full image' : 'Fitting full image — click to Fill frame'}
+                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                     >
                       {photoFitMode === 'cover' ? 'Fill' : 'Fit'}
                     </button>
                   )}
-                  {validPhotos.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateChar(
-                          (p) => ({ ...p, photoViewMode: p.photoViewMode === 'grid' ? 'single' : 'grid' }),
-                          true
-                        )
-                      }
-                      title={character.photoViewMode === 'grid' ? 'Switch to Single Portrait View' : 'Switch to Multi-Grid Gallery'}
-                      className="p-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-                    >
-                      {character.photoViewMode === 'grid' ? (
-                        <Square className="w-3.5 h-3.5" />
-                      ) : (
-                        <Grid2x2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                  {!locked && (
-                    <>
+                  {validPhotos.length > 0 && (
+                    <div className="flex border border-[var(--border-line)]">
                       <button
                         type="button"
-                        onClick={() => photoInputRef.current?.click()}
-                        className="px-2 py-0.5 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                        onClick={() => updateChar((p) => ({ ...p, photoViewMode: 'single' }), true)}
+                        className={`px-1.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                          character.photoViewMode !== 'grid'
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                        }`}
                       >
-                        + Upload
+                        Single
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPhotoUrlOpen((o) => !o)}
-                        className="px-2 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                        onClick={() => updateChar((p) => ({ ...p, photoViewMode: 'grid' }), true)}
+                        className={`px-1.5 py-0.5 text-[10px] font-bold uppercase border-l border-[var(--border-line)] cursor-pointer ${
+                          character.photoViewMode === 'grid'
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                        }`}
                       >
-                        URL
+                        Grid
                       </button>
-                    </>
+                    </div>
                   )}
                   <input
                     ref={photoInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,video/mp4,video/webm"
                     multiple
                     className="hidden"
                     onChange={(e) => {
-                      void handleUploadPhotos(e.target.files);
+                      const files = Array.from(e.target.files || []);
+                      if (files.length) void processPhotoFiles(files);
                       e.currentTarget.value = '';
                     }}
                   />
                 </div>
               </div>
 
-              {photoUrlOpen && !locked && (
-                <div className="px-2.5 py-1.5 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center gap-1.5">
-                  <input
-                    type="url"
-                    value={photoUrlDraft}
-                    onChange={(e) => setPhotoUrlDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !photoUrlImporting) {
-                        e.preventDefault();
-                        void handleAddPhotoUrl();
-                      }
-                    }}
-                    disabled={photoUrlImporting}
-                    placeholder="https://… image URL (saved as permanent copy)"
-                    className="flex-1 px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-60"
-                  />
-                  <button
-                    type="button"
-                    disabled={photoUrlImporting}
-                    onClick={() => void handleAddPhotoUrl()}
-                    className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-50"
-                  >
-                    {photoUrlImporting ? 'Saving…' : 'Save Copy'}
-                  </button>
-                </div>
-              )}
-
               {/* Portrait Canvas */}
-              <div className="flex-1 min-h-0 p-2.5 bg-[var(--bg-canvas)] flex flex-col">
+              <div className="flex-1 min-h-0 p-2 bg-[var(--bg-canvas)] flex flex-col gap-2">
                 {validPhotos.length === 0 ? (
-                  <div className="flex-1 min-h-[280px] border border-dashed border-[var(--border-line)] flex flex-col items-center justify-center text-center p-4">
-                    <ImageIcon className="w-8 h-8 text-[var(--ink-muted)] opacity-50 mb-2" />
-                    <p className="text-xs text-[var(--ink-muted)]">No character pictures yet</p>
+                  <div
+                    onClick={() => !locked && photoInputRef.current?.click()}
+                    className={`flex-1 min-h-[260px] border-2 border-dashed flex flex-col items-center justify-center text-center p-4 transition-colors ${
+                      photoDragOver
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]/30'
+                        : 'border-[var(--border-line)] bg-[var(--bg-well)]/40 hover:border-[var(--accent)]'
+                    } ${!locked ? 'cursor-pointer' : ''}`}
+                  >
+                    <ImageIcon className="w-8 h-8 text-[var(--ink-muted)] opacity-50 mb-1.5" />
+                    <p className="text-xs font-semibold text-[var(--ink-main)]">
+                      {photoDragOver ? 'Drop images, GIFs, videos or links here' : 'Drop pictures, GIFs, videos, or links here'}
+                    </p>
+                    <p className="text-[10.5px] text-[var(--ink-muted)] mt-0.5">
+                      Pasted &amp; dropped links are saved internally so dead URLs never break art.
+                    </p>
                     {!locked && (
-                      <button
-                        type="button"
-                        onClick={() => photoInputRef.current?.click()}
-                        className="mt-2 px-3 py-1 text-xs font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-                      >
-                        Upload Character Art
-                      </button>
+                      <div className="mt-2.5 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="px-2.5 py-1 text-[11px] font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                        >
+                          Upload Files
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMediaUploader(true)}
+                          className="px-2.5 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          Paste URL
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : character.photoViewMode === 'grid' ? (
-                  <div className="relative flex-1 min-h-[320px]">
-                    <div className="absolute inset-0 overflow-y-auto grid grid-cols-2 gap-2 content-start pr-0.5">
-                    {validPhotos.map((ph, idx) => (
-                      <div
-                        key={ph.id}
-                        className={`border bg-[var(--bg-surface)] flex flex-col ${
-                          idx === activePhotoIdx ? 'border-[var(--accent)]' : 'border-[var(--border-line)]'
-                        }`}
-                      >
-                        <div
-                          onClick={() => setLightboxIdx(idx)}
-                          title="Click to view fullscreen gallery"
-                          className="h-36 bg-[var(--bg-well)] flex items-center justify-center overflow-hidden cursor-zoom-in"
-                        >
-                          {isRenderableMediaUrl(ph.imageData) ? (
-                            <img
-                              src={ph.imageData}
-                              alt={ph.caption || `Picture ${idx + 1}`}
-                              draggable={false}
-                              onDragStart={(e) => e.preventDefault()}
-                              className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
-                            />
-                          ) : (
-                            <span className="text-[11px] text-[var(--ink-muted)]">Image</span>
-                          )}
-                        </div>
-                        <div className="px-1.5 py-1 border-t border-[var(--border-line)] flex items-center justify-between gap-1">
-                          <span className="text-[10px] text-[var(--ink-muted)] truncate">
-                            {ph.caption || `#${idx + 1}`}
-                          </span>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              title="Open fullscreen gallery"
-                              onClick={() => setLightboxIdx(idx)}
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                  <div className="relative flex-1 min-h-[300px]">
+                    <div className="absolute inset-0 overflow-y-auto grid grid-cols-2 gap-1.5 content-start pr-0.5">
+                      {validPhotos.map((ph, idx) => {
+                        const isVid = isVideoMediaItem(ph);
+                        return (
+                          <div
+                            key={ph.id}
+                            className={`border bg-[var(--bg-surface)] flex flex-col ${
+                              idx === activePhotoIdx ? 'border-[var(--accent)]' : 'border-[var(--border-line)]'
+                            }`}
+                          >
+                            <div
+                              onClick={() => {
+                                updateChar((p) => ({ ...p, activePhotoIdx: idx }), true);
+                                setLightboxIdx(idx);
+                              }}
+                              title="Click to open fullscreen gallery"
+                              className="h-32 bg-[var(--bg-well)] flex items-center justify-center overflow-hidden cursor-zoom-in relative"
                             >
-                              <Maximize2 className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Copy picture"
-                              onClick={() => void handleCopyPhoto(ph)}
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
-                            >
-                              <Copy className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Download picture"
-                              onClick={() => void handleDownloadPhoto(ph, idx)}
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Share picture"
-                              onClick={() => void handleSharePhoto(ph, idx)}
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
-                            >
-                              <Share2 className="w-3 h-3" />
-                            </button>
-                            {!locked && (
-                              <button
-                                type="button"
-                                title="Delete picture"
-                                onClick={() => setPendingDeletePhotoIdx(idx)}
-                                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
+                              {isRenderableMediaUrl(ph.imageData) ? (
+                                isVid ? (
+                                  <video
+                                    src={ph.imageData}
+                                    autoPlay
+                                    loop
+                                    muted={videoMuted}
+                                    playsInline
+                                    className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+                                  />
+                                ) : (
+                                  <img
+                                    src={ph.imageData}
+                                    alt={ph.caption || `Picture ${idx + 1}`}
+                                    draggable={false}
+                                    onDragStart={(e) => e.preventDefault()}
+                                    className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
+                                  />
+                                )
+                              ) : (
+                                <span className="text-[11px] text-[var(--ink-muted)]">Media</span>
+                              )}
+                              {isVid && (
+                                <span className="absolute top-1 left-1 px-1 py-0.5 bg-black/70 text-white text-[9px] font-bold flex items-center gap-0.5">
+                                  <Film className="w-2.5 h-2.5" /> VID
+                                </span>
+                              )}
+                            </div>
+                            <div className="px-1.5 py-1 border-t border-[var(--border-line)] flex items-center justify-between gap-1">
+                              <span className="text-[10px] text-[var(--ink-muted)] truncate">
+                                {ph.caption || `#${idx + 1}`}
+                              </span>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                {validPhotos.length > 1 && !locked && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => movePhoto(idx, -1)}
+                                      className="px-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--accent)] disabled:opacity-30 cursor-pointer"
+                                      title="Move earlier"
+                                    >
+                                      ←
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === validPhotos.length - 1}
+                                      onClick={() => movePhoto(idx, 1)}
+                                      className="px-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--accent)] disabled:opacity-30 cursor-pointer"
+                                      title="Move later"
+                                    >
+                                      →
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  title="Copy picture"
+                                  onClick={() => {
+                                    void handleCopyPhoto(ph);
+                                    flashPhotoAction('Copied');
+                                  }}
+                                  className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Download picture"
+                                  onClick={() => void handleDownloadPhoto(ph, idx)}
+                                  className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </button>
+                                {!locked && (
+                                  <button
+                                    type="button"
+                                    title="Delete picture"
+                                    onClick={() => setPendingDeletePhotoIdx(idx)}
+                                    className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ) : (
-                  <div className="flex-1 min-h-0 flex flex-col">
-                    <div className="relative flex-1 min-h-[320px] bg-[var(--bg-well)] border border-[var(--border-line)] overflow-hidden">
+                  <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+                    {/* Main Single Stage */}
+                    <div className="relative flex-1 min-h-[280px] bg-[var(--bg-well)] border border-[var(--border-line)] overflow-hidden">
                       {activePhoto && isRenderableMediaUrl(activePhoto.imageData) ? (
-                        <img
-                          src={activePhoto.imageData}
-                          alt={activePhoto.caption || character.name || 'Character portrait'}
-                          draggable={false}
-                          onClick={() => setLightboxIdx(activePhotoIdx)}
-                          title="Click to view fullscreen gallery"
-                          onDragStart={(e) => e.preventDefault()}
-                          className={`absolute inset-0 w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
-                        />
+                        isVideoMediaItem(activePhoto) ? (
+                          <>
+                            <video
+                              src={activePhoto.imageData}
+                              autoPlay
+                              loop
+                              muted={videoMuted}
+                              playsInline
+                              onClick={() => setLightboxIdx(activePhotoIdx)}
+                              className={`absolute inset-0 w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} cursor-zoom-in`}
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setVideoMuted((m) => !m);
+                              }}
+                              title={videoMuted ? 'Unmute video' : 'Mute video'}
+                              className="absolute top-1.5 right-1.5 z-10 p-1 bg-black/70 text-white border border-white/20 cursor-pointer"
+                            >
+                              {videoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                            </button>
+                          </>
+                        ) : (
+                          <img
+                            src={activePhoto.imageData}
+                            alt={activePhoto.caption || character.name || 'Character portrait'}
+                            draggable={false}
+                            onClick={() => setLightboxIdx(activePhotoIdx)}
+                            title="Click to open fullscreen gallery"
+                            onDragStart={(e) => e.preventDefault()}
+                            className={`absolute inset-0 w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
+                          />
+                        )
                       ) : (
                         <div className="absolute inset-0 flex items-center justify-center">
                           <span className="text-xs text-[var(--ink-muted)]">No preview</span>
@@ -3390,7 +3668,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 true
                               )
                             }
-                            className="absolute left-1.5 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                            className="absolute left-1 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
                             <ChevronLeft className="w-4 h-4" />
                           </button>
@@ -3403,20 +3681,25 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 true
                               )
                             }
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                            className="absolute right-1 top-1/2 -translate-y-1/2 z-10 p-1 bg-[var(--bg-surface)]/90 border border-[var(--border-strong)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
                             <ChevronRight className="w-4 h-4" />
                           </button>
+                          <span className="absolute bottom-1 right-1 z-10 px-1.5 py-0.5 bg-black/70 text-white font-mono text-[10px]">
+                            {activePhotoIdx + 1} / {validPhotos.length}
+                          </span>
                         </>
                       )}
                     </div>
+
+                    {/* Caption + Action Bar */}
                     {activePhoto && (
-                      <div className="mt-2 shrink-0 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <div className="shrink-0 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
                         <input
                           type="text"
                           value={activePhoto.caption || ''}
                           readOnly={locked}
-                          placeholder={`Picture ${activePhotoIdx + 1} of ${validPhotos.length}`}
+                          placeholder={`Caption (#${activePhotoIdx + 1})`}
                           onChange={(e) =>
                             updateChar((p) => ({
                               ...p,
@@ -3425,12 +3708,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               ),
                             }))
                           }
-                          className="flex-1 min-w-[100px] px-1.5 py-0.5 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                          className="flex-1 min-w-[90px] px-1.5 py-0.5 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
                         />
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5">
                           <button
                             type="button"
-                            title="Open fullscreen gallery"
+                            title="Fullscreen gallery"
                             onClick={() => setLightboxIdx(activePhotoIdx)}
                             className="p-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
@@ -3439,7 +3722,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           <button
                             type="button"
                             title="Copy picture"
-                            onClick={() => void handleCopyPhoto(activePhoto)}
+                            onClick={() => {
+                              void handleCopyPhoto(activePhoto);
+                              flashPhotoAction('Copied');
+                            }}
                             className="p-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                           >
                             <Copy className="w-3 h-3" />
@@ -3460,6 +3746,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           >
                             <Share2 className="w-3 h-3" />
                           </button>
+                          {validPhotos.length > 1 && !locked && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={activePhotoIdx === 0}
+                                title="Move earlier"
+                                onClick={() => movePhoto(activePhotoIdx, -1)}
+                                className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] disabled:opacity-30 cursor-pointer font-mono text-[10px]"
+                              >
+                                ←
+                              </button>
+                              <button
+                                type="button"
+                                disabled={activePhotoIdx === validPhotos.length - 1}
+                                title="Move later"
+                                onClick={() => movePhoto(activePhotoIdx, 1)}
+                                className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] disabled:opacity-30 cursor-pointer font-mono text-[10px]"
+                              >
+                                →
+                              </button>
+                            </>
+                          )}
                           {!locked && (
                             <button
                               type="button"
@@ -3473,12 +3781,104 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                         </div>
                       </div>
                     )}
+
+                    {/* Thumbnail Strip (matching CORPS gallery) */}
+                    {validPhotos.length > 1 && (
+                      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 shrink-0">
+                        {validPhotos.map((ph, idx) => (
+                          <button
+                            key={ph.id}
+                            type="button"
+                            onClick={() => updateChar((p) => ({ ...p, activePhotoIdx: idx }), true)}
+                            className={`w-10 h-10 shrink-0 border overflow-hidden bg-[var(--bg-well)] cursor-pointer relative ${
+                              idx === activePhotoIdx
+                                ? 'border-2 border-[var(--accent)]'
+                                : 'border-[var(--border-line)] opacity-75 hover:opacity-100'
+                            }`}
+                            title={ph.caption || `Picture #${idx + 1}`}
+                          >
+                            {isRenderableMediaUrl(ph.imageData) ? (
+                              isVideoMediaItem(ph) ? (
+                                <video src={ph.imageData} muted playsInline className="w-full h-full object-cover" />
+                              ) : (
+                                <img
+                                  src={ph.imageData}
+                                  alt={ph.caption || `#${idx + 1}`}
+                                  draggable={false}
+                                  onDragStart={(e) => e.preventDefault()}
+                                  className="w-full h-full object-cover"
+                                />
+                              )
+                            ) : (
+                              <span className="text-[9px] text-[var(--ink-muted)]">#{idx + 1}</span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Collapsible CORPS-Style Add Media Drawer (Caption + Upload + Permanent URL Copy) */}
+                {showMediaUploader && !locked && (
+                  <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-1.5 text-xs shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={photoCaptionInput}
+                        onChange={(e) => setPhotoCaptionInput(e.target.value)}
+                        placeholder="Optional caption (e.g. Combat Rig)"
+                        className="flex-1 min-w-0 px-1.5 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current?.click()}
+                        className="px-2 py-1 text-[10.5px] font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer shrink-0"
+                      >
+                        + Upload
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        value={photoUrlDraft}
+                        onChange={(e) => setPhotoUrlDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !photoUploadProgress) {
+                            e.preventDefault();
+                            void handleAddPhotoUrl();
+                          }
+                        }}
+                        disabled={Boolean(photoUploadProgress)}
+                        placeholder="https://… image/GIF/video URL (saved internally)"
+                        className="flex-1 min-w-0 px-1.5 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={Boolean(photoUploadProgress)}
+                        onClick={() => void handleAddPhotoUrl()}
+                        className="px-2 py-1 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        {photoUploadProgress ? 'Saving…' : 'Save URL'}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-[var(--ink-muted)]">
+                      Tip: Drag &amp; drop files or browser image links directly onto the portrait box.
+                    </p>
+                  </div>
+                )}
+
+                {(photoUploadProgress || photoError || photoActionDone) && (
+                  <div className="text-[10.5px] shrink-0">
+                    {photoUploadProgress && <div className="text-[var(--accent)] font-semibold">{photoUploadProgress}</div>}
+                    {photoActionDone && <div className="text-[var(--ok)] font-semibold">{photoActionDone}</div>}
+                    {photoError && <div className="text-[var(--danger)]">{photoError}</div>}
                   </div>
                 )}
 
                 {/* Confirm-Before-Delete Banner (Single & Multi-Grid) */}
                 {pendingDeletePhotoIdx !== null && (
-                  <div className="mt-2 p-2 border border-[var(--danger)] bg-[var(--danger)]/10 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="p-2 border border-[var(--danger)] bg-[var(--danger)]/10 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <span className="font-semibold text-[var(--danger)]">
                       Delete picture #{pendingDeletePhotoIdx + 1}?
                     </span>
@@ -3835,10 +4235,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               )}
 
-              {/* Aligned Skills Grid: Drag | Name | Attr | Level | Apt | Diff | Bank | Cost | Actions */}
-              <div className="overflow-x-auto flex-1">
+              {/* Aligned Skills Grid (Bounded scrollable box so large skill lists scroll cleanly instead of stretching page) */}
+              <div className="overflow-x-auto max-h-[460px] overflow-y-auto flex-1">
                 <table className="w-full border-collapse text-xs">
-                  <thead>
+                  <thead className="sticky top-0 z-10">
                     <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
                       <th className="w-6 px-1 py-1 text-center font-semibold" title="Drag parent skills to reorder">
                         ⋮⋮
@@ -4497,7 +4897,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                           true
                                         )
                                       }
-                                      title="Toggle 1H vs 2H grip for Recoil (+10 STR denominator when 2H)"
+                                      title="Toggle 1H vs 2H grip for Recoil (STR × 1.5 when 2H; STR − 6 when 2H weapon fired 1H)"
                                       className="px-1 border border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                                     >
                                       {st?.isTwoHanded ? '2H' : '1H'}
@@ -4885,7 +5285,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <div className="px-2 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--ink-muted)]">
                     <button
                       type="button"
-                      onClick={() => setSubTab('damage')}
+                      onClick={() => {
+                        setSubTab('play');
+                        setPlaySubMode('damage');
+                      }}
                       className="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
                     >
                       Open Hit Calc, Lethal/Bruise &amp; Healing →
@@ -5106,140 +5509,157 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
         </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB 2: FULL EQUIPMENT, WALLET, WEAPONS, ARMOR & CONVERTER           */}
+      {/* SUB-TAB 2: CORPS-STYLE 2-COLUMN EQUIPMENT LOADOUT & COMPACT WALLET      */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      <div className={subTab === 'equipment' ? 'space-y-4' : 'hidden'}>
-          {/* Credits & Encumbrance Summary Strip (Base Cr read-only -> GM Settings) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-4 font-mono-num">
-              <span>
-                <strong className="text-[var(--ink-muted)]">Carried Mass:</strong>{' '}
-                <strong className={derived.encumbranceSteps > 0 ? 'text-[var(--warn)]' : 'text-[var(--ink-main)]'}>
-                  {derived.carriedMassKg} kg
-                </strong>{' '}
-                / {derived.freeCarryKg} kg free (Max Lift {derived.maxLiftKg} kg)
-                {derived.permanentWeightEncumbranceKg > 0 && (
-                  <span className="ml-1 text-[var(--warn)]">
-                    [incl. +{derived.permanentWeightEncumbranceKg} kg Weight Disadv]
-                  </span>
-                )}
+      <div className={subTab === 'equipment' ? 'space-y-3' : 'hidden'}>
+        {/* Top Compact 4-Cell CORPS Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs">
+          {/* Cell 1: Carried Mass & Encumbrance */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-col justify-between">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              Carried Mass &amp; Lift
+            </div>
+            <div className="font-mono-num text-sm font-bold flex items-baseline gap-1.5 mt-0.5">
+              <span className={derived.encumbranceSteps > 0 ? 'text-[var(--warn)]' : 'text-[var(--ink-main)]'}>
+                {derived.carriedMassKg} kg
               </span>
-              {derived.encumbranceSteps > 0 && (
-                <span className="text-[var(--warn)] font-semibold">
-                  Encumbered: −{derived.encumbranceSpeedPenalty} Speed &amp; Run
-                </span>
-              )}
-              <span>
-                <strong className="text-[var(--ink-muted)]">Total Funds:</strong>{' '}
-                <strong className={derived.remainingCreditsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>
-                  {derived.remainingCreditsCr.toLocaleString()} Cr
-                </strong>{' '}
-                (Creation Budget {derived.totalCreditsCr.toLocaleString()} Cr · Gear {derived.totalEquipmentCostCr.toLocaleString()} Cr)
+              <span className="text-[10.5px] font-normal text-[var(--ink-muted)]">
+                / {derived.freeCarryKg} kg free · Max {derived.maxLiftKg} kg
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className="px-2 py-0.5 text-[11px] font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-muted)] select-none"
-                title="Base Credits override is managed in GM Settings"
+            <div className="text-[10px] font-mono-num text-[var(--ink-muted)] mt-0.5">
+              {derived.encumbranceSteps > 0 ? (
+                <span className="text-[var(--warn)] font-semibold">
+                  Encumbered: −{derived.encumbranceSpeedPenalty} Spd / −{derived.encumbranceSteps} m/s Run
+                </span>
+              ) : (
+                <span className="text-[var(--ok)]">Unencumbered (0 penalty)</span>
+              )}
+              {derived.permanentWeightEncumbranceKg > 0 && ` (+${derived.permanentWeightEncumbranceKg}kg wgt)`}
+            </div>
+          </div>
+
+          {/* Cell 2: Creation Budget & Total Funds */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-col justify-between">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              Total Funds &amp; Gear Value
+            </div>
+            <div className="font-mono-num text-sm font-bold flex items-baseline gap-1.5 mt-0.5">
+              <span className={derived.remainingCreditsCr < 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>
+                {derived.remainingCreditsCr.toLocaleString()} Cr
+              </span>
+              <span className="text-[10.5px] font-normal text-[var(--ink-muted)]">
+                (Budget {derived.totalCreditsCr.toLocaleString()} Cr)
+              </span>
+            </div>
+            <div className="text-[10px] font-mono-num text-[var(--ink-muted)] mt-0.5">
+              Equipped/Owned Gear: {derived.totalEquipmentCostCr.toLocaleString()} Cr
+            </div>
+          </div>
+
+          {/* Cell 3: Live Wallet Balances + Collapsible Ledger Toggle */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
+                <Wallet className="w-3 h-3 text-[var(--accent)]" /> Wallet Accounts
+              </span>
+              <button
+                type="button"
+                onClick={() => setWalletOpen((v) => !v)}
+                className="px-1.5 py-0.5 text-[10px] font-bold uppercase border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
               >
-                Base Cr: <strong className="text-[var(--ink-main)]">{character.baseCreditsCr.toLocaleString()}</strong>
+                {walletOpen ? 'Hide Ledger' : `Ledger (${character.walletTxs?.length || 0})`}
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 mt-1 font-mono-num text-[10.5px]">
+              {(['credit_card', 'debit_card', 'last'] as STWalletAccount[]).map((acc) => (
+                <div key={acc} className="bg-[var(--bg-canvas)] border border-[var(--border-line)] px-1.5 py-0.5">
+                  <div className="text-[9px] text-[var(--ink-muted)] truncate">
+                    {acc === 'credit_card' ? 'Credit' : acc === 'debit_card' ? 'Debit' : 'Last'}
+                  </div>
+                  <div className={`font-bold ${derived.walletBalances[acc] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
+                    {derived.walletBalances[acc].toLocaleString()}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Cell 4: Trade AP/SP & GM Base Credits */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                Base Cr: <strong className="font-mono-num text-[var(--ink-main)]">{character.baseCreditsCr.toLocaleString()}</strong>
               </span>
               <button
                 type="button"
                 onClick={() => setGmSettingsOpen(true)}
-                className="px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
               >
                 GM Settings
               </button>
-              <label className="flex items-center gap-1 text-[11px] text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent AP traded in (creation only)">
-                Trade AP:
+            </div>
+            <div className="flex items-center gap-2 mt-1 text-[10.5px]">
+              <label className="flex items-center gap-1 text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent AP traded in">
+                <span>AP→Cr:</span>
                 <CompactNumInput
                   min={0}
                   showZero
                   value={character.apTradedForCr}
                   disabled={locked}
                   onChange={(n) => updateChar((p) => ({ ...p, apTradedForCr: Math.max(0, n) }))}
-                  className="w-14 px-1.5 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  className="w-11 px-1 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </label>
-              <label className="flex items-center gap-1 text-[11px] text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent SP traded in (creation only)">
-                Trade SP:
+              <label className="flex items-center gap-1 text-[var(--ink-muted)]" title="p. 22: 50 Cr per unspent SP traded in">
+                <span>SP→Cr:</span>
                 <CompactNumInput
                   min={0}
                   showZero
                   value={character.spTradedForCr}
                   disabled={locked}
                   onChange={(n) => updateChar((p) => ({ ...p, spTradedForCr: Math.max(0, n) }))}
-                  className="w-14 px-1.5 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  className="w-11 px-1 py-0.5 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
                 />
               </label>
             </div>
           </div>
+        </div>
 
-          {/* Wallet & Transaction Log Panel (ALWAYS interactive in-play!) */}
+        {/* Collapsible Wallet & Credit Ledger Drawer */}
+        {walletOpen && (
           <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
             <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-[var(--ink-main)] flex items-center gap-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-main)] flex items-center gap-1.5">
                 <Wallet className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Wallet &amp; Credit Ledger (Credit Card / Debit Card / Last — Always Interactive)
+                Wallet &amp; Credit Ledger (Laundering to Last cash = 50% fee, ST p. 22)
               </span>
-              <span className="text-[10.5px] text-[var(--ink-muted)]">
-                Laundering electronic funds into untraceable Last cash incurs a 50% fee (SpaceTime p. 22)
-              </span>
+              <button
+                type="button"
+                onClick={() => setWalletOpen(false)}
+                className="text-[10.5px] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+              >
+                Close ✕
+              </button>
             </div>
-            <div className="p-3 space-y-3">
-              {/* 3 Account Balance Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                {(['credit_card', 'debit_card', 'last'] as STWalletAccount[]).map((acc) => {
-                  const bal = derived.walletBalances[acc];
-                  return (
-                    <div
-                      key={acc}
-                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-3 py-2 flex items-center justify-between"
-                    >
-                      <div>
-                        <div className="text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-                          {WALLET_ACCOUNT_LABELS[acc]}
-                        </div>
-                        <div className="text-[10px] text-[var(--ink-muted)]">
-                          {acc === 'credit_card'
-                            ? 'Primary / Starting Credits'
-                            : acc === 'debit_card'
-                              ? 'Local Bank / Corp Account'
-                              : 'Untraceable Black-Market Cash'}
-                        </div>
-                      </div>
-                      <div
-                        className={`text-sm font-mono-num font-bold ${
-                          bal < 0 ? 'text-[var(--danger)]' : bal > 0 ? 'text-[var(--ok)]' : 'text-[var(--ink-main)]'
-                        }`}
-                      >
-                        {bal.toLocaleString()} Cr
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Record Transaction Form */}
-              <div className="flex flex-wrap items-end gap-2 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5">
+            <div className="p-2.5 space-y-2">
+              <div className="flex flex-wrap items-end gap-2 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2">
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-[var(--ink-muted)]">Action</span>
+                  <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">Action</span>
                   <select
                     value={walletKind}
                     onChange={(e) => setWalletKind(e.target.value as typeof walletKind)}
                     className="px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   >
-                    <option value="income">Add Income / Loot</option>
+                    <option value="income">Income / Loot</option>
                     <option value="spend">Spend / Expense</option>
-                    <option value="launder">Launder → Last (50% loss)</option>
-                    <option value="transfer">Transfer Between Accounts</option>
+                    <option value="launder">Launder → Last (50%)</option>
+                    <option value="transfer">Transfer</option>
                   </select>
                 </label>
-
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-[var(--ink-muted)]">
-                    {walletKind === 'transfer' || walletKind === 'launder' ? 'From Account' : 'Account'}
+                  <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">
+                    {walletKind === 'transfer' || walletKind === 'launder' ? 'From' : 'Account'}
                   </span>
                   <select
                     value={walletKind === 'launder' && walletAccount === 'last' ? 'credit_card' : walletAccount}
@@ -5251,10 +5671,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     {walletKind !== 'launder' && <option value="last">Last (Cash)</option>}
                   </select>
                 </label>
-
                 {walletKind === 'transfer' && (
                   <label className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-[var(--ink-muted)]">To Account</span>
+                    <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">To</span>
                     <select
                       value={walletTargetAccount}
                       onChange={(e) => setWalletTargetAccount(e.target.value as STWalletAccount)}
@@ -5262,13 +5681,12 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     >
                       <option value="credit_card">Credit Card</option>
                       <option value="debit_card">Debit Card</option>
-                      <option value="last">Last (Cash — 50% launder fee)</option>
+                      <option value="last">Last (50% fee)</option>
                     </select>
                   </label>
                 )}
-
-                <label className="flex flex-col gap-0.5 w-28">
-                  <span className="text-[10px] text-[var(--ink-muted)]">Amount (Cr)</span>
+                <label className="flex flex-col gap-0.5 w-24">
+                  <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">Amount (Cr)</span>
                   <CompactNumInput
                     min={1}
                     showZero
@@ -5277,63 +5695,49 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     className="px-2 py-1 font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </label>
-
-                <label className="flex flex-col gap-0.5 flex-1 min-w-[150px]">
-                  <span className="text-[10px] text-[var(--ink-muted)]">Note / Source</span>
+                <label className="flex flex-col gap-0.5 flex-1 min-w-[140px]">
+                  <span className="text-[9.5px] uppercase text-[var(--ink-muted)]">Note</span>
                   <input
                     type="text"
                     value={walletNote}
                     onChange={(e) => setWalletNote(e.target.value)}
-                    placeholder="Bounty payout, bribe, ammo resupply..."
+                    placeholder="Bounty, resupply, bribe..."
                     className="px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
                   />
                 </label>
-
                 <button
                   type="button"
                   onClick={handleRecordWalletTx}
-                  className="px-3 py-1 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                  className="px-3 py-1 font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
                 >
                   Record
                 </button>
-
-                {(walletKind === 'launder' || (walletKind === 'transfer' && walletTargetAccount === 'last')) && (
-                  <div className="w-full text-[11px] font-mono-num text-[var(--warn)]">
-                    Launder Preview: −{Math.max(0, Math.round(walletAmount)).toLocaleString()} Cr →{' '}
-                    <strong>+{Math.floor(Math.max(0, Math.round(walletAmount)) * 0.5).toLocaleString()} Cr Last</strong>{' '}
-                    (Fee: −{(Math.max(0, Math.round(walletAmount)) - Math.floor(Math.max(0, Math.round(walletAmount)) * 0.5)).toLocaleString()} Cr)
-                  </div>
-                )}
               </div>
-
-              {/* Transaction History Table */}
               {(character.walletTxs || []).length > 0 && (
-                <div className="max-h-40 overflow-y-auto border border-[var(--border-line)]">
+                <div className="max-h-32 overflow-y-auto border border-[var(--border-line)]">
                   <table className="w-full border-collapse text-[11px]">
-                    <thead>
-                      <tr className="bg-[var(--bg-well)] border-b border-[var(--border-line)] text-[10px] text-[var(--ink-muted)]">
+                    <thead className="sticky top-0 bg-[var(--bg-well)]">
+                      <tr className="border-b border-[var(--border-line)] text-[9.5px] uppercase text-[var(--ink-muted)]">
                         <th className="text-left px-2 py-1">Date</th>
                         <th className="text-left px-2 py-1">Type</th>
                         <th className="text-left px-2 py-1">Account</th>
                         <th className="text-left px-2 py-1">Note</th>
                         <th className="text-right px-2 py-1">Amount</th>
-                        <th className="w-8" />
+                        <th className="w-7" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
                       {character.walletTxs.map((tx) => (
                         <tr key={tx.id} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-2 py-1 text-[var(--ink-muted)]">{tx.date}</td>
-                          <td className="px-2 py-1 uppercase font-semibold">{tx.kind}</td>
-                          <td className="px-2 py-1 font-sans">
+                          <td className="px-2 py-0.5 text-[var(--ink-muted)]">{tx.date}</td>
+                          <td className="px-2 py-0.5 uppercase font-semibold">{tx.kind}</td>
+                          <td className="px-2 py-0.5 font-sans">
                             {WALLET_ACCOUNT_LABELS[tx.account]}
                             {tx.targetAccount ? ` → ${WALLET_ACCOUNT_LABELS[tx.targetAccount]}` : ''}
                           </td>
-                          <td className="px-2 py-1 font-sans text-[var(--ink-muted)] truncate max-w-[240px]">
-                            {tx.note}
-                          </td>
+                          <td className="px-2 py-0.5 font-sans text-[var(--ink-muted)] truncate max-w-[200px]">{tx.note}</td>
                           <td
-                            className={`px-2 py-1 text-right font-semibold ${
+                            className={`px-2 py-0.5 text-right font-semibold ${
                               tx.kind === 'income'
                                 ? 'text-[var(--ok)]'
                                 : tx.kind === 'launder'
@@ -5351,13 +5755,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           <td className="px-1 text-center">
                             <button
                               type="button"
-                              title="Remove transaction"
                               onClick={() =>
                                 updateChar(
-                                  (p) => ({
-                                    ...p,
-                                    walletTxs: (p.walletTxs || []).filter((x) => x.id !== tx.id),
-                                  }),
+                                  (p) => ({ ...p, walletTxs: (p.walletTxs || []).filter((x) => x.id !== tx.id) }),
                                   true
                                 )
                               }
@@ -5374,230 +5774,309 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               )}
             </div>
           </div>
+        )}
 
-          {/* Equipment Source & Conversion Dock (Supports In-Play Wallet Buy even when Locked!) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-            <div className="px-3 py-2 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-canvas)]">
-                {(
-                  [
-                    ['forge', `From Forge (3G3→TL) (${filteredForgeBuilds.length})`],
-                    ['catalog', 'SpaceTime Core Catalog'],
-                    ['corps', `From CORPS Sheet (${corpsCharacter.equipment.length})`],
-                    ['custom', '+ Custom Item'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setEquipDockTab(k)}
-                    className={`px-2.5 py-1 text-xs font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
-                      equipDockTab === k
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
+        {/* CORPS-Style 2-Column Equipment Workspace: Left Source Dock (5 cols) + Right Loadout/Locker Dropzones (7 cols) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+          {/* LEFT COLUMN (5 cols): Source & Conversion Dock (Drag to Equip/Stow!) */}
+          <div className="lg:col-span-5 border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
+            <div className="px-2.5 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-strong)] flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-main)]">
+                Armory &amp; Supply Dock
+              </span>
+              <select
+                value={buyPaymentMode}
+                onChange={(e) => setBuyPaymentMode(e.target.value as 'creation' | STWalletAccount)}
+                title="Payment source when adding/buying items"
+                className="px-1.5 py-0.5 text-[10.5px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+              >
+                <option value="creation" disabled={locked}>
+                  Pay: Creation {locked ? '(Locked)' : ''}
+                </option>
+                <option value="credit_card">Pay: Credit ({derived.walletBalances.credit_card.toLocaleString()})</option>
+                <option value="debit_card">Pay: Debit ({derived.walletBalances.debit_card.toLocaleString()})</option>
+                <option value="last">Pay: Last ({derived.walletBalances.last.toLocaleString()})</option>
+              </select>
+            </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-main)]">
-                  <span>Pay With:</span>
-                  <select
-                    value={buyPaymentMode}
-                    onChange={(e) => setBuyPaymentMode(e.target.value as 'creation' | STWalletAccount)}
-                    className="px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
-                  >
-                    <option value="creation" disabled={locked}>
-                      Creation Budget {locked ? '(Locked)' : ''}
-                    </option>
-                    <option value="credit_card">Credit Card ({derived.walletBalances.credit_card.toLocaleString()} Cr)</option>
-                    <option value="debit_card">Debit Card ({derived.walletBalances.debit_card.toLocaleString()} Cr)</option>
-                    <option value="last">Last Cash ({derived.walletBalances.last.toLocaleString()} Cr)</option>
-                  </select>
-                </label>
-                {equipDockTab === 'forge' && (
-                  <input
-                    type="text"
-                    value={equipDockSearch}
-                    onChange={(e) => setEquipDockSearch(e.target.value)}
-                    placeholder="Filter saved Forge builds..."
-                    className="px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] w-48 focus:outline-none focus:border-[var(--accent)]"
-                  />
-                )}
-              </div>
+            {/* Dock Source Tabs */}
+            <div className="grid grid-cols-4 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px]">
+              {(
+                [
+                  ['forge', `Forge (${filteredForgeBuilds.length})`],
+                  ['catalog', 'Core Gear'],
+                  ['corps', `CORPS (${corpsCharacter.equipment.length})`],
+                  ['custom', '+ Custom'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setEquipDockTab(k)}
+                  className={`py-1.5 px-1 font-bold uppercase tracking-wide border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                    equipDockTab === k
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
 
             {locked && buyPaymentMode === 'creation' && (
-              <div className="px-3 py-1.5 bg-[var(--warn)]/10 border-b border-[var(--warn)]/40 text-[11px] text-[var(--warn)]">
-                Sheet is locked for Creation Budget additions. Switch <strong>Pay With</strong> to Credit Card, Debit Card, or Last to buy gear during play.
+              <div className="px-2.5 py-1 bg-[var(--warn)]/10 border-b border-[var(--warn)]/40 text-[10.5px] text-[var(--warn)]">
+                Locked for creation additions — switch <strong>Pay</strong> to Credit/Debit/Last to purchase in-play.
               </div>
             )}
 
-            <div className="p-3">
+            {/* Search Filter for Forge & Catalog */}
+            {(equipDockTab === 'forge' || equipDockTab === 'catalog') && (
+              <div className="p-2 border-b border-[var(--border-line)] bg-[var(--bg-canvas)]">
+                <input
+                  type="text"
+                  value={equipDockSearch}
+                  onChange={(e) => setEquipDockSearch(e.target.value)}
+                  placeholder={equipDockTab === 'forge' ? 'Filter Forge items (drag to Equip/Stow)...' : 'Search SpaceTime core catalog...'}
+                  className="w-full px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            )}
+
+            {/* Dock Body (Scrollable) */}
+            <div className="p-2 max-h-[600px] overflow-y-auto space-y-1.5 text-xs">
               {equipDockTab === 'forge' && (
                 filteredForgeBuilds.length === 0 ? (
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    No saved Forge items found. Create weapons, armor, or shields in Item &amp; Vehicle Forge to auto-convert them into native TimeLords/SpaceTime stats!
+                  <p className="text-xs text-[var(--ink-muted)] p-2">
+                    No saved Forge items found. Build weapons, armor, or shields in Item &amp; Vehicle Forge to auto-convert into SpaceTime/TimeLords stats.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto">
-                    {filteredForgeBuilds.map((b) => (
-                      <div
-                        key={b.id}
-                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[var(--ink-main)] truncate">{b.name}</div>
-                          <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)] truncate">
-                            TL{b.tl} · {b.category} · {b.summary.massKg}kg · {b.summary.costCr.toLocaleString()} Cr
-                          </div>
+                  filteredForgeBuilds.map((b) => (
+                    <div
+                      key={b.id}
+                      draggable={canBuyNow}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'forge', buildId: b.id }));
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] p-2 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ink-main)] truncate">{b.name}</div>
+                        <div className="text-[10px] font-mono-num text-[var(--ink-muted)] truncate">
+                          TL{b.tl} · {b.category} · {b.summary.massKg}kg · {b.summary.costCr.toLocaleString()} Cr
                         </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           disabled={!canBuyNow}
-                          onClick={() => handleImportForgeBuild(b)}
-                          className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer shrink-0 disabled:opacity-40"
+                          onClick={() => handleImportForgeBuild(b, 'equipped')}
+                          className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
                         >
-                          {buyPaymentMode === 'creation' ? '+ Add (TL)' : 'Buy (TL)'}
+                          + Equip
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canBuyNow}
+                          onClick={() => handleImportForgeBuild(b, 'stowed')}
+                          className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer disabled:opacity-40"
+                        >
+                          + Stow
                         </button>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  ))
                 )
               )}
 
-              {equipDockTab === 'catalog' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 max-h-64 overflow-y-auto text-xs">
-                  <div>
-                    <div className="font-bold text-[var(--ink-main)] mb-1">Ranged Weapons</div>
-                    <div className="space-y-1">
-                      {ST_CORE_RANGED.map((w) => (
-                        <div key={w.name} className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
-                          <span className="truncate">
-                            <strong>{w.name}</strong> · DV {w.dv}{w.dmgClass} · RC {w.aimRc}/{w.dmgRc} · {w.costCr} Cr
-                          </span>
-                          <button
-                            type="button"
-                            disabled={!canBuyNow}
-                            onClick={() => {
-                              const buyTx = makeBuyTxIfNeeded(w.name, w.costCr);
-                              const paidViaWallet = Boolean(buyTx);
-                              updateChar((p) => ({
-                                ...p,
-                                rangedWeapons: [
-                                  { ...w, id: makeStId('rng'), loaded: w.shots, equipped: true, paidViaWallet },
-                                  ...p.rangedWeapons,
-                                ],
-                                walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
-                              }), paidViaWallet);
-                              onNotify(buyTx ? `Bought ${w.name} (${w.costCr} Cr).` : `Added ${w.name}.`);
-                            }}
-                            className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
-                          >
-                            {buyPaymentMode === 'creation' ? '+ Add' : 'Buy'}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="space-y-3">
-                    <div>
-                      <div className="font-bold text-[var(--ink-main)] mb-1">HTH &amp; Armor</div>
+              {equipDockTab === 'catalog' && (() => {
+                const q = equipDockSearch.trim().toLowerCase();
+                const rangedMatch = ST_CORE_RANGED.filter((w) => !q || w.name.toLowerCase().includes(q) || w.skill.toLowerCase().includes(q));
+                const hthMatch = ST_CORE_HTH.filter((w) => !q || w.name.toLowerCase().includes(q) || w.skill.toLowerCase().includes(q));
+                const armorMatch = ST_CORE_ARMOR.filter((a) => !q || a.name.toLowerCase().includes(q) || a.locations.toLowerCase().includes(q));
+                const gearMatch = ST_CORE_GEAR.filter((g) => !q || g.name.toLowerCase().includes(q));
+                const enhMatch = ST_CORE_ENHANCEMENTS.filter((e) => !q || e.name.toLowerCase().includes(q));
+                return (
+                  <div className="space-y-2.5">
+                    {rangedMatch.length > 0 && (
                       <div className="space-y-1">
-                        {ST_CORE_HTH.map((w) => (
-                          <div key={w.name} className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
-                            <span className="truncate">
-                              <strong>{w.name}</strong> · DV {w.dv}{w.dmgClass} · {w.costCr} Cr
-                            </span>
-                            <button
-                              type="button"
-                              disabled={!canBuyNow}
-                              onClick={() => {
-                                const buyTx = makeBuyTxIfNeeded(w.name, w.costCr);
-                                const paidViaWallet = Boolean(buyTx);
-                                updateChar((p) => ({
-                                  ...p,
-                                  hthWeapons: [
-                                    { ...w, id: makeStId('hth'), equipped: true, paidViaWallet },
-                                    ...p.hthWeapons,
-                                  ],
-                                  walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
-                                }), paidViaWallet);
-                                onNotify(buyTx ? `Bought ${w.name} (${w.costCr} Cr).` : `Added ${w.name}.`);
-                              }}
-                              className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
-                            >
-                              {buyPaymentMode === 'creation' ? '+ Add' : 'Buy'}
-                            </button>
-                          </div>
-                        ))}
-                        {ST_CORE_ARMOR.map((a) => (
-                          <div key={a.name} className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
-                            <span className="truncate">
-                              <strong>{a.name}</strong> · AV {a.avTotal}/{a.avBlunt} · {a.costCr} Cr
-                            </span>
-                            <button
-                              type="button"
-                              disabled={!canBuyNow}
-                              onClick={() => {
-                                const buyTx = makeBuyTxIfNeeded(a.name, a.costCr);
-                                const paidViaWallet = Boolean(buyTx);
-                                updateChar((p) => ({
-                                  ...p,
-                                  armors: [
-                                    { ...a, id: makeStId('arm'), equipped: true, paidViaWallet },
-                                    ...p.armors,
-                                  ],
-                                  walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
-                                }), paidViaWallet);
-                                onNotify(buyTx ? `Bought ${a.name} (${a.costCr} Cr).` : `Added ${a.name}.`);
-                              }}
-                              className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
-                            >
-                              {buyPaymentMode === 'creation' ? '+ Add' : 'Buy'}
-                            </button>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">Ranged Weapons</div>
+                        {rangedMatch.map((w) => (
+                          <div key={w.name} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--ink-main)] truncate">{w.name}</div>
+                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                DV {w.dv}{w.dmgClass} · RC {w.aimRc}/{w.dmgRc} · {w.massKg}kg · {w.costCr} Cr
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(['equipped', 'stowed'] as STCarryState[]).map((cs) => (
+                                <button
+                                  key={cs}
+                                  type="button"
+                                  disabled={!canBuyNow}
+                                  onClick={() => {
+                                    const buyTx = makeBuyTxIfNeeded(w.name, w.costCr);
+                                    const paidViaWallet = Boolean(buyTx);
+                                    updateChar((p) => ({
+                                      ...p,
+                                      rangedWeapons: [
+                                        { ...w, id: makeStId('rng'), loaded: w.shots, carryState: cs, equipped: cs === 'equipped', paidViaWallet },
+                                        ...p.rangedWeapons,
+                                      ],
+                                      walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
+                                    }), paidViaWallet);
+                                    onNotify(buyTx ? `Bought ${w.name} (${w.costCr} Cr).` : `Added ${w.name}.`);
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                                    cs === 'equipped'
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                  }`}
+                                >
+                                  {cs === 'equipped' ? '+ Equip' : '+ Stow'}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         ))}
                       </div>
-                    </div>
-                    <div>
-                      <div className="font-bold text-[var(--ink-main)] mb-1">Gear &amp; Personal Enhancements</div>
+                    )}
+                    {hthMatch.length > 0 && (
                       <div className="space-y-1">
-                        {ST_CORE_GEAR.map((g) => (
-                          <div key={g.name} className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
-                            <span className="truncate">
-                              <strong>{g.name}</strong> · {g.massKg}kg · {g.costCr} Cr
-                            </span>
-                            <button
-                              type="button"
-                              disabled={!canBuyNow}
-                              onClick={() => {
-                                const buyTx = makeBuyTxIfNeeded(g.name, g.costCr);
-                                const paidViaWallet = Boolean(buyTx);
-                                updateChar((p) => ({
-                                  ...p,
-                                  equipment: [
-                                    { ...g, id: makeStId('gear'), equipped: true, paidViaWallet },
-                                    ...p.equipment,
-                                  ],
-                                  walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
-                                }), paidViaWallet);
-                                onNotify(buyTx ? `Bought ${g.name} (${g.costCr} Cr).` : `Added ${g.name}.`);
-                              }}
-                              className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
-                            >
-                              {buyPaymentMode === 'creation' ? '+ Add' : 'Buy'}
-                            </button>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--warn)]">HTH / Melee</div>
+                        {hthMatch.map((w) => (
+                          <div key={w.name} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--ink-main)] truncate">{w.name}</div>
+                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                DV {w.dv}{w.dmgClass} · {w.hands} · {w.massKg}kg · {w.costCr} Cr
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(['equipped', 'stowed'] as STCarryState[]).map((cs) => (
+                                <button
+                                  key={cs}
+                                  type="button"
+                                  disabled={!canBuyNow}
+                                  onClick={() => {
+                                    const buyTx = makeBuyTxIfNeeded(w.name, w.costCr);
+                                    const paidViaWallet = Boolean(buyTx);
+                                    updateChar((p) => ({
+                                      ...p,
+                                      hthWeapons: [
+                                        { ...w, id: makeStId('hth'), carryState: cs, equipped: cs === 'equipped', paidViaWallet },
+                                        ...p.hthWeapons,
+                                      ],
+                                      walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
+                                    }), paidViaWallet);
+                                    onNotify(buyTx ? `Bought ${w.name} (${w.costCr} Cr).` : `Added ${w.name}.`);
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                                    cs === 'equipped'
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                  }`}
+                                >
+                                  {cs === 'equipped' ? '+ Equip' : '+ Stow'}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         ))}
-                        {ST_CORE_ENHANCEMENTS.map((e) => (
-                          <div key={e.name} className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1">
-                            <span className="truncate">
-                              <strong>[Enh] {e.name}</strong> · {e.costCr.toLocaleString()} Cr
-                            </span>
+                      </div>
+                    )}
+                    {armorMatch.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ok)]">Armor</div>
+                        {armorMatch.map((a) => (
+                          <div key={a.name} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--ink-main)] truncate">{a.name}</div>
+                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                AV {a.avTotal}/{a.avBlunt} · {a.locations} · {a.massKg}kg · {a.costCr} Cr
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(['equipped', 'stowed'] as STCarryState[]).map((cs) => (
+                                <button
+                                  key={cs}
+                                  type="button"
+                                  disabled={!canBuyNow}
+                                  onClick={() => {
+                                    const buyTx = makeBuyTxIfNeeded(a.name, a.costCr);
+                                    const paidViaWallet = Boolean(buyTx);
+                                    updateChar((p) => ({
+                                      ...p,
+                                      armors: [
+                                        { ...a, id: makeStId('arm'), carryState: cs, equipped: cs === 'equipped', paidViaWallet },
+                                        ...p.armors,
+                                      ],
+                                      walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
+                                    }), paidViaWallet);
+                                    onNotify(buyTx ? `Bought ${a.name} (${a.costCr} Cr).` : `Added ${a.name}.`);
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                                    cs === 'equipped'
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                  }`}
+                                >
+                                  {cs === 'equipped' ? '+ Wear' : '+ Stow'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {(gearMatch.length > 0 || enhMatch.length > 0) && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">Gear &amp; Enhancements</div>
+                        {gearMatch.map((g) => (
+                          <div key={g.name} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--ink-main)] truncate">{g.name}</div>
+                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">{g.massKg}kg · {g.costCr} Cr</div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(['equipped', 'stowed'] as STCarryState[]).map((cs) => (
+                                <button
+                                  key={cs}
+                                  type="button"
+                                  disabled={!canBuyNow}
+                                  onClick={() => {
+                                    const buyTx = makeBuyTxIfNeeded(g.name, g.costCr);
+                                    const paidViaWallet = Boolean(buyTx);
+                                    updateChar((p) => ({
+                                      ...p,
+                                      equipment: [
+                                        { ...g, id: makeStId('gear'), carryState: cs, equipped: cs === 'equipped', paidViaWallet },
+                                        ...p.equipment,
+                                      ],
+                                      walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
+                                    }), paidViaWallet);
+                                    onNotify(buyTx ? `Bought ${g.name} (${g.costCr} Cr).` : `Added ${g.name}.`);
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                                    cs === 'equipped'
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                                  }`}
+                                >
+                                  {cs === 'equipped' ? '+ Carry' : '+ Stow'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        {enhMatch.map((e) => (
+                          <div key={e.name} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--accent)] truncate">[Enh] {e.name}</div>
+                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">{e.type} · {e.costCr.toLocaleString()} Cr</div>
+                            </div>
                             <button
                               type="button"
                               disabled={!canBuyNow}
@@ -5606,661 +6085,164 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 const paidViaWallet = Boolean(buyTx);
                                 updateChar((p) => ({
                                   ...p,
-                                  enhancements: [
-                                    { ...e, id: makeStId('enh'), paidViaWallet },
-                                    ...p.enhancements,
-                                  ],
+                                  enhancements: [{ ...e, id: makeStId('enh'), paidViaWallet }, ...p.enhancements],
                                   walletTxs: buyTx ? [buyTx, ...(p.walletTxs || [])] : p.walletTxs,
                                 }), paidViaWallet);
-                                onNotify(buyTx ? `Bought ${e.name} (${e.costCr.toLocaleString()} Cr).` : `Added ${e.name}.`);
+                                onNotify(buyTx ? `Bought ${e.name}.` : `Added ${e.name}.`);
                               }}
-                              className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
+                              className="px-1.5 py-0.5 text-[10px] font-bold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer shrink-0 disabled:opacity-40"
                             >
-                              {buyPaymentMode === 'creation' ? '+ Add' : 'Buy'}
+                              + Install
                             </button>
                           </div>
                         ))}
                       </div>
-                    </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {equipDockTab === 'corps' && (
                 corpsCharacter.equipment.length === 0 ? (
-                  <p className="text-xs text-[var(--ink-muted)]">
+                  <p className="text-xs text-[var(--ink-muted)] p-2">
                     Active CORPS character ({corpsCharacter.name || 'Unnamed'}) has no equipment items to convert.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-52 overflow-y-auto">
-                    {corpsCharacter.equipment.map((it) => (
-                      <div key={it.id} className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[var(--ink-main)] truncate">{it.name}</div>
-                          <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)] truncate">
-                            {it.summaryText || `${it.massKg}kg · ${it.costCr} Cr`}
-                          </div>
+                  corpsCharacter.equipment.map((it) => (
+                    <div
+                      key={it.id}
+                      draggable={canBuyNow}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'corps', itemId: it.id }));
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      className="border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent-sec)] p-2 flex items-center justify-between gap-2 cursor-grab"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ink-main)] truncate">{it.name}</div>
+                        <div className="text-[10px] font-mono-num text-[var(--ink-muted)] truncate">
+                          {it.summaryText || `${it.massKg}kg · ${it.costCr} Cr`}
                         </div>
-                        <button
-                          type="button"
-                          disabled={!canBuyNow}
-                          onClick={() => handleImportCorpsItem(it)}
-                          className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent-sec)] text-white cursor-pointer shrink-0 disabled:opacity-40"
-                        >
-                          Convert → TL
-                        </button>
                       </div>
-                    ))}
-                  </div>
+                      <button
+                        type="button"
+                        disabled={!canBuyNow}
+                        onClick={() => handleImportCorpsItem(it, 'equipped')}
+                        className="px-2 py-0.5 text-[10px] font-bold bg-[var(--accent-sec)] text-white cursor-pointer shrink-0 disabled:opacity-40"
+                      >
+                        → TL
+                      </button>
+                    </div>
+                  ))
                 )
               )}
 
               {equipDockTab === 'custom' && (
-                <div className="flex flex-wrap items-end gap-2 text-xs">
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[10.5px] text-[var(--ink-muted)]">Category</span>
-                    <select
-                      value={customKind}
-                      onChange={(e) => setCustomKind(e.target.value as typeof customKind)}
-                      className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                <div className="space-y-2 p-1">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[10px] uppercase text-[var(--ink-muted)]">Category</span>
+                      <select
+                        value={customKind}
+                        onChange={(e) => setCustomKind(e.target.value as typeof customKind)}
+                        className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                      >
+                        <option value="ranged">Ranged Weapon</option>
+                        <option value="hth">HTH / Melee</option>
+                        <option value="armor">Armor</option>
+                        <option value="gear">General Gear</option>
+                        <option value="enh">Enhancement / Cyberware</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[10px] uppercase text-[var(--ink-muted)]">Name</span>
+                      <input
+                        type="text"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder="Item name"
+                        className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(customKind === 'ranged' || customKind === 'hth') && (
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[10px] uppercase text-[var(--ink-muted)]">TL DV</span>
+                        <CompactNumInput showZero value={customDv} onChange={setCustomDv} className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)]" />
+                      </label>
+                    )}
+                    {customKind === 'armor' && (
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[10px] uppercase text-[var(--ink-muted)]">TL AV</span>
+                        <CompactNumInput showZero value={customAv} onChange={setCustomAv} className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)]" />
+                      </label>
+                    )}
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[10px] uppercase text-[var(--ink-muted)]">Mass (kg)</span>
+                      <CompactNumInput allowFloat step={0.1} min={0} showZero value={customMass} onChange={(n) => setCustomMass(Math.max(0, n))} className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)]" />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[10px] uppercase text-[var(--ink-muted)]">Cost (Cr)</span>
+                      <CompactNumInput min={0} showZero value={customCost} onChange={(n) => setCustomCost(Math.max(0, n))} className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)]" />
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={!canBuyNow}
+                      onClick={() => handleAddCustomItem('equipped')}
+                      className="flex-1 py-1.5 font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
                     >
-                      <option value="ranged">Ranged Weapon</option>
-                      <option value="hth">HTH / Melee</option>
-                      <option value="armor">Armor</option>
-                      <option value="gear">General Gear</option>
-                      <option value="enh">Enhancement / Cyberware</option>
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-0.5 flex-1 min-w-[160px]">
-                    <span className="text-[10.5px] text-[var(--ink-muted)]">Name</span>
-                    <input
-                      type="text"
-                      value={customName}
-                      onChange={(e) => setCustomName(e.target.value)}
-                      placeholder="Item name"
-                      className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                    />
-                  </label>
-                  {(customKind === 'ranged' || customKind === 'hth') && (
-                    <label className="flex flex-col gap-0.5 w-20">
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">TL DV</span>
-                      <CompactNumInput
-                        showZero
-                        value={customDv}
-                        onChange={(n) => setCustomDv(n)}
-                        className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                      />
-                    </label>
-                  )}
-                  {customKind === 'armor' && (
-                    <label className="flex flex-col gap-0.5 w-20">
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">TL AV</span>
-                      <CompactNumInput
-                        showZero
-                        value={customAv}
-                        onChange={(n) => setCustomAv(n)}
-                        className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                      />
-                    </label>
-                  )}
-                  <label className="flex flex-col gap-0.5 w-20">
-                    <span className="text-[10.5px] text-[var(--ink-muted)]">Mass (kg)</span>
-                    <CompactNumInput
-                      allowFloat
-                      step={0.1}
-                      min={0}
-                      showZero
-                      value={customMass}
-                      onChange={(n) => setCustomMass(Math.max(0, n))}
-                      className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5 w-24">
-                    <span className="text-[10.5px] text-[var(--ink-muted)]">Cost (Cr)</span>
-                    <CompactNumInput
-                      min={0}
-                      showZero
-                      value={customCost}
-                      onChange={(n) => setCustomCost(Math.max(0, n))}
-                      className="px-2 py-1 font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={!canBuyNow}
-                    onClick={handleAddCustomItem}
-                    className="px-3 py-1 font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-                  >
-                    {buyPaymentMode === 'creation' ? '+ Add Item' : 'Buy Item'}
-                  </button>
+                      + Equip Custom
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canBuyNow}
+                      onClick={() => handleAddCustomItem('stowed')}
+                      className="px-3 py-1.5 font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] cursor-pointer disabled:opacity-40"
+                    >
+                      + Stow
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Ranged Weapons Table (Equipped & Ammo ALWAYS interactive in-play!) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-            <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between">
-              <span className="text-xs font-bold text-[var(--ink-main)] flex items-center gap-1.5">
-                <Swords className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Ranged Weapons ({character.rangedWeapons.length})
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
-                    <th className="text-left px-2 py-1">Name (Carried)</th>
-                    <th className="text-left px-2 py-1">Cal</th>
-                    <th className="text-center px-1.5 py-1">RC</th>
-                    <th className="text-center px-1.5 py-1">Live DV</th>
-                    <th className="text-right px-1.5 py-1">IA / Eff Skl</th>
-                    <th className="text-right px-1.5 py-1">Live Init</th>
-                    <th className="text-center px-1.5 py-1">Recoil / Hands</th>
-                    <th className="text-center px-1.5 py-1">Shots</th>
-                    <th className="text-center px-1.5 py-1">ACT/MS</th>
-                    <th className="text-right px-1.5 py-1">AV/BP</th>
-                    <th className="text-right px-1.5 py-1">Mass</th>
-                    <th className="text-right px-1.5 py-1">Cost</th>
-                    <th className="text-right px-2 py-1">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
-                  {character.rangedWeapons.length === 0 ? (
-                    <tr>
-                      <td colSpan={13} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
-                        No ranged weapons equipped.
-                      </td>
-                    </tr>
-                  ) : (
-                    character.rangedWeapons.map((w) => {
-                      const st = derived.rangedWeaponStats[w.id];
-                      return (
-                      <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
-                        <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                          <div className="inline-flex items-center gap-1.5 flex-wrap">
-                            <select
-                              value={getSTCarryState(w)}
-                              onChange={(e) => {
-                                const cs = e.target.value as STCarryState;
-                                updateChar(
-                                  (p) => ({
-                                    ...p,
-                                    rangedWeapons: p.rangedWeapons.map((x) =>
-                                      x.id === w.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
-                                    ),
-                                  }),
-                                  true
-                                );
-                              }}
-                              className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
-                            >
-                              <option value="equipped">Equipped</option>
-                              <option value="carried">Carried</option>
-                              <option value="stowed">Stowed</option>
-                            </select>
-                            <span>{w.name}</span>
-                          </div>
-                        </td>
-                        <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{w.caliber}</td>
-                        <td className="px-1.5 py-1.5 text-center">{w.aimRc}/{w.dmgRc}</td>
-                        <td className="px-1.5 py-1.5 text-center">
-                          <div className="font-bold text-[var(--accent)]">
-                            {st ? `${st.healthyDv}${w.dmgClass}` : `${w.dv}${w.dmgClass}`}
-                          </div>
-                          {st && st.effectiveDv !== st.healthyDv && (
-                            <div className="text-[9px] text-[var(--danger)]">
-                              now {st.effectiveDv}{w.dmgClass}
-                            </div>
-                          )}
-                          {st?.isBow && (
-                            <div className="text-[9.5px] text-[var(--ink-muted)] flex items-center justify-center gap-0.5 mt-0.5">
-                              <span>STR {st.healthyEffBowStr}/</span>
-                              <CompactNumInput
-                                min={1}
-                                max={30}
-                                value={st.ratedStr ?? 12}
-                                onChange={(n) =>
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, ratedStr: Math.max(1, n) } : x
-                                      ),
-                                    }),
-                                    true
-                                  )
-                                }
-                                ariaLabel={`Bow rated STR for ${w.name}`}
-                                className="w-8 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[9.5px]"
-                              />
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className="px-1.5 py-1.5 text-right whitespace-nowrap"
-                          title={
-                            st
-                              ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (impaired)` : ''}`
-                              : undefined
-                          }
-                        >
-                          <div>
-                            {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
-                            <strong className="text-[var(--ink-main)]">
-                              {st ? st.healthyAttackSkill : '—'}
-                            </strong>
-                            {st && st.effectiveAttackSkill !== st.healthyAttackSkill && (
-                              <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
-                                ({st.effectiveAttackSkill})
-                              </span>
-                            )}
-                          </div>
-                          {st && (
-                            <div className="text-[9px] font-sans text-[var(--ink-muted)]">
-                              {st.matchedSkillName} {st.healthySkillLevel}
-                              {st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus})` : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className="px-1.5 py-1.5 text-right whitespace-nowrap"
-                          title={
-                            st
-                              ? `${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit}` : ''}`
-                              : undefined
-                          }
-                        >
-                          <strong className="text-[var(--accent)]">{st ? st.healthyInit : w.init}</strong>
-                          {st && st.liveInit !== st.healthyInit && (
-                            <span className="text-[9.5px] text-[var(--danger)] ml-0.5">({st.liveInit})</span>
-                          )}
-                          <div className="text-[9px] text-[var(--ink-muted)]">
-                            ({w.init >= 0 ? `+${w.init}` : w.init})
-                          </div>
-                        </td>
-                        <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
-                          {st && !st.isArchaic ? (
-                            <div className="inline-flex items-center gap-1">
-                              <span
-                                className="font-bold text-[var(--warn)]"
-                                title={`Consecutive Shot Recoil (SpaceTime p. 48) · Healthy ${st.healthyRecoilMod}${st.recoilMod !== st.healthyRecoilMod ? ` · Currently ${st.recoilMod}` : ''}`}
-                              >
-                                {st.healthyRecoilMod}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, useTwoHanded: !st.isTwoHanded } : x
-                                      ),
-                                    }),
-                                    true
-                                  )
-                                }
-                                title="Toggle 1H vs 2H grip for Recoil (+10 STR denominator when 2H)"
-                                className="px-1 py-0 text-[9.5px] border border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
-                              >
-                                {st.isTwoHanded ? '2H' : '1H'}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[var(--ink-muted)]">{w.hands}</span>
-                          )}
-                        </td>
-                        <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
-                          <div className="inline-flex flex-col items-center gap-0.5">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, loaded: Math.max(0, x.loaded - 1) } : x
-                                      ),
-                                    }),
-                                    true
-                                  )
-                                }
-                                className="px-1 border border-[var(--border-line)] hover:border-[var(--accent)] cursor-pointer"
-                                title="Fire 1 shot"
-                              >
-                                −
-                              </button>
-                              <CompactNumInput
-                                min={0}
-                                max={Math.max(1, w.shots)}
-                                showZero
-                                value={w.loaded}
-                                onChange={(n) => {
-                                  const next = Math.max(0, Math.min(Math.max(1, w.shots), n));
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, loaded: next } : x
-                                      ),
-                                    }),
-                                    true
-                                  );
-                                }}
-                                ariaLabel={`Loaded rounds for ${w.name}`}
-                                className="w-10 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
-                              />
-                              <span className="text-[var(--ink-muted)]">/{w.shots}</span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, loaded: x.shots } : x
-                                      ),
-                                    }),
-                                    true
-                                  )
-                                }
-                                className="px-1.5 border border-[var(--ok)]/60 text-[var(--ok)] font-semibold hover:border-[var(--ok)] cursor-pointer"
-                                title="Full reload magazine"
-                              >
-                                Full
-                              </button>
-                            </div>
-                            {w.shots > 1 && (
-                              <input
-                                type="range"
-                                min={0}
-                                max={w.shots}
-                                step={1}
-                                value={w.loaded}
-                                onChange={(e) => {
-                                  const next = Math.max(0, Math.min(w.shots, Number(e.target.value) || 0));
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      rangedWeapons: p.rangedWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, loaded: next } : x
-                                      ),
-                                    }),
-                                    true
-                                  );
-                                }}
-                                aria-label={`Drag loaded rounds for ${w.name}`}
-                                className="w-24 h-1.5 accent-[var(--accent)] cursor-pointer"
-                              />
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-1.5 py-1.5 text-center">{w.act} ({w.maxShots})</td>
-                        <td className="px-1.5 py-1.5 text-right">{w.av}/{w.bp}</td>
-                        <td className="px-1.5 py-1.5 text-right">{w.massKg}kg</td>
-                        <td className="px-1.5 py-1.5 text-right">{w.costCr.toLocaleString()}</td>
-                        <td className="px-2 py-1.5 text-right whitespace-nowrap font-sans">
-                          <button
-                            type="button"
-                            title="Convert to CORPS and send to active CORPS Character Sheet"
-                            onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(w, 'ranged'))}
-                            className="px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer mr-1"
-                          >
-                            → CORPS
-                          </button>
-                          {!locked && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateChar((p) => ({
-                                  ...p,
-                                  rangedWeapons: p.rangedWeapons.filter((x) => x.id !== w.id),
-                                }))
-                              }
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 inline" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* HTH / Melee Weapons Table (Equipped & 1H/2H grip ALWAYS interactive!) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-            <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between">
-              <span className="text-xs font-bold text-[var(--ink-main)]">
-                HTH / Melee Weapons ({character.hthWeapons.length}) — STR {derived.healthyAttrs.STR} Mod:{' '}
-                {(derived.healthyAttrs.STR - 10) * 2 >= 0
-                  ? `+${(derived.healthyAttrs.STR - 10) * 2}`
-                  : (derived.healthyAttrs.STR - 10) * 2}
-                {derived.effectiveAttrs.STR !== derived.healthyAttrs.STR && (
-                  <span className="ml-1.5 text-[var(--danger)] font-mono-num">
-                    (Injured STR {derived.effectiveAttrs.STR}: {(derived.effectiveAttrs.STR - 10) * 2})
-                  </span>
-                )}
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
-                    <th className="text-left px-2 py-1">Name (Carried)</th>
-                    <th className="text-center px-1.5 py-1">Base DV</th>
-                    <th className="text-center px-1.5 py-1">Live DV (w/STR)</th>
-                    <th className="text-right px-1.5 py-1">IA / Eff Skl</th>
-                    <th className="text-right px-1.5 py-1">Live Init</th>
-                    <th className="text-center px-1.5 py-1">Hands</th>
-                    <th className="text-right px-1.5 py-1">Len</th>
-                    <th className="text-right px-1.5 py-1">AV/BP</th>
-                    <th className="text-right px-1.5 py-1">Mass</th>
-                    <th className="text-right px-1.5 py-1">Cost</th>
-                    <th className="text-right px-2 py-1">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
-                  {character.hthWeapons.length === 0 ? (
-                    <tr>
-                      <td colSpan={11} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
-                        No HTH or melee weapons equipped.
-                      </td>
-                    </tr>
-                  ) : (
-                    character.hthWeapons.map((w) => {
-                      const st = derived.hthWeaponStats[w.id];
-                      const withStr = st ? st.healthyDv : w.dv;
-                      const withStrSec = st ? st.healthyDvSecondary : w.dvSecondary;
-                      const secClass = w.dmgClassSecondary || w.dmgClass;
-                      const hUp = (w.hands || '1H').toUpperCase();
-                      const canToggleGrip = hUp.includes('1H/2H') || hUp.includes('1/2') || hUp === '2H';
-                      const activeTwoHanded =
-                        hUp === '2H' ? w.useTwoHanded !== false : Boolean(w.useTwoHanded);
-                      return (
-                        <tr key={w.id} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                            <div className="inline-flex items-center gap-1.5 flex-wrap">
-                              <select
-                                value={getSTCarryState(w)}
-                                onChange={(e) => {
-                                  const cs = e.target.value as STCarryState;
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      hthWeapons: p.hthWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
-                                      ),
-                                    }),
-                                    true
-                                  );
-                                }}
-                                className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
-                              >
-                                <option value="equipped">Equipped</option>
-                                <option value="carried">Carried</option>
-                                <option value="stowed">Stowed</option>
-                              </select>
-                              <span>{w.name}</span>
-                              {w.modeLabels && (
-                                <span className="text-[10px] font-normal px-1 py-0.2 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)]">
-                                  {w.modeLabels}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-1.5 py-1.5 text-center">
-                            {w.dv}{w.dmgClass}
-                            {w.dvSecondary !== undefined ? ` / ${w.dvSecondary}${secClass}` : ''}
-                          </td>
-                          <td className="px-1.5 py-1.5 text-center">
-                            <div className="font-bold text-[var(--accent)]">
-                              {withStr}{w.dmgClass}
-                              {withStrSec !== undefined ? ` / ${withStrSec}${secClass}` : ''}
-                            </div>
-                            {st && st.effectiveDv !== st.healthyDv && (
-                              <div className="text-[9px] text-[var(--danger)]">
-                                now {st.effectiveDv}{w.dmgClass}
-                              </div>
-                            )}
-                          </td>
-                          <td
-                            className="px-1.5 py-1.5 text-right whitespace-nowrap"
-                            title={
-                              st
-                                ? `${st.matchedSkillName}${st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus} ${st.specificSkillName})` : ''} Healthy ${st.healthySkillLevel} ${w.ia >= 0 ? '+' : ''}${w.ia} IA = ${st.healthyAttackSkill}${st.effectiveAttackSkill !== st.healthyAttackSkill ? ` · Currently ${st.effectiveAttackSkill} (impaired)` : ''}`
-                                : undefined
-                            }
-                          >
-                            <div>
-                              {w.ia >= 0 ? `+${w.ia}` : w.ia} →{' '}
-                              <strong className="text-[var(--ink-main)]">
-                                {st ? st.healthyAttackSkill : '—'}
-                              </strong>
-                              {st && st.effectiveAttackSkill !== st.healthyAttackSkill && (
-                                <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
-                                  ({st.effectiveAttackSkill})
-                                </span>
-                              )}
-                            </div>
-                            {st && (
-                              <div className="text-[9px] font-sans text-[var(--ink-muted)]">
-                                {st.matchedSkillName} {st.healthySkillLevel}
-                                {st.specificSkillBonus > 0 ? ` (+${st.specificSkillBonus})` : ''}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-1.5 py-1.5 text-right whitespace-nowrap">
-                            <div>
-                              <strong className="text-[var(--accent)]">
-                                {st ? st.healthyInit : w.init}
-                                {st?.healthyInitSecondary !== undefined ? ` / ${st.healthyInitSecondary}` : ''}
-                              </strong>
-                              {st && st.liveInit !== st.healthyInit && (
-                                <span className="text-[9.5px] text-[var(--danger)] ml-0.5">
-                                  ({st.liveInit})
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[9px] text-[var(--ink-muted)]">
-                              ({w.init >= 0 ? `+${w.init}` : w.init}
-                              {w.initSecondary !== undefined
-                                ? ` / ${w.initSecondary >= 0 ? `+${w.initSecondary}` : w.initSecondary}`
-                                : ''}
-                              )
-                            </div>
-                          </td>
-                          <td className="px-1.5 py-1.5 text-center">
-                            {canToggleGrip ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      hthWeapons: p.hthWeapons.map((x) =>
-                                        x.id === w.id ? { ...x, useTwoHanded: !activeTwoHanded } : x
-                                      ),
-                                    }),
-                                    true
-                                  )
-                                }
-                                title={
-                                  hUp === '2H'
-                                    ? 'Toggle 2H vs 1H grip (−6 DV when wielding a 2H weapon 1-handed)'
-                                    : 'Toggle 1H vs 2H grip (+10 DV when wielding a 1/2H weapon 2-handed)'
-                                }
-                                className="px-1.5 py-0.5 text-[10px] border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-                              >
-                                {activeTwoHanded ? '2H (active)' : '1H (active)'}
-                              </button>
-                            ) : (
-                              w.hands
-                            )}
-                          </td>
-                          <td className="px-1.5 py-1.5 text-right">{w.lengthM}m</td>
-                          <td className="px-1.5 py-1.5 text-right">{w.av}/{w.bp}</td>
-                          <td className="px-1.5 py-1.5 text-right">{w.massKg}kg</td>
-                          <td className="px-1.5 py-1.5 text-right">{w.costCr.toLocaleString()}</td>
-                          <td className="px-2 py-1.5 text-right whitespace-nowrap font-sans">
-                            <button
-                              type="button"
-                              onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(w, 'hth'))}
-                              className="px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer mr-1"
-                            >
-                              → CORPS
-                            </button>
-                            {!locked && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateChar((p) => ({
-                                    ...p,
-                                    hthWeapons: p.hthWeapons.filter((x) => x.id !== w.id),
-                                  }))
-                                }
-                                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 inline" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Armor & General Gear Side-by-Side */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Armor Table + Computed Armor by Location Strip */}
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--ink-main)]">
-                <span className="flex items-center gap-1.5">
-                  <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  Armor ({character.armors.length})
+          {/* RIGHT COLUMN (7 cols): CORPS-Style Equipped/Carried Loadout + Stowed Locker Dropzones */}
+          <div className="lg:col-span-7 space-y-3">
+            {/* ZONE 1: EQUIPPED & CARRIED LOADOUT */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setEquipDropZone('equipped');
+              }}
+              onDragLeave={() => setEquipDropZone((z) => (z === 'equipped' ? null : z))}
+              onDrop={(e) => handleEquipZoneDrop(e, 'equipped')}
+              className={`border-2 bg-[var(--bg-surface)] transition-colors ${
+                equipDropZone === 'equipped'
+                  ? 'border-[var(--ok)] bg-[var(--ok)]/5'
+                  : 'border-[var(--accent)]'
+              }`}
+            >
+              {/* Header + Armor-by-Location 6-zone bar */}
+              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5" />
+                  Equipped &amp; Carried Loadout ({character.rangedWeapons.filter((x) => getSTCarryState(x) !== 'stowed').length + character.hthWeapons.filter((x) => getSTCarryState(x) !== 'stowed').length + character.armors.filter((x) => getSTCarryState(x) !== 'stowed').length + character.equipment.filter((x) => getSTCarryState(x) !== 'stowed').length + character.enhancements.length})
                 </span>
-                <label className="inline-flex items-center gap-1.5 text-[10.5px] font-normal text-[var(--ink-muted)] cursor-pointer">
+                <label className="inline-flex items-center gap-1 text-[10px] text-[var(--ink-muted)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(character.armorVsSpeedRule)}
-                    onChange={(e) =>
-                      updateChar((p) => ({ ...p, armorVsSpeedRule: e.target.checked }), true)
-                    }
+                    onChange={(e) => updateChar((p) => ({ ...p, armorVsSpeedRule: e.target.checked }), true)}
                   />
-                  <span>Armor vs Speed (-4/10% p.69)</span>
+                  <span>Armor vs Speed (-4/10%)</span>
                 </label>
               </div>
-              {/* Computed Armor by Location Summary */}
+
+              {/* Compact 6-Zone Armor Coverage Strip */}
               <div className="grid grid-cols-6 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] text-center text-[10px] font-mono-num">
                 {(
                   [
@@ -6279,7 +6261,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                       className="px-1 py-1 border-r last:border-r-0 border-[var(--border-line)]"
                       title={summary.items.length > 0 ? summary.items.join(', ') : 'Unarmored'}
                     >
-                      <div className="text-[9px] text-[var(--ink-muted)] font-bold">{lbl}</div>
+                      <div className="text-[8.5px] text-[var(--ink-muted)] font-bold">{lbl}</div>
                       <div className={summary.avTotal > 0 ? 'font-bold text-[var(--accent)]' : 'text-[var(--ink-muted)]'}>
                         {summary.avTotal}/{summary.avBlunt}
                       </div>
@@ -6287,287 +6269,615 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   );
                 })}
               </div>
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
-                    <th className="text-left px-2 py-1">Name (State / BC)</th>
-                    <th className="text-left px-2 py-1">Locations</th>
-                    <th className="text-center px-1.5 py-1">AV (x/y)</th>
-                    <th className="text-right px-1.5 py-1">BP</th>
-                    <th className="text-right px-1.5 py-1">Mass</th>
-                    <th className="text-right px-2 py-1">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
-                  {character.armors.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
-                        No armor equipped.
-                      </td>
-                    </tr>
-                  ) : (
-                    character.armors.map((a) => (
-                      <tr key={a.id} className="hover:bg-[var(--bg-hover)]">
-                        <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                          <div className="inline-flex flex-wrap items-center gap-1.5">
-                            <select
-                              value={getSTCarryState(a)}
-                              onChange={(e) => {
-                                const cs = e.target.value as STCarryState;
-                                updateChar(
-                                  (p) => ({
-                                    ...p,
-                                    armors: p.armors.map((x) =>
-                                      x.id === a.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
-                                    ),
-                                  }),
-                                  true
-                                );
-                              }}
-                              className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
-                            >
-                              <option value="equipped">Worn</option>
-                              <option value="carried">Carried</option>
-                              <option value="stowed">Stowed</option>
-                            </select>
-                            <span>{a.name}</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateChar(
-                                  (p) => ({
-                                    ...p,
-                                    armors: p.armors.map((x) =>
-                                      x.id === a.id ? { ...x, isBallisticCloth: !x.isBallisticCloth } : x
-                                    ),
-                                  }),
-                                  true
-                                )
-                              }
-                              title="Toggle Ballistic Cloth flag (1/4(u) AV vs sharp thrust/puncture, p. 68)"
-                              className={`text-[9.5px] px-1 py-0.5 border cursor-pointer ${
-                                a.isBallisticCloth
-                                  ? 'border-[var(--warn)] text-[var(--warn)] font-bold'
-                                  : 'border-[var(--border-line)] text-[var(--ink-muted)] opacity-60 hover:opacity-100'
-                              }`}
-                            >
-                              BC
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{a.locations}</td>
-                        <td className="px-1.5 py-1.5 text-center font-bold text-[var(--accent)]">
-                          {a.avTotal}/{a.avBlunt}
-                        </td>
-                        <td className="px-1.5 py-1.5 text-right">{a.bpPerLoc}</td>
-                        <td className="px-1.5 py-1.5 text-right">{a.massKg}kg</td>
-                        <td className="px-2 py-1.5 text-right whitespace-nowrap font-sans">
-                          <button
-                            type="button"
-                            onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(a, 'armor'))}
-                            className="px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer mr-1"
-                          >
-                            → CORPS
-                          </button>
-                          {!locked && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateChar((p) => ({ ...p, armors: p.armors.filter((x) => x.id !== a.id) }))
-                              }
-                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 inline" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
 
-            {/* General Equipment & Enhancements Table */}
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] text-xs font-bold text-[var(--ink-main)]">
-                General Gear &amp; Personal Enhancements ({character.equipment.length + character.enhancements.length})
-              </div>
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[var(--bg-canvas)] border-b border-[var(--border-line)] text-[10.5px] text-[var(--ink-muted)]">
-                    <th className="text-left px-2 py-1">Name (Carried)</th>
-                    <th className="text-left px-2 py-1">Loc / Type</th>
-                    <th className="text-right px-1.5 py-1">Mass</th>
-                    <th className="text-right px-1.5 py-1">Cost</th>
-                    <th className="text-right px-2 py-1">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-line)] font-mono-num">
-                  {character.equipment.length === 0 && character.enhancements.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-3 text-center font-sans text-[var(--ink-muted)]">
-                        No general gear or personal enhancements listed.
-                      </td>
-                    </tr>
-                  ) : (
-                    <>
-                      {character.equipment.map((g) => (
-                        <tr key={g.id} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-2 py-1.5 font-sans font-semibold text-[var(--ink-main)]">
-                            <div className="inline-flex items-center gap-1.5">
-                              <select
-                                value={getSTCarryState(g)}
-                                onChange={(e) => {
-                                  const cs = e.target.value as STCarryState;
-                                  updateChar(
-                                    (p) => ({
-                                      ...p,
-                                      equipment: p.equipment.map((x) =>
-                                        x.id === g.id ? { ...x, carryState: cs, equipped: cs === 'equipped' } : x
-                                      ),
-                                    }),
-                                    true
-                                  );
-                                }}
-                                className="text-[10px] px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
-                              >
-                                <option value="equipped">Equipped</option>
-                                <option value="carried">Carried</option>
-                                <option value="stowed">Stowed</option>
-                              </select>
-                              <span>{g.name}</span>
+              {/* Active Equipped/Carried Item Cards */}
+              <div className="p-2 space-y-1.5">
+                {/* Ranged Weapons */}
+                {character.rangedWeapons
+                  .filter((w) => getSTCarryState(w) !== 'stowed')
+                  .map((w) => {
+                    const st = derived.rangedWeaponStats[w.id];
+                    const cs = getSTCarryState(w);
+                    return (
+                      <div
+                        key={w.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'owned', kind: 'ranged', id: w.id }));
+                        }}
+                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1 py-0.2 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[9px] font-bold uppercase text-[var(--accent)]">
+                              Ranged
+                            </span>
+                            <strong className="text-[var(--ink-main)] truncate">{w.name}</strong>
+                            <span className="text-[10px] text-[var(--ink-muted)] font-mono-num">{w.caliber}</span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex border border-[var(--border-line)] text-[9.5px] font-bold uppercase">
+                              {(['equipped', 'carried', 'stowed'] as STCarryState[]).map((mode) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() => setSTItemCarryState('ranged', w.id, mode)}
+                                  className={`px-1.5 py-0.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                                    cs === mode ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {mode === 'equipped' ? 'Eqp' : mode === 'carried' ? 'Car' : 'Stw'}
+                                </button>
+                              ))}
                             </div>
-                          </td>
-                          <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{g.location}</td>
-                          <td className="px-1.5 py-1.5 text-right">{g.massKg}kg</td>
-                          <td className="px-1.5 py-1.5 text-right">{g.costCr.toLocaleString()}</td>
-                          <td className="px-2 py-1.5 text-right whitespace-nowrap font-sans">
                             <button
                               type="button"
-                              onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(g, 'gear'))}
-                              className="px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer mr-1"
+                              title="Send to CORPS sheet"
+                              onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(w, 'ranged'))}
+                              className="px-1.5 py-0.5 text-[9.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
                             >
                               → CORPS
                             </button>
                             {!locked && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateChar((p) => ({
-                                    ...p,
-                                    equipment: p.equipment.filter((x) => x.id !== g.id),
-                                  }))
-                                }
+                                onClick={() => updateChar((p) => ({ ...p, rangedWeapons: p.rangedWeapons.filter((x) => x.id !== w.id) }))}
                                 className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5 inline" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
-                          </td>
-                        </tr>
-                      ))}
-                      {character.enhancements.map((e) => (
-                        <tr key={e.id} className="hover:bg-[var(--bg-hover)]">
-                          <td className="px-2 py-1.5 font-sans font-semibold text-[var(--accent)]">
-                            [Enh] {e.name}
-                          </td>
-                          <td className="px-2 py-1.5 font-sans text-[var(--ink-muted)]">{e.type}</td>
-                          <td className="px-1.5 py-1.5 text-right">—</td>
-                          <td className="px-1.5 py-1.5 text-right">{e.costCr.toLocaleString()}</td>
-                          <td className="px-2 py-1.5 text-right whitespace-nowrap font-sans">
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num border-t border-[var(--border-line)] pt-1">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span>
+                              DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}{w.dmgClass}</strong>
+                            </span>
+                            <span>RC <strong>{w.aimRc}/{w.dmgRc}</strong></span>
+                            <span>
+                              Skl <strong>{st ? st.effectiveAttackSkill : '—'}</strong>{' '}
+                              <span className="text-[9.5px] font-sans text-[var(--ink-muted)]">({st?.matchedSkillName || w.skill})</span>
+                            </span>
+                            <span title={`Firearm min ${isTimeLords ? 10 : 12} before weapon init`}>
+                              Init <strong className="text-[var(--accent)]">{st ? st.liveInit : w.init}</strong>
+                            </span>
+                            {st && !st.isArchaic && (
+                              <span className="inline-flex items-center gap-1">
+                                Rec <strong className="text-[var(--warn)]">{st.recoilMod}</strong>
+                                <button
+                                  type="button"
+                                  title="Toggle 1H vs 2H grip (2H uses STR×1.5 for recoil per TL2e/3G3)"
+                                  onClick={() =>
+                                    updateChar((p) => ({
+                                      ...p,
+                                      rangedWeapons: p.rangedWeapons.map((x) =>
+                                        x.id === w.id ? { ...x, useTwoHanded: !st.isTwoHanded } : x
+                                      ),
+                                    }), true)
+                                  }
+                                  className="px-1 border border-[var(--border-line)] text-[9.5px] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  {st.isTwoHanded ? '2H' : '1H'}
+                                </button>
+                              </span>
+                            )}
+                            <span className="text-[var(--ink-muted)]">{w.act}({w.maxShots}) · {w.massKg}kg</span>
+                          </div>
+
+                          {/* Inline Ammo Control */}
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, loaded: Math.max(0, x.loaded - 1) } : x)),
+                                }), true)
+                              }
+                              className="px-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                              title="Fire 1 shot"
+                            >
+                              −
+                            </button>
+                            <CompactNumInput
+                              min={0}
+                              max={Math.max(1, w.shots)}
+                              showZero
+                              value={w.loaded}
+                              onChange={(n) =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  rangedWeapons: p.rangedWeapons.map((x) =>
+                                    x.id === w.id ? { ...x, loaded: Math.max(0, Math.min(Math.max(1, w.shots), n)) } : x
+                                  ),
+                                }), true)
+                              }
+                              className="w-10 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                            />
+                            <span className="text-[var(--ink-muted)]">/{w.shots}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  rangedWeapons: p.rangedWeapons.map((x) => (x.id === w.id ? { ...x, loaded: x.shots } : x)),
+                                }), true)
+                              }
+                              className="px-1.5 border border-[var(--ok)]/60 text-[var(--ok)] font-bold hover:border-[var(--ok)] cursor-pointer text-[10px]"
+                            >
+                              Full
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {/* HTH / Melee Weapons */}
+                {character.hthWeapons
+                  .filter((w) => getSTCarryState(w) !== 'stowed')
+                  .map((w) => {
+                    const st = derived.hthWeaponStats[w.id];
+                    const cs = getSTCarryState(w);
+                    const hUp = (w.hands || '1H').toUpperCase();
+                    const canToggleGrip = hUp.includes('1H/2H') || hUp.includes('1/2') || hUp === '2H';
+                    const activeTwoHanded = hUp === '2H' ? w.useTwoHanded !== false : Boolean(w.useTwoHanded);
+                    return (
+                      <div
+                        key={w.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'owned', kind: 'hth', id: w.id }));
+                        }}
+                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1 py-0.2 bg-[var(--warn)]/15 border border-[var(--warn)]/40 text-[9px] font-bold uppercase text-[var(--warn)]">
+                              HTH
+                            </span>
+                            <strong className="text-[var(--ink-main)] truncate">{w.name}</strong>
+                            {w.modeLabels && <span className="text-[10px] text-[var(--ink-muted)]">({w.modeLabels})</span>}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex border border-[var(--border-line)] text-[9.5px] font-bold uppercase">
+                              {(['equipped', 'carried', 'stowed'] as STCarryState[]).map((mode) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() => setSTItemCarryState('hth', w.id, mode)}
+                                  className={`px-1.5 py-0.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                                    cs === mode ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {mode === 'equipped' ? 'Eqp' : mode === 'carried' ? 'Car' : 'Stw'}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(w, 'hth'))}
+                              className="px-1.5 py-0.5 text-[9.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                            >
+                              → CORPS
+                            </button>
                             {!locked && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateChar((p) => ({
-                                    ...p,
-                                    enhancements: p.enhancements.filter((x) => x.id !== e.id),
-                                  }))
-                                }
+                                onClick={() => updateChar((p) => ({ ...p, hthWeapons: p.hthWeapons.filter((x) => x.id !== w.id) }))}
                                 className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5 inline" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
-                          </td>
-                        </tr>
-                      ))}
-                    </>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num border-t border-[var(--border-line)] pt-1">
+                          <span title="STR ±2 UMC/pt & 2H +10 UMC (×1.5 DV) applied via UMC per TL2e p. 70 / 3G3 p. 67">
+                            Live DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}{w.dmgClass}</strong>
+                            {st?.effectiveDvSecondary !== undefined && ` / ${st.effectiveDvSecondary}${w.dmgClassSecondary || w.dmgClass}`}
+                            <span className="text-[9.5px] text-[var(--ink-muted)]"> (base {w.dv})</span>
+                          </span>
+                          <span>
+                            Skl <strong>{st ? st.effectiveAttackSkill : '—'}</strong>{' '}
+                            <span className="text-[9.5px] font-sans text-[var(--ink-muted)]">({st?.matchedSkillName || w.skill})</span>
+                          </span>
+                          <span>Init <strong className="text-[var(--accent)]">{st ? st.liveInit : w.init}</strong></span>
+                          {canToggleGrip ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateChar((p) => ({
+                                  ...p,
+                                  hthWeapons: p.hthWeapons.map((x) => (x.id === w.id ? { ...x, useTwoHanded: !activeTwoHanded } : x)),
+                                }), true)
+                              }
+                              title="Toggle 1H vs 2H grip (+10 UMC / ×1.5 DV for 1H/2H used 2H; -6 UMC for 2H used 1H)"
+                              className="px-1.5 border border-[var(--accent)] text-[var(--accent)] text-[10px] cursor-pointer"
+                            >
+                              Grip: {activeTwoHanded ? '2H' : '1H'}
+                            </button>
+                          ) : (
+                            <span className="text-[var(--ink-muted)]">{w.hands}</span>
+                          )}
+                          <span className="text-[var(--ink-muted)]">{w.lengthM}m · {w.massKg}kg</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {/* Armor */}
+                {character.armors
+                  .filter((a) => getSTCarryState(a) !== 'stowed')
+                  .map((a) => {
+                    const cs = getSTCarryState(a);
+                    return (
+                      <div
+                        key={a.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'owned', kind: 'armor', id: a.id }));
+                        }}
+                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="px-1 py-0.2 bg-[var(--ok)]/15 border border-[var(--ok)]/40 text-[9px] font-bold uppercase text-[var(--ok)]">
+                            Armor
+                          </span>
+                          <strong className="text-[var(--ink-main)]">{a.name}</strong>
+                          <span className="font-mono-num text-[11px] font-bold text-[var(--accent)]">AV {a.avTotal}/{a.avBlunt}</span>
+                          <span className="text-[10.5px] text-[var(--ink-muted)]">{a.locations} · BP {a.bpPerLoc} · {a.massKg}kg</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateChar((p) => ({
+                                ...p,
+                                armors: p.armors.map((x) => (x.id === a.id ? { ...x, isBallisticCloth: !x.isBallisticCloth } : x)),
+                              }), true)
+                            }
+                            title="Ballistic Cloth (1/4 AV vs sharp thrust/puncture, p. 68)"
+                            className={`text-[9.5px] px-1 border cursor-pointer ${
+                              a.isBallisticCloth ? 'border-[var(--warn)] text-[var(--warn)] font-bold' : 'border-[var(--border-line)] text-[var(--ink-muted)] opacity-60'
+                            }`}
+                          >
+                            BC
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex border border-[var(--border-line)] text-[9.5px] font-bold uppercase">
+                            {(['equipped', 'carried', 'stowed'] as STCarryState[]).map((mode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => setSTItemCarryState('armor', a.id, mode)}
+                                className={`px-1.5 py-0.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                                  cs === mode ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {mode === 'equipped' ? 'Worn' : mode === 'carried' ? 'Car' : 'Stw'}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(a, 'armor'))}
+                            className="px-1.5 py-0.5 text-[9.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                          >
+                            → CORPS
+                          </button>
+                          {!locked && (
+                            <button
+                              type="button"
+                              onClick={() => updateChar((p) => ({ ...p, armors: p.armors.filter((x) => x.id !== a.id) }))}
+                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {/* General Gear & Enhancements */}
+                {character.equipment
+                  .filter((g) => getSTCarryState(g) !== 'stowed')
+                  .map((g) => {
+                    const cs = getSTCarryState(g);
+                    return (
+                      <div
+                        key={g.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'owned', kind: 'gear', id: g.id }));
+                        }}
+                        className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-1 py-0.2 bg-[var(--bg-well)] border border-[var(--border-line)] text-[9px] font-bold uppercase text-[var(--ink-muted)]">
+                            Gear
+                          </span>
+                          <strong className="text-[var(--ink-main)] truncate">{g.name}</strong>
+                          <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                            {g.massKg}kg · {g.costCr.toLocaleString()} Cr
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex border border-[var(--border-line)] text-[9.5px] font-bold uppercase">
+                            {(['equipped', 'carried', 'stowed'] as STCarryState[]).map((mode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => setSTItemCarryState('gear', g.id, mode)}
+                                className={`px-1.5 py-0.5 border-r last:border-r-0 border-[var(--border-line)] cursor-pointer ${
+                                  cs === mode ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {mode === 'equipped' ? 'Eqp' : mode === 'carried' ? 'Car' : 'Stw'}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onSendItemToCorps(convertSpaceTimeItemToCorps(g, 'gear'))}
+                            className="px-1.5 py-0.5 text-[9.5px] font-semibold border border-[var(--accent-sec)] text-[var(--accent-sec)] hover:bg-[var(--accent-sec)] hover:text-white cursor-pointer"
+                          >
+                            → CORPS
+                          </button>
+                          {!locked && (
+                            <button
+                              type="button"
+                              onClick={() => updateChar((p) => ({ ...p, equipment: p.equipment.filter((x) => x.id !== g.id) }))}
+                              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {character.enhancements.map((e) => (
+                  <div
+                    key={e.id}
+                    className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-1 py-0.2 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[9px] font-bold uppercase text-[var(--accent)]">
+                        Enh
+                      </span>
+                      <strong className="text-[var(--accent)] truncate">{e.name}</strong>
+                      <span className="text-[10.5px] text-[var(--ink-muted)]">{e.type} · {e.costCr.toLocaleString()} Cr</span>
+                    </div>
+                    {!locked && (
+                      <button
+                        type="button"
+                        onClick={() => updateChar((p) => ({ ...p, enhancements: p.enhancements.filter((x) => x.id !== e.id) }))}
+                        className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+
+                {character.rangedWeapons.every((x) => getSTCarryState(x) === 'stowed') &&
+                  character.hthWeapons.every((x) => getSTCarryState(x) === 'stowed') &&
+                  character.armors.every((x) => getSTCarryState(x) === 'stowed') &&
+                  character.equipment.every((x) => getSTCarryState(x) === 'stowed') &&
+                  character.enhancements.length === 0 && (
+                    <div className="p-4 border border-dashed border-[var(--border-line)] text-center text-xs text-[var(--ink-muted)]">
+                      Drag items here from the Supply Dock or Stowed Locker, or click <strong>+ Equip</strong>.
+                    </div>
                   )}
-                </tbody>
-              </table>
+              </div>
+            </div>
+
+            {/* ZONE 2: STOWED LOCKER & STORAGE */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setEquipDropZone('stowed');
+              }}
+              onDragLeave={() => setEquipDropZone((z) => (z === 'stowed' ? null : z))}
+              onDrop={(e) => handleEquipZoneDrop(e, 'stowed')}
+              className={`border bg-[var(--bg-surface)] transition-colors ${
+                equipDropZone === 'stowed'
+                  ? 'border-2 border-[var(--warn)] bg-[var(--warn)]/5'
+                  : 'border-[var(--border-strong)]'
+              }`}
+            >
+              <div className="px-3 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between text-xs">
+                <span className="font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Stowed Locker &amp; Base Storage (0 carried mass)
+                </span>
+                <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                  {character.rangedWeapons.filter((x) => getSTCarryState(x) === 'stowed').length +
+                    character.hthWeapons.filter((x) => getSTCarryState(x) === 'stowed').length +
+                    character.armors.filter((x) => getSTCarryState(x) === 'stowed').length +
+                    character.equipment.filter((x) => getSTCarryState(x) === 'stowed').length}{' '}
+                  stowed
+                </span>
+              </div>
+              <div className="p-2 space-y-1">
+                {[
+                  ...character.rangedWeapons.filter((w) => getSTCarryState(w) === 'stowed').map((w) => ({
+                    kind: 'ranged' as const,
+                    id: w.id,
+                    name: w.name,
+                    meta: `Ranged · DV ${w.dv}${w.dmgClass} · ${w.massKg}kg`,
+                  })),
+                  ...character.hthWeapons.filter((w) => getSTCarryState(w) === 'stowed').map((w) => ({
+                    kind: 'hth' as const,
+                    id: w.id,
+                    name: w.name,
+                    meta: `HTH · DV ${w.dv}${w.dmgClass} · ${w.massKg}kg`,
+                  })),
+                  ...character.armors.filter((a) => getSTCarryState(a) === 'stowed').map((a) => ({
+                    kind: 'armor' as const,
+                    id: a.id,
+                    name: a.name,
+                    meta: `Armor · AV ${a.avTotal}/${a.avBlunt} · ${a.massKg}kg`,
+                  })),
+                  ...character.equipment.filter((g) => getSTCarryState(g) === 'stowed').map((g) => ({
+                    kind: 'gear' as const,
+                    id: g.id,
+                    name: g.name,
+                    meta: `Gear · ${g.massKg}kg`,
+                  })),
+                ].map((item) => (
+                  <div
+                    key={`${item.kind}_${item.id}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-st-equip', JSON.stringify({ source: 'owned', kind: item.kind, id: item.id }));
+                    }}
+                    className="border border-[var(--border-line)] bg-[var(--bg-canvas)] px-2 py-1 flex items-center justify-between gap-2 text-xs cursor-grab"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[var(--ink-main)]">{item.name}</span>{' '}
+                      <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">({item.meta})</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSTItemCarryState(item.kind, item.id, 'equipped')}
+                        className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                      >
+                        Equip
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSTItemCarryState(item.kind, item.id, 'carried')}
+                        className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer"
+                      >
+                        Carry
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {character.rangedWeapons.every((x) => getSTCarryState(x) !== 'stowed') &&
+                  character.hthWeapons.every((x) => getSTCarryState(x) !== 'stowed') &&
+                  character.armors.every((x) => getSTCarryState(x) !== 'stowed') &&
+                  character.equipment.every((x) => getSTCarryState(x) !== 'stowed') && (
+                    <div className="p-2.5 text-center text-[11px] text-[var(--ink-muted)]">
+                      No stowed gear. Drag any equipped item here or click <strong>Stw</strong> to drop its carried weight.
+                    </div>
+                  )}
+              </div>
             </div>
           </div>
         </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB: DAMAGE, ARMOR, IMPAIRMENTS MATRIX & HEALING (pp. 59–69, 77)   */}
-      {/* ═══════════════════════════════════════════════════════════════════════ */}
-      <div className={subTab === 'damage' ? '' : 'hidden'}>
-        <SpaceTimeDamageRecoveryPanel
-          character={character}
-          derived={derived}
-          onUpdateInPlay={(updater) => updateChar(updater, true)}
-          onNotify={onNotify}
-          targetCharacters={damageTargetCharacters}
-          onApplyHitToTargetCharacter={handleApplyHitToTargetCharacter}
-        />
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB: COMBAT INIT, MOVEMENT/ENV, UMC & SKILL RELATIONS, & XP HELPER */}
+      {/* SUB-TAB 3: CONSOLIDATED COMBAT, DAMAGE, MOVEMENT, UMC, XP & CYBERSPACE */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      <div className={subTab === 'combat' ? 'space-y-4' : 'hidden'}>
-          <SpaceTimePlayHelpersPanel
+      <div className={subTab === 'play' ? 'space-y-3' : 'hidden'}>
+        {/* Single Compact Mode Switcher Bar */}
+        <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
+            {(
+              [
+                ['combat', 'Init & Ranged Calc'],
+                [
+                  'damage',
+                  `Damage & Healing${
+                    (character.activeConditions?.length || 0) > 0 ||
+                    Object.values(derived.impairmentTotals).some((v) => v < 0)
+                      ? ` (${character.activeConditions?.length || '!'})`
+                      : ''
+                  }`,
+                ],
+                ['movement', 'Movement & Env'],
+                ['skills_umc', 'UMC & Skill Defaults'],
+                ['xp', 'XP Banks'],
+                ['cyberspace', `Cyberspace${character.cyberspace?.jackedIn ? ' (LIVE)' : ''}`],
+              ] as [STPlaySubMode, string][]
+            ).map(([mode, lbl]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setPlaySubMode(mode)}
+                className={`px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
+                  playSubMode === mode
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {playSubMode === 'damage' && (
+          <SpaceTimeDamageRecoveryPanel
+            character={character}
+            derived={derived}
+            onUpdateInPlay={(updater) => updateChar(updater, true)}
+            onNotify={onNotify}
+            targetCharacters={damageTargetCharacters}
+            onApplyHitToTargetCharacter={handleApplyHitToTargetCharacter}
+          />
+        )}
+
+        {(playSubMode === 'combat' || playSubMode === 'movement' || playSubMode === 'skills_umc' || playSubMode === 'xp') && (
+          <div className="space-y-3">
+            <SpaceTimePlayHelpersPanel
+              character={character}
+              derived={derived}
+              onUpdateInPlay={(updater) => updateChar(updater, true)}
+              onNotify={onNotify}
+              activeSection={playSubMode}
+              hideSubNav
+            />
+
+            {playSubMode === 'combat' && rollLogs.length > 0 && (
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-main)]">
+                    Main Sheet Quick-Roll Log
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRollLogs([])}
+                    className="text-[10.5px] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  {rollLogs.map((rl) => (
+                    <div
+                      key={rl.id}
+                      className="px-2 py-0.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="font-semibold text-[var(--ink-main)]">
+                        {rl.label} <span className="text-[10px] text-[var(--ink-muted)]">({rl.time})</span>
+                      </span>
+                      <span className={`font-mono-num font-semibold ${rl.success ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}>
+                        {rl.roll} · {rl.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {playSubMode === 'cyberspace' && (
+          <SpaceTimeCyberspacePanel
             character={character}
             derived={derived}
             onUpdateInPlay={(updater) => updateChar(updater, true)}
             onNotify={onNotify}
           />
-
-          {/* Sheet Quick-Click Roll Log */}
-          {rollLogs.length > 0 && (
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-1.5">
-              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
-                <span className="text-xs font-bold text-[var(--ink-main)]">Main Sheet Quick-Roll Log</span>
-                <button
-                  type="button"
-                  onClick={() => setRollLogs([])}
-                  className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-              <div className="space-y-1 max-h-40 overflow-y-auto">
-                {rollLogs.map((rl) => (
-                  <div
-                    key={rl.id}
-                    className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="font-semibold text-[var(--ink-main)]">
-                      {rl.label} <span className="text-[10px] text-[var(--ink-muted)]">({rl.time})</span>
-                    </span>
-                    <span className={`font-mono-num font-semibold ${rl.success ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}>
-                      {rl.roll} · {rl.detail}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* SUB-TAB: CYBERSPACE (RENEGADE DREAMS pp. 27–43)                         */}
-      {/* ═══════════════════════════════════════════════════════════════════════ */}
-      <div className={subTab === 'cyberspace' ? '' : 'hidden'}>
-        <SpaceTimeCyberspacePanel
-          character={character}
-          derived={derived}
-          onUpdateInPlay={(updater) => updateChar(updater, true)}
-          onNotify={onNotify}
-        />
+        )}
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}

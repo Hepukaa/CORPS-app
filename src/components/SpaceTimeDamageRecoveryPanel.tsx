@@ -724,7 +724,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           </span>
         </div>
 
-        <div className="text-[11px] text-[var(--ink-main)] space-y-1 bg-[var(--bg-well)] border border-[var(--border-line)] rounded p-2.5 font-mono">
+        <div className="text-[11px] text-[var(--ink-main)] space-y-1 bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5 font-mono">
           <div className="text-[var(--ink-muted)] truncate" title={res.armorUsed.layers.join(' + ')}>
             Armor: {res.armorUsed.layers.length > 0 ? res.armorUsed.layers.join(' + ') : 'Unarmored (0/0)'}
           </div>
@@ -790,7 +790,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         </div>
 
         {/* Lethal Result Box */}
-        <div className="rounded-lg border border-[var(--danger)]/50 bg-[var(--danger)]/12 p-2.5">
+        <div className="border border-[var(--danger)]/50 bg-[var(--danger)]/12 p-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold text-[var(--danger)]">Lethal (BP) Effect</span>
             {lEff ? (
@@ -808,7 +808,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               <div className="text-sm font-mono font-bold text-[var(--danger)] flex flex-wrap items-center gap-1.5">
                 <span>{lEff.code}</span>
                 {lEff.possibleAmputation && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-700 text-white font-sans font-bold">
+                  <span className="text-[10px] px-1.5 py-0.5 bg-red-700 text-white font-sans font-bold">
                     POSSIBLE AMPUTATION / LIMB SEVERED
                   </span>
                 )}
@@ -824,7 +824,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         </div>
 
         {/* Bruise Result Box */}
-        <div className="rounded-lg border border-[var(--warn)]/50 bg-[var(--warn)]/12 p-2.5">
+        <div className="border border-[var(--warn)]/50 bg-[var(--warn)]/12 p-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold text-[var(--warn)]">
               Bruise (BR) Effect <span className="text-[10px] font-normal">(no E/F/B)</span>
@@ -858,16 +858,16 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
   return (
     <div className="space-y-4">
       {/* Sub-Tab Switcher inside Damage & Healing */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-surface)] px-3 py-2">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setPanelTab('incoming')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${
-              panelTab === 'incoming'
-                ? 'bg-[var(--danger)]/15 border-[var(--danger)] text-[var(--danger)]'
-                : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-            }`}
+            className={`px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${
+ panelTab === 'incoming'
+ ? 'bg-[var(--danger)]/15 border-[var(--danger)] text-[var(--danger)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
           >
             <HeartPulse className="w-3.5 h-3.5" />
             Incoming / My Health
@@ -875,11 +875,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           <button
             type="button"
             onClick={() => setPanelTab('deal')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${
-              panelTab === 'deal'
-                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
-                : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-            }`}
+            className={`px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${
+ panelTab === 'deal'
+ ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
           >
             <Crosshair className="w-3.5 h-3.5" />
             Deal Damage (To Target)
@@ -897,7 +897,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
         <div className="space-y-4">
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Left: Target + Attack Source + Hit Location & Modifiers */}
-            <div className="xl:col-span-7 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3.5">
+            <div className="xl:col-span-7 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
               {/* Target Selector */}
               <div className="space-y-2 border-b border-[var(--border-line)] pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -924,7 +924,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         setSelectedTargetId(e.target.value);
                         setDealOverrideArmor(false);
                       }}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       <option value="custom">Custom Target (Enter BP / BR / WIL / Armor manually)</option>
                       {targetCharacters.map((t) => {
@@ -940,14 +940,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 </div>
 
                 {!selectedTargetOption ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-[var(--bg-well)] border border-[var(--border-line)] rounded p-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5">
                     <label className="flex flex-col gap-0.5 col-span-2">
                       <span className="text-[10px] text-[var(--ink-muted)]">Target Name</span>
                       <input
                         type="text"
                         value={customTargetName}
                         onChange={(e) => setCustomTargetName(e.target.value)}
-                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
@@ -957,7 +957,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         showZero
                         value={customTargetBp}
                         onChange={(n) => setCustomTargetBp(Math.max(1, n))}
-                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--danger)]"
+                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--danger)]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
@@ -967,7 +967,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         showZero
                         value={customTargetBr}
                         onChange={(n) => setCustomTargetBr(Math.max(1, n))}
-                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--warn)]"
+                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--warn)]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
@@ -977,7 +977,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         showZero
                         value={customTargetWil}
                         onChange={(n) => setCustomTargetWil(Math.max(1, n))}
-                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
+                        className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--accent)]"
                       />
                     </label>
                     <div className="flex flex-col gap-0.5">
@@ -988,7 +988,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           showZero
                           value={customTargetAvTotal}
                           onChange={(n) => setCustomTargetAvTotal(Math.max(0, n))}
-                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-1 py-1 font-mono text-xs text-center text-[var(--accent)]"
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-1 font-mono text-xs text-center text-[var(--accent)]"
                         />
                         <span className="text-[var(--ink-muted)]">/</span>
                         <CompactNumInput
@@ -996,13 +996,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           showZero
                           value={customTargetAvBlunt}
                           onChange={(n) => setCustomTargetAvBlunt(Math.max(0, n))}
-                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-1 py-1 font-mono text-xs text-center text-[var(--accent)]"
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-1 font-mono text-xs text-center text-[var(--accent)]"
                         />
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 text-[11px]">
                     <span className="text-[var(--ink-main)]">
                       Equipped Armor at {dealHitDef.name}:{' '}
                       <strong className="font-mono text-[var(--accent)]">
@@ -1022,7 +1022,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 )}
 
                 {selectedTargetOption && dealOverrideArmor && (
-                  <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 rounded p-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 p-2 text-xs">
                     <label className="flex items-center justify-between gap-2">
                       <span className="text-[var(--ink-muted)]">Override AV (x):</span>
                       <CompactNumInput
@@ -1030,7 +1030,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         showZero
                         value={dealManualAvTotal}
                         onChange={(n) => setDealManualAvTotal(Math.max(0, n))}
-                        className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
+                        className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-[var(--accent)]"
                       />
                     </label>
                     <label className="flex items-center justify-between gap-2">
@@ -1040,7 +1040,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         showZero
                         value={dealManualAvBlunt}
                         onChange={(n) => setDealManualAvBlunt(Math.max(0, n))}
-                        className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
+                        className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-[var(--accent)]"
                       />
                     </label>
                   </div>
@@ -1061,7 +1061,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={selectedWeaponId}
                       onChange={(e) => handleSelectAttackerWeapon(e.target.value)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       <option value="custom">Custom Damage Input</option>
                       {attackerWeapons.map((w) => (
@@ -1084,7 +1084,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         setDealRawDamage(Math.max(0, n));
                         setSelectedWeaponId('custom');
                       }}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 font-mono text-xs text-[var(--danger)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 font-mono text-xs text-[var(--danger)]"
                     />
                   </label>
 
@@ -1095,7 +1095,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={dealDamageType}
                       onChange={(e) => setDealDamageType(e.target.value as STDamageClass)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       {DAMAGE_CLASSES.map((dc) => (
                         <option key={dc} value={dc}>
@@ -1112,7 +1112,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={dealWeaponEffect}
                       onChange={(e) => setDealWeaponEffect(e.target.value as STWeaponEffect)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       {(Object.keys(ST_WEAPON_EFFECT_INFO) as STWeaponEffect[]).map((k) => (
                         <option key={k} value={k}>
@@ -1129,7 +1129,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={dealSpecialAmmo}
                       onChange={(e) => setDealSpecialAmmo(e.target.value as STSpecialAmmo)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       {(Object.keys(ST_SPECIAL_AMMO_INFO) as STSpecialAmmo[]).map((k) => (
                         <option key={k} value={k}>
@@ -1152,21 +1152,21 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <button
                       type="button"
                       onClick={() => handleRollDealLoc('d100')}
-                      className="px-2 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--warn)] flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--warn)] flex items-center gap-1 cursor-pointer"
                     >
                       <Dices className="w-3.5 h-3.5" /> Roll d% Loc
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRollDealLoc('d20')}
-                      className="px-2 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1 cursor-pointer"
                     >
                       <Dices className="w-3.5 h-3.5" /> Roll 1d20
                     </button>
                     <button
                       type="button"
                       onClick={handleRollDealDamageDice}
-                      className="px-2 py-1 rounded bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[11px] text-[var(--danger)] flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[11px] text-[var(--danger)] flex items-center gap-1 cursor-pointer"
                     >
                       <Dices className="w-3.5 h-3.5" /> Roll 1d10 Tables
                     </button>
@@ -1174,7 +1174,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 </div>
 
                 {dealLastRollNote && (
-                  <div className="text-[11px] font-mono text-[var(--warn)] bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1">
+                  <div className="text-[11px] font-mono text-[var(--warn)] bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1">
                     {dealLastRollNote}
                   </div>
                 )}
@@ -1187,7 +1187,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={dealSector}
                       onChange={(e) => setDealSector(e.target.value as STHitSector)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       {SECTORS.map((s) => (
                         <option key={s} value={s}>
@@ -1207,7 +1207,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         setDealHitLocCode(e.target.value);
                         setDealStatsOverride(null);
                       }}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                     >
                       {ST_HIT_LOCATIONS.map((l) => (
                         <option key={l.code} value={l.code}>
@@ -1236,11 +1236,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                               active ? prev.filter((x) => x !== m.id) : [...prev, m.id]
                             )
                           }
-                          className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer ${
-                            active
-                              ? 'bg-[var(--warn)]/15 border-[var(--warn)] text-[var(--warn)] font-semibold'
-                              : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                          }`}
+                          className={`px-2 py-0.5 border text-[10px] cursor-pointer ${
+ active
+ ? 'bg-[var(--warn)]/15 border-[var(--warn)] text-[var(--warn)] font-semibold'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
                         >
                           {m.label}
                         </button>
@@ -1251,7 +1251,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
                 {/* Options + Rolls */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dealQuickResults}
@@ -1260,7 +1260,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     />
                     <span className="text-[var(--ink-main)]">Quick Results (skip 1d10)</span>
                   </label>
-                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dealOptionalNeckX4}
@@ -1269,7 +1269,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     />
                     <span className="text-[var(--ink-main)]">Optional Neck x4 (&gt;1 pt)</span>
                   </label>
-                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                  <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dealBcSharpThrust}
@@ -1288,7 +1288,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     <select
                       value={dealFlamePhase === null ? '' : String(dealFlamePhase)}
                       onChange={(e) => setDealFlamePhase(e.target.value ? parseInt(e.target.value, 10) : null)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                     >
                       <option value="">Not Flame</option>
                       <option value="1">1st Phase (4x AV)</option>
@@ -1309,7 +1309,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       disabled={dealQuickResults || dealHitLocCode === 'whole'}
                       value={dealQuickResults ? 5 : dealRollBp}
                       onChange={(n) => setDealRollBp(Math.max(1, Math.min(10, n)))}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
@@ -1321,7 +1321,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       disabled={dealQuickResults || dealHitLocCode === 'whole'}
                       value={dealQuickResults ? 5 : dealRollBr}
                       onChange={(n) => setDealRollBr(Math.max(1, Math.min(10, n)))}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
@@ -1332,7 +1332,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       showZero
                       value={dealManualColShift}
                       onChange={(n) => setDealManualColShift(n)}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
                     />
                   </label>
                 </div>
@@ -1354,11 +1354,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             : [...dealTargetStats, st];
                           setDealStatsOverride(next);
                         }}
-                        className={`px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer ${
-                          active
-                            ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
-                            : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                        }`}
+                        className={`px-2 py-0.5 border font-mono text-[10px] cursor-pointer ${
+ active
+ ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
                       >
                         {st}
                       </button>
@@ -1369,18 +1369,18 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </div>
 
             {/* Right: Target Resolution Card & Apply Injury Button */}
-            <div className="xl:col-span-5 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3">
+            <div className="xl:col-span-5 border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3">
               {renderResolutionBreakdown(dealHitRes, dealSpecialAmmo, targetDerivedForCalc.effectiveAttrs.WIL)}
 
               <div className="space-y-2">
                 <button
                   type="button"
                   onClick={handleApplyHitToTarget}
-                  className={`w-full py-2.5 rounded-lg text-white text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 shadow cursor-pointer ${
-                    selectedTargetOption
-                      ? 'bg-rose-600 hover:bg-rose-500'
-                      : 'bg-sky-700 hover:bg-sky-600'
-                  }`}
+                  className={`w-full py-2.5 text-white text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 shadow cursor-pointer ${
+ selectedTargetOption
+ ? 'bg-rose-600 hover:bg-rose-500'
+ : 'bg-sky-700 hover:bg-sky-600'
+ }`}
                 >
                   <Crosshair className="w-4 h-4" />
                   {selectedTargetOption
@@ -1397,7 +1397,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           </div>
 
           {dealLog.length > 0 && (
-            <div className="rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-1.5">
+            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-1.5">
               <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
                 <span className="text-xs font-bold text-[var(--ink-main)]">Recent Outgoing Attacks Log</span>
                 <button
@@ -1410,7 +1410,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               </div>
               <div className="space-y-1 max-h-40 overflow-y-auto font-mono text-[11px]">
                 {dealLog.map((line, idx) => (
-                  <div key={idx} className="px-2 py-1 rounded bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-main)]">
+                  <div key={idx} className="px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-main)]">
                     {line}
                   </div>
                 ))}
@@ -1428,7 +1428,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           {/* Top Row: Incoming Hit Calculator + Resolution Summary */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Incoming Hit Calculator */}
-            <div className="xl:col-span-7 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+            <div className="xl:col-span-7 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
                 <div>
                   <h3 className="text-sm font-bold text-[var(--danger)] flex items-center gap-2">
@@ -1444,21 +1444,21 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <button
                     type="button"
                     onClick={() => handleRollIncomingLoc('d100')}
-                    className="px-2 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--warn)] flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--warn)] flex items-center gap-1 cursor-pointer"
                   >
                     <Dices className="w-3.5 h-3.5" /> Roll d% Loc
                   </button>
                   <button
                     type="button"
                     onClick={() => handleRollIncomingLoc('d20')}
-                    className="px-2 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1 cursor-pointer"
                   >
                     <Dices className="w-3.5 h-3.5" /> 1d20
                   </button>
                   <button
                     type="button"
                     onClick={handleRollDamageDice}
-                    className="px-2 py-1 rounded bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[11px] text-[var(--danger)] flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-1 bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[11px] text-[var(--danger)] flex items-center gap-1 cursor-pointer"
                   >
                     <Dices className="w-3.5 h-3.5" /> Roll 1d10
                   </button>
@@ -1466,7 +1466,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               </div>
 
               {incLastRollNote && (
-                <div className="text-[11px] font-mono text-[var(--warn)] bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1">
+                <div className="text-[11px] font-mono text-[var(--warn)] bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1">
                   {incLastRollNote}
                 </div>
               )}
@@ -1479,7 +1479,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={incSector}
                     onChange={(e) => setIncSector(e.target.value as STHitSector)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {SECTORS.map((s) => (
                       <option key={s} value={s}>
@@ -1496,7 +1496,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={incLocModId}
                     onChange={(e) => setIncLocModId(e.target.value)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {ST_LOCATION_MODIFIERS.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -1515,7 +1515,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     showZero
                     value={rawDamage}
                     onChange={(n) => setRawDamage(Math.max(0, n))}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs font-mono text-[var(--danger)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs font-mono text-[var(--danger)]"
                   />
                 </label>
 
@@ -1526,7 +1526,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={hitLocCode}
                     onChange={(e) => handleSelectHitLoc(e.target.value)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {ST_HIT_LOCATIONS.map((l) => (
                       <option key={l.code} value={l.code}>
@@ -1544,7 +1544,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={damageType}
                     onChange={(e) => setDamageType(e.target.value as STDamageClass)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {DAMAGE_CLASSES.map((dc) => (
                       <option key={dc} value={dc}>
@@ -1561,7 +1561,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={weaponEffect}
                     onChange={(e) => setWeaponEffect(e.target.value as STWeaponEffect)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {(Object.keys(ST_WEAPON_EFFECT_INFO) as STWeaponEffect[]).map((k) => (
                       <option key={k} value={k}>
@@ -1578,7 +1578,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={specialAmmo}
                     onChange={(e) => setSpecialAmmo(e.target.value as STSpecialAmmo)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
                   >
                     {(Object.keys(ST_SPECIAL_AMMO_INFO) as STSpecialAmmo[]).map((k) => (
                       <option key={k} value={k}>
@@ -1591,7 +1591,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
               {/* Toggles & Flame / Manual Armor / Dice */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 text-[11px]">
-                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={quickResults}
@@ -1600,7 +1600,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   />
                   <span className="text-[var(--ink-main)]">Quick Results (skip 1d10)</span>
                 </label>
-                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={optionalNeckX4}
@@ -1609,7 +1609,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   />
                   <span className="text-[var(--ink-main)]">Optional Neck x4 (&gt;1 pt)</span>
                 </label>
-                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 cursor-pointer">
+                <label className="flex items-center gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={bcSharpThrust}
@@ -1628,7 +1628,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={flamePhase === null ? '' : String(flamePhase)}
                     onChange={(e) => setFlamePhase(e.target.value ? parseInt(e.target.value, 10) : null)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                   >
                     <option value="">Not Flame</option>
                     <option value="1">1st Phase (4x AV)</option>
@@ -1650,7 +1650,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     disabled={quickResults || hitLocCode === 'whole'}
                     value={quickResults ? 5 : rollBp}
                     onChange={(n) => setRollBp(Math.max(1, Math.min(10, n)))}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--danger)] disabled:opacity-50"
                   />
                 </label>
 
@@ -1663,7 +1663,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     disabled={quickResults || hitLocCode === 'whole'}
                     value={quickResults ? 5 : rollBr}
                     onChange={(n) => setRollBr(Math.max(1, Math.min(10, n)))}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--warn)] disabled:opacity-50"
                   />
                 </label>
 
@@ -1675,11 +1675,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     showZero
                     value={manualColShift}
                     onChange={(n) => setManualColShift(n)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs font-mono text-[var(--ink-main)]"
                   />
                 </label>
 
-                <label className="flex items-center gap-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 cursor-pointer text-[11px]">
+                <label className="flex items-center gap-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 cursor-pointer text-[11px]">
                   <input
                     type="checkbox"
                     checked={useManualArmor}
@@ -1691,7 +1691,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               </div>
 
               {useManualArmor && (
-                <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 rounded p-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 bg-[var(--bg-well)] border border-[var(--accent)]/50 p-2 text-xs">
                   <label className="flex items-center justify-between gap-2">
                     <span className="text-[var(--ink-muted)]">Manual AV (x):</span>
                     <CompactNumInput
@@ -1699,7 +1699,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       showZero
                       value={manualAvTotal}
                       onChange={(n) => setManualAvTotal(Math.max(0, n))}
-                      className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
+                      className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-[var(--accent)]"
                     />
                   </label>
                   <label className="flex items-center justify-between gap-2">
@@ -1709,7 +1709,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       showZero
                       value={manualAvBlunt}
                       onChange={(n) => setManualAvBlunt(Math.max(0, n))}
-                      className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-[var(--accent)]"
+                      className="w-20 bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-[var(--accent)]"
                     />
                   </label>
                 </div>
@@ -1730,11 +1730,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           : [...targetStats, st];
                         setApplyStatsOverride(next);
                       }}
-                      className={`px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer ${
-                        active
-                          ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
-                          : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                      }`}
+                      className={`px-2 py-0.5 border font-mono text-[10px] cursor-pointer ${
+ active
+ ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
                     >
                       {st}
                     </button>
@@ -1744,13 +1744,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </div>
 
             {/* Resolution Output & Apply Card */}
-            <div className="xl:col-span-5 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3">
+            <div className="xl:col-span-5 border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3">
               {renderResolutionBreakdown(hitRes, specialAmmo, wilNow)}
 
               <button
                 type="button"
                 onClick={handleApplyHitToCharacter}
-                className="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 shadow cursor-pointer"
+                className="w-full py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 shadow cursor-pointer"
               >
                 <Plus className="w-4 h-4" /> Apply Hit &amp; Log Effects to {character.name || 'Operative'}
               </button>
@@ -1758,7 +1758,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           </div>
 
           {/* Active Trauma Conditions, Eventually Fatal & Permanent Damage Checks */}
-          <div className="rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
               <h3 className="text-sm font-bold text-[var(--warn)] flex items-center gap-2">
                 <HeartPulse className="w-4 h-4 text-[var(--danger)]" />
@@ -1776,7 +1776,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     showZero
                     value={stabMargin}
                     onChange={(n) => setStabMargin(Math.max(0, n))}
-                    className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--ok)]"
+                    className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] px-1.5 py-0.5 text-center font-mono text-[var(--ok)]"
                   />
                 </label>
                 <label className="flex items-center gap-1 text-[var(--ink-muted)]">
@@ -1788,14 +1788,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     showZero
                     value={permMedTL}
                     onChange={(n) => setPermMedTL(Math.max(1, n))}
-                    className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1.5 py-0.5 text-center font-mono text-[var(--accent)]"
+                    className="w-12 bg-[var(--bg-well)] border border-[var(--border-line)] px-1.5 py-0.5 text-center font-mono text-[var(--accent)]"
                   />
                 </label>
                 {(character.activeConditions || []).length > 0 && (
                   <button
                     type="button"
                     onClick={() => onUpdateInPlay((prev) => ({ ...prev, activeConditions: [] }))}
-                    className="px-2 py-0.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] text-[var(--ink-main)] border border-[var(--border-line)] cursor-pointer"
+                    className="px-2 py-0.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] text-[var(--ink-main)] border border-[var(--border-line)] cursor-pointer"
                   >
                     Clear All
                   </button>
@@ -1819,17 +1819,17 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   return (
                     <div
                       key={cond.id}
-                      className={`rounded-lg border p-2.5 text-xs space-y-1.5 ${
-                        isFatal || isAmp
-                          ? 'border-[var(--danger)]/60 bg-[var(--danger)]/12'
-                          : isEf
-                            ? cond.efStabilized
-                              ? 'border-[var(--ok)]/50 bg-[var(--ok)]/12'
-                              : 'border-[var(--danger)]/50 bg-[var(--danger)]/12'
-                            : isPerm
-                              ? 'border-[var(--accent-sec)]/50 bg-[var(--accent-sec-soft)]'
-                              : 'border-[var(--warn)]/50 bg-[var(--warn)]/12'
-                      }`}
+                      className={`border p-2.5 text-xs space-y-1.5 ${
+ isFatal || isAmp
+ ? 'border-[var(--danger)]/60 bg-[var(--danger)]/12'
+ : isEf
+ ? cond.efStabilized
+ ? 'border-[var(--ok)]/50 bg-[var(--ok)]/12'
+ : 'border-[var(--danger)]/50 bg-[var(--danger)]/12'
+ : isPerm
+ ? 'border-[var(--accent-sec)]/50 bg-[var(--accent-sec-soft)]'
+ : 'border-[var(--warn)]/50 bg-[var(--warn)]/12'
+ }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -1859,7 +1859,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
                       {/* WIL Check Helper (UMC Modifier — ST p. 31 / TL p. 34) */}
                       {wilTarget !== null && (
-                        <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px]">
+                        <div className="flex items-center justify-between bg-[var(--bg-well)] px-2 py-1 text-[11px]">
                           <span className="text-[var(--ink-main)]">
                             WIL Target: <strong className="font-mono text-[var(--accent)]">{wilTarget}</strong>{' '}
                             <span className="text-[var(--ink-muted)]">(WIL {wilNow}, UMC −{cond.wilPenalty})</span>
@@ -1873,7 +1873,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                                 `WIL Check (${cond.label}): Rolled ${r} vs ${wilTarget} → ${ok ? 'PASSED (Resist/Recover!)' : 'FAILED'}`
                               );
                             }}
-                            className="px-2 py-0.5 rounded bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] font-semibold cursor-pointer"
+                            className="px-2 py-0.5 bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] font-semibold cursor-pointer"
                           >
                             Roll 1d20
                           </button>
@@ -1883,7 +1883,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       {/* Eventually Fatal Countdown & Stabilization */}
                       {isEf && (
                         <div className="space-y-1.5 pt-1">
-                          <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px] font-mono">
+                          <div className="flex items-center justify-between bg-[var(--bg-well)] px-2 py-1 text-[11px] font-mono">
                             <span>
                               Col <strong className="text-[var(--danger)]">E{cond.efCol}</strong> (1d10={cond.efRoll}) →{' '}
                               <strong className={cond.efStabilized ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}>
@@ -1891,7 +1891,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                               </strong>
                             </span>
                             {cond.efShaded && !cond.efStabilized && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--danger)]/12 text-[var(--danger)] font-sans font-semibold">
+                              <span className="text-[10px] px-1.5 py-0.5 bg-[var(--danger)]/12 text-[var(--danger)] font-sans font-semibold">
                                 SHADED (No First Aid)
                               </span>
                             )}
@@ -1902,14 +1902,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                                 type="button"
                                 disabled={Boolean(cond.efShaded)}
                                 onClick={() => handleStabilizeCondition(cond, 'first_aid')}
-                                className="flex-1 px-2 py-1 rounded bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 disabled:opacity-40 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px] cursor-pointer"
+                                className="flex-1 px-2 py-1 bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 disabled:opacity-40 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px] cursor-pointer"
                               >
                                 First Aid (+{stabMargin * 2} cols)
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleStabilizeCondition(cond, 'medicine')}
-                                className="flex-1 px-2 py-1 rounded bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] text-[11px] cursor-pointer"
+                                className="flex-1 px-2 py-1 bg-[var(--accent-soft)] hover:bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent)] text-[11px] cursor-pointer"
                               >
                                 Medicine (+{stabMargin * 4} cols)
                               </button>
@@ -1921,7 +1921,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       {/* Permanent Damage Check */}
                       {isPerm && (
                         <div className="space-y-1 pt-1">
-                          <div className="flex items-center justify-between bg-[var(--bg-well)] rounded px-2 py-1 text-[11px]">
+                          <div className="flex items-center justify-between bg-[var(--bg-well)] px-2 py-1 text-[11px]">
                             <span className="text-[var(--accent-sec)]">
                               TL{permMedTL} Mod: <strong>{permMedTL > 10 ? `-${(permMedTL - 10) * 5}` : '0'}</strong>
                             </span>
@@ -1941,7 +1941,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                                 setPermRollReport((p) => ({ ...p, [cond.id]: res.note }));
                                 onNotify(res.note);
                               }}
-                              className="px-2 py-0.5 rounded bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec)]/20 border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] font-semibold cursor-pointer"
+                              className="px-2 py-0.5 bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec)]/20 border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] font-semibold cursor-pointer"
                             >
                               Roll 1d20 Check
                             </button>
@@ -1963,7 +1963,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           {/* Bottom Row: Dual Impairments Matrix + Stamina/Recovery Calculator */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Dual Impairments Matrix (p. 122) */}
-            <div className="xl:col-span-7 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+            <div className="xl:col-span-7 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
                 <div>
                   <h3 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-2">
@@ -1980,15 +1980,15 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       key={m}
                       type="button"
                       onClick={() => setMatrixMode(m)}
-                      className={`px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
-                        matrixMode === m
-                          ? m === 'lethal'
-                            ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
-                            : m === 'bruise'
-                              ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)]'
-                              : 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                          : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                      }`}
+                      className={`px-2 py-1 text-[11px] font-semibold border cursor-pointer ${
+ matrixMode === m
+ ? m === 'lethal'
+ ? 'bg-[var(--danger)]/12 border-[var(--danger)]/50 text-[var(--danger)]'
+ : m === 'bruise'
+ ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)]'
+ : 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
                     >
                       {m === 'combined' ? 'Combined' : m === 'lethal' ? 'Lethal (BP)' : 'Bruise (BR)'}
                     </button>
@@ -2004,7 +2004,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         brokenLocations: { head: false, rArm: false, lArm: false, torso: false, rLeg: false, lLeg: false, all: false },
                       }))
                     }
-                    className="px-2 py-1 rounded text-[11px] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
+                    className="px-2 py-1 text-[11px] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] cursor-pointer"
                     title="Clear all impairments and broken bones"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -2033,14 +2033,14 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         <tr
                           key={loc.key}
                           className={`border-b border-[var(--border-line)] ${
-                            isUnusable ? 'bg-[var(--danger)]/12' : ''
-                          }`}
+ isUnusable ? 'bg-[var(--danger)]/12' : ''
+ }`}
                         >
                           <td className="py-1 px-1.5 font-semibold text-[var(--ink-main)] whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span>{loc.label}</span>
                               {isUnusable && (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-red-600 text-white font-bold">
+                                <span className="text-[9px] px-1 py-0.5 bg-red-600 text-white font-bold">
                                   UNUSABLE
                                 </span>
                               )}
@@ -2083,11 +2083,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                                   onChange={(n) =>
                                     handleEditMatrixCell(matrixMode, loc.key, st, n)
                                   }
-                                  className={`w-12 bg-[var(--bg-well)] border rounded px-1 py-0.5 text-center font-mono text-xs ${
-                                    matrixMode === 'lethal'
-                                      ? 'border-[var(--danger)]/50 text-[var(--danger)]'
-                                      : 'border-[var(--warn)]/50 text-[var(--warn)]'
-                                  }`}
+                                  className={`w-12 bg-[var(--bg-well)] border px-1 py-0.5 text-center font-mono text-xs ${
+ matrixMode === 'lethal'
+ ? 'border-[var(--danger)]/50 text-[var(--danger)]'
+ : 'border-[var(--warn)]/50 text-[var(--warn)]'
+ }`}
                                 />
                               </td>
                             );
@@ -2104,11 +2104,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                                   },
                                 }))
                               }
-                              className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 cursor-pointer ${
-                                isBroken
-                                  ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)] font-bold'
-                                  : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                              }`}
+                              className={`px-1.5 py-0.5 border text-[10px] inline-flex items-center gap-1 cursor-pointer ${
+ isBroken
+ ? 'bg-[var(--warn)]/12 border-[var(--warn)]/50 text-[var(--warn)] font-bold'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
                               title="Broken bone: first 1 pt of lethal impairment takes 4x time to heal (p. 62)"
                             >
                               <Bone className="w-3 h-3" /> {isBroken ? 'BROKEN' : 'OK'}
@@ -2128,8 +2128,8 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         <td
                           key={st}
                           className={`py-1.5 px-1 text-center font-mono ${
-                            derived.globalImpairments[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
-                          }`}
+ derived.globalImpairments[st] < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
+ }`}
                           title={`Global (Head+Torso+All): ${derived.globalImpairments[st]} · All-region sum: ${derived.impairmentTotals[st]}`}
                         >
                           {derived.globalImpairments[st]}
@@ -2148,7 +2148,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             </div>
 
             {/* Stamina/Exertion Loss & Recovery Table (pp. 27, 67) */}
-            <div className="xl:col-span-5 rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+            <div className="xl:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
               <div className="border-b border-[var(--border-line)] pb-2">
                 <h3 className="text-sm font-bold text-[var(--ok)] flex items-center gap-2">
                   <Clock className="w-4 h-4" />
@@ -2161,7 +2161,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
               {/* Stamina Loss & Drug Impairment */}
               <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="rounded-lg border border-[var(--warn)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
+                <div className="border border-[var(--warn)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-[var(--warn)]">Stamina Loss</span>
                     <span className="font-mono text-xs text-[var(--warn)]">-{character.staminaLoss || 0}</span>
@@ -2172,7 +2172,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       onClick={() =>
                         onUpdateInPlay((p) => ({ ...p, staminaLoss: Math.max(0, (p.staminaLoss || 0) - 1) }))
                       }
-                      className="flex-1 py-1 rounded bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px] cursor-pointer"
+                      className="flex-1 py-1 bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 border border-[var(--ok)]/50 text-[var(--ok)] text-[11px] cursor-pointer"
                     >
                       -1 Recover
                     </button>
@@ -2181,7 +2181,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       onClick={() =>
                         onUpdateInPlay((p) => ({ ...p, staminaLoss: (p.staminaLoss || 0) + 1 }))
                       }
-                      className="flex-1 py-1 rounded bg-[var(--warn)]/12 hover:bg-[var(--warn)]/20 border border-[var(--warn)]/50 text-[var(--warn)] text-[11px] cursor-pointer"
+                      className="flex-1 py-1 bg-[var(--warn)]/12 hover:bg-[var(--warn)]/20 border border-[var(--warn)]/50 text-[var(--warn)] text-[11px] cursor-pointer"
                     >
                       +1 Failed STA
                     </button>
@@ -2193,7 +2193,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   )}
                 </div>
 
-                <div className="rounded-lg border border-[var(--accent-sec)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
+                <div className="border border-[var(--accent-sec)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-[var(--accent-sec)]">Drug Impair</span>
                     <span className="font-mono text-xs text-[var(--accent-sec)]">-{character.drugImpairment || 0}</span>
@@ -2204,7 +2204,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       onClick={() =>
                         onUpdateInPlay((p) => ({ ...p, drugImpairment: Math.max(0, (p.drugImpairment || 0) - 1) }))
                       }
-                      className="flex-1 py-1 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] text-[11px] cursor-pointer"
+                      className="flex-1 py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] text-[11px] cursor-pointer"
                     >
                       -1
                     </button>
@@ -2213,7 +2213,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       onClick={() =>
                         onUpdateInPlay((p) => ({ ...p, drugImpairment: (p.drugImpairment || 0) + 1 }))
                       }
-                      className="flex-1 py-1 rounded bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec-soft)] border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] text-[11px] cursor-pointer"
+                      className="flex-1 py-1 bg-[var(--accent-sec-soft)] hover:bg-[var(--accent-sec-soft)] border border-[var(--accent-sec)]/50 text-[var(--accent-sec)] text-[11px] cursor-pointer"
                     >
                       +1 Drug
                     </button>
@@ -2229,7 +2229,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={careCondition}
                     onChange={(e) => setCareCondition(e.target.value as STCareCondition)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                   >
                     <option value="poor">Poor (-10 CON)</option>
                     <option value="fair">Fair (-5 CON)</option>
@@ -2244,7 +2244,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <select
                     value={activityLevel}
                     onChange={(e) => setActivityLevel(e.target.value as STActivityLevel)}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
                   >
                     <option value="resting">Resting / Bedrest (1x)</option>
                     <option value="moderate">Moderate Activity (½ rate / 2x time)</option>
@@ -2261,7 +2261,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                     showZero
                     value={recoveryTL}
                     onChange={(n) => setRecoveryTL(Math.max(1, n))}
-                    className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
+                    className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--accent)]"
                   />
                 </label>
 
@@ -2274,12 +2274,12 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       showZero
                       value={trainedSkill}
                       onChange={(n) => setTrainedSkill(Math.max(0, n))}
-                      className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--ok)]"
+                      className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--ok)]"
                     />
                   </label>
                 ) : (
                   <div className="flex flex-col justify-end">
-                    <div className="bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1 text-[11px] font-mono text-[var(--ok)]">
+                    <div className="bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-[11px] font-mono text-[var(--ok)]">
                       Eff CON: <strong>{recovery.effectiveCon}</strong>
                     </div>
                   </div>
@@ -2287,7 +2287,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               </div>
 
               {/* Recovery Times Readout */}
-              <div className="rounded-lg bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5 text-[11px] font-mono space-y-1">
+              <div className="bg-[var(--bg-well)] border border-[var(--border-line)] p-2.5 text-[11px] font-mono space-y-1">
                 <div className="flex justify-between">
                   <span className="text-[var(--danger)]">Lethal (BP):</span>
                   <span className="text-[var(--ink-main)]">
@@ -2322,35 +2322,35 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('15m')}
-                    className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--accent)] font-semibold cursor-pointer"
+                    className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--accent)] font-semibold cursor-pointer"
                   >
                     +15m
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('1h')}
-                    className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--warn)] font-semibold cursor-pointer"
+                    className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--warn)] font-semibold cursor-pointer"
                   >
                     +1 hr
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('1d')}
-                    className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer"
+                    className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer"
                   >
                     +1 day
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('1w')}
-                    className="py-1.5 rounded bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer"
+                    className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer"
                   >
                     +1 wk
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePassTimeHeal('step')}
-                    className="py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer"
+                    className="py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer"
                     title="Heal 1 step across Stamina, Bruise, Lethal & Drug impairments"
                   >
                     1 Step

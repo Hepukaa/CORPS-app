@@ -338,8 +338,9 @@ export function calcTLPowerUse(inp: TLPowerCalcInput): TLPowerCalcResult {
   const freeUsageCovered = powerUsed <= powerApt;
   const powerBurned = freeUsageCovered ? 0 : Math.min(Math.max(0, Math.round(inp.currentPowAvailable)), powerUsed - powerApt);
 
-  // Recovery: 1 point per half(total) hours (minimum 1 hr)
-  const recoveryHoursPerPoint = Math.max(1, Math.round((totalPow / 2) * 10) / 10);
+  // TimeLords 2e pp. 99-100: Recovery is 1 pt per (30 min × amount burned) = powerBurned / 2 hours (0 if covered by Power Aptitude)
+  const recoveryHoursPerPoint =
+    powerBurned <= 0 ? 0 : Math.max(0.5, Math.round((powerBurned * 0.5) * 10) / 10);
 
   // Base Effect = WIL_margin * Power_used; Modified Effect = Base Effect / max(1, Target_POW)
   const baseEffect = wilMargin * powerUsed;

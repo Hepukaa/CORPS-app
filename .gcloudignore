@@ -2,7 +2,8 @@
 node_modules/
 dev-dist/
 private-docs/
-public/assets/aistudio/*.txt
+public/assets/aistudio/
+dist/assets/aistudio/
 .aistudio/
 coverage/
 *.log

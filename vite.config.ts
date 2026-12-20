@@ -17,6 +17,40 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      // Workaround for vite-plugin-pwa + Vite 8 when HMR is disabled or not yet connected:
+      // vite-plugin-pwa's dev SW bootstrap calls import.meta.hot.send() immediately, throwing
+      // SendBeforeConnectError. Register /dev-sw.js directly via navigator.serviceWorker instead.
+      {
+        name: 'pwa-dev-sw-no-hmr-guard',
+        apply: 'serve',
+        resolveId(id: string) {
+          if (
+            id === '/@vite-plugin-pwa/pwa-entry-point-loaded' ||
+            id === '@vite-plugin-pwa/pwa-entry-point-loaded'
+          ) {
+            return '\0pwa-dev-sw-no-hmr-guard';
+          }
+          return undefined;
+        },
+        load(id: string) {
+          if (id === '\0pwa-dev-sw-no-hmr-guard') {
+            return `export default function registerDevSW() {
+  if (!('serviceWorker' in navigator)) return;
+  const doRegister = () => {
+    navigator.serviceWorker
+      .register('/dev-sw.js?dev-sw', { scope: '/', type: 'module' })
+      .catch(() => {});
+  };
+  if (document.readyState === 'complete') {
+    doRegister();
+  } else {
+    window.addEventListener('load', doRegister, { once: true });
+  }
+}`;
+          }
+          return undefined;
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -65,6 +99,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/auth\/callback(?:\/)?(?:\?|$)/, /^\/api\//],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -112,6 +147,10 @@ export default defineConfig(() => {
             return;
           }
           const distDir = path.resolve(import.meta.dirname, 'dist');
+          const distAiStudioAssets = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distAiStudioAssets)) {
+            fs.rmSync(distAiStudioAssets, {recursive: true, force: true});
+          }
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {

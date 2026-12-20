@@ -8,4 +8,4 @@ coverage/
 !.env.example
 private-docs/
 .aistudio/rulebooks/
-public/assets/aistudio/*.txt
+public/assets/aistudio/

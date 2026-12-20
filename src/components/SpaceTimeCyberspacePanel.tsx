@@ -150,7 +150,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
   return (
     <div className="space-y-4">
       {/* Header & Jack-In Hardware Controls */}
-      <div className="rounded-xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] p-4 space-y-4">
+      <div className="border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-line)] pb-3">
           <div>
             <h3 className="text-sm font-bold text-[var(--accent)] flex items-center gap-2">
@@ -165,18 +165,18 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             <button
               type="button"
               onClick={handleSyncCyberSkillsFromSheet}
-              className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1"
+              className="px-2.5 py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[11px] text-[var(--accent)] flex items-center gap-1"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Sync Sheet Skills
             </button>
             <button
               type="button"
               onClick={() => updateCyb((p) => ({ ...p, jackedIn: !p.jackedIn }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors ${
-                cyb.jackedIn
-                  ? 'bg-cyan-600 hover:bg-cyan-500 border-[var(--accent)]/50 text-white shadow'
-                  : 'bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border-[var(--border-line)] text-[var(--ink-main)]'
-              }`}
+              className={`px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+ cyb.jackedIn
+ ? 'bg-cyan-600 hover:bg-cyan-500 border-[var(--accent)]/50 text-white shadow'
+ : 'bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border-[var(--border-line)] text-[var(--ink-main)]'
+ }`}
             >
               <Power className="w-3.5 h-3.5" />
               {cyb.jackedIn ? 'JACKED IN (LIVE)' : 'JACKED OUT'}
@@ -186,7 +186,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
 
         {/* Hardware Config Row */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-          <label className="flex items-center justify-between gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded-lg px-3 py-2 cursor-pointer">
+          <label className="flex items-center justify-between gap-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-3 py-2 cursor-pointer">
             <div>
               <div className="font-semibold text-[var(--accent)]">Brain Implant</div>
               <div className="text-[10px] text-[var(--ink-muted)]">+2 INT (always active)</div>
@@ -199,17 +199,17 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             />
           </label>
 
-          <label className="flex flex-col gap-1 bg-[var(--bg-well)] border border-[var(--border-line)] rounded-lg px-3 py-2">
+          <label className="flex flex-col gap-1 bg-[var(--bg-well)] border border-[var(--border-line)] px-3 py-2">
             <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Cyberdeck Model</span>
             <input
               type="text"
               value={cyb.deckName}
               onChange={(e) => updateCyb((p) => ({ ...p, deckName: e.target.value }))}
-              className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 text-xs text-[var(--ink-main)]"
+              className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 text-xs text-[var(--ink-main)]"
             />
           </label>
 
-          <label className="flex flex-col gap-1 bg-[var(--bg-well)] border border-[var(--border-line)] rounded-lg px-3 py-2">
+          <label className="flex flex-col gap-1 bg-[var(--bg-well)] border border-[var(--border-line)] px-3 py-2">
             <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
               Deck INT (adds when Jacked In)
             </span>
@@ -219,11 +219,11 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
               showZero
               value={cyb.deckInt}
               onChange={(n) => updateCyb((p) => ({ ...p, deckInt: Math.max(0, n) }))}
-              className="bg-[var(--bg-surface)] border border-[var(--border-line)] rounded px-2 py-1 font-mono text-xs text-[var(--accent)]"
+              className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1 font-mono text-xs text-[var(--accent)]"
             />
           </label>
 
-          <div className="bg-[var(--bg-well)] border border-[var(--accent)]/50 rounded-lg px-3 py-2 flex flex-col justify-center">
+          <div className="bg-[var(--bg-well)] border border-[var(--accent)]/50 px-3 py-2 flex flex-col justify-center">
             <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Effective Cyber INT</div>
             <div className="text-lg font-mono font-bold text-[var(--accent)]">
               {calc.effectiveCyberInt}{' '}
@@ -239,7 +239,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
 
         {/* Computational Load Meter & Mental Speed */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          <div className="lg:col-span-7 rounded-lg bg-[var(--bg-well)] border border-[var(--border-line)] p-3 space-y-2">
+          <div className="lg:col-span-7 bg-[var(--bg-well)] border border-[var(--border-line)] p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[var(--ink-main)]">Computational Load</span>
               <span className="font-mono">
@@ -249,39 +249,39 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                 / {calc.maxLoad} ({calc.loadPct}%) · Free ≤ {calc.unencumberedLoad}
               </span>
             </div>
-            <div className="h-3 rounded-full bg-[var(--bg-well)] overflow-hidden relative">
+            <div className="h-3 bg-[var(--bg-well)] overflow-hidden relative">
               {/* 20% Unencumbered Marker */}
               <div className="absolute top-0 bottom-0 left-[20%] w-0.5 bg-emerald-400/70 z-10" title="20% Unencumbered Threshold" />
               {/* 90% Severe Overload Marker */}
               <div className="absolute top-0 bottom-0 left-[90%] w-0.5 bg-rose-400/80 z-10" title="90% (-80% Mental Speed)" />
               <div
                 className={`h-full transition-all ${
-                  calc.disconnected
-                    ? 'bg-red-600'
-                    : calc.severeOverload
-                      ? 'bg-rose-500'
-                      : calc.loadPct > 20
-                        ? 'bg-amber-500'
-                        : 'bg-cyan-500'
-                }`}
+ calc.disconnected
+ ? 'bg-red-600'
+ : calc.severeOverload
+ ? 'bg-rose-500'
+ : calc.loadPct > 20
+ ? 'bg-amber-500'
+ : 'bg-cyan-500'
+ }`}
                 style={{ width: `${loadBarPct}%` }}
               />
             </div>
 
             {calc.disconnected && (
-              <div className="rounded bg-[var(--danger)]/12 border border-[var(--danger)]/50 px-2.5 py-1.5 text-xs text-[var(--danger)] flex items-center gap-2 font-semibold">
+              <div className="bg-[var(--danger)]/12 border border-[var(--danger)]/50 px-2.5 py-1.5 text-xs text-[var(--danger)] flex items-center gap-2 font-semibold">
                 <AlertOctagon className="w-4 h-4 text-[var(--danger)] shrink-0" />
                 LOAD EXCEEDS 100% ({calc.loadPct}%) — FORCED DISCONNECT FROM CYBERSPACE!
               </div>
             )}
             {calc.severeOverload && (
-              <div className="rounded bg-[var(--danger)]/12 border border-[var(--danger)]/50 px-2.5 py-1.5 text-xs text-[var(--danger)] flex items-center gap-2">
+              <div className="bg-[var(--danger)]/12 border border-[var(--danger)]/50 px-2.5 py-1.5 text-xs text-[var(--danger)] flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-[var(--danger)] shrink-0" />
                 90–100% Overload: Mental Speed reduced by -80% (to {calc.mentalSpeedEff})!
               </div>
             )}
             {calc.simultaneousOverBy > 0 && (
-              <div className="rounded bg-[var(--warn)]/12 border border-[var(--warn)]/50 px-2.5 py-1.5 text-xs text-[var(--warn)] flex items-center gap-2">
+              <div className="bg-[var(--warn)]/12 border border-[var(--warn)]/50 px-2.5 py-1.5 text-xs text-[var(--warn)] flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-[var(--warn)] shrink-0" />
                 Simultaneous Cap Exceeded ({calc.activeCount} active vs {calc.simultaneousCap} INT Apt):{' '}
                 <strong>{calc.simultaneousPenalty}</strong> penalty to all active cyberspace actions!
@@ -289,7 +289,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             )}
           </div>
 
-          <div className="lg:col-span-5 rounded-lg bg-[var(--bg-well)] border border-[var(--border-line)] p-3 flex flex-col justify-between gap-2">
+          <div className="lg:col-span-5 bg-[var(--bg-well)] border border-[var(--border-line)] p-3 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--ink-muted)]">Effective Mental Speed</span>
               <span className="text-base font-mono font-bold text-[var(--accent)]">
@@ -312,11 +312,11 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                   return (
                     <div
                       key={ph}
-                      className={`text-center py-0.5 rounded font-mono text-[10px] border ${
-                        has
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)] font-bold'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-muted)]'
-                      }`}
+                      className={`text-center py-0.5 font-mono text-[10px] border ${
+ has
+ ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)] font-bold'
+ : 'bg-[var(--bg-surface)] border-[var(--border-line)] text-[var(--ink-muted)]'
+ }`}
                     >
                       {ph}
                     </div>
@@ -329,7 +329,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
       </div>
 
       {/* Active Programs & Cyberspace Specializations */}
-      <div className="rounded-xl border border-[var(--border-line)] bg-[var(--bg-surface)] p-4 space-y-3">
+      <div className="border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
           <h4 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-2">
             <Zap className="w-4 h-4 text-[var(--accent)]" />
@@ -352,7 +352,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                       ],
                     }))
                   }
-                  className="px-2 py-0.5 rounded text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] hover:bg-[var(--bg-well)] disabled:opacity-35"
+                  className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--accent)] hover:bg-[var(--bg-well)] disabled:opacity-35"
                 >
                   + {sk}
                 </button>
@@ -368,12 +368,12 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             placeholder="Program or Skill name..."
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            className="sm:col-span-5 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2.5 py-1.5 text-[var(--ink-main)]"
+            className="sm:col-span-5 bg-[var(--bg-well)] border border-[var(--border-line)] px-2.5 py-1.5 text-[var(--ink-main)]"
           />
           <select
             value={newKind}
             onChange={(e) => setNewKind(e.target.value as 'skill' | 'program')}
-            className="sm:col-span-3 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 text-[var(--ink-main)]"
+            className="sm:col-span-3 bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-[var(--ink-main)]"
           >
             <option value="program">Program (degrades -1d6)</option>
             <option value="skill">Cyberspace Skill</option>
@@ -384,12 +384,12 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
             showZero
             value={newLevel}
             onChange={(n) => setNewLevel(Math.max(1, n))}
-            className="sm:col-span-2 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-2 py-1.5 font-mono text-[var(--accent)]"
+            className="sm:col-span-2 bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 font-mono text-[var(--accent)]"
           />
           <button
             type="button"
             onClick={handleAddProgram}
-            className="sm:col-span-2 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-semibold flex items-center justify-center gap-1 py-1.5"
+            className="sm:col-span-2 bg-cyan-700 hover:bg-cyan-600 text-white font-semibold flex items-center justify-center gap-1 py-1.5"
           >
             <Plus className="w-3.5 h-3.5" /> Add
           </button>
@@ -436,11 +436,11 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                     <td className="py-1.5 px-2 font-semibold text-[var(--ink-main)]">{prog.name}</td>
                     <td className="py-1.5 px-1 text-center">
                       <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded border ${
-                          prog.kind === 'program'
-                            ? 'bg-[var(--accent-sec-soft)] border-[var(--accent-sec)]/50 text-[var(--accent-sec)]'
-                            : 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                        }`}
+                        className={`text-[10px] px-1.5 py-0.5 border ${
+ prog.kind === 'program'
+ ? 'bg-[var(--accent-sec-soft)] border-[var(--accent-sec)]/50 text-[var(--accent-sec)]'
+ : 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+ }`}
                       >
                         {prog.kind}
                       </span>
@@ -459,7 +459,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                             ),
                           }));
                         }}
-                        className="w-14 bg-[var(--bg-well)] border border-[var(--border-line)] rounded px-1 py-0.5 text-center font-mono text-[var(--ink-main)]"
+                        className="w-14 bg-[var(--bg-well)] border border-[var(--border-line)] px-1 py-0.5 text-center font-mono text-[var(--ink-main)]"
                       />
                     </td>
                     <td className="py-1.5 px-1 text-center font-mono text-[var(--danger)]">
@@ -477,7 +477,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                           <button
                             type="button"
                             onClick={() => handleDegradeProgram(prog)}
-                            className="px-1.5 py-0.5 rounded bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[var(--danger)] text-[10px]"
+                            className="px-1.5 py-0.5 bg-[var(--danger)]/12 hover:bg-[var(--danger)]/20 border border-[var(--danger)]/50 text-[var(--danger)] text-[10px]"
                             title="Roll -1d6 repeat-use degradation"
                           >
                             <Dices className="w-3 h-3 inline mr-0.5" />-1d6
@@ -486,7 +486,7 @@ export const SpaceTimeCyberspacePanel: React.FC<SpaceTimeCyberspacePanelProps> =
                             <button
                               type="button"
                               onClick={() => handleRepairProgram(prog.id)}
-                              className="px-1.5 py-0.5 rounded bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 border border-[var(--ok)]/50 text-[var(--ok)] text-[10px]"
+                              className="px-1.5 py-0.5 bg-[var(--ok)]/12 hover:bg-[var(--ok)]/12 border border-[var(--ok)]/50 text-[var(--ok)] text-[10px]"
                               title="Restore clean backup"
                             >
                               Reset

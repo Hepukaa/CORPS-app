@@ -186,7 +186,7 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
                 TimeLords 2nd Ed. Psionics &amp; Magic Engine (pp. 99–101)
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                Concentration (INT)(+0) adds to Willpower · Power Aptitude grants free turn usage · Burned Power recovers 1 pt per half(Total POW) hours · Base Effect = WIL_margin × Power_used · Modified Effect = Base Effect / max(1, Target POW).
+                Concentration (INT)(+0) adds to Willpower · Power Aptitude grants free turn usage · Burned Power recovers 1 pt per half(Burned POW) hours · Base Effect = WIL_margin × Power_used · Modified Effect = Base Effect / max(1, Target POW).
               </p>
             </div>
             <button
@@ -325,7 +325,7 @@ export const SpaceTimePowersForgePanel: React.FC<SpaceTimePowersForgePanelProps>
               <div className="p-2.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
                 <div className="text-[10px] text-[var(--ink-muted)]">Burn Recovery Rate</div>
                 <div className="text-sm font-bold font-mono-num text-[var(--ink-main)]">
-                  1 pt / {tlCalc.recoveryHoursPerPoint} hr
+                  {tlCalc.powerBurned === 0 ? 'None (Free)' : `1 pt / ${tlCalc.recoveryHoursPerPoint} hr`}
                 </div>
               </div>
             </div>
