@@ -13,6 +13,7 @@ import {
   HardDrive,
   Lock,
   Megaphone,
+  Pencil,
   RefreshCw,
   Search,
   Shield,
@@ -224,6 +225,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const [annSeverityInput, setAnnSeverityInput] = useState<AnnouncementSeverity>('info');
   const [annTitleInput, setAnnTitleInput] = useState('');
   const [annMessageInput, setAnnMessageInput] = useState('');
+  const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
+  const [editAnnSeverity, setEditAnnSeverity] = useState<AnnouncementSeverity>('info');
+  const [editAnnTitle, setEditAnnTitle] = useState('');
+  const [editAnnMessage, setEditAnnMessage] = useState('');
   const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
 
@@ -1037,6 +1042,67 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
       onToast('Announcement published live to all users.', 'ok');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to publish announcement.', 'err');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleStartEditAnnouncement = (item: SystemAnnouncementRecord) => {
+    if (!canManageAnnouncement) return;
+    setConfirmDeleteAnnId(null);
+    setEditingAnnId(item.id);
+    setEditAnnSeverity(item.severity);
+    setEditAnnTitle(item.title || '');
+    setEditAnnMessage(item.message || '');
+  };
+
+  const handleCancelEditAnnouncement = () => {
+    setEditingAnnId(null);
+    setEditAnnTitle('');
+    setEditAnnMessage('');
+  };
+
+  const handleSaveEditAnnouncement = async (item: SystemAnnouncementRecord) => {
+    if (!canManageAnnouncement) return;
+    const cleanTitle = editAnnTitle.trim().slice(0, 120);
+    const cleanMsg = editAnnMessage.trim().slice(0, 1200);
+    if (!cleanMsg && !cleanTitle) {
+      onToast('Enter an announcement title or message first.', 'err');
+      return;
+    }
+    const finalMessage = cleanMsg || cleanTitle;
+    setBusyMsg('Saving announcement changes…');
+    try {
+      await updateSystemAnnouncement(item.id, {
+        severity: editAnnSeverity,
+        title: cleanTitle,
+        message: finalMessage,
+      });
+      setAnnouncementsList((prev) =>
+        prev.map((a) =>
+          a.id === item.id
+            ? {
+                ...a,
+                severity: editAnnSeverity,
+                title: cleanTitle,
+                message: finalMessage,
+                updatedAtMs: Date.now(),
+              }
+            : a,
+        ),
+      );
+      setEditingAnnId(null);
+      void appendAdminAuditLog({
+        actor: user,
+        actorName: userDisplayName,
+        actorRole: adminCtx.roleLabel,
+        action: 'edit_announcement',
+        summary: `Edited (${editAnnSeverity.toUpperCase()}): ${cleanTitle ? `${cleanTitle}: ` : ''}${finalMessage.slice(0, 100)}`,
+      });
+      onConfigChanged?.();
+      onToast('Announcement updated live.', 'ok');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save announcement edits.', 'err');
     } finally {
       setBusyMsg(null);
     }
@@ -2705,17 +2771,95 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             </span>
                           </div>
 
-                          {item.title && <div className="mt-1.5 font-semibold text-[var(--ink-main)]">{item.title}</div>}
-                          <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--ink-main)]">
-                            {item.message}
-                          </p>
+                          {editingAnnId === item.id ? (
+                            <div className="mt-2 space-y-2 rounded border border-[var(--border-line)] bg-[var(--bg-well)] p-2">
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                                <div>
+                                  <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
+                                    Severity
+                                  </label>
+                                  <select
+                                    value={editAnnSeverity}
+                                    onChange={(e) => setEditAnnSeverity(e.target.value as AnnouncementSeverity)}
+                                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px]"
+                                  >
+                                    <option value="info">Info / Notice</option>
+                                    <option value="warn">Warning</option>
+                                    <option value="alert">Urgent Alert</option>
+                                  </select>
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
+                                    Title (optional)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={120}
+                                    value={editAnnTitle}
+                                    onChange={(e) => setEditAnnTitle(e.target.value)}
+                                    placeholder="Announcement title"
+                                    className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px]"
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <div className="mb-0.5 flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
+                                  <label className="font-medium">Message</label>
+                                  <span className="font-mono">{editAnnMessage.length}/1200</span>
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  maxLength={1200}
+                                  value={editAnnMessage}
+                                  onChange={(e) => setEditAnnMessage(e.target.value)}
+                                  className="w-full rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2 py-1 text-[11px]"
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyMsg)}
+                                  onClick={handleCancelEditAnnouncement}
+                                  className="rounded border border-[var(--border-line)] bg-[var(--bg-card)] px-2.5 py-1 text-[10px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-main)]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyMsg) || (!editAnnMessage.trim() && !editAnnTitle.trim())}
+                                  onClick={() => handleSaveEditAnnouncement(item)}
+                                  className="rounded bg-[var(--accent)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                                >
+                                  Save Changes
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {item.title && <div className="mt-1.5 font-semibold text-[var(--ink-main)]">{item.title}</div>}
+                              <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--ink-main)]">
+                                {item.message}
+                              </p>
+                            </>
+                          )}
 
                           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-line)] pt-2">
                             <span className="text-[10px] text-[var(--ink-muted)]">
                               By <strong>{item.authorName}</strong> ({item.authorRole})
                             </span>
                             {canManageAnnouncement && (
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {editingAnnId !== item.id && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(busyMsg)}
+                                    onClick={() => handleStartEditAnnouncement(item)}
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1 text-[10px] font-medium hover:border-[var(--accent)] disabled:opacity-50"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    Edit
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={Boolean(busyMsg)}

@@ -116,6 +116,7 @@ import {
   makeDefaultCharacter,
   normalizeTraitCostMod,
   resolveAgingConfig,
+  resolveArmorSoak,
   sanitizeEquipmentAmmo,
 } from './engine/characterMath';
 import {
@@ -4380,7 +4381,7 @@ function WorkbenchApp() {
                 chargeTo: it.chargeTo || 'free',
                 monthlyCostCr: Number.isFinite(Number(it.monthlyCostCr)) ? Number(it.monthlyCostCr) : 0,
                 chargeMonthlyTo: it.chargeMonthlyTo === 'income' ? 'income' : 'none',
-                soak: it.soak !== undefined ? it.soak : it.av || 0,
+                soak: resolveArmorSoak(it),
                 bt: it.bt !== undefined ? it.bt : 0,
                 weaponAv: Number.isFinite(Number(it.weaponAv)) ? Number(it.weaponAv) : 0,
               })),

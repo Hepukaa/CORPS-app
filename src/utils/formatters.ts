@@ -18,6 +18,7 @@ import {
   formatTraitCostModLabel,
   getItemCoveredLimbs,
   normalizeTraitCostMod,
+  resolveArmorSoak,
   resolveItemReadiness,
 } from '../engine/characterMath';
 import {
@@ -1285,7 +1286,7 @@ function buildWeaponLine(
   } else if (it.clip) {
     parts.push(`Clip ${it.clip}`);
   }
-  const soakVal = it.soak !== undefined ? it.soak : it.av;
+  const soakVal = resolveArmorSoak(it);
   const btVal = it.bt ?? 0;
   if (soakVal > 0 || btVal > 0) parts.push(`AV ${soakVal}/${btVal}${it.hardened ? 'H' : ''}`);
   else if (it.weaponAv && it.weaponAv > 0) parts.push(`AV ${it.weaponAv}`);

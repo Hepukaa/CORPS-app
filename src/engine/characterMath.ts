@@ -1029,8 +1029,22 @@ export interface CorpsHitResult {
  * - Automatic Location Impairment Modifiers: Head −1, Limbs +1, Torso/Abdomen/Whole Body 0 (unless overridden).
  * - Per-hit max Impairment: +10 Head, +5 all other locations (including Whole Body).
  * - Lethal stacking: tracks maxLt; hits <= maxLt add +1 LT; hits > maxLt become dmg + priorSmaller + 1.
- * - Pain Tolerance reduces Non-Lethal damage up to WIL Aptitude.
+ * - Pain Tolerance reduces Non-Lethal Impairment (up to WIL Aptitude), without erasing Non-Lethal damage taken.
  */
+export function resolveArmorSoak(it: {
+  soak?: number | null;
+  bt?: number | null;
+  av?: number | null;
+}): number {
+  if (it.soak !== undefined && it.soak !== null && Number.isFinite(Number(it.soak))) {
+    return Math.max(0, Number(it.soak) || 0);
+  }
+  const av = Math.max(0, Number(it.av) || 0);
+  const bt = Math.max(0, Number(it.bt) || 0);
+  if (bt > 0 && av >= bt) return Math.max(0, av - bt);
+  return av;
+}
+
 export function applyCorpsHitToLocation(
   cur: HitLocationDamage,
   locKey: HitLocKey,
@@ -1078,7 +1092,8 @@ export function applyCorpsHitToLocation(
       : curNl + curLt > 0
         ? Math.min(10, Math.max(1, curNl + curLt + locMod))
         : 0;
-  const curLethalImp = Math.max(0, curImp - curNl);
+  const curNlImp = Math.max(0, curNl - painIgnore);
+  const curLethalImp = Math.max(0, curImp - curNlImp);
   const curMaxLethalImp =
     cur.maxLethalImp ??
     (curLt > 0 ? Math.min(locCap, Math.max(1, curMaxLt + locMod)) : 0);
@@ -1101,7 +1116,8 @@ export function applyCorpsHitToLocation(
   const damageMode: 'lethal' | 'non_lethal' | 'combination' =
     opts.damageMode ?? (opts.isLethal ? 'lethal' : 'non_lethal');
   const afterSoak = Math.max(0, rawDv - effSoak);
-  const scaledPen = Math.max(0, Math.round(afterSoak * toughMult));
+  // Nearest integer rounding (0.5 rounds up, <0.5 rounds down; toFixed(6) avoids IEEE-754 float drift)
+  const scaledPen = Math.max(0, Math.round(Number((afterSoak * toughMult).toFixed(6))));
 
   let lethalPen = 0;
   let nlPen = 0;
@@ -1118,13 +1134,15 @@ export function applyCorpsHitToLocation(
     nlPen = scaledPen;
   }
 
-  const effectiveNl = Math.max(0, nlPen - painIgnore);
+  // Pain Tolerance reduces NL impairment / shock (up to WIL Aptitude), NOT the NL damage inflicted
+  const painIgnoredOnHit = Math.min(nlPen, painIgnore);
+  const nlForImp = Math.max(0, nlPen - painIgnoredOnHit);
 
-  if (lethalPen <= 0 && effectiveNl <= 0) {
+  if (lethalPen <= 0 && nlPen <= 0) {
     const stoppedNote =
-      nlPen > 0 && effectiveNl === 0
-        ? `Pain Tolerance ignored all ${nlPen} NL.`
-        : `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}${damageMode === 'lethal' && effBt > 0 ? ` / B.T. ${effBt}` : ''}).`;
+      afterSoak <= 0
+        ? `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}).`
+        : `Stopped after Toughness (×${toughMult}: ${afterSoak} → 0).`;
     return {
       next: { ...cur, nl: curNl, lt: curLt, imp: curImp, maxLt: curMaxLt, maxLethalImp: curMaxLethalImp, turnShock: curShock },
       dmgAfterArmor: 0,
@@ -1180,22 +1198,25 @@ export function applyCorpsHitToLocation(
     }
   }
 
-  // Apply Non-Lethal / Blunt Trauma portion (if any)
-  if (effectiveNl > 0) {
-    nlGain = Math.max(1, Math.ceil(effectiveNl / 10));
+  // Apply Non-Lethal / Blunt Trauma portion (if any): record NL damage boxes regardless of Pain Tolerance
+  if (nlPen > 0) {
+    nlGain = Math.max(1, Math.ceil(nlPen / 10));
     const room = Math.max(0, 10 - nextLt);
     nextNl = Math.min(room, nextNl + nlGain);
   }
 
-  // CORPS p. 47: Turn impairment applies location modifier ONCE to the combined (LT + NL) total, not per component.
-  const lastingFromHit = (lethalPen > 0 ? cappedLtImp : 0) + nlGain;
+  // CORPS p. 47 & p. 23: Turn impairment applies location modifier ONCE to (LT + effective NL for Imp)
+  const prevNlImpTotal = Math.max(0, curNl - painIgnore);
+  const nextNlImpTotal = Math.max(0, nextNl - painIgnore);
+  const nlLastingImpFromHit = Math.max(0, nextNlImpTotal - prevNlImpTotal);
+  const lastingFromHit = (lethalPen > 0 ? cappedLtImp : 0) + nlLastingImpFromHit;
   const totalTurnImp =
-    lethalPen > 0 || effectiveNl > 0
+    lethalPen > 0 || nlForImp > 0
       ? Math.min(
           locCap,
           Math.max(
             lethalPen > 0 ? 1 : 0,
-            lethalPen + effectiveNl + locMod + (lethalPen > 0 ? ammoImpMod : 0)
+            lethalPen + nlForImp + locMod + (lethalPen > 0 ? ammoImpMod : 0)
           )
         )
       : 0;
@@ -1204,18 +1225,20 @@ export function applyCorpsHitToLocation(
     nextShock = Math.max(nextShock, shockFromHit);
   }
 
-  const nextImp = Math.min(10, nextLethalImp + nextNl);
+  const nextImp = Math.min(10, nextLethalImp + nextNlImpTotal);
   const brokenBone = locKey !== 'head' && locKey !== 'wholeBody' && nextLt > 5;
   const ampFatal = nextLt >= 10;
   const appliedAs: CorpsHitResult['appliedAs'] =
-    lethalPen > 0 && effectiveNl > 0 ? 'both' : lethalPen > 0 ? 'lt' : 'nl';
+    lethalPen > 0 && nlPen > 0 ? 'both' : lethalPen > 0 ? 'lt' : 'nl';
 
   const summaryParts: string[] = [];
   if (lethalPen > 0) {
     summaryParts.push(`Lethal ${lethalPen}LT (Imp +${cappedLtImp}) → LT ${curLt}→${nextLt} (Max ${nextMaxLt})`);
   }
-  if (effectiveNl > 0) {
-    summaryParts.push(`NL ${effectiveNl} → NL ${curNl}→${nextNl}${shockFromHit > 0 ? ` (+${shockFromHit} shock, turn Imp ${totalTurnImp})` : ''}`);
+  if (nlPen > 0) {
+    const ptNote = painIgnoredOnHit > 0 ? `, Pain Tol ignored ${painIgnoredOnHit} NL imp` : '';
+    const shockNote = shockFromHit > 0 ? ` (+${shockFromHit} shock, turn Imp ${totalTurnImp})` : '';
+    summaryParts.push(`NL ${nlPen} → NL ${curNl}→${nextNl}${shockNote}${ptNote ? ` (${ptNote.slice(2)})` : ''}`);
   }
   summaryParts.push(`Imp ${nextImp}`);
   if (ampFatal) summaryParts.push('[Amp/Fatal]');
@@ -1232,7 +1255,7 @@ export function applyCorpsHitToLocation(
       maxLethalImp: nextMaxLethalImp,
       turnShock: nextShock,
     },
-    dmgAfterArmor: cappedLtImp + effectiveNl,
+    dmgAfterArmor: cappedLtImp + nlPen,
     appliedAs,
     addedNl: nextNl - curNl,
     addedLt: nextLt - curLt,
@@ -3235,7 +3258,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
           equipSoak = Math.max(equipSoak, Number(z.soak) || 0);
           equipBt = Math.max(equipBt, Number(z.bt) || 0);
         } else if (Array.isArray(it.coveredLimbs) && meta.key !== 'wholeBody' && it.coveredLimbs.includes(meta.key)) {
-          const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
+          const sVal = resolveArmorSoak(it);
           const bVal = Number(it.bt) || 0;
           if (sVal > 0 || bVal > 0) {
             equipSoak = Math.max(equipSoak, sVal);
@@ -3245,7 +3268,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
         continue;
       }
       if (!Array.isArray(it.coveredLimbs) && !meta.slots.includes(it.slot)) continue;
-      const sVal = it.soak !== undefined ? Number(it.soak) || 0 : Number(it.av) || 0;
+      const sVal = resolveArmorSoak(it);
       const bVal = Number(it.bt) || 0;
       if (sVal > 0 || bVal > 0) {
         equipSoak = Math.max(equipSoak, sVal);
@@ -4579,7 +4602,7 @@ export function calcIncomingHit(inp: {
   }
 
   const afterSoak = Math.max(0, rawDv - effSoak);
-  const scaledPen = Math.max(0, Math.round(afterSoak * toughMult));
+  const scaledPen = Math.max(0, Math.round(Number((afterSoak * toughMult).toFixed(6))));
 
   let lethal = 0;
   let nonLethal = 0;
@@ -4641,26 +4664,27 @@ export function calcIncomingHit(inp: {
   }
 
   // Non-Lethal Impairment & Pain Tolerance (Core pp. 23, 27, 47):
-  // Pain Tolerance ignores up to WIL Aptitude points of Non-Lethal damage on any attack (reducing lasting NL, turn shock, and KO check).
+  // Pain Tolerance ignores up to WIL Aptitude points of Non-Lethal Impairment/Stun, NOT the NL damage inflicted.
   const painIgnore = inp.hasPainTolerance ? wilApt : 0;
   const painIgnored = Math.min(nonLethal, painIgnore);
-  const effNonLethal = Math.max(0, nonLethal - painIgnored);
-  const nlLastingImp = effNonLethal > 0 ? Math.min(maxLocImp, Math.ceil(effNonLethal / 10)) : 0;
+  const effNonLethalForImp = Math.max(0, nonLethal - painIgnored);
+  const nlLastingImpRaw = nonLethal > 0 ? Math.min(maxLocImp, Math.ceil(nonLethal / 10)) : 0;
+  const nlLastingImp = Math.max(0, nlLastingImpRaw - painIgnore);
 
-  // CORPS p. 47: Location modifier applies ONCE to total (LT + NL) turn impairment, not separately per component
+  // CORPS p. 47: Location modifier applies ONCE to total (LT + effective NL) turn impairment, not separately per component
   const totalImp = Math.min(maxLocImp, lethalImp + nlLastingImp);
   const combinedTurnImp =
-    lethal > 0 || effNonLethal > 0
+    lethal > 0 || effNonLethalForImp > 0
       ? Math.min(
           maxLocImp,
           Math.max(
             lethal > 0 ? 1 : 0,
-            lethal + effNonLethal + locImpMod + (lethal > 0 ? atkImpMod : 0)
+            lethal + effNonLethalForImp + locImpMod + (lethal > 0 ? atkImpMod : 0)
           )
         )
       : 0;
   const turnImpairment = Math.min(maxLocImp, Math.max(totalImp, combinedTurnImp));
-  const nlTurnImp = effNonLethal > 0 ? Math.max(nlLastingImp, turnImpairment - lethalImp) : 0;
+  const nlTurnImp = effNonLethalForImp > 0 ? Math.max(nlLastingImp, turnImpairment - lethalImp) : 0;
 
   // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
   // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
@@ -4707,14 +4731,14 @@ export function calcIncomingHit(inp: {
   // Knockout / Stun Difficulty (Core pp. 46, 50 & Exp p. 14):
   // 2 * evFatalEquivalent of the LARGEST of effective NL (after Pain Tolerance) or Lethal taken (Groin uses Head's +1 mod);
   // capped at 8 (limbs), 10 (torso/abdomen/wholeBody), 12 (head or groin).
-  const largestDmg = Math.max(lethal, effNonLethal);
+  const largestDmg = Math.max(lethal, effNonLethalForImp);
   const koHeadOrGroin =
     inp.locationKey === 'head' ||
     inp.calledShot === 'groin' ||
     inp.calledShot === 'throat' ||
     inp.calledShot === 'eye';
   const koLocMod = koHeadOrGroin ? 1 : isLimb ? -1 : 0;
-  const koAtkMod = lethal >= effNonLethal && lethal > 0 ? atkEvFatalMod : 0;
+  const koAtkMod = lethal >= effNonLethalForImp && lethal > 0 ? atkEvFatalMod : 0;
   const evFatalEquivalent = largestDmg > 0 ? Math.max(0, largestDmg + koLocMod + koAtkMod) : 0;
   const koCap = koHeadOrGroin ? 12 : isLimb ? 8 : 10;
   const koDiff = evFatalEquivalent > 0 ? Math.min(koCap, 2 * evFatalEquivalent) : 0;
@@ -4729,7 +4753,7 @@ export function calcIncomingHit(inp: {
     effSoak,
     effBt,
     lethal,
-    nonLethal: effNonLethal,
+    nonLethal,
     rawNonLethal: nonLethal,
     lethalImp,
     nlLastingImp,

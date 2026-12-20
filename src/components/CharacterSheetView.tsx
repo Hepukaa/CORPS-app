@@ -94,6 +94,7 @@ import {
   normalizeManualHitLocEdit,
   parseClipToAmmoState,
   parseToughnessAndPainTraits,
+  resolveArmorSoak,
   resolveItemReadiness,
   savedBuildToEquipment,
   scaleBodyForSizeChange,
@@ -443,7 +444,7 @@ function inferEquipActiveSlot(item: CharEquipmentItem, excludeWeaponHand = false
   if (item.slot && item.slot !== 'stowed' && (!excludeWeaponHand || item.slot !== 'weapon_hand')) {
     return item.slot;
   }
-  const soakVal = item.soak !== undefined ? item.soak : item.av;
+  const soakVal = resolveArmorSoak(item);
   const btVal = item.bt ?? 0;
   const hasArmor = soakVal > 0 || btVal > 0 || Boolean(item.locArmor && Object.keys(item.locArmor).length > 0);
   if (hasArmor) {
@@ -1763,10 +1764,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           [locKey]: res.next,
         },
         bleedingWounds: updatedBleeders,
-        cumulativeLethalTaken:
-          res.addedLt > 0
-            ? Math.max(0, (prev.cumulativeLethalTaken || 0) + res.addedLt)
-            : prev.cumulativeLethalTaken,
       };
     });
     const lbl = HIT_LOCATION_META.find((m) => m.key === locKey)?.label || locKey;
@@ -1962,7 +1959,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             maxLt: Math.max(curWb.maxLt || 0, 1),
           },
         },
-        cumulativeLethalTaken: Math.max(0, (prev.cumulativeLethalTaken || 0) + 1),
         survivalState: nextSurv,
       };
     });
@@ -2415,6 +2411,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
       const locCap = getHitLocPerHitCap(loc);
       const locMod = getHitLocImpMod(loc);
+      const wilApt = Math.max(1, Math.round((Number(prev.attrs?.WIL) || 4) / 4));
+      const { painToleranceIgnore: painIgnore } = parseToughnessAndPainTraits(prev.advDisads, wilApt);
       const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
       const curNl = Math.max(0, Math.min(10 - curLt, Math.round(cur.nl || 0)));
       const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(10, curLt) : 0);
@@ -2424,7 +2422,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           : curNl + curLt > 0
             ? Math.min(10, Math.max(1, curNl + curLt + locMod))
             : 0;
-      const curLethalImp = Math.max(0, curImp - curNl);
+      const curNlImp = Math.max(0, curNl - painIgnore);
+      const curLethalImp = Math.max(0, curImp - curNlImp);
       const curMaxLethalImp =
         cur.maxLethalImp ??
         (curLt > 0 ? Math.min(locCap, Math.max(1, curMaxLt + locMod)) : 0);
@@ -2435,7 +2434,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       let nextLethalImp = curLethalImp;
       let nextMaxLethalImp = curMaxLethalImp;
       let hitLtImp = 0;
-      let nlInc = 0;
 
       const hitLethalImpVal =
         addLethalImp !== undefined
@@ -2475,10 +2473,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         nextNl = Math.max(0, Math.min(nextNl, 10 - nextLt));
       }
       if (addNl > 0) {
-        nlInc = Math.max(1, Math.ceil(addNl / 10));
+        const nlInc = Math.max(1, Math.ceil(addNl / 10));
         nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
       }
-      const lastingFromHit = hitLtImp + nlInc;
+      const nextNlImp = Math.max(0, nextNl - painIgnore);
+      const nlLastingFromHit = Math.max(0, nextNlImp - curNlImp);
+      const lastingFromHit = hitLtImp + nlLastingFromHit;
       const effTurnImp = turnImp !== undefined ? turnImp : addImp;
       const extraShock = addNl > 0 ? Math.max(0, Math.min(locCap, effTurnImp) - lastingFromHit) : 0;
       const nextShock = Math.min(10, Math.max(0, Math.max(cur.turnShock || 0, extraShock)));
@@ -2502,7 +2502,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             ...cur,
             nl: nextNl,
             lt: nextLt,
-            imp: Math.min(10, nextLethalImp + nextNl),
+            imp: Math.min(10, nextLethalImp + nextNlImp),
             exactImp: true,
             maxLt: nextMaxLt,
             maxLethalImp: nextMaxLethalImp,
@@ -2511,10 +2511,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         },
         bleedingWounds: newBleeder ? [...updatedBleeders, newBleeder] : updatedBleeders,
         injuries: brokenNote ? [...prev.injuries, brokenNote] : prev.injuries,
-        cumulativeLethalTaken:
-          addLt > 0
-            ? Math.max(0, (prev.cumulativeLethalTaken || 0) + Math.max(0, nextLt - curLt))
-            : prev.cumulativeLethalTaken,
       };
     });
   };
@@ -6712,7 +6708,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 ) : (
                   <div className="divide-y divide-[var(--border-line)] max-h-[560px] overflow-y-auto">
                     {character.equipment.map((it) => {
-                      const soakVal = it.soak !== undefined ? it.soak : it.av;
+                      const soakVal = resolveArmorSoak(it);
                       const btVal = it.bt ?? 0;
                       const bits: string[] = [];
                       if (it.isShield && it.shieldBlockBonus) bits.push(`+${it.shieldBlockBonus} Block/Parry`);
@@ -7845,6 +7841,54 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               >
                                 ×
                               </button>
+                              {(() => {
+                                const { toughnessMult: tMult, painToleranceIgnore: pIgn } = parseToughnessAndPainTraits(
+                                  character.advDisads,
+                                  derived.attrApt.WIL
+                                );
+                                const effSk =
+                                  quickHitAmmo === 'ap'
+                                    ? Math.floor(loc.soak / 2)
+                                    : quickHitAmmo === 'hp'
+                                      ? Math.ceil(loc.soak * 1.5)
+                                      : loc.soak;
+                                const effB =
+                                  quickHitAmmo === 'ap'
+                                    ? Math.floor(loc.bt / 2)
+                                    : quickHitAmmo === 'hp'
+                                      ? Math.ceil(loc.bt * 1.5)
+                                      : loc.bt;
+                                const curHitState = character.hitLocs[loc.key] || {
+                                  nl: 0,
+                                  lt: 0,
+                                  imp: 0,
+                                  manualArmor: 0,
+                                  modSoak: 0,
+                                  modBt: 0,
+                                };
+                                const preview = applyCorpsHitToLocation(curHitState, loc.key, {
+                                  rawDv: quickHitDv,
+                                  isLethal: quickHitMode !== 'nl',
+                                  damageMode:
+                                    quickHitMode === 'lt'
+                                      ? 'lethal'
+                                      : quickHitMode === 'nl'
+                                        ? 'non_lethal'
+                                        : 'combination',
+                                  ammoMode: quickHitAmmo,
+                                  soak: loc.soak,
+                                  bt: loc.bt,
+                                  toughnessMult: tMult,
+                                  painToleranceIgnore: pIgn,
+                                });
+                                return (
+                                  <div className="w-full text-[10px] font-mono-num text-[var(--ink-main)] bg-[var(--bg-surface)]/80 border border-[var(--border-line)] px-1.5 py-0.5">
+                                    Eff {effSk} Sk/{effB} BT
+                                    {tMult !== 1 ? ` · ×${tMult}` : ''}
+                                    {pIgn > 0 ? ` · PT ${pIgn}` : ''} → {preview.summary}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>
@@ -11396,7 +11440,7 @@ const EquipmentItemCard: React.FC<{
 }) => {
   const [editingStats, setEditingStats] = useState(false);
   const [sizeCalcOpen, setSizeCalcOpen] = useState(false);
-  const soakVal = item.soak !== undefined ? item.soak : item.av;
+  const soakVal = resolveArmorSoak(item);
   const btVal = item.bt ?? 0;
   const resolvedImage =
     item.imageData || (item.sourceBuildId ? allBuilds.find((b) => b.id === item.sourceBuildId)?.imageData || '' : '');
