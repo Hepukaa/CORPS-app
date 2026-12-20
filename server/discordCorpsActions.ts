@@ -36,7 +36,9 @@ interface HitLocDamageState {
   nl: number;
   lt: number;
   imp: number;
+  exactImp?: boolean;
   maxLt?: number;
+  maxLethalImp?: number;
   turnShock?: number;
   ltHealProgress?: number;
   manualArmor?: number;
@@ -149,6 +151,13 @@ export interface PendingCorpsUpdate {
   corpsStateJson: string;
 }
 
+export interface PendingChannelDefault {
+  channelId: string;
+  discordUserId: string;
+  charId: string;
+  selectedAtMs: number;
+}
+
 export interface DiscordCorpsActionResult {
   ok: boolean;
   mutated: boolean;
@@ -171,6 +180,8 @@ declare global {
   // eslint-disable-next-line no-var
   var __corpsDiscordPendingUpdates: Map<string, PendingCorpsUpdate[]> | undefined;
   // eslint-disable-next-line no-var
+  var __corpsDiscordPendingChannelDefaults: Map<string, PendingChannelDefault[]> | undefined;
+  // eslint-disable-next-line no-var
   var __corpsDiscordOverlayHydrated: boolean | undefined;
 }
 
@@ -179,6 +190,10 @@ const overlayStore: Map<string, CorpsOverlayEntry> =
 
 const pendingUpdatesStore: Map<string, PendingCorpsUpdate[]> =
   globalThis.__corpsDiscordPendingUpdates ?? (globalThis.__corpsDiscordPendingUpdates = new Map());
+
+const pendingChannelDefaultsStore: Map<string, PendingChannelDefault[]> =
+  globalThis.__corpsDiscordPendingChannelDefaults ??
+  (globalThis.__corpsDiscordPendingChannelDefaults = new Map());
 
 function hydrateOverlayOnce(): void {
   if (globalThis.__corpsDiscordOverlayHydrated) return;
@@ -190,6 +205,7 @@ function hydrateOverlayOnce(): void {
     const parsed = JSON.parse(raw) as {
       overlays?: Record<string, CorpsOverlayEntry>;
       pending?: Record<string, PendingCorpsUpdate[]>;
+      channelDefaults?: Record<string, PendingChannelDefault[]>;
     };
     if (parsed.overlays && typeof parsed.overlays === 'object') {
       for (const [k, v] of Object.entries(parsed.overlays).slice(0, MAX_OVERLAYS)) {
@@ -202,6 +218,13 @@ function hydrateOverlayOnce(): void {
       for (const [k, arr] of Object.entries(parsed.pending).slice(0, MAX_OVERLAYS)) {
         if (Array.isArray(arr)) {
           pendingUpdatesStore.set(k, arr.slice(-MAX_PENDING_PER_LINK));
+        }
+      }
+    }
+    if (parsed.channelDefaults && typeof parsed.channelDefaults === 'object') {
+      for (const [k, arr] of Object.entries(parsed.channelDefaults).slice(0, MAX_OVERLAYS)) {
+        if (Array.isArray(arr)) {
+          pendingChannelDefaultsStore.set(k, arr.slice(-MAX_PENDING_PER_LINK));
         }
       }
     }
@@ -218,7 +241,11 @@ function persistOverlay(): void {
     for (const [k, arr] of pendingUpdatesStore.entries()) {
       if (arr.length > 0) pending[k] = arr.slice(-MAX_PENDING_PER_LINK);
     }
-    fs.writeFileSync(OVERLAY_FILE, JSON.stringify({ overlays, pending }), 'utf8');
+    const channelDefaults: Record<string, PendingChannelDefault[]> = {};
+    for (const [k, arr] of pendingChannelDefaultsStore.entries()) {
+      if (arr.length > 0) channelDefaults[k] = arr.slice(-MAX_PENDING_PER_LINK);
+    }
+    fs.writeFileSync(OVERLAY_FILE, JSON.stringify({ overlays, pending, channelDefaults }), 'utf8');
   } catch {
     // Non-fatal
   }
@@ -315,6 +342,34 @@ export function ackPendingCorpsUpdatesForLinkKey(linkKey: string, mutationIds: s
   const removed = existing.length - next.length;
   if (next.length === 0) pendingUpdatesStore.delete(linkKey);
   else pendingUpdatesStore.set(linkKey, next);
+  if (removed > 0) persistOverlay();
+  return removed;
+}
+
+export function queuePendingChannelDefault(linkKey: string, entry: PendingChannelDefault): void {
+  if (!linkKey || !entry?.channelId || !entry?.discordUserId || !entry?.charId) return;
+  hydrateOverlayOnce();
+  const existing = pendingChannelDefaultsStore.get(linkKey) || [];
+  const filtered = existing.filter((item) => item.channelId !== entry.channelId);
+  filtered.push(entry);
+  pendingChannelDefaultsStore.set(linkKey, filtered.slice(-MAX_PENDING_PER_LINK));
+  persistOverlay();
+}
+
+export function getPendingChannelDefaultsForLinkKey(linkKey: string): PendingChannelDefault[] {
+  hydrateOverlayOnce();
+  return [...(pendingChannelDefaultsStore.get(linkKey) || [])];
+}
+
+export function ackPendingChannelDefaultsForLinkKey(linkKey: string, channelIds: string[]): number {
+  hydrateOverlayOnce();
+  const existing = pendingChannelDefaultsStore.get(linkKey);
+  if (!existing || existing.length === 0) return 0;
+  const idSet = new Set(channelIds);
+  const next = existing.filter((item) => !idSet.has(item.channelId));
+  const removed = existing.length - next.length;
+  if (next.length === 0) pendingChannelDefaultsStore.delete(linkKey);
+  else pendingChannelDefaultsStore.set(linkKey, next);
   if (removed > 0) persistOverlay();
   return removed;
 }
@@ -747,7 +802,7 @@ function rebuildUpdatedCorpsEmbedAndText(
           ? 'LLeg'
           : 'Body';
       armorTraumaParts.push(
-        `${shortLbl}: ${arm.soak}/${arm.bt}${lt || nl ? ` (${lt}L/${nl}NL)` : ''}${imp ? ` -${imp}` : ''}`,
+        `${shortLbl}: ${arm.soak}/${arm.bt}${lt || nl ? ` (${lt}LT/${nl}NL)` : ''}${imp ? ` -${imp}` : ''}`,
       );
     }
   }
@@ -963,7 +1018,7 @@ function parseDamageArgs(rawArgs: string): {
     return {
       ok: false,
       error:
-        'Usage: `damage <DV> <type> <location> [AP|HP]`\nExamples: `!corps dam 10 L 3 ap` · `!corps dam 8 nl head` · `!corps dam 12 comb rleg hp`',
+        'Usage: `damage <DV> <type> <location> [AP|HP]`\nExamples: `!corps dam 10 LT 3 ap` · `!corps dam 8 nl head` · `!corps dam 12 comb rleg hp`',
     };
   }
   const dv = Number(tokens[0]);
@@ -981,7 +1036,7 @@ function parseDamageArgs(rawArgs: string): {
   if (!dmgType) {
     return {
       ok: false,
-      error: `Unknown damage type \`${typeStr}\`. Use \`L\`/\`Lethal\`, \`NL\`/\`Non-Lethal\`, or \`Comb\`/\`Combination\`.`,
+      error: `Unknown damage type \`${typeStr}\`. Use \`LT\`/\`Lethal\`, \`NL\`/\`Non-Lethal\`, or \`Comb\`/\`Combination\`.`,
     };
   }
 
@@ -1217,23 +1272,52 @@ export function executeDiscordCorpsDamage(
   const prevLt = Math.max(0, safeParseNum(prevLoc.lt, 0));
   const prevNl = Math.max(0, safeParseNum(prevLoc.nl, 0));
   const prevMaxLt = Math.max(0, safeParseNum(prevLoc.maxLt, prevLt));
+  const prevImp =
+    prevLoc.exactImp && Number.isFinite(Number(prevLoc.imp))
+      ? Math.max(0, safeParseNum(prevLoc.imp, 0))
+      : prevLt + prevNl > 0
+        ? Math.min(10, Math.max(1, prevLt + prevNl + locCfg.impMod))
+        : 0;
+  const prevLethalImp = Math.max(0, prevImp - prevNl);
+  const prevMaxLethalImp = Math.max(
+    0,
+    safeParseNum(
+      prevLoc.maxLethalImp,
+      prevLt > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, prevMaxLt + locCfg.impMod)) : 0,
+    ),
+  );
 
   let nextLt = prevLt;
   let nextMaxLt = prevMaxLt;
+  let nextLethalImp = prevLethalImp;
+  let nextMaxLethalImp = prevMaxLethalImp;
   let nextNl = prevNl;
 
-  // Store lethal impairment (hitLethalImp) in hitLocs.lt so nl + lt === imp matches the web sheet!
+  // Store actual lethal damage in hitLocs.lt and location/ammo-modified impairment in hitLocs.imp
   if (lethalTaken > 0) {
+    const hitLtActual = Math.min(10, lethalTaken);
     if (prevLt <= 0) {
-      nextLt = Math.min(10, hitLethalImp);
-      nextMaxLt = hitLethalImp;
-    } else if (hitLethalImp > prevMaxLt) {
+      nextLt = hitLtActual;
+      nextMaxLt = hitLtActual;
+    } else if (hitLtActual > prevMaxLt) {
       const priorExtra = Math.max(0, prevLt - prevMaxLt);
-      nextMaxLt = hitLethalImp;
-      nextLt = Math.min(10, hitLethalImp + priorExtra + 1);
+      nextMaxLt = hitLtActual;
+      nextLt = Math.min(10, hitLtActual + priorExtra + 1);
     } else {
       nextLt = Math.min(10, prevLt + 1);
     }
+
+    if (prevLethalImp <= 0) {
+      nextLethalImp = Math.min(10, hitLethalImp);
+      nextMaxLethalImp = hitLethalImp;
+    } else if (hitLethalImp > prevMaxLethalImp) {
+      const priorExtraImp = Math.max(0, prevLethalImp - prevMaxLethalImp);
+      nextMaxLethalImp = hitLethalImp;
+      nextLethalImp = Math.min(10, hitLethalImp + priorExtraImp + 1);
+    } else {
+      nextLethalImp = Math.min(10, prevLethalImp + 1);
+    }
+
     if (nextNl + nextLt > 10) {
       nextNl = Math.max(0, 10 - nextLt);
     }
@@ -1243,7 +1327,7 @@ export function executeDiscordCorpsDamage(
     nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlLastingImp);
   }
 
-  const nextImp = Math.min(10, nextLt + nextNl);
+  const nextImp = Math.min(10, nextLethalImp + nextNl);
   const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShockExtra));
 
   if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlEffective > 0)) {
@@ -1255,8 +1339,10 @@ export function executeDiscordCorpsDamage(
     lt: nextLt,
     nl: nextNl,
     maxLt: nextMaxLt,
+    maxLethalImp: nextMaxLethalImp,
     turnShock: nextTurnShock,
     imp: nextImp,
+    exactImp: true,
   };
   state.hitLocs = hitLocs;
   state.cumulativeLethalTaken = safeParseNum(state.cumulativeLethalTaken, 0) + lethalTaken;
@@ -1286,7 +1372,7 @@ export function executeDiscordCorpsDamage(
       ? `Turn Imp **-${hitTurnImp}** → Lasting **-${hitLastingImp}**`
       : `Hit Imp **-${hitLastingImp}**`;
   details.push(
-    `**Applied Trauma:** **${lethalTaken}L** / **${nlEffective}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} NL)` : ''} · ${impDetail} → Loc now **${nextLt}L / ${nextNl}NL** (Imp **-${nextImp}**)`,
+    `**Applied Trauma:** **${lethalTaken}LT** / **${nlEffective}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} NL)` : ''} · ${impDetail} → Loc now **${nextLt}LT / ${nextNl}NL** (Imp **-${nextImp}**)`,
   );
 
   const existingBleeds: BleedingWoundState[] = Array.isArray(state.bleedingWounds)
@@ -1388,8 +1474,8 @@ export function executeDiscordCorpsDamage(
       ? `☠️ ${charName} — INSTANT AUTOKILL (${parsed.locLabel})`
       : `💥 ${charName} — Damage Resolved (${parsed.locLabel})`,
     summary: instantAutokill
-      ? `**INSTANT AUTOKILL** on **${parsed.locLabel}** (**${lethalTaken}L / ${nlEffective}NL**, Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`
-      : `Applied **${lethalTaken}L / ${nlEffective}NL** (Imp **-${hitLastingImp}**) to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
+      ? `**INSTANT AUTOKILL** on **${parsed.locLabel}** (**${lethalTaken}LT / ${nlEffective}NL**, Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`
+      : `Applied **${lethalTaken}LT / ${nlEffective}NL** (Imp **-${hitLastingImp}**) to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
     details,
     color: instantAutokill ? 0x991b1b : lethalTaken > 0 ? 0xdc2626 : nlEffective > 0 ? 0xf59e0b : 0x10b981,
     nextState: state,

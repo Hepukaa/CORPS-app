@@ -76,7 +76,9 @@ export const ShareLibraryModal: React.FC<ShareLibraryModalProps> = ({
   const [title, setTitle] = useState(
     initialFolder && initialFolder !== 'all' ? `${initialFolder} Armory` : ''
   );
-  const [ownerName, setOwnerName] = useState(user?.displayName || 'GM');
+  const [ownerName, setOwnerName] = useState(
+    user?.displayName || user?.email?.split('@')[0] || 'Player'
+  );
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +111,8 @@ export const ShareLibraryModal: React.FC<ShareLibraryModalProps> = ({
     setBusy(true);
     try {
       const created = await onCreateShare({
-        ownerName: ownerName.trim() || user?.displayName || 'GM',
+        ownerName:
+          ownerName.trim() || user?.displayName || user?.email?.split('@')[0] || 'Player',
         title: title.trim() || (scope === 'all' ? 'Campaign Library' : `${effectiveFolder} Armory`),
         description: description.trim(),
         scope,

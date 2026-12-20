@@ -1176,6 +1176,30 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidDiscordChannelDefault(data, linkKey, channelId) {
+      return data.keys().hasAll([
+        'id', 'linkKey', 'ownerId', 'discordUserId', 'channelId', 'charId', 'selectedAtMs',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'linkKey', 'ownerId', 'discordUserId', 'channelId', 'charId', 'selectedAtMs',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == channelId &&
+      isValidDiscordLinkKey(data.linkKey) &&
+      data.linkKey == linkKey &&
+      isValidId(data.ownerId) &&
+      (data.ownerId == request.auth.uid || canAdminEditFiles()) &&
+      data.discordUserId is string && data.discordUserId.size() >= 1 && data.discordUserId.size() <= 32 && data.discordUserId.matches('^[0-9]+$') &&
+      isValidDocId(data.channelId) &&
+      data.channelId == channelId &&
+      isValidDocId(data.charId) &&
+      data.selectedAtMs is number && data.selectedAtMs >= 0 && data.selectedAtMs <= 9999999999999 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function discordLinkExists(linkKey) {
       return exists(/databases/$(database)/documents/discord_links/$(linkKey));
     }
@@ -3285,6 +3309,50 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidDiscordLinkKey(linkKey)
           && isValidDocId(buildId)
+          && existing().ownerId == request.auth.uid
+          && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
+      }
+
+      match /channel_defaults/{channelId} {
+        allow get: if isValidDiscordLinkKey(linkKey)
+          && isValidDocId(channelId)
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId))
+          && (resource == null || existing().linkKey == linkKey);
+        allow list: if isValidDiscordLinkKey(linkKey)
+          && resource.data.linkKey == linkKey
+          && discordLinkExists(linkKey)
+          && (getDiscordLink(linkKey).active == true || isOwner(getDiscordLink(linkKey).ownerId));
+        allow create: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(channelId)
+          && isValidDiscordChannelDefault(incoming(), linkKey, channelId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(channelId)
+          && existing().ownerId == request.auth.uid
+          && isValidDiscordChannelDefault(incoming(), linkKey, channelId)
+          && discordLinkExists(linkKey)
+          && getDiscordLink(linkKey).ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().linkKey == existing().linkKey
+          && incoming().ownerId == existing().ownerId
+          && incoming().channelId == existing().channelId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Persist updated Discord channel default character selection
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'discordUserId', 'charId', 'selectedAtMs', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidDiscordLinkKey(linkKey)
+          && isValidDocId(channelId)
           && existing().ownerId == request.auth.uid
           && (!discordLinkExists(linkKey) || getDiscordLink(linkKey).ownerId == request.auth.uid);
       }

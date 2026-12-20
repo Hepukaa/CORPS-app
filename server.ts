@@ -47,7 +47,9 @@ import {
   type VerifiedFirebaseUser,
 } from './server/discordFirestoreHelpers.ts';
 import {
+  ackPendingChannelDefaultsForLinkKey,
   ackPendingCorpsUpdatesForLinkKey,
+  getPendingChannelDefaultsForLinkKey,
   getPendingCorpsUpdatesForLinkKey,
 } from './server/discordCorpsActions.ts';
 import {
@@ -268,7 +270,8 @@ async function startServer() {
     }
 
     const updates = getPendingCorpsUpdatesForLinkKey(linkKey);
-    res.json({ ok: true, updates });
+    const channelDefaults = getPendingChannelDefaultsForLinkKey(linkKey);
+    res.json({ ok: true, updates, channelDefaults });
   });
 
   app.post('/api/discord/pending-updates/ack', async (req: Request, res: Response) => {
@@ -297,8 +300,13 @@ async function startServer() {
     const mutationIds = rawIds
       .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80)
       .slice(0, 100);
+    const rawChannelIds = Array.isArray(req.body?.channelIds) ? req.body.channelIds : [];
+    const channelIds = rawChannelIds
+      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64)
+      .slice(0, 100);
     const cleared = ackPendingCorpsUpdatesForLinkKey(linkKey, mutationIds);
-    res.json({ ok: true, cleared });
+    const clearedDefaults = ackPendingChannelDefaultsForLinkKey(linkKey, channelIds);
+    res.json({ ok: true, cleared, clearedDefaults });
   });
 
   // ── Discord Bot: Authenticated local tester for !corps / !co commands ──────

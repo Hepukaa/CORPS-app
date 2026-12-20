@@ -27,7 +27,8 @@ interface BleedingTraumaPanelProps {
     addImp: number,
     newBleeder?: BleedingWound,
     brokenNote?: string,
-    turnImp?: number
+    turnImp?: number,
+    addLethalImp?: number
   ) => void;
 }
 
@@ -385,15 +386,16 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
       }
     }
     const brokenNote = hitRes.brokenBone ? `Broken bone — ${locLabel} (DV ${incomingDv})` : undefined;
-    // Pass modified lethal impairment (hitRes.lethalImp) as LT impairment slot and full turnImpairment for shock
+    // Pass actual lethal damage (`hitRes.lethal`) for LT and modified lethal impairment (`hitRes.lethalImp`) for Imp
     onApplyHitLocDamage(
       locKey,
       hitRes.nonLethal,
-      hitRes.lethalImp,
+      hitRes.lethal,
       hitRes.impairment,
       bleeder,
       brokenNote,
-      hitRes.turnImpairment
+      hitRes.turnImpairment,
+      hitRes.lethalImp
     );
     setLiveStatus(
       `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT (${hitRes.lethalImp} LT Imp) / ${hitRes.impairment} Imp${hitRes.turnImpairment > hitRes.impairment ? ` (${hitRes.turnImpairment} turn)` : ''} to ${locLabel}.${rollMsg}`

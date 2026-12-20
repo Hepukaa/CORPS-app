@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  deleteChannelDefaultCharacter,
   discordChannelDefaultStore,
   discordCharStore,
   resolveCharacterAttachment,
@@ -13,11 +14,14 @@ import {
   fetchDiscordCharactersFromFirestore,
   getFirebaseAppletConfig,
   getPublicAppUrl,
+  persistChannelDefaultToFirestoreAdmin,
+  persistCorpsMutationToFirestoreAdmin,
 } from './discordFirestoreHelpers.ts';
 import {
   executeDiscordCorpsDamage,
   executeDiscordCorpsForge,
   executeDiscordCorpsInventory,
+  queuePendingChannelDefault,
   recordCorpsOverlayMutation,
   type CorpsBotState,
   type DiscordCorpsActionResult,
@@ -31,6 +35,8 @@ type PendingPrompt =
   | {
       kind: 'select_char';
       options: SyncedDiscordCharacter[];
+      linkKey: string;
+      ownerId?: string;
       createdAt: number;
     }
   | {
@@ -442,7 +448,7 @@ function buildHelpReply(): DiscordBotReply {
           {
             name: 'Damage (CORPS Only)',
             value:
-              '`!corps ["Mandy"] damage <DV> <L|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 L 3 ap` · `!corps dam 8 nl head` · `!corps dam 7 L face`',
+              '`!corps ["Mandy"] damage <DV> <LT|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 LT 3 ap` · `!corps dam 8 nl head` · `!corps dam 7 LT face`',
           },
           {
             name: 'Inventory (CORPS Only)',
@@ -793,6 +799,7 @@ export async function loadCharactersForDiscordUser(
 ): Promise<{
   linked: boolean;
   linkKey: string;
+  ownerId: string;
   characters: SyncedDiscordCharacter[];
   builds: SyncedDiscordBuild[];
 }> {
@@ -806,6 +813,7 @@ export async function loadCharactersForDiscordUser(
       return {
         linked: true,
         linkKey: roster.linkKey || '',
+        ownerId: roster.ownerId || '',
         characters: roster.characters,
         builds: roster.builds || [],
       };
@@ -814,11 +822,11 @@ export async function loadCharactersForDiscordUser(
       if (discordCharStore.has(discordUserId)) {
         discordCharStore.delete(discordUserId);
       }
-      return { linked: false, linkKey: '', characters: [], builds: [] };
+      return { linked: false, linkKey: '', ownerId: '', characters: [], builds: [] };
     }
   }
   const fallback = discordCharStore.get(discordUserId) || [];
-  return { linked: fallback.length > 0, linkKey: '', characters: fallback, builds: [] };
+  return { linked: fallback.length > 0, linkKey: '', ownerId: '', characters: fallback, builds: [] };
 }
 
 function formatCorpsActionReply(res: DiscordCorpsActionResult, cmdTag: string): DiscordBotReply {
@@ -888,6 +896,7 @@ function executeCorpsOnlyCommand(params: {
       : executeDiscordCorpsForge(parsedState, builds, args, char.embed, char.discordText);
 
   if (res.mutated && res.nextState) {
+    const corpsStateJson = JSON.stringify(res.nextState);
     recordCorpsOverlayMutation({
       discordUserId,
       linkKey,
@@ -898,6 +907,15 @@ function executeCorpsOnlyCommand(params: {
       nextEmbed: res.nextEmbed,
       nextDiscordText: res.nextDiscordText,
     });
+    if (linkKey) {
+      void persistCorpsMutationToFirestoreAdmin({
+        linkKey,
+        charId: char.id,
+        corpsStateJson,
+        embed: res.nextEmbed,
+        discordText: res.nextDiscordText,
+      });
+    }
     // Also update in-memory fallback store if active (e.g. local/offline testing)
     const fallbackList = discordCharStore.get(discordUserId);
     if (fallbackList) {
@@ -905,7 +923,7 @@ function executeCorpsOnlyCommand(params: {
       if (idx >= 0) {
         fallbackList[idx] = {
           ...fallbackList[idx],
-          corpsStateJson: JSON.stringify(res.nextState),
+          corpsStateJson,
           embed: res.nextEmbed || fallbackList[idx].embed,
           discordText: res.nextDiscordText || fallbackList[idx].discordText,
           updatedAt: Date.now(),
@@ -926,8 +944,8 @@ function findChannelDefaultInRoster(
   const charId = discordChannelDefaultStore.get(key);
   if (!charId) return null;
   const found = chars.find((c) => c.id === charId) || null;
-  if (!found) {
-    discordChannelDefaultStore.delete(key);
+  if (!found && chars.length > 0) {
+    deleteChannelDefaultCharacter(channelId, discordUserId);
   }
   return found;
 }
@@ -1018,6 +1036,8 @@ export async function handleDiscordBotMessage(params: {
         setPendingPrompt(promptKey, {
           kind: 'select_char',
           options: userChars.slice(0, 25),
+          linkKey: roster.linkKey,
+          ownerId: roster.ownerId,
           createdAt: Date.now(),
         });
         return formatNumberedCharacterList(header, userChars, true, discordUserId);
@@ -1026,7 +1046,18 @@ export async function handleDiscordBotMessage(params: {
       if (matches.length === 0) return noCharMatchReply(parsed.charQuery);
       if (matches.length === 1) {
         const chosen = matches[0];
-        setChannelDefaultCharacter(channelId, discordUserId, chosen.id);
+        const saved = setChannelDefaultCharacter(channelId, discordUserId, chosen.id);
+        if (roster.linkKey) {
+          queuePendingChannelDefault(roster.linkKey, saved);
+          void persistChannelDefaultToFirestoreAdmin({
+            linkKey: roster.linkKey,
+            ownerId: roster.ownerId,
+            discordUserId,
+            channelId: saved.channelId,
+            charId: saved.charId,
+            selectedAtMs: saved.selectedAtMs,
+          });
+        }
         return {
           content: `Selected **${chosen.name}** \`[${chosen.system || 'CORPS'}]\` as your default character in this channel.`,
         };
@@ -1034,6 +1065,8 @@ export async function handleDiscordBotMessage(params: {
       setPendingPrompt(promptKey, {
         kind: 'select_char',
         options: matches.slice(0, 25),
+        linkKey: roster.linkKey,
+        ownerId: roster.ownerId,
         createdAt: Date.now(),
       });
       return formatNumberedCharacterList(
@@ -1106,7 +1139,7 @@ export async function handleDiscordBotMessage(params: {
     if (parsed.kind === 'damage' || parsed.kind === 'inventory' || parsed.kind === 'forge') {
       const actionHint =
         parsed.kind === 'damage'
-          ? `!corps "Mandy" dam ${parsed.args || '10 L 3'}`
+          ? `!corps "Mandy" dam ${parsed.args || '10 LT 3'}`
           : parsed.kind === 'inventory'
           ? `!corps "Mandy" inv ${parsed.args || 'find knife'}`
           : `!corps "Mandy" forge ${parsed.args || 'equip Beretta 92F'}`;
@@ -1198,7 +1231,18 @@ export async function handleDiscordBotMessage(params: {
 
   if (pending.kind === 'select_char') {
     const chosen = pending.options[idx];
-    setChannelDefaultCharacter(channelId, discordUserId, chosen.id);
+    const saved = setChannelDefaultCharacter(channelId, discordUserId, chosen.id);
+    if (pending.linkKey) {
+      queuePendingChannelDefault(pending.linkKey, saved);
+      void persistChannelDefaultToFirestoreAdmin({
+        linkKey: pending.linkKey,
+        ownerId: pending.ownerId,
+        discordUserId,
+        channelId: saved.channelId,
+        charId: saved.charId,
+        selectedAtMs: saved.selectedAtMs,
+      });
+    }
     return {
       content: `Selected **${chosen.name}** \`[${chosen.system || 'CORPS'}]\` as your default character in this channel.`,
     };
@@ -1355,7 +1399,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
             description: 'Damage type (Lethal, Non-Lethal, or Combination)',
             required: true,
             choices: [
-              { name: 'Lethal (L)', value: 'L' },
+              { name: 'Lethal (LT)', value: 'LT' },
               { name: 'Non-Lethal (NL)', value: 'NL' },
               { name: 'Combination (Comb)', value: 'Comb' },
             ],
@@ -1463,12 +1507,12 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       {
         type: 1,
         name: 'cmd',
-        description: 'Run exact !corps command syntax (e.g. "Mandy" dam 10 L 3 ap)',
+        description: 'Run exact !corps command syntax (e.g. "Mandy" dam 10 LT 3 ap)',
         options: [
           {
             type: 3,
             name: 'text',
-            description: 'Everything after !corps (e.g. dam 10 L 3 ap, inv equip 2 knife, forge find Beretta)',
+            description: 'Everything after !corps (e.g. dam 10 LT 3 ap, inv equip 2 knife, forge find Beretta)',
             required: true,
           },
         ],
@@ -1724,7 +1768,7 @@ export async function handleDiscordInteraction(
         }
       } else if (subName === 'damage') {
         const dv = getIntOpt(subOpts, 'dv') ?? 0;
-        const type = getStringOpt(subOpts, 'type') ?? 'L';
+        const type = getStringOpt(subOpts, 'type') ?? 'LT';
         const loc = getStringOpt(subOpts, 'location') ?? 'torso';
         const special = getStringOpt(subOpts, 'special');
         const ch = getStringOpt(subOpts, 'character');

@@ -397,13 +397,30 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
       const prev = map.get(entry.uid);
       const srcSet = new Set<string>(prev?.sources || []);
       for (const s of entry.sources || []) srcSet.add(s);
+      const isGenericName = (val: string | undefined, uidStr: string) => {
+        const t = String(val || '').trim();
+        return (
+          !t ||
+          t === uidStr ||
+          /^(player|gm|operative|staff|discorduser|anonymous|user|unknown)$/i.test(t)
+        );
+      };
+      const resolvedEmail = prev?.email || entry.email || '';
+      const nextRaw = String(entry.displayName || '').trim();
+      const prevRaw = String(prev?.displayName || '').trim();
+      const resolvedName =
+        (!isGenericName(prevRaw, entry.uid) ? prevRaw : '') ||
+        (!isGenericName(nextRaw, entry.uid) ? nextRaw : '') ||
+        (resolvedEmail ? resolvedEmail.split('@')[0] : '') ||
+        prev?.discordUsername ||
+        entry.discordUsername ||
+        prevRaw ||
+        nextRaw ||
+        'Player';
       map.set(entry.uid, {
         uid: entry.uid,
-        email: prev?.email || entry.email || '',
-        displayName:
-          prev?.displayName && prev.displayName !== 'Player' && prev.displayName !== entry.uid
-            ? prev.displayName
-            : entry.displayName || prev?.displayName || 'Player',
+        email: resolvedEmail,
+        displayName: resolvedName,
         discordUsername: prev?.discordUsername || entry.discordUsername || '',
         lastSeenAtMs: Math.max(prev?.lastSeenAtMs || 0, entry.lastSeenAtMs || 0),
         sources: Array.from(srcSet),
@@ -511,8 +528,17 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     const r = restrictionByUid.get(selectedUid);
     const w = warnings.find((x) => x.targetUid === selectedUid);
     const email = d?.email || a?.email || r?.email || w?.targetEmail || '';
+    const isGeneric = (val: string | undefined) =>
+      !val ||
+      val === selectedUid ||
+      /^(player|gm|operative|staff|discorduser|anonymous|user|unknown)$/i.test(val.trim());
     const displayName =
-      d?.displayName || a?.displayName || r?.displayName || w?.targetName || selectedUid;
+      (!isGeneric(d?.displayName) ? d?.displayName : '') ||
+      (!isGeneric(a?.displayName) ? a?.displayName : '') ||
+      (!isGeneric(r?.displayName) ? r?.displayName : '') ||
+      (!isGeneric(w?.targetName) ? w?.targetName : '') ||
+      (email ? email.split('@')[0] : '') ||
+      selectedUid;
     return {
       uid: selectedUid,
       email,

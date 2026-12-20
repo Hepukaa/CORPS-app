@@ -70,6 +70,8 @@ declare global {
   // eslint-disable-next-line no-var
   var __corpsDiscordChannelDefaults: Map<string, string> | undefined;
   // eslint-disable-next-line no-var
+  var __corpsDiscordChannelDefaultMeta: Map<string, number> | undefined;
+  // eslint-disable-next-line no-var
   var __corpsDiscordStateHydrated: boolean | undefined;
 }
 
@@ -86,6 +88,9 @@ export const discordCharStore: Map<string, SyncedDiscordCharacter[]> =
 export const discordChannelDefaultStore: Map<string, string> =
   globalThis.__corpsDiscordChannelDefaults ?? (globalThis.__corpsDiscordChannelDefaults = new Map());
 
+export const discordChannelDefaultMetaStore: Map<string, number> =
+  globalThis.__corpsDiscordChannelDefaultMeta ?? (globalThis.__corpsDiscordChannelDefaultMeta = new Map());
+
 function hydrateDiscordBotStateOnce(): void {
   if (globalThis.__corpsDiscordStateHydrated) return;
   globalThis.__corpsDiscordStateHydrated = true;
@@ -96,6 +101,7 @@ function hydrateDiscordBotStateOnce(): void {
     const parsed = JSON.parse(raw) as {
       chars?: Record<string, SyncedDiscordCharacter[]>;
       channelDefaults?: Record<string, string>;
+      channelDefaultMeta?: Record<string, number>;
     };
     if (parsed.chars && typeof parsed.chars === 'object') {
       for (const [uid, list] of Object.entries(parsed.chars).slice(0, MAX_SYNCED_USERS)) {
@@ -108,6 +114,8 @@ function hydrateDiscordBotStateOnce(): void {
       for (const [key, charId] of Object.entries(parsed.channelDefaults).slice(0, MAX_CHANNEL_DEFAULTS)) {
         if (typeof charId === 'string' && charId.length > 0 && charId.length <= 80) {
           discordChannelDefaultStore.set(key, charId);
+          const ts = Number(parsed.channelDefaultMeta?.[key]);
+          discordChannelDefaultMetaStore.set(key, Number.isFinite(ts) && ts > 0 ? ts : 0);
         }
       }
     }
@@ -123,10 +131,19 @@ function persistDiscordBotState(): void {
       charsObj[uid] = list;
     }
     const defaultsObj: Record<string, string> = {};
+    const defaultMetaObj: Record<string, number> = {};
     for (const [key, charId] of discordChannelDefaultStore.entries()) {
       defaultsObj[key] = charId;
+      const ts = discordChannelDefaultMetaStore.get(key);
+      if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        defaultMetaObj[key] = ts;
+      }
     }
-    const payload = JSON.stringify({ chars: charsObj, channelDefaults: defaultsObj });
+    const payload = JSON.stringify({
+      chars: charsObj,
+      channelDefaults: defaultsObj,
+      channelDefaultMeta: defaultMetaObj,
+    });
     const tmpFile = `${DISCORD_STATE_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpFile, DISCORD_STATE_FILE);
@@ -356,18 +373,64 @@ export function saveSyncedCharacters(discordUserId: string, chars: SyncedDiscord
   persistDiscordBotState();
 }
 
+export interface ChannelDefaultRecord {
+  channelId: string;
+  discordUserId: string;
+  charId: string;
+  selectedAtMs: number;
+}
+
 export function setChannelDefaultCharacter(
   channelId: string,
   discordUserId: string,
   charId: string,
-): void {
+  selectedAtMs = Date.now(),
+): ChannelDefaultRecord {
   const key = `${channelId}:${discordUserId}`;
   if (!discordChannelDefaultStore.has(key) && discordChannelDefaultStore.size >= MAX_CHANNEL_DEFAULTS) {
     const first = discordChannelDefaultStore.keys().next().value;
-    if (first) discordChannelDefaultStore.delete(first);
+    if (first) {
+      discordChannelDefaultStore.delete(first);
+      discordChannelDefaultMetaStore.delete(first);
+    }
   }
   discordChannelDefaultStore.set(key, charId);
+  discordChannelDefaultMetaStore.set(key, selectedAtMs);
   persistDiscordBotState();
+  return { channelId, discordUserId, charId, selectedAtMs };
+}
+
+export function hydrateChannelDefaultFromFirestore(
+  channelId: string,
+  discordUserId: string,
+  charId: string,
+  selectedAtMs: number,
+): boolean {
+  if (!channelId || !discordUserId || !charId) return false;
+  const key = `${channelId}:${discordUserId}`;
+  const existingCharId = discordChannelDefaultStore.get(key);
+  const existingTs = discordChannelDefaultMetaStore.get(key) ?? 0;
+  if (existingCharId && existingTs >= selectedAtMs) {
+    return false;
+  }
+  if (!discordChannelDefaultStore.has(key) && discordChannelDefaultStore.size >= MAX_CHANNEL_DEFAULTS) {
+    const first = discordChannelDefaultStore.keys().next().value;
+    if (first) {
+      discordChannelDefaultStore.delete(first);
+      discordChannelDefaultMetaStore.delete(first);
+    }
+  }
+  discordChannelDefaultStore.set(key, charId);
+  discordChannelDefaultMetaStore.set(key, selectedAtMs);
+  persistDiscordBotState();
+  return true;
+}
+
+export function deleteChannelDefaultCharacter(channelId: string, discordUserId: string): void {
+  const key = `${channelId}:${discordUserId}`;
+  const had = discordChannelDefaultStore.delete(key);
+  discordChannelDefaultMetaStore.delete(key);
+  if (had) persistDiscordBotState();
 }
 
 export function getChannelDefaultCharacter(

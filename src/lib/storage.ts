@@ -928,7 +928,7 @@ export async function listMyShares(uid: string): Promise<SharedCollection[]> {
         return {
           id: String(data.id || d.id),
           ownerId: String(data.ownerId || uid),
-          ownerName: String(data.ownerName || 'GM'),
+          ownerName: String(data.ownerName || 'Player'),
           title: String(data.title || 'Shared Armory'),
           description: String(data.description || ''),
           scope: (data.scope === 'all' ? 'all' : 'folder') as 'folder' | 'all',
@@ -954,7 +954,7 @@ export async function createSharedCollection(
     throw new Error('Please sign in with your Google account to create a live share link.');
   }
   const shareCode = makeShareCode(opts.scope === 'folder' ? opts.folder : 'LIB');
-  const cleanOwnerName = clampStr(ownerName || 'GM', 64) || 'GM';
+  const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
   const cleanTitle = clampStr(opts.title, MAX_NAME) || (opts.scope === 'all' ? 'Full Campaign Armory' : opts.folder || 'Shared Folder');
   const cleanDesc = clampStr(opts.description, 300);
   const cleanFolder = opts.scope === 'folder' ? clampStr(opts.folder || 'General', MAX_FOLDER) : '';
@@ -1008,7 +1008,7 @@ export async function updateSharedCollection(
   const path = `shares/${share.id}`;
   const next: SharedCollection = {
     ...share,
-    ownerName: clampStr(patch.ownerName ?? share.ownerName, 64) || 'GM',
+    ownerName: clampStr(patch.ownerName ?? share.ownerName, 64) || 'Player',
     title: clampStr(patch.title ?? share.title, MAX_NAME) || 'Shared Armory',
     description: clampStr(patch.description ?? share.description, 300),
     active: patch.active ?? share.active,
@@ -1156,7 +1156,7 @@ export function subscribeToSharedCollection(
       const meta: SharedCollection = {
         id: String(data.id || snap.id),
         ownerId: String(data.ownerId || ''),
-        ownerName: String(data.ownerName || 'GM'),
+        ownerName: String(data.ownerName || 'Player'),
         title: String(data.title || 'Shared Armory'),
         description: String(data.description || ''),
         scope: (data.scope === 'all' ? 'all' : 'folder') as 'folder' | 'all',
@@ -2822,7 +2822,7 @@ export async function listMyParties(uid: string): Promise<PartyCollection[]> {
         return {
           id: String(data.id || d.id),
           ownerId: String(data.ownerId || uid),
-          ownerName: String(data.ownerName || 'GM'),
+          ownerName: String(data.ownerName || 'Player'),
           name: String(data.name || 'Unnamed Party'),
           description: String(data.description || ''),
           partyCreditsCr: Number(data.partyCreditsCr || 0),
@@ -2952,7 +2952,7 @@ export async function createParty(
     throw new Error('Sign in with Google first to create a Party.');
   }
   const partyCode = makeShareCode('PARTY');
-  const cleanOwnerName = clampStr(ownerName || 'GM', 64) || 'GM';
+  const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
   const cleanName = clampStr(opts.name, MAX_NAME) || 'Campaign Party';
   const cleanDesc = clampStr(opts.description, 300);
   const cleanCredits = Math.max(
@@ -3392,7 +3392,7 @@ export function subscribeToParty(
       onMeta({
         id: String(data.id || snap.id),
         ownerId: String(data.ownerId || ''),
-        ownerName: String(data.ownerName || 'GM'),
+        ownerName: String(data.ownerName || 'Player'),
         name: String(data.name || 'Campaign Party'),
         description: String(data.description || ''),
         partyCreditsCr: Number(data.partyCreditsCr || 0),
@@ -5586,7 +5586,7 @@ export async function upsertPartySkillTree(
   const safeId = ID_REGEX.test(tree.id) ? tree.id.slice(0, 64) : makeSafeId('ptree');
   const cleanName = clampStr(tree.name, 80) || 'Party Skill Tree';
   const cleanDesc = clampStr(tree.description || '', 300);
-  const cleanOwner = clampStr(ownerName || 'GM', 64) || 'GM';
+  const cleanOwner = clampStr(ownerName || 'Player', 64) || 'Player';
   const skillsJson = JSON.stringify(tree.skills || []);
   if (skillsJson.length > 158000) {
     throw new Error('Custom skill tree exceeds 158 KB party limit.');
@@ -5678,7 +5678,7 @@ export function subscribeToPartySkillTrees(
             skills,
             storage: 'party' as const,
             ownerId: String(data.ownerId || ''),
-            ownerName: String(data.ownerName || 'GM'),
+            ownerName: String(data.ownerName || 'Player'),
             partyId: String(data.partyId || partyCode),
             updatedAtMs: tsToMs(data.updatedAt),
           };
@@ -6280,7 +6280,7 @@ export async function sendPartyInvite(opts: {
       partyCode: cleanCode,
       partyName: clampStr(opts.partyName || cleanCode, MAX_NAME) || cleanCode,
       fromUid: opts.fromUid,
-      fromName: clampStr(opts.fromName || 'GM', 64) || 'GM',
+      fromName: clampStr(opts.fromName || 'Player', 64) || 'Player',
       toUid: cleanTo,
       toName: clampStr(opts.toName || 'Player', 64),
       status: 'pending',
@@ -6345,7 +6345,7 @@ export function subscribeToPartyInvites(
             partyCode: String(data.partyCode || ''),
             partyName: String(data.partyName || ''),
             fromUid: String(data.fromUid || ''),
-            fromName: String(data.fromName || 'GM'),
+            fromName: String(data.fromName || 'Player'),
             toUid: String(data.toUid || ''),
             toName: String(data.toName || 'Player'),
             status: (data.status === 'accepted' || data.status === 'declined' ? data.status : 'pending') as 'pending' | 'accepted' | 'declined',

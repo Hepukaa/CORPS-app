@@ -2,11 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { SyncedDiscordCharacter, SyncedDiscordRollable } from './oauthHelpers.ts';
+import { FieldValue } from 'firebase-admin/firestore';
+import {
+  hydrateChannelDefaultFromFirestore,
+  type SyncedDiscordCharacter,
+  type SyncedDiscordRollable,
+} from './oauthHelpers.ts';
 import {
   getCorpsOverlayForCharacter,
   type SyncedDiscordBuild,
 } from './discordCorpsActions.ts';
+import { getAdminFirestore } from './firebaseAdminHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -502,9 +508,10 @@ export async function fetchDiscordCharactersFromFirestore(
         }),
       });
 
-    const [queryResp, buildsResp] = await Promise.all([
+    const [queryResp, buildsResp, defaultsResp] = await Promise.all([
       runSubQuery('characters'),
       runSubQuery('builds').catch(() => null),
+      runSubQuery('channel_defaults').catch(() => null),
     ]);
 
     const characters: SyncedDiscordCharacter[] = [];
@@ -547,6 +554,27 @@ export async function fetchDiscordCharactersFromFirestore(
       }
     }
 
+    if (defaultsResp && defaultsResp.ok) {
+      const rows = (await defaultsResp.json()) as Array<{
+        document?: { name?: string; fields?: Record<string, unknown> };
+      }>;
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (!row.document?.fields) continue;
+          const docId = row.document.name ? row.document.name.split('/').pop() || '' : '';
+          const data = decodeFirestoreFields(row.document.fields);
+          const channelId = typeof data.channelId === 'string' && data.channelId.trim() ? data.channelId.trim() : docId;
+          const defDiscordId = typeof data.discordUserId === 'string' ? data.discordUserId.trim() : '';
+          const charId = typeof data.charId === 'string' ? data.charId.trim() : '';
+          const selectedAtMs =
+            typeof data.selectedAtMs === 'number' && Number.isFinite(data.selectedAtMs) ? data.selectedAtMs : 0;
+          if (channelId && defDiscordId === cleanId && charId) {
+            hydrateChannelDefaultFromFirestore(channelId, defDiscordId, charId, selectedAtMs);
+          }
+        }
+      }
+    }
+
     characters.sort((a, b) => a.name.localeCompare(b.name));
     builds.sort((a, b) => a.name.localeCompare(b.name));
     const result: DiscordFirestoreRoster = {
@@ -563,5 +591,105 @@ export async function fetchDiscordCharactersFromFirestore(
     return { linked: false, characters: [], builds: [] };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function sanitizeFsDocId(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+}
+
+export async function persistChannelDefaultToFirestoreAdmin(params: {
+  linkKey: string;
+  ownerId?: string;
+  discordUserId: string;
+  channelId: string;
+  charId: string;
+  selectedAtMs: number;
+}): Promise<boolean> {
+  const linkKey = String(params.linkKey || '').trim();
+  const channelId = sanitizeFsDocId(params.channelId);
+  const charId = sanitizeFsDocId(params.charId);
+  const discordUserId = String(params.discordUserId || '').trim();
+  if (!isValidLinkKey(linkKey) || !channelId || !charId || !DISCORD_SNOWFLAKE_RE.test(discordUserId)) {
+    return false;
+  }
+  try {
+    const db = getAdminFirestore();
+    let ownerId = String(params.ownerId || '').trim();
+    if (!ownerId) {
+      const linkSnap = await db.collection('discord_links').doc(linkKey).get();
+      if (!linkSnap.exists) return false;
+      ownerId = String(linkSnap.data()?.ownerId || '').trim();
+    }
+    if (!ownerId) return false;
+
+    const ref = db
+      .collection('discord_links')
+      .doc(linkKey)
+      .collection('channel_defaults')
+      .doc(channelId);
+    const snap = await ref.get();
+    if (snap.exists) {
+      const existingTs = Number(snap.data()?.selectedAtMs) || 0;
+      if (existingTs > params.selectedAtMs) return true;
+      await ref.update({
+        discordUserId,
+        charId,
+        selectedAtMs: params.selectedAtMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      await ref.set({
+        id: channelId,
+        linkKey,
+        ownerId,
+        discordUserId,
+        channelId,
+        charId,
+        selectedAtMs: params.selectedAtMs,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return true;
+  } catch {
+    // Non-fatal fallback when runtime lacks Firestore Admin IAM permissions
+    return false;
+  }
+}
+
+export async function persistCorpsMutationToFirestoreAdmin(params: {
+  linkKey: string;
+  charId: string;
+  corpsStateJson: string;
+  embed?: Record<string, unknown>;
+  discordText?: string;
+}): Promise<boolean> {
+  const linkKey = String(params.linkKey || '').trim();
+  const charId = sanitizeFsDocId(params.charId);
+  if (!isValidLinkKey(linkKey) || !charId || !params.corpsStateJson) return false;
+  try {
+    const db = getAdminFirestore();
+    const ref = db
+      .collection('discord_links')
+      .doc(linkKey)
+      .collection('characters')
+      .doc(charId);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    const patch: Record<string, unknown> = {
+      corpsStateJson: params.corpsStateJson,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (params.embed) patch.embed = params.embed;
+    if (typeof params.discordText === 'string' && params.discordText) patch.discordText = params.discordText;
+    await ref.update(patch);
+    return true;
+  } catch {
+    // Non-fatal fallback when runtime lacks Firestore Admin IAM permissions
+    return false;
   }
 }

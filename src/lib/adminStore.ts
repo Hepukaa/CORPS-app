@@ -536,22 +536,77 @@ export async function listUserDirectory(): Promise<UserDirectoryEntry[]> {
   }
 }
 
+const GENERIC_DISPLAY_NAMES = new Set([
+  'player',
+  'gm',
+  'operative',
+  'staff',
+  'discorduser',
+  'anonymous',
+  'user',
+  'unknown',
+]);
+
+function isGenericDisplayName(name: string | undefined, uid: string): boolean {
+  const trimmed = String(name || '').trim();
+  if (!trimmed || trimmed === uid) return true;
+  return GENERIC_DISPLAY_NAMES.has(trimmed.toLowerCase());
+}
+
+const DISCOVERY_NAME_PRIORITY: Record<string, number> = {
+  auth: 6,
+  profile: 5,
+  directory: 4,
+  staff: 4,
+  e2e: 3,
+  restricted: 2,
+  flagged: 2,
+  party: 1,
+  char_share: 1,
+  armory_share: 1,
+  discord: 0,
+  storage: 0,
+};
+
 export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscoveryResult> {
   const byUid = new Map<string, UserDirectoryEntry>();
+  const namePriorityByUid = new Map<string, number>();
+
   const touch = (uid: string, patch: Partial<UserDirectoryEntry>, source: string) => {
     const cleanUid = clampStr(uid, 128);
     if (!cleanUid) return;
     const prev = byUid.get(cleanUid);
     const sources = new Set(prev?.sources || []);
     sources.add(source);
+
+    const incomingEmail = patch.email || prev?.email || '';
+    const prevName = prev?.displayName || '';
+    const incomingName = String(patch.displayName || '').trim();
+    const prevPriority = namePriorityByUid.get(cleanUid) ?? -1;
+    const incomingPriority = DISCOVERY_NAME_PRIORITY[source] ?? 1;
+
+    const prevReal = !isGenericDisplayName(prevName, cleanUid);
+    const incomingReal = !isGenericDisplayName(incomingName, cleanUid);
+
+    let resolvedName = prevName;
+    let nextPriority = prevPriority;
+    if (incomingReal && (!prevReal || incomingPriority >= prevPriority)) {
+      resolvedName = incomingName;
+      nextPriority = incomingPriority;
+    } else if (!prevReal) {
+      resolvedName =
+        (incomingEmail ? incomingEmail.split('@')[0] : '') ||
+        (patch.discordUsername || prev?.discordUsername || '') ||
+        (prevName && prevName !== cleanUid ? prevName : '') ||
+        (incomingName && incomingName !== cleanUid ? incomingName : '') ||
+        'Player';
+    }
+    namePriorityByUid.set(cleanUid, nextPriority);
+
     byUid.set(cleanUid, {
       uid: cleanUid,
-      email: patch.email || prev?.email || '',
-      displayName:
-        (patch.displayName && patch.displayName !== 'Player' && patch.displayName !== cleanUid ? patch.displayName : '') ||
-        prev?.displayName ||
-        patch.displayName ||
-        'Player',
+      email: incomingEmail,
+      displayName: resolvedName || 'Player',
       photoUrl: patch.photoUrl || prev?.photoUrl || '',
       discordUsername: patch.discordUsername || prev?.discordUsername || '',
       lastSeenAtMs: Math.max(prev?.lastSeenAtMs || 0, patch.lastSeenAtMs || 0),
@@ -628,7 +683,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
             String(data.uid || d.id),
             {
               email: String(data.email || ''),
-              displayName: String(data.displayName || 'Player'),
+              displayName: String(data.displayName || ''),
               photoUrl: String(data.photoUrl || ''),
               lastSeenAtMs: tsToMs(data.lastSeenAt),
               updatedAtMs: tsToMs(data.updatedAt),
@@ -649,7 +704,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
           touch(
             String(data.id || d.id),
             {
-              displayName: String(data.displayName || 'Player'),
+              displayName: String(data.displayName || ''),
               photoUrl: String(data.avatarData || '').startsWith('https://') ? String(data.avatarData) : '',
               discordUsername: String(data.discordUsername || ''),
               updatedAtMs: tsToMs(data.updatedAt),
@@ -670,7 +725,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
           touch(
             String(data.id || d.id),
             {
-              displayName: String(data.displayName || 'Player'),
+              displayName: String(data.displayName || ''),
               updatedAtMs: tsToMs(data.updatedAt),
             },
             'e2e',
@@ -707,7 +762,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
           touch(
             String(data.ownerId || ''),
             {
-              displayName: String(data.ownerName || 'Player'),
+              displayName: String(data.ownerName || ''),
               updatedAtMs: tsToMs(data.updatedAt),
             },
             'party',
@@ -726,7 +781,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
           touch(
             String(data.ownerId || ''),
             {
-              displayName: String(data.ownerName || 'Player'),
+              displayName: String(data.ownerName || ''),
               updatedAtMs: tsToMs(data.updatedAt),
             },
             'char_share',
@@ -745,7 +800,7 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
           touch(
             String(data.ownerId || ''),
             {
-              displayName: String(data.ownerName || 'Player'),
+              displayName: String(data.ownerName || ''),
               updatedAtMs: tsToMs(data.updatedAt),
             },
             'armory_share',
@@ -775,8 +830,18 @@ export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscovery
   ];
 
   await Promise.all(tasks);
+  const finalized = Array.from(byUid.values()).map((u) => {
+    if (isGenericDisplayName(u.displayName, u.uid)) {
+      const fallback =
+        (u.email ? u.email.split('@')[0] : '') ||
+        u.discordUsername ||
+        'Player';
+      return { ...u, displayName: fallback };
+    }
+    return u;
+  });
   return {
-    users: Array.from(byUid.values()).sort(
+    users: finalized.sort(
       (a, b) => Math.max(b.lastSeenAtMs, b.updatedAtMs) - Math.max(a.lastSeenAtMs, a.updatedAtMs),
     ),
     authUsersCount,

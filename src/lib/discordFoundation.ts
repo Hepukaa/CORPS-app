@@ -211,7 +211,7 @@ export function buildCharacterDiscordEmbed(
   const armorRows = derived.hitLocRows
     .filter((r) => ['head', 'chest', 'abdomen', 'arms', 'legs', 'wholeBody'].includes(r.key) && (r.soak > 0 || r.bt > 0 || r.lt > 0 || r.nl > 0 || r.imp > 0))
     .slice(0, 6)
-    .map((r) => `${r.label}: ${r.soak}/${r.bt}${r.lt || r.nl ? ` (${r.lt}L/${r.nl}NL)` : ''}${r.imp ? ` -${r.imp}` : ''}`)
+    .map((r) => `${r.label}: ${r.soak}/${r.bt}${r.lt || r.nl ? ` (${r.lt}LT/${r.nl}NL)` : ''}${r.imp ? ` -${r.imp}` : ''}`)
     .join(' · ');
 
   const powersList = (ch.powers || [])

@@ -919,8 +919,12 @@ export interface HitLocationDamage {
   nl: number;
   lt: number;
   imp: number;
+  /** True when `imp` was computed with location/ammo modifiers or explicitly edited */
+  exactImp?: boolean;
   /** Highest single Lethal hit taken on this location (CORPS 2E pp. 47–48 stacking tracker) */
   maxLt?: number;
+  /** Highest single Lethal impairment taken on this location (for modified stacking) */
+  maxLethalImp?: number;
   /** Temporary turn-shock impairment from a Non-Lethal hit (cleared on End Turn) */
   turnShock?: number;
   /** Partial healing progress (0..3 HLT) banked toward healing 1 pt of Broken Bone lethal impairment (4 HLT per 1 LT) */
@@ -947,6 +951,13 @@ export function getHitLocPerHitCap(locKey: HitLocKey): number {
   return locKey === 'head' ? 10 : 5;
 }
 
+export function getHitLocImpMod(locKey: HitLocKey): number {
+  // CORPS Basic p. 47: Head −1 Impairment, Limbs (Arms/Legs) +1 Impairment, Torso/Abdomen/Whole Body 0
+  if (locKey === 'head') return -1;
+  if (locKey === 'lArm' || locKey === 'rArm' || locKey === 'lLeg' || locKey === 'rLeg') return 1;
+  return 0;
+}
+
 /** Normalize manual edits to NL / LT per CORPS 2nd Edition pp. 47–48 rules */
 export function normalizeManualHitLocEdit(
   prev: HitLocationDamage,
@@ -955,6 +966,7 @@ export function normalizeManualHitLocEdit(
   locKey: HitLocKey
 ): HitLocationDamage {
   const locCap = getHitLocPerHitCap(locKey);
+  const locImpMod = getHitLocImpMod(locKey);
   if (field === 'modSoak') {
     return { ...prev, modSoak: val, manualArmor: val };
   }
@@ -962,7 +974,7 @@ export function normalizeManualHitLocEdit(
     return { ...prev, modBt: val };
   }
   if (field === 'imp') {
-    return { ...prev, imp: Math.max(0, Math.min(10, Math.round(val))) };
+    return { ...prev, imp: Math.max(0, Math.min(10, Math.round(val))), exactImp: true };
   }
   if (field === 'lt') {
     const nextLt = Math.max(0, Math.min(10, Math.round(val)));
@@ -970,22 +982,31 @@ export function normalizeManualHitLocEdit(
     let nextMaxLt = prev.maxLt ?? 0;
     if (nextLt === 0) nextMaxLt = 0;
     else if (nextLt > nextMaxLt) nextMaxLt = Math.min(locCap, nextLt);
+    const totalRaw = nextNl + nextLt;
+    const nextImp = totalRaw > 0 ? Math.min(10, Math.max(1, totalRaw + locImpMod)) : 0;
+    const nextMaxLethalImp =
+      nextLt === 0 ? 0 : Math.min(locCap, Math.max(1, nextMaxLt + locImpMod));
     return {
       ...prev,
       lt: nextLt,
       nl: nextNl,
-      imp: Math.min(10, nextNl + nextLt),
+      imp: nextImp,
+      exactImp: true,
       maxLt: nextMaxLt,
+      maxLethalImp: nextMaxLethalImp,
     };
   }
   // field === 'nl'
   const curLt = Math.max(0, Math.min(10, Math.round(prev.lt || 0)));
   const nextNl = Math.max(0, Math.min(10 - curLt, Math.round(val)));
+  const totalRaw = nextNl + curLt;
+  const nextImp = totalRaw > 0 ? Math.min(10, Math.max(1, totalRaw + locImpMod)) : 0;
   return {
     ...prev,
     nl: nextNl,
     lt: curLt,
-    imp: Math.min(10, nextNl + curLt),
+    imp: nextImp,
+    exactImp: true,
   };
 }
 
@@ -1050,12 +1071,22 @@ export function applyCorpsHitToLocation(
 
   const curNl = Math.max(0, Math.min(10, Math.round(cur.nl || 0)));
   const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
-  const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(locCap, curLt) : 0);
+  const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(10, curLt) : 0);
+  const curImp =
+    cur.exactImp && Number.isFinite(Number(cur.imp))
+      ? Math.max(0, Math.min(10, Math.round(Number(cur.imp))))
+      : curNl + curLt > 0
+        ? Math.min(10, Math.max(1, curNl + curLt + locMod))
+        : 0;
+  const curLethalImp = Math.max(0, curImp - curNl);
+  const curMaxLethalImp =
+    cur.maxLethalImp ??
+    (curLt > 0 ? Math.min(locCap, Math.max(1, curMaxLt + locMod)) : 0);
   const curShock = Math.max(0, Math.min(10, Math.round(cur.turnShock || 0)));
 
   if (rawDv <= 0) {
     return {
-      next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
+      next: { ...cur, nl: curNl, lt: curLt, imp: curImp, maxLt: curMaxLt, maxLethalImp: curMaxLethalImp, turnShock: curShock },
       dmgAfterArmor: 0,
       appliedAs: 'none',
       addedNl: 0,
@@ -1095,7 +1126,7 @@ export function applyCorpsHitToLocation(
         ? `Pain Tolerance ignored all ${nlPen} NL.`
         : `Stopped by armor (DV ${rawDv} ≤ Soak ${effSoak}${damageMode === 'lethal' && effBt > 0 ? ` / B.T. ${effBt}` : ''}).`;
     return {
-      next: { ...cur, nl: curNl, lt: curLt, imp: Math.min(10, curNl + curLt), maxLt: curMaxLt, turnShock: curShock },
+      next: { ...cur, nl: curNl, lt: curLt, imp: curImp, maxLt: curMaxLt, maxLethalImp: curMaxLethalImp, turnShock: curShock },
       dmgAfterArmor: 0,
       appliedAs: 'none',
       addedNl: 0,
@@ -1109,26 +1140,41 @@ export function applyCorpsHitToLocation(
 
   let nextLt = curLt;
   let nextMaxLt = curMaxLt;
+  let nextLethalImp = curLethalImp;
+  let nextMaxLethalImp = curMaxLethalImp;
   let nextNl = curNl;
   let nextShock = curShock;
-  let cappedLtDmg = 0;
+  let cappedLtImp = 0;
   let nlGain = 0;
   const ammoImpMod = opts.ammoMode === 'hp' ? 1 : opts.ammoMode === 'ap' ? -2 : 0;
 
-  // Apply Lethal portion (if any)
+  // Apply Lethal portion (if any): store actual lethal damage in `lt` and modified impairment in `imp`
   if (lethalPen > 0) {
-    const rawLtImp = Math.max(1, lethalPen + locMod + ammoImpMod);
-    cappedLtDmg = Math.max(1, Math.min(locCap, rawLtImp));
+    const hitLtActual = Math.min(10, Math.max(1, Math.round(lethalPen)));
     if (curLt === 0) {
-      nextMaxLt = cappedLtDmg;
-      nextLt = cappedLtDmg;
-    } else if (cappedLtDmg <= curMaxLt) {
+      nextMaxLt = hitLtActual;
+      nextLt = hitLtActual;
+    } else if (hitLtActual <= curMaxLt) {
       nextLt = Math.min(10, curLt + 1);
     } else {
       const priorSmaller = Math.max(0, curLt - curMaxLt);
-      nextLt = Math.min(10, cappedLtDmg + priorSmaller + 1);
-      nextMaxLt = cappedLtDmg;
+      nextLt = Math.min(10, hitLtActual + priorSmaller + 1);
+      nextMaxLt = hitLtActual;
     }
+
+    const rawLtImp = Math.max(1, lethalPen + locMod + ammoImpMod);
+    cappedLtImp = Math.max(1, Math.min(locCap, rawLtImp));
+    if (curLethalImp === 0) {
+      nextMaxLethalImp = cappedLtImp;
+      nextLethalImp = Math.min(10, cappedLtImp);
+    } else if (cappedLtImp <= curMaxLethalImp) {
+      nextLethalImp = Math.min(10, curLethalImp + 1);
+    } else {
+      const priorSmallerImp = Math.max(0, curLethalImp - curMaxLethalImp);
+      nextLethalImp = Math.min(10, cappedLtImp + priorSmallerImp + 1);
+      nextMaxLethalImp = cappedLtImp;
+    }
+
     if (nextNl + nextLt > 10) {
       nextNl = Math.max(0, 10 - nextLt);
     }
@@ -1142,7 +1188,7 @@ export function applyCorpsHitToLocation(
   }
 
   // CORPS p. 47: Turn impairment applies location modifier ONCE to the combined (LT + NL) total, not per component.
-  const lastingFromHit = (lethalPen > 0 ? cappedLtDmg : 0) + nlGain;
+  const lastingFromHit = (lethalPen > 0 ? cappedLtImp : 0) + nlGain;
   const totalTurnImp =
     lethalPen > 0 || effectiveNl > 0
       ? Math.min(
@@ -1158,7 +1204,7 @@ export function applyCorpsHitToLocation(
     nextShock = Math.max(nextShock, shockFromHit);
   }
 
-  const nextImp = Math.min(10, nextNl + nextLt);
+  const nextImp = Math.min(10, nextLethalImp + nextNl);
   const brokenBone = locKey !== 'head' && locKey !== 'wholeBody' && nextLt > 5;
   const ampFatal = nextLt >= 10;
   const appliedAs: CorpsHitResult['appliedAs'] =
@@ -1166,7 +1212,7 @@ export function applyCorpsHitToLocation(
 
   const summaryParts: string[] = [];
   if (lethalPen > 0) {
-    summaryParts.push(`Lethal ${lethalPen} (Imp +${cappedLtDmg}) → LT ${curLt}→${nextLt} (Max ${nextMaxLt})`);
+    summaryParts.push(`Lethal ${lethalPen}LT (Imp +${cappedLtImp}) → LT ${curLt}→${nextLt} (Max ${nextMaxLt})`);
   }
   if (effectiveNl > 0) {
     summaryParts.push(`NL ${effectiveNl} → NL ${curNl}→${nextNl}${shockFromHit > 0 ? ` (+${shockFromHit} shock, turn Imp ${totalTurnImp})` : ''}`);
@@ -1181,10 +1227,12 @@ export function applyCorpsHitToLocation(
       nl: nextNl,
       lt: nextLt,
       imp: nextImp,
+      exactImp: true,
       maxLt: nextMaxLt,
+      maxLethalImp: nextMaxLethalImp,
       turnShock: nextShock,
     },
-    dmgAfterArmor: cappedLtDmg + effectiveNl,
+    dmgAfterArmor: cappedLtImp + effectiveNl,
     appliedAs,
     addedNl: nextNl - curNl,
     addedLt: nextLt - curLt,
@@ -3218,10 +3266,21 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     const soak = Math.max(0, equipSoak + modSoak);
     const bt = Math.max(0, equipBt + modBt);
 
+    const locImpMod = getHitLocImpMod(meta.key);
     const lt = Math.max(0, Math.min(10, Math.round(Number(raw.lt) || 0)));
     const nl = Math.max(0, Math.min(10 - lt, Math.round(Number(raw.nl) || 0)));
-    const imp = Math.min(10, nl + lt);
-    const maxLt = Math.max(0, Math.min(locCap, Math.round(Number(raw.maxLt ?? (lt > 0 ? Math.min(locCap, lt) : 0)) || 0)));
+    const defaultImp = nl + lt > 0 ? Math.min(10, Math.max(1, nl + lt + locImpMod)) : 0;
+    const rawImpNum = Number(raw.imp);
+    const hasExplicitImp =
+      Boolean(raw.exactImp) ||
+      (Number.isFinite(rawImpNum) && rawImpNum >= 0 && rawImpNum !== Math.min(10, nl + lt));
+    const imp =
+      nl + lt === 0
+        ? 0
+        : hasExplicitImp && Number.isFinite(rawImpNum)
+          ? Math.max(0, Math.min(10, Math.round(rawImpNum)))
+          : defaultImp;
+    const maxLt = Math.max(0, Math.min(10, Math.round(Number(raw.maxLt ?? (lt > 0 ? lt : 0)) || 0)));
     const turnShock = Math.max(0, Math.min(10, Math.round(Number(raw.turnShock) || 0)));
 
     return {

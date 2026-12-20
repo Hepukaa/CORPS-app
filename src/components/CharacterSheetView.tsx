@@ -86,6 +86,7 @@ import {
   formatLimbCoverageLabel,
   formatTraitModChip,
   formatWeaponDvStat,
+  getHitLocImpMod,
   getHitLocPerHitCap,
   getItemCoveredLimbs,
   isItemEffectivelyStowed,
@@ -1851,7 +1852,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       for (const k of Object.keys(nextLocs) as HitLocKey[]) {
         const cur = nextLocs[k];
         if (!cur) continue;
-        nextLocs[k] = { ...cur, nl: 0, imp: Math.min(10, cur.lt || 0) };
+        const ltVal = Math.max(0, Math.round(cur.lt || 0));
+        const modImp = ltVal > 0 ? Math.min(10, Math.max(1, ltVal + getHitLocImpMod(k))) : 0;
+        nextLocs[k] = { ...cur, nl: 0, imp: modImp, exactImp: true };
       }
       let ltBudget = curHlt;
       while (ltBudget > 0) {
@@ -1876,11 +1879,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           const cur = nextLocs[bestKey];
           const nextLt = Math.max(0, (cur.lt || 0) - 1);
           const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
+          const locMod = getHitLocImpMod(bestKey);
+          const curImp = Math.max(0, Math.min(10, Math.round(cur.imp ?? (cur.lt > 0 ? Math.max(1, cur.lt + locMod) : 0))));
+          const nextImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1, nextLt + locMod)));
+          const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(cur.maxLethalImp ?? nextImp, nextImp);
           nextLocs[bestKey] = {
             ...cur,
             lt: nextLt,
-            imp: Math.min(10, nextLt),
+            imp: nextImp,
+            exactImp: true,
             maxLt: nextMaxLt,
+            maxLethalImp: nextMaxLethalImp,
             ltHealProgress: 0,
           };
           ltBudget -= bestCost;
@@ -2399,30 +2408,68 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     addImp: number,
     newBleeder?: BleedingWound,
     brokenNote?: string,
-    turnImp?: number
+    turnImp?: number,
+    addLethalImp?: number
   ) => {
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
       const locCap = getHitLocPerHitCap(loc);
+      const locMod = getHitLocImpMod(loc);
       const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
       const curNl = Math.max(0, Math.min(10 - curLt, Math.round(cur.nl || 0)));
-      const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(locCap, curLt) : 0);
+      const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(10, curLt) : 0);
+      const curImp =
+        cur.exactImp && Number.isFinite(Number(cur.imp))
+          ? Math.max(0, Math.min(10, Math.round(Number(cur.imp))))
+          : curNl + curLt > 0
+            ? Math.min(10, Math.max(1, curNl + curLt + locMod))
+            : 0;
+      const curLethalImp = Math.max(0, curImp - curNl);
+      const curMaxLethalImp =
+        cur.maxLethalImp ??
+        (curLt > 0 ? Math.min(locCap, Math.max(1, curMaxLt + locMod)) : 0);
+
       let nextLt = curLt;
       let nextNl = curNl;
       let nextMaxLt = curMaxLt;
-      let hitLt = 0;
+      let nextLethalImp = curLethalImp;
+      let nextMaxLethalImp = curMaxLethalImp;
+      let hitLtImp = 0;
       let nlInc = 0;
-      if (addLt > 0) {
-        hitLt = Math.min(locCap, Math.round(addLt));
-        if (curMaxLt === 0) {
-          nextLt = Math.min(10, curLt + hitLt);
-          nextMaxLt = hitLt;
-        } else if (hitLt <= curMaxLt) {
-          nextLt = Math.min(10, curLt + 1);
-        } else {
-          const priorSmaller = Math.max(0, curLt - curMaxLt);
-          nextLt = Math.min(10, hitLt + priorSmaller + 1);
-          nextMaxLt = hitLt;
+
+      const hitLethalImpVal =
+        addLethalImp !== undefined
+          ? Math.min(locCap, Math.max(0, Math.round(addLethalImp)))
+          : addLt > 0
+            ? Math.min(locCap, Math.max(1, Math.round(addLt) + locMod))
+            : 0;
+
+      if (addLt > 0 || hitLethalImpVal > 0) {
+        if (addLt > 0) {
+          const hitLtActual = Math.min(10, Math.max(1, Math.round(addLt)));
+          if (curMaxLt === 0) {
+            nextLt = Math.min(10, curLt + hitLtActual);
+            nextMaxLt = hitLtActual;
+          } else if (hitLtActual <= curMaxLt) {
+            nextLt = Math.min(10, curLt + 1);
+          } else {
+            const priorSmaller = Math.max(0, curLt - curMaxLt);
+            nextLt = Math.min(10, hitLtActual + priorSmaller + 1);
+            nextMaxLt = hitLtActual;
+          }
+        }
+        if (hitLethalImpVal > 0) {
+          hitLtImp = hitLethalImpVal;
+          if (curMaxLethalImp === 0) {
+            nextLethalImp = Math.min(10, curLethalImp + hitLtImp);
+            nextMaxLethalImp = hitLtImp;
+          } else if (hitLtImp <= curMaxLethalImp) {
+            nextLethalImp = Math.min(10, curLethalImp + 1);
+          } else {
+            const priorSmallerImp = Math.max(0, curLethalImp - curMaxLethalImp);
+            nextLethalImp = Math.min(10, hitLtImp + priorSmallerImp + 1);
+            nextMaxLethalImp = hitLtImp;
+          }
         }
         // At +10 Imp cap, Lethal replaces NL 1-for-1
         nextNl = Math.max(0, Math.min(nextNl, 10 - nextLt));
@@ -2431,7 +2478,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         nlInc = Math.max(1, Math.ceil(addNl / 10));
         nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
       }
-      const lastingFromHit = hitLt + nlInc;
+      const lastingFromHit = hitLtImp + nlInc;
       const effTurnImp = turnImp !== undefined ? turnImp : addImp;
       const extraShock = addNl > 0 ? Math.max(0, Math.min(locCap, effTurnImp) - lastingFromHit) : 0;
       const nextShock = Math.min(10, Math.max(0, Math.max(cur.turnShock || 0, extraShock)));
@@ -2455,8 +2502,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             ...cur,
             nl: nextNl,
             lt: nextLt,
-            imp: Math.min(10, nextNl + nextLt),
+            imp: Math.min(10, nextLethalImp + nextNl),
+            exactImp: true,
             maxLt: nextMaxLt,
+            maxLethalImp: nextMaxLethalImp,
             turnShock: nextShock,
           },
         },
@@ -7541,7 +7590,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     <span className="col-span-4 italic">Location</span>
                     <span className="col-span-1 text-center" title="Non-Lethal damage (max 10 − LT)">NL</span>
                     <span className="col-span-1 text-center" title="Lethal damage (replaces NL at +10 Imp cap)">LT</span>
-                    <span className="col-span-2 text-center" title="Auto Impairment = min(10, NL+LT) + turn shock. Hover for spillover & global skill penalty.">Imp / Pen</span>
+                    <span className="col-span-2 text-center" title="Auto Impairment (NL+LT with Head -1 / Limbs +1) + turn shock. Hover for spillover & global skill penalty.">Imp / Pen</span>
                     <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (Whole Body row applies to ALL 7 locations)">±Sk/BT</span>
                     <span className="col-span-2 text-right">Sk/BT</span>
                   </div>

@@ -1841,6 +1841,23 @@
       },
       "required": ["id", "linkKey", "ownerId", "name", "category", "subTab", "tl", "dv", "init", "rm", "av", "massKg", "size", "costCr", "notes", "equipJson", "createdAt", "updatedAt"]
     },
+    "DiscordChannelDefault": {
+      "title": "DiscordChannelDefault",
+      "description": "Durable per-channel default character selection for a linked Discord user under their HMAC-keyed DiscordBotLink.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkKey": { "type": "string", "minLength": 35, "maxLength": 35, "pattern": "^dl_[a-f0-9]{32}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "discordUserId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[0-9]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "charId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "selectedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "linkKey", "ownerId", "discordUserId", "channelId", "charId", "selectedAtMs", "createdAt", "updatedAt"]
+    },
     "AdminAccount": {
       "title": "AdminAccount",
       "description": "Delegated admin or moderator account record managed strictly by hardcoded super-admins, with preset and granular permission flags.",
@@ -2169,6 +2186,10 @@
     "/discord_links/{linkKey}/builds/{buildId}": {
       "schema": { "$ref": "#/entities/DiscordBotBuild" },
       "description": "Discord-ready CORPS Forge builds synced by the account owner for /corps forge and !corps forge commands."
+    },
+    "/discord_links/{linkKey}/channel_defaults/{channelId}": {
+      "schema": { "$ref": "#/entities/DiscordChannelDefault" },
+      "description": "Durable per-channel default character selections persisted across Discord bot restarts and app republishes."
     },
     "/admin_accounts/{uid}": {
       "schema": { "$ref": "#/entities/AdminAccount" },

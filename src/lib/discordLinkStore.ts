@@ -8,6 +8,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Timestamp,
@@ -699,6 +700,81 @@ export async function saveDiscordLinkAndSyncCharacters(params: {
   }
 }
 
+export interface DiscordChannelDefaultInput {
+  channelId: string;
+  discordUserId: string;
+  charId: string;
+  selectedAtMs: number;
+}
+
+export async function saveDiscordChannelDefaults(
+  uid: string,
+  linkKey: string,
+  discordId: string,
+  defaults: DiscordChannelDefaultInput[],
+): Promise<string[]> {
+  if (!uid || !linkKey || !Array.isArray(defaults) || defaults.length === 0) return [];
+  const ackedChannelIds: string[] = [];
+
+  for (const item of defaults.slice(0, 60)) {
+    if (!item?.channelId || !item?.charId) continue;
+    const cleanChannelId = sanitizeCharDocId(item.channelId, 0);
+    const cleanCharId = sanitizeCharDocId(item.charId, 0);
+    const cleanDiscordUserId = String(item.discordUserId || discordId || '').trim();
+    const selectedAtMs =
+      typeof item.selectedAtMs === 'number' && Number.isFinite(item.selectedAtMs) && item.selectedAtMs >= 0
+        ? Math.round(item.selectedAtMs)
+        : Date.now();
+    if (!cleanChannelId || !cleanCharId || !/^\d{1,32}$/.test(cleanDiscordUserId)) {
+      ackedChannelIds.push(item.channelId);
+      continue;
+    }
+
+    const defPath = `discord_links/${linkKey}/channel_defaults/${cleanChannelId}`;
+    try {
+      const defRef = doc(db, 'discord_links', linkKey, 'channel_defaults', cleanChannelId);
+      const snap = await withFirestoreTimeout(getDoc(defRef), 10_000, 'checking Discord channel default');
+      if (snap.exists()) {
+        const existingData = snap.data();
+        const existingTs = typeof existingData.selectedAtMs === 'number' ? existingData.selectedAtMs : 0;
+        if (existingTs <= selectedAtMs) {
+          await withFirestoreTimeout(
+            updateDoc(defRef, {
+              discordUserId: cleanDiscordUserId,
+              charId: cleanCharId,
+              selectedAtMs,
+              updatedAt: serverTimestamp(),
+            }),
+            15_000,
+            'updating Discord channel default',
+          );
+        }
+      } else {
+        await withFirestoreTimeout(
+          setDoc(defRef, {
+            id: cleanChannelId,
+            linkKey,
+            ownerId: uid,
+            discordUserId: cleanDiscordUserId,
+            channelId: cleanChannelId,
+            charId: cleanCharId,
+            selectedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          15_000,
+          'saving Discord channel default',
+        );
+      }
+      ackedChannelIds.push(item.channelId);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, defPath);
+    }
+  }
+
+  return ackedChannelIds;
+}
+
 export async function unlinkDiscordAccount(uid: string, linkKey: string): Promise<void> {
   const linkPath = `discord_links/${linkKey}`;
   try {
@@ -721,6 +797,17 @@ export async function unlinkDiscordAccount(uid: string, linkKey: string): Promis
       for (let i = 0; i < existingBuildsSnap.docs.length; i += 100) {
         const batch = writeBatch(db);
         for (const d of existingBuildsSnap.docs.slice(i, i + 100)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+      const defaultsColRef = collection(db, 'discord_links', linkKey, 'channel_defaults');
+      const existingDefaultsSnap = await getDocs(
+        query(defaultsColRef, where('linkKey', '==', linkKey), limit(250))
+      );
+      for (let i = 0; i < existingDefaultsSnap.docs.length; i += 100) {
+        const batch = writeBatch(db);
+        for (const d of existingDefaultsSnap.docs.slice(i, i + 100)) {
           batch.delete(d.ref);
         }
         await batch.commit();
