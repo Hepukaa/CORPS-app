@@ -1208,6 +1208,8 @@ export interface STDerived {
   limbImpairments: Record<'rArm' | 'lArm' | 'rLeg' | 'lLeg', Record<STImpairStatKey, number>>;
   unusableLocations: Record<STImpairLocKey, boolean>;
   staminaSkillPenalty: number;
+  /** Combined UMC modifier for skills (global SKILL impairment - drugImpairment + env/survival UMC mods) */
+  totalSkillUmcMod: number;
   totalSkillPenalty: number;
   disadCategoryTotals: Record<STDisadCategory, number>;
   disadCapViolations: string[];
@@ -1370,6 +1372,23 @@ export function stApplyImpairmentUmc(baseVal: number, impairMod: number): number
   if (b <= 0 || m >= 0) return b;
   if (m <= -20) return 0;
   return Math.max(0, b - stUmcDelta(b, Math.abs(m)));
+}
+
+/**
+ * Apply live skill penalties consistently across Main Sheet, Weapons, Initiative, and Play Helpers:
+ * 1. Subtract Stamina Loss flat (-1 per point, SpaceTime p. 27)
+ * 2. Apply combined UMC skill modifiers (Global SKILL + Drug + Environment/Survival) via UMC (-5%/pt, -20+ = 0)
+ */
+export function stApplyLiveSkillPenalties(
+  baseSkillLevel: number,
+  staminaLoss: number,
+  umcSkillMod: number
+): number {
+  const afterSta = Math.max(
+    0,
+    Math.round(Number(baseSkillLevel) || 0) - Math.max(0, Math.round(Number(staminaLoss) || 0))
+  );
+  return stApplyImpairmentUmc(afterSta, umcSkillMod);
 }
 
 /** SpaceTime p. 21 Height Table (rows 1..10 = <2..>9) */
@@ -1778,12 +1797,11 @@ export function findMatchingWeaponSkill(
   }
 
   const healthyApt = stAptitude(healthyAttrs[defaultAttr] ?? 10);
-  const liveApt = stAptitude(effectiveAttrs[defaultAttr] ?? 10);
   return {
     skillName: rawQuery || `${defaultAttr} Apt`,
     specificBonus: 0,
     healthyLevel: healthyApt,
-    effectiveSkill: applyLiveSkillMods(liveApt),
+    effectiveSkill: applyLiveSkillMods(healthyApt),
     matched: false,
   };
 }
@@ -2828,7 +2846,9 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   }
   const staminaSkillPenalty = -staminaLoss;
   const globalSkillAndDrugImp = globalImpairments.SKILL - drugImp;
-  const totalSkillPenalty = globalSkillAndDrugImp - staminaLoss + envSurv.envSkillPenalty + envSurv.survivalSkillPenalty;
+  const totalSkillUmcMod =
+    globalSkillAndDrugImp + envSurv.envSkillPenalty + envSurv.survivalSkillPenalty;
+  const totalSkillPenalty = totalSkillUmcMod - staminaLoss;
 
   // 3. Height & Weight (SpaceTime pp. 20-22 & TimeLords p. 36)
   const tableHw = stHeightWeightFromTable(
@@ -3144,9 +3164,10 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   const initSkill =
     (ch.initSkillId ? ch.skills.find((s) => s.id === ch.initSkillId) : null) || bestCombatSkill;
   const initSkillHealthy = initSkill ? initSkill.level : stAptitude(healthyAttrs.DEX);
-  const initSkillLive = stApplyImpairmentUmc(
-    Math.max(0, initSkillHealthy - staminaLoss),
-    globalSkillAndDrugImp
+  const initSkillLive = stApplyLiveSkillPenalties(
+    initSkillHealthy,
+    staminaLoss,
+    totalSkillUmcMod
   );
   // SpaceTime p. 47 / TimeLords p. 57: Initiative = avg(d) = floor((Phys Speed + Skill) / 2) + mod
   const quickInitHealthy =
@@ -3200,7 +3221,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       ch.initiativeMod || 0,
       ch.skills || [],
       staminaLoss,
-      globalSkillAndDrugImp
+      totalSkillUmcMod
     );
   }
   const rangedWeaponStats: Record<string, STLiveRangedStats> = {};
@@ -3214,7 +3235,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       ch.initiativeMod || 0,
       ch.skills || [],
       staminaLoss,
-      globalSkillAndDrugImp,
+      totalSkillUmcMod,
       isTimeLords
     );
   }
@@ -3387,6 +3408,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     limbImpairments,
     unusableLocations,
     staminaSkillPenalty,
+    totalSkillUmcMod,
     totalSkillPenalty,
     disadCategoryTotals,
     disadCapViolations,

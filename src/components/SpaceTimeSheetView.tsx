@@ -5415,9 +5415,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                 </span>
                                 <span
                                   title={
-                                    st
-                                      ? `Init = ${st.isArchaic ? 'floor((Skl+Spd)/2)' : 'max(12, floor((Skl+Spd)/2))'} ${w.init >= 0 ? '+' : ''}${w.init} wpn · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit} (impaired)` : ''}`
-                                      : undefined
+                                      st
+                                        ? `Init = ${st.isArchaic ? 'floor((Skl+Spd)/2)' : `max(${character.skillCostMode === 'timelords_2e' ? 10 : 12}, floor((Skl+Spd)/2))`} ${w.init >= 0 ? '+' : ''}${w.init} wpn · Healthy ${st.healthyInit}${st.liveInit !== st.healthyInit ? ` · Currently ${st.liveInit} (impaired)` : ''}`
+                                        : undefined
                                   }
                                 >
                                   Init:{' '}
@@ -6248,18 +6248,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     title={`Combined ${combined} (Lethal ${character.lethalImpairments?.[loc.key]?.[st] || 0} / Bruise ${bruise})`}
                                     onChange={(n) => {
                                       const nextCombined = Math.min(0, n);
-                                      const nextLethalVal = Math.min(0, nextCombined - bruise);
+                                      const nextBruiseVal = nextCombined >= bruise ? nextCombined : bruise;
+                                      const nextLethalVal = Math.min(0, nextCombined - nextBruiseVal);
                                       updateChar(
                                         (p) => {
                                           const nextLethal = {
                                             ...p.lethalImpairments,
                                             [loc.key]: { ...p.lethalImpairments[loc.key], [st]: nextLethalVal },
                                           };
+                                          const nextBruise = {
+                                            ...p.bruiseImpairments,
+                                            [loc.key]: { ...p.bruiseImpairments[loc.key], [st]: nextBruiseVal },
+                                          };
                                           const nextImp = {
                                             ...p.impairments,
-                                            [loc.key]: { ...p.impairments[loc.key], [st]: nextLethalVal + bruise },
+                                            [loc.key]: { ...p.impairments[loc.key], [st]: nextLethalVal + nextBruiseVal },
                                           };
-                                          return { ...p, lethalImpairments: nextLethal, impairments: nextImp };
+                                          return {
+                                            ...p,
+                                            lethalImpairments: nextLethal,
+                                            bruiseImpairments: nextBruise,
+                                            impairments: nextImp,
+                                          };
                                         },
                                         true
                                       );

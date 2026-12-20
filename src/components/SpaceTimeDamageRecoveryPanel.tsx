@@ -154,12 +154,12 @@ const SILHOUETTE_ZONES: {
   short: string;
   defaultHitCode: string;
 }[] = [
-  { key: 'head', label: 'Head / Neck', short: 'HEAD', defaultHitCode: '02' },
-  { key: 'rArm', label: 'Right Arm', short: 'R ARM', defaultHitCode: '21' },
+  { key: 'head', label: 'Head / Neck', short: 'HEAD', defaultHitCode: '1' },
+  { key: 'rArm', label: 'Right Arm', short: 'R ARM', defaultHitCode: '4' },
   { key: 'torso', label: 'Torso / Vitals', short: 'TORSO', defaultHitCode: '11' },
-  { key: 'lArm', label: 'Left Arm', short: 'L ARM', defaultHitCode: '22' },
-  { key: 'rLeg', label: 'Right Leg', short: 'R LEG', defaultHitCode: '27' },
-  { key: 'lLeg', label: 'Left Leg', short: 'L LEG', defaultHitCode: '28' },
+  { key: 'lArm', label: 'Left Arm', short: 'L ARM', defaultHitCode: '8' },
+  { key: 'rLeg', label: 'Right Leg', short: 'R LEG', defaultHitCode: '24' },
+  { key: 'lLeg', label: 'Left Leg', short: 'L LEG', defaultHitCode: '25' },
 ];
 
 export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanelProps> = ({
@@ -2105,13 +2105,13 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Visual Body Hit-Location Silhouette (square CORPS tactical diagram) */}
             <div className="xl:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-2.5">
-              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-line)] pb-1.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-main)] flex items-center gap-1.5">
                   <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
                   Body Hit-Location Map (Click to Target)
                 </h3>
-                <span className="text-[10px] font-mono text-[var(--ink-muted)]">
-                  AV Total/Blunt · L/B Impair
+                <span className="text-[10px] font-mono text-[var(--accent)] font-semibold">
+                  Target: {hitDef.rollNum !== null ? `#${hitDef.rollNum} ${hitDef.name}` : hitDef.name}
                 </span>
               </div>
 
@@ -2125,7 +2125,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
                   const broken = Boolean(character.brokenLocations?.[z.key]);
                   const unusable = derived.unusableLocations[z.key];
-                  const selected = hitDef.region === z.key;
+                  const selected = hitLocCode !== 'whole' && hitDef.region === z.key;
                   return (
                     <button
                       type="button"
@@ -2138,7 +2138,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             : bMax < 0
                               ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
                               : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)]' : ''}`}
                     >
                       <div className="flex items-center justify-between font-bold">
                         <span>{z.short}</span>
@@ -2148,6 +2148,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
                         <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
                       </div>
+                      {selected && (
+                        <div className="mt-1 text-[9px] font-mono font-bold text-[var(--accent)] truncate">
+                          ▸ #{hitDef.rollNum} {hitDef.name}
+                        </div>
+                      )}
                       {(broken || unusable) && (
                         <div className="mt-1 flex gap-1">
                           {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
@@ -2166,7 +2171,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
                   const broken = Boolean(character.brokenLocations?.[z.key]);
                   const unusable = derived.unusableLocations[z.key];
-                  const selected = hitDef.region === z.key;
+                  const selected = hitLocCode !== 'whole' && hitDef.region === z.key;
                   return (
                     <button
                       key={z.key}
@@ -2180,7 +2185,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             : bMax < 0
                               ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
                               : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)]' : ''}`}
                     >
                       <div className="flex items-center justify-between font-bold">
                         <span>{z.short}</span>
@@ -2190,6 +2195,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
                         <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
                       </div>
+                      {selected && (
+                        <div className="mt-1 text-[9px] font-mono font-bold text-[var(--accent)] truncate">
+                          ▸ #{hitDef.rollNum} {hitDef.name}
+                        </div>
+                      )}
                       {(broken || unusable) && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
@@ -2215,13 +2225,18 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                           allL < 0 || allB < 0
                             ? 'bg-[var(--danger)]/10 border-[var(--danger)]/60 text-[var(--ink-main)]'
                             : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
-                        } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                        } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)]' : ''}`}
                       >
                         <div className="font-bold text-[var(--ink-main)]">ALL / WHOLE</div>
                         <div className="flex items-center justify-between mt-1 font-mono text-[10px]">
                           <span className={allL < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {allL}</span>
                           <span className={allB < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {allB}</span>
                         </div>
+                        {selected && (
+                          <div className="mt-1 text-[9px] font-mono font-bold text-[var(--accent)] truncate">
+                            ▸ Whole Body
+                          </div>
+                        )}
                       </button>
                     );
                   }
@@ -2230,7 +2245,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   const bMax = Math.min(0, ...ST_IMPAIR_STATS.map((s) => character.bruiseImpairments?.[z.key]?.[s] || 0));
                   const broken = Boolean(character.brokenLocations?.[z.key]);
                   const unusable = derived.unusableLocations[z.key];
-                  const selected = hitDef.region === z.key;
+                  const selected = hitLocCode !== 'whole' && hitDef.region === z.key;
                   return (
                     <button
                       key={z.key}
@@ -2244,7 +2259,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                             : bMax < 0
                               ? 'bg-[var(--warn)]/10 border-[var(--warn)]/60 text-[var(--ink-main)]'
                               : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]' : ''}`}
+                      } ${selected ? 'ring-1 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)]' : ''}`}
                     >
                       <div className="flex items-center justify-between font-bold">
                         <span>{z.short}</span>
@@ -2254,6 +2269,11 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                         <span className={lMax < 0 ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'}>L {lMax}</span>
                         <span className={bMax < 0 ? 'text-[var(--warn)] font-bold' : 'text-[var(--ink-muted)]'}>B {bMax}</span>
                       </div>
+                      {selected && (
+                        <div className="mt-1 text-[9px] font-mono font-bold text-[var(--accent)] truncate">
+                          ▸ #{hitDef.rollNum} {hitDef.name}
+                        </div>
+                      )}
                       {(broken || unusable) && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {broken && <span className="px-1 bg-[var(--warn)]/20 text-[var(--warn)] font-bold text-[9px]">BROKEN</span>}
@@ -2575,9 +2595,15 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       ))}
                       <td
                         className="py-1.5 px-1 text-center text-[10px] text-[var(--ink-muted)]"
-                        title="Global Skill UMC + Drug Impairment + Stamina Loss (localized limb wounds apply only to that limb)"
+                        title={`Global Skill UMC: ${derived.totalSkillUmcMod} (Head/Torso/All ${derived.globalImpairments.SKILL} − Drug ${character.drugImpairment || 0} + Env ${derived.envSkillPenalty || 0} + Survival ${derived.survivalSkillPenalty || 0}) · Stamina Loss (flat): -${character.staminaLoss || 0}`}
                       >
-                        Global Skill: <span className="font-mono text-[var(--danger)]">{derived.totalSkillPenalty}</span>
+                        Skill UMC:{' '}
+                        <span className={`font-mono ${derived.totalSkillUmcMod < 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'}`}>
+                          {derived.totalSkillUmcMod}
+                        </span>
+                        {(character.staminaLoss || 0) > 0 && (
+                          <span className="font-mono text-[var(--warn)]"> · STA −{character.staminaLoss}</span>
+                        )}
                       </td>
                     </tr>
                   </tbody>

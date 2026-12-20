@@ -43,6 +43,7 @@ import {
   isSTUnarmedSkill,
   makeStId,
   stActionsForSpeed,
+  stApplyLiveSkillPenalties,
   stApplyUmc,
   stAptitude,
   stAttrCost,
@@ -413,7 +414,8 @@ export function lookupHitLocationByRoll(
 }
 
 export function getHitLocationDef(code: string): STHitLocationDef {
-  return ST_HIT_LOCATIONS.find((l) => l.code === code) || ST_HIT_LOCATIONS.find((l) => l.code === '11')!;
+  const normalized = String(code || '').trim().replace(/^0+(?=\d)/, '');
+  return ST_HIT_LOCATIONS.find((l) => l.code === normalized) || ST_HIT_LOCATIONS.find((l) => l.code === '11')!;
 }
 
 // ── 3. EXACT DAMAGE SPLIT, SPECIAL AMMO, & ARMOR RESOLUTION (ST pp. 50, 60, 68-69, 75, 77; TL pp. 47, 50-51, 62) ──
@@ -3087,8 +3089,12 @@ export function calcUnarmedManeuver(
   const isGrappleMove = maneuver === 'grapple' || maneuver === 'throw' || maneuver === 'hold_pin' || maneuver === 'choke';
   const picked = isGrappleMove ? bestGrapple : bestStrike;
   const rawSkill = picked
-    ? Math.max(0, picked.level + (derived.totalSkillPenalty || 0))
-    : Math.max(0, Math.floor((derived.effectiveAttrs.STR + derived.effectiveAttrs.DEX) / 4) + (derived.totalSkillPenalty || 0));
+    ? stApplyLiveSkillPenalties(picked.level, ch.staminaLoss || 0, derived.totalSkillUmcMod)
+    : stApplyLiveSkillPenalties(
+        Math.floor((derived.healthyAttrs.STR + derived.healthyAttrs.DEX) / 4),
+        ch.staminaLoss || 0,
+        derived.totalSkillUmcMod
+      );
   const skillUsed = picked ? picked.name.replace(/\[[^\]]*\]/g, '').trim() : 'Unarmed Default (STR/DEX Apt)';
   const effStr = derived.effectiveAttrs.STR;
   const strDiff = effStr - Math.max(1, targetStr);

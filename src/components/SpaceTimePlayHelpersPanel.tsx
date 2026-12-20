@@ -31,6 +31,7 @@ import {
   getSkillGovAttrs,
   isSTUnarmedSkill,
   makeStId,
+  stApplyLiveSkillPenalties,
 } from '../engine/spacetimeMath';
 import { CompactNumInput } from './FormFields';
 import {
@@ -204,7 +205,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
         weaponName,
         character.skills || [],
         character.staminaLoss || 0,
-        derived.globalImpairments.SKILL || 0,
+        derived.totalSkillUmcMod,
         derived.healthyAttrs,
         derived.effectiveAttrs,
         'DEX'
@@ -223,10 +224,14 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
         ['DEX'],
         grp,
         character.skills || [],
-        derived.effectiveAttrs,
+        derived.healthyAttrs,
         lookupCatalogCloseGroup
       );
-      const liveDefault = Math.max(0, def.defaultLevel + (derived.totalSkillPenalty || 0));
+      const liveDefault = stApplyLiveSkillPenalties(
+        def.defaultLevel,
+        character.staminaLoss || 0,
+        derived.totalSkillUmcMod
+      );
       return {
         level: liveDefault,
         healthyLevel: def.defaultLevel,
@@ -329,7 +334,11 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
       for (const sk of ownedUnarmed) {
         const cleanName = sk.name.replace(/\[[^\]]*\]/g, '').trim();
         const isWrestle = /wrestl|wrts|grappl/i.test(`${sk.name} ${sk.abbr || ''}`);
-        const liveLvl = Math.max(0, sk.level + (derived.totalSkillPenalty || 0));
+        const liveLvl = stApplyLiveSkillPenalties(
+          sk.level,
+          character.staminaLoss || 0,
+          derived.totalSkillUmcMod
+        );
         rows.push({
           id: `unarmed_${sk.id}`,
           name: `Unarmed — ${cleanName}`,
@@ -726,12 +735,16 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     let label = '';
     let baseLevel = 0;
     let penalty = 0;
+    let netBase = 0;
     if (umcMode === 'owned_skill') {
       const sk = character.skills.find((s) => s.id === selectedOwnedId) || character.skills[0];
       if (sk) {
         label = sk.name;
         baseLevel = sk.level;
-        penalty = applySheetPenalties ? derived.totalSkillPenalty : 0;
+        netBase = applySheetPenalties
+          ? stApplyLiveSkillPenalties(baseLevel, character.staminaLoss || 0, derived.totalSkillUmcMod)
+          : baseLevel;
+        penalty = netBase - baseLevel;
       }
     } else if (umcMode === 'unbought_default') {
       const cat = ST_SKILL_CATALOG.find((c) => c.name === selectedCatalogName) || ST_SKILL_CATALOG[0];
@@ -742,19 +755,22 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
           res.attrs,
           cat.closeGroup,
           character.skills,
-          derived.effectiveAttrs,
+          applySheetPenalties ? derived.healthyAttrs : derived.effectiveAttrs,
           lookupCatalogCloseGroup
         );
         label = `${cat.name}${res.abbr ? ` [${res.abbr}]` : ''} [${d.basis.replace('_', ' ')}]`;
         baseLevel = d.defaultLevel;
-        penalty = applySheetPenalties ? derived.totalSkillPenalty : 0;
+        netBase = applySheetPenalties
+          ? stApplyLiveSkillPenalties(baseLevel, character.staminaLoss || 0, derived.totalSkillUmcMod)
+          : baseLevel;
+        penalty = netBase - baseLevel;
       }
     } else {
       label = `${selectedAttr} (${ST_ATTR_LABELS[selectedAttr]})`;
       baseLevel = derived.effectiveAttrs[selectedAttr] ?? 10;
       penalty = 0;
+      netBase = baseLevel;
     }
-    const netBase = Math.max(0, baseLevel + penalty);
     const res = stCalcUmcTaskTarget(netBase, umcMod, nonCombat2x);
     return { label, rawBase: baseLevel, penalty, netBase, res };
   }, [
@@ -763,6 +779,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
     selectedCatalogName,
     selectedAttr,
     character.skills,
+    character.staminaLoss,
     derived,
     applySheetPenalties,
     umcMod,
@@ -2237,7 +2254,9 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
 
                 <label className="flex items-center gap-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 cursor-pointer text-[11px]">
                   <input type="checkbox" checked={applySheetPenalties} onChange={(e) => setApplySheetPenalties(e.target.checked)} />
-                  <span className="text-[var(--danger)]">Sheet Penalties ({derived.totalSkillPenalty})</span>
+                  <span className="text-[var(--danger)]">
+                    Sheet Penalties (UMC {derived.totalSkillUmcMod}{(character.staminaLoss || 0) > 0 ? `, STA −${character.staminaLoss}` : ''})
+                  </span>
                 </label>
               </div>
 
