@@ -208,7 +208,8 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
         derived.totalSkillUmcMod,
         derived.healthyAttrs,
         derived.effectiveAttrs,
-        'DEX'
+        'DEX',
+        derived.derivedSkills
       );
       if (matched.matched) {
         const specSuffix = matched.specificBonus > 0 ? ` +${matched.specificBonus} spec` : '';
@@ -2386,7 +2387,7 @@ export const SpaceTimePlayHelpersPanel: React.FC<SpaceTimePlayHelpersPanelProps>
                         )}
                       </td>
                       <td className="py-1 px-2 text-[10px] text-[var(--ink-muted)]">
-                        {entry.category} · {ST_CLOSE_GROUP_LABELS[entry.closeGroup]} · <span className="font-mono">{res.page}</span>
+                        {entry.category} · {entry.closeGroup ? ST_CLOSE_GROUP_LABELS[entry.closeGroup] : 'Unrelated Trade'} · <span className="font-mono">{res.page}</span>
                       </td>
                       <td className="py-1 px-1 text-center font-mono">
                         {entry.noGovAttr ? 'No Attr' : res.attrs.join('/')}

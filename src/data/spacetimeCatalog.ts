@@ -1,6 +1,7 @@
 import {
   STArmorItem,
   STAttrKey,
+  STCloseGroup,
   STDisadCategory,
   STEnhancementItem,
   STGearItem,
@@ -9,9 +10,9 @@ import {
   STRangedWeapon,
   SpaceTimeCharacter,
   createBlankSpaceTimeCharacter,
+  isElectricianTradeSkill,
   makeStId,
 } from '../engine/spacetimeMath';
-import type { STCloseGroup } from '../engine/spacetimeRulesEngine';
 
 // ── SPACETIME (1988) & TIMELORDS (2ND ED.) COMPLETE SKILL CATALOG ──────────────
 
@@ -53,8 +54,8 @@ export interface STSkillCatalogEntry {
   /** Primary difficulty (SpaceTime default or TimeLords fallback) */
   diff: number;
   category: STSkillCategory;
-  /** SpaceTime p. 32 Skill Relations Closely Related Box */
-  closeGroup: STCloseGroup;
+  /** SpaceTime p. 32 Skill Relations Closely Related Box (undefined for unrelated Trade skills like Electrician) */
+  closeGroup?: STCloseGroup;
   /** SpaceTime (1988) exact specification (undefined if TimeLords-only) */
   spacetime?: STSkillSystemSpec;
   /** TimeLords (2nd Ed.) exact specification (undefined if SpaceTime-only) */
@@ -127,7 +128,7 @@ function mkSkill(def: {
   name: string;
   abbr: string;
   category: STSkillCategory;
-  closeGroup: STCloseGroup;
+  closeGroup?: STCloseGroup;
   st?: [STAttrKey[], number, string, string?, string?];
   tl?: [STAttrKey[], number, string, string?, string?];
   requiresReading?: boolean;
@@ -164,7 +165,7 @@ function mkSkill(def: {
     attrs: def.noGovAttr ? [] : primary.attrs,
     diff: primary.diff,
     category: def.category,
-    closeGroup: def.closeGroup,
+    ...(def.closeGroup ? { closeGroup: def.closeGroup } : {}),
     ...(spacetime ? { spacetime } : {}),
     ...(timelords ? { timelords } : {}),
     ...(def.requiresReading ? { requiresReading: true } : {}),
@@ -279,7 +280,7 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   mkSkill({ id: 'sk_lmpb', name: 'Large Man Powered Boat', abbr: 'LMPB', category: 'Combat Related & Vehicle', closeGroup: 'water_vehicles', tl: [['INT'], 1, 'TL p. 21'] }),
 
   // ── E. TRADES & REPAIR (ST pp. 34, 36; TL pp. 21–22, 24) ────────────────────
-  mkSkill({ id: 'sk_elec_trade', name: 'Electrician', abbr: 'ELEC', category: 'Trades & Repair', closeGroup: 'electronics_comp', st: [['DEX', 'INT'], 0, 'ST p. 34'], tl: [['DEX', 'INT'], 0, 'TL p. 21'], requiresReading: true }),
+  mkSkill({ id: 'sk_elec_trade', name: 'Electrician', abbr: 'ELEC', category: 'Trades & Repair', st: [['DEX', 'INT'], 0, 'ST p. 34'], tl: [['DEX', 'INT'], 0, 'TL p. 21'], requiresReading: true }),
   mkSkill({ id: 'sk_mchs', name: 'Machinist', abbr: 'MCHS', category: 'Trades & Repair', closeGroup: 'mechanics_repair', st: [['DEX', 'INT'], 0, 'ST p. 34'], tl: [['DEX', 'INT'], 0, 'TL p. 22'], requiresReading: true }),
   mkSkill({ id: 'sk_drft', name: 'Drafting', abbr: 'DRFT', category: 'Trades & Repair', closeGroup: 'engineering', st: [['DEX'], 0, 'ST p. 34'], tl: [['DEX'], 0, 'TL p. 21'], requiresReading: true }),
   mkSkill({ id: 'sk_blsm', name: 'Blacksmithing', abbr: 'BLSM', category: 'Trades & Repair', closeGroup: 'mechanics_repair', tl: [['STR', 'INT'], 0, 'TL p. 21'] }),
@@ -299,10 +300,10 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
   mkSkill({ id: 'sk_wver', name: 'Weaver', abbr: 'WVER', category: 'Trades & Repair', closeGroup: 'arts_performance', tl: [['DEX'], 0, 'TL p. 22'] }),
   mkSkill({ id: 'sk_weld', name: 'Welding', abbr: 'WELD', category: 'Trades & Repair', closeGroup: 'mechanics_repair', tl: [['DEX', 'INT'], 0, 'TL p. 22'] }),
   mkSkill({ id: 'sk_wrcv', name: 'Woodcarver', abbr: 'WRCV', category: 'Trades & Repair', closeGroup: 'arts_performance', tl: [['DEX'], 0, 'TL p. 22'] }),
-  mkSkill({ id: 'sk_relc', name: 'Electrical Repair', abbr: 'RELC', category: 'Trades & Repair', closeGroup: 'electronics_comp', st: [['INT'], 4, 'ST p. 36'], tl: [['INT'], 1, 'TL p. 24'], requiresReading: true }),
+  mkSkill({ id: 'sk_relc', name: 'Electrical Repair', abbr: 'RELC', category: 'Trades & Repair', closeGroup: 'mechanics_repair', st: [['INT'], 4, 'ST p. 36'], tl: [['INT'], 1, 'TL p. 24'], requiresReading: true }),
   mkSkill({ id: 'sk_rmch', name: 'Mechanical Repair', abbr: 'RMCH', category: 'Trades & Repair', closeGroup: 'mechanics_repair', st: [['INT'], 4, 'ST p. 36'], tl: [['INT'], 1, 'TL p. 24'], requiresReading: true }),
-  mkSkill({ id: 'sk_relt', name: 'Electronic Repair', abbr: 'RELT', category: 'Trades & Repair', closeGroup: 'electronics_comp', st: [['INT'], 4, 'ST p. 36'], tl: [['INT'], 2, 'TL p. 24'], requiresReading: true }),
-  mkSkill({ id: 'sk_ratm', name: 'Atomic Repair', abbr: 'RATM', category: 'Trades & Repair', closeGroup: 'engineering', st: [['INT'], 4, 'ST p. 36'], requiresReading: true }),
+  mkSkill({ id: 'sk_relt', name: 'Electronic Repair', abbr: 'RELT', category: 'Trades & Repair', closeGroup: 'mechanics_repair', st: [['INT'], 4, 'ST p. 36'], tl: [['INT'], 2, 'TL p. 24'], requiresReading: true }),
+  mkSkill({ id: 'sk_ratm', name: 'Atomic Repair', abbr: 'RATM', category: 'Trades & Repair', closeGroup: 'mechanics_repair', st: [['INT'], 4, 'ST p. 36'], requiresReading: true }),
   mkSkill({ id: 'sk_rhyd', name: 'Hydraulic Repair', abbr: 'RHYD', category: 'Trades & Repair', closeGroup: 'mechanics_repair', tl: [['INT'], 1, 'TL p. 24'], requiresReading: true }),
 
   // ── E2. OUTDOORS, SURVIVAL & SOCIAL (ST pp. 35–36, TL pp. 22–24) ────────────
@@ -395,9 +396,42 @@ export const ST_SKILL_CATALOG: STSkillCatalogEntry[] = [
 ];
 
 /** Match any skill name (with or without "[ABBR] (DEX)(+0)" suffixes) to its catalog entry */
-export function findSkillCatalogEntry(skillName: string, abbr?: string): STSkillCatalogEntry | undefined {
-  if (abbr) {
-    const ab = abbr.trim().toUpperCase();
+export function findSkillCatalogEntry(
+  skillName: string,
+  abbr?: string,
+  attrs?: STAttrKey[]
+): STSkillCatalogEntry | undefined {
+  const clean = (skillName || '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .toLowerCase();
+  const ab = (abbr || /\[([^\]]+)\]/.exec(skillName || '')?.[1] || '').trim().toUpperCase();
+
+  // 1. Disambiguate Electrician [ELEC] (DEX/INT Trade) vs Electrical Engineering [ELEC] (INT)
+  if (isElectricianTradeSkill(skillName, ab || undefined, attrs)) {
+    return ST_SKILL_CATALOG.find((e) => e.id === 'sk_elec_trade');
+  }
+
+  // 2. Exact cleaned name match FIRST (prevents duplicate abbr collisions like ELEC)
+  if (clean) {
+    const exact = ST_SKILL_CATALOG.find((e) => e.name.toLowerCase() === clean);
+    if (exact) return exact;
+    if (clean === 'english' || clean === 'anglic') {
+      return ST_SKILL_CATALOG.find((e) => e.id === 'sk_angl');
+    }
+    if (clean === 'electrical' && (!attrs || !attrs.includes('DEX'))) {
+      return ST_SKILL_CATALOG.find((e) => e.id === 'sk_elec_eng');
+    }
+  }
+
+  // 3. Abbreviation match (disambiguating ELEC by attrs)
+  if (ab) {
+    if (ab === 'ELEC') {
+      return ST_SKILL_CATALOG.find((e) =>
+        attrs && attrs.includes('DEX') ? e.id === 'sk_elec_trade' : e.id === 'sk_elec_eng'
+      );
+    }
     const byAbbr = ST_SKILL_CATALOG.find(
       (e) =>
         e.abbr.toUpperCase() === ab ||
@@ -406,14 +440,8 @@ export function findSkillCatalogEntry(skillName: string, abbr?: string): STSkill
     );
     if (byAbbr) return byAbbr;
   }
-  const clean = (skillName || '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/\([^)]*\)/g, '')
-    .trim()
-    .toLowerCase();
+
   if (!clean) return undefined;
-  const exact = ST_SKILL_CATALOG.find((e) => e.name.toLowerCase() === clean);
-  if (exact) return exact;
   return ST_SKILL_CATALOG.find(
     (e) =>
       clean === e.name.toLowerCase().replace(/-/g, ' ') ||
@@ -423,14 +451,19 @@ export function findSkillCatalogEntry(skillName: string, abbr?: string): STSkill
 }
 
 /** Match any skill name (with or without "[ABBR] (DEX)(+0)" suffixes) to its SpaceTime p. 32 Closely Related Box */
-export function lookupCatalogCloseGroup(skillName: string): STCloseGroup | undefined {
+export function lookupCatalogCloseGroup(
+  skillName: string,
+  abbr?: string,
+  attrs?: STAttrKey[]
+): STCloseGroup | undefined {
   const clean = (skillName || '')
     .replace(/\[[^\]]*\]/g, '')
     .replace(/\([^)]*\)/g, '')
     .trim()
     .toLowerCase();
-  if (!clean) return undefined;
-  const matched = findSkillCatalogEntry(skillName);
+  if (!clean && !abbr) return undefined;
+  if (isElectricianTradeSkill(skillName, abbr, attrs)) return undefined;
+  const matched = findSkillCatalogEntry(skillName, abbr, attrs);
   if (matched) return matched.closeGroup;
   if (/pistol|rifle|smg|shotgun|gun|firearm|laser|auto/.test(clean)) return 'firearms';
   if (/knife|sword|blade|dagger|katana|rapier|fenc/.test(clean)) return 'melee_blades';
@@ -441,7 +474,8 @@ export function lookupCatalogCloseGroup(skillName: string): STCloseGroup | undef
   if (/pilot|air|heli|jet|glid|balloon|blimp|dirig|ultra/.test(clean)) return 'air_vehicles';
   if (/space|zero-g|high-g|vacc|shuttle|jump pack/.test(clean)) return 'space_vehicles';
   if (/boat|ship|yacht|sub|sail/.test(clean)) return 'water_vehicles';
-  if (/comp|electr|hack|prog|matrix/.test(clean)) return 'electronics_comp';
+  if (/repair|machin|weld|plum|carp|blacksmith|mason/.test(clean)) return 'mechanics_repair';
+  if (/comp|electr|hack|prog|matrix/.test(clean) && !/electrician/.test(clean)) return 'electronics_comp';
   if (/med|first aid|vet|forensic/.test(clean)) return 'medical';
   if (/stealth|lock|secur|search|pick|forg|disguis|hid|woun|demo|anarch/.test(clean)) return 'stealth_criminal';
   return undefined;

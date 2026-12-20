@@ -2650,11 +2650,15 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       +1 Failed STA
                     </button>
                   </div>
-                  {derived.exhausted && (
+                  {derived.exhausted ? (
                     <div className="text-[10px] text-[var(--danger)] flex items-center gap-1">
                       <AlertTriangle className="w-3 h-3" /> EXHAUSTED (0 STA)
                     </div>
-                  )}
+                  ) : derived.effectiveAttrs.STR <= 0 ? (
+                    <div className="text-[10px] text-[var(--danger)] flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> STR 0 — Immobile / cannot lift
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="border border-[var(--accent-sec)]/50 bg-[var(--bg-well)] p-2.5 space-y-1.5">

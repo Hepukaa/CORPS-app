@@ -453,6 +453,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const [collapsedSkillIds, setCollapsedSkillIds] = useState<Record<string, boolean>>({});
   const [dragSkillId, setDragSkillId] = useState<string | null>(null);
   const [dragOverSkillId, setDragOverSkillId] = useState<string | null>(null);
+  const [derivedSkillsOpen, setDerivedSkillsOpen] = useState(false);
 
   // Bottom Notes collapsible sections & dock
   const [impairmentsOpen, setImpairmentsOpen] = useState(false);
@@ -2953,7 +2954,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               </div>
               <div
                 className="px-2 py-1 flex items-center justify-between border-b border-[var(--border-line)] bg-[var(--bg-canvas)]"
-                title="round((INT + PER) / 2) + INT/PER impairments"
+                title="Effective INT (incl. INT impairments)"
               >
                 <span className="font-bold text-[var(--ink-main)]">Mental Speed</span>
                 <span className="font-mono-num font-semibold text-[var(--ink-main)]">{derived.mentalSpeed}</span>
@@ -2981,6 +2982,13 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   <span className="font-bold text-[var(--ink-main)]">Stamina Loss</span>
                   {derived.exhausted ? (
                     <span className="text-[10px] font-mono-num font-bold text-[var(--danger)]">EXHAUSTED</span>
+                  ) : derived.effectiveAttrs.STR <= 0 ? (
+                    <span
+                      className="text-[10px] font-mono-num font-bold text-[var(--danger)]"
+                      title="Effective STR is 0: cannot lift or run (0 m/s)"
+                    >
+                      STR 0
+                    </span>
                   ) : derived.staminaSpeedPenalty > 0 ? (
                     <span className="text-[10px] font-mono-num font-semibold text-[var(--warn)]">
                       −{derived.staminaSpeedPenalty} SPD
@@ -4984,6 +4992,22 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     </button>
                                   )}
 
+                                  {/* Relation Discount / Coverage Badge (CR / REL) */}
+                                  {!sk.isSpecific && sb && sb.relationType !== 'none' && (
+                                    <span
+                                      title={`${
+                                        sb.relationType === 'closely_related' ? 'Closely Related' : 'Related'
+                                      } base ${sb.startLevel} ← ${sb.grantedBySkillName || 'relation'} (ST pp. 29–32)`}
+                                      className={`shrink-0 px-1 py-0.5 text-[9px] font-mono-num font-bold border select-none ${
+                                        sb.relationType === 'closely_related'
+                                          ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10'
+                                          : 'border-[var(--warn)] text-[var(--warn)] bg-[var(--warn)]/10'
+                                      }`}
+                                    >
+                                      {sb.relationType === 'closely_related' ? `CR ${sb.startLevel}` : `REL ${sb.startLevel}`}
+                                    </span>
+                                  )}
+
                                   {/* Fold / Unfold Chevron placed strictly to the RIGHT of the skill name */}
                                   {!sk.isSpecific && childCount > 0 && (
                                     <button
@@ -5156,7 +5180,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             {/* SP Cost (strictly read-only, aligned right) */}
                             <td
                               className="px-1.5 py-1 text-right font-mono-num font-semibold text-[var(--ink-muted)] border-l border-[var(--border-line)] bg-[var(--bg-canvas)] select-none align-middle"
-                              title={`Eff Level ${sb?.effLevel ?? 0} · Cost ${sb?.spCost ?? 0} SP`}
+                              title={`Start ${sb?.startLevel ?? sb?.apt ?? 0}${
+                                sb && sb.relationType !== 'none'
+                                  ? ` (${sb.relationType === 'closely_related' ? 'CR' : 'REL'} ← ${sb.grantedBySkillName || 'relation'})`
+                                  : ''
+                              } · Eff Level ${sb?.effLevel ?? 0} · Cost ${sb?.spCost ?? 0} SP`}
                             >
                               {sb?.spCost ?? 0}
                             </td>
@@ -5256,6 +5284,182 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     )}
                   </tbody>
                 </table>
+
+                {/* Collapsible Derived Skills (Closely Related & Related — 0 SP) */}
+                {derived.derivedSkills.length > 0 && (
+                  <div className="border-t border-[var(--border-line)]">
+                    <button
+                      type="button"
+                      onClick={() => setDerivedSkillsOpen((v) => !v)}
+                      className="w-full px-2.5 py-1.5 bg-[var(--bg-well)]/70 hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[var(--ink-main)]">
+                        {derivedSkillsOpen ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        )}
+                        Derived Skills (Closely Related &amp; Related — 0 SP)
+                      </span>
+                      <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                        {derived.derivedSkills.length} auto-granted · ST pp. 29–32
+                      </span>
+                    </button>
+                    {derivedSkillsOpen && (
+                      <div className="overflow-x-auto border-t border-[var(--border-line)]">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-[var(--bg-canvas)] text-[10px] uppercase tracking-wider text-[var(--ink-muted)] border-b border-[var(--border-line)]">
+                              <th className="px-2 py-1 text-left font-semibold">Skill</th>
+                              <th className="px-2 py-1 text-left font-semibold">Relation &amp; Source</th>
+                              <th className="px-1.5 py-1 text-center font-semibold border-l border-[var(--border-line)]">Attr</th>
+                              <th className="px-1.5 py-1 text-right font-semibold border-l border-[var(--border-line)]">Lvl</th>
+                              <th className="px-1.5 py-1 text-right font-semibold border-l border-[var(--border-line)]">SP</th>
+                              <th className="px-1.5 py-1 text-right font-semibold border-l border-[var(--border-line)]">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border-line)]">
+                            {derived.derivedSkills.map((ds) => {
+                              const blockedByIlliterate = Boolean(character.illiterate && ds.requiresReading);
+                              const livePenalty =
+                                derived.globalImpairments.SKILL -
+                                (character.drugImpairment || 0) +
+                                (derived.envSkillPenalty || 0) +
+                                (derived.survivalSkillPenalty || 0);
+                              const isPenalized = ds.effectiveLevel !== ds.level;
+                              return (
+                                <tr
+                                  key={ds.catalogId}
+                                  className="hover:bg-[var(--bg-hover)]/60 transition-colors"
+                                >
+                                  <td className="px-2 py-1 font-medium text-[var(--ink-main)]">
+                                    <span>{ds.name}</span>
+                                    {ds.abbr && (
+                                      <span className="ml-1 text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                        [{ds.abbr}]
+                                      </span>
+                                    )}
+                                    {blockedByIlliterate && (
+                                      <span
+                                        title="Requires reading (blocked by Illiterate disadvantage)"
+                                        className="ml-1.5 text-[9px] font-bold text-[var(--danger)]"
+                                      >
+                                        ILLIT
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-2 py-1 text-[10px] text-[var(--ink-muted)]">
+                                    <span
+                                      className={`inline-block mr-1.5 px-1 py-0.5 text-[9px] font-mono-num font-bold border ${
+                                        ds.relationType === 'closely_related'
+                                          ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10'
+                                          : 'border-[var(--warn)] text-[var(--warn)] bg-[var(--warn)]/10'
+                                      }`}
+                                    >
+                                      {ds.relationType === 'closely_related' ? 'CR' : 'REL'}
+                                    </span>
+                                    ← {ds.grantedBySkillName}
+                                  </td>
+                                  <td className="px-1.5 py-1 text-center font-mono-num text-[10px] text-[var(--ink-muted)] border-l border-[var(--border-line)]">
+                                    {ds.govAttrs.join('/')}
+                                  </td>
+                                  <td
+                                    className="px-1.5 py-1 text-right font-mono-num font-semibold border-l border-[var(--border-line)]"
+                                    title={
+                                      isPenalized
+                                        ? `Base derived ${ds.level} · Live effective ${ds.effectiveLevel}`
+                                        : `Derived level ${ds.level} (Apt ${ds.apt})`
+                                    }
+                                  >
+                                    {isPenalized ? (
+                                      <span>
+                                        <span className="text-[var(--ink-muted)]">{ds.level}</span>{' '}
+                                        <span className="text-[var(--danger)]">({ds.effectiveLevel})</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-[var(--ink-main)]">{ds.level}</span>
+                                    )}
+                                  </td>
+                                  <td className="px-1.5 py-1 text-right font-mono-num text-[var(--ok)] font-semibold border-l border-[var(--border-line)]">
+                                    0
+                                  </td>
+                                  <td className="px-1.5 py-1 border-l border-[var(--border-line)] whitespace-nowrap">
+                                    <div className="flex items-center justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        title={`Roll 1d20 vs derived ${ds.name} (${ds.level})`}
+                                        onClick={() => {
+                                          const afterSta = Math.max(0, ds.level - (character.staminaLoss || 0));
+                                          executeRoll(
+                                            `${ds.name} [Derived]`,
+                                            afterSta,
+                                            livePenalty,
+                                            'skill'
+                                          );
+                                        }}
+                                        className="p-0.5 text-[var(--accent)] hover:opacity-80 cursor-pointer"
+                                      >
+                                        <Dices className="w-3.5 h-3.5" />
+                                      </button>
+                                      {!locked && (
+                                        <button
+                                          type="button"
+                                          disabled={blockedByIlliterate}
+                                          title={
+                                            blockedByIlliterate
+                                              ? 'Blocked by Illiterate disadvantage (requires reading)'
+                                              : `Add ${ds.name} to sheet at derived level ${ds.level} (0 SP)`
+                                          }
+                                          onClick={() => {
+                                            const entry = ST_SKILL_CATALOG.find((e) => e.id === ds.catalogId);
+                                            const res = entry ? resolveSkillForSystem(entry, activeRuleset) : null;
+                                            const attrTag = ds.govAttrs.join('/');
+                                            const diffTag = ds.skillDiff >= 0 ? `+${ds.skillDiff}` : `${ds.skillDiff}`;
+                                            const formattedName =
+                                              res?.formattedName ||
+                                              `${ds.name}${ds.abbr ? ` [${ds.abbr}]` : ''} (${attrTag})(${diffTag})`;
+                                            const newSk: STSkill = {
+                                              id: makeStId('sk'),
+                                              name: formattedName,
+                                              abbr: ds.abbr || undefined,
+                                              attr: ds.govAttrs[0] || 'INT',
+                                              attrs: ds.govAttrs.length > 1 ? ds.govAttrs : undefined,
+                                              level: ds.level,
+                                              skillDiff: ds.skillDiff,
+                                              bank: 0,
+                                              isCatalog: Boolean(entry),
+                                              requiresReading: Boolean(ds.requiresReading),
+                                              note: res
+                                                ? res.note
+                                                  ? `${res.page}: ${res.note}`
+                                                  : res.page
+                                                : 'Derived via Skill Relations',
+                                            };
+                                            updateChar((p) => ({ ...p, skills: [...p.skills, newSk] }));
+                                            onNotify(
+                                              `Added ${ds.name}${ds.abbr ? ` [${ds.abbr}]` : ''} at derived Lv ${ds.level} (0 SP).`
+                                            );
+                                          }}
+                                          className={`px-1.5 py-0.5 text-[9.5px] font-mono-num font-bold border ${
+                                            blockedByIlliterate
+                                              ? 'border-[var(--border-line)] text-[var(--ink-muted)] opacity-50 cursor-not-allowed'
+                                              : 'border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white cursor-pointer'
+                                          }`}
+                                        >
+                                          + Buy
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

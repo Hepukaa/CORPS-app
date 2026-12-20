@@ -1087,10 +1087,121 @@ export interface SpaceTimeCharacter {
   photoViewMode: 'single' | 'grid';
 }
 
+export type STSkillRelationType = 'closely_related' | 'related' | 'none';
+
+export type STCloseGroup =
+  | 'firearms'
+  | 'heavy_weapons'
+  | 'archery_thrown'
+  | 'melee_blades'
+  | 'melee_blunt'
+  | 'unarmed'
+  | 'ground_vehicles'
+  | 'water_vehicles'
+  | 'air_vehicles'
+  | 'space_vehicles'
+  | 'electronics_comp'
+  | 'mechanics_repair'
+  | 'engineering'
+  | 'medical'
+  | 'sciences'
+  | 'outdoors_survival'
+  | 'stealth_criminal'
+  | 'social_persuasion'
+  | 'arts_performance'
+  | 'languages'
+  | 'cyberspace'
+  | 'athletics';
+
+export type STRelatedFamily =
+  | 'combat_ranged'
+  | 'combat_hth'
+  | 'vehicles'
+  | 'technical'
+  | 'academic_med'
+  | 'field_covert'
+  | 'social_arts'
+  | 'cyber_net';
+
+export const ST_CLOSE_TO_FAMILY: Record<STCloseGroup, STRelatedFamily> = {
+  firearms: 'combat_ranged',
+  heavy_weapons: 'combat_ranged',
+  archery_thrown: 'combat_ranged',
+  melee_blades: 'combat_hth',
+  melee_blunt: 'combat_hth',
+  unarmed: 'combat_hth',
+  athletics: 'combat_hth',
+  ground_vehicles: 'vehicles',
+  water_vehicles: 'vehicles',
+  air_vehicles: 'vehicles',
+  space_vehicles: 'vehicles',
+  electronics_comp: 'technical',
+  mechanics_repair: 'technical',
+  engineering: 'technical',
+  medical: 'academic_med',
+  sciences: 'academic_med',
+  languages: 'academic_med',
+  outdoors_survival: 'field_covert',
+  stealth_criminal: 'field_covert',
+  social_persuasion: 'social_arts',
+  arts_performance: 'social_arts',
+  cyberspace: 'cyber_net',
+};
+
+export const ST_CLOSE_GROUP_LABELS: Record<STCloseGroup, string> = {
+  firearms: 'Firearms (Pistol/Rifle/SMG/Shotgun)',
+  heavy_weapons: 'Heavy & Support Weapons',
+  archery_thrown: 'Archery & Thrown Weapons',
+  melee_blades: 'Bladed Melee Weapons',
+  melee_blunt: 'Blunt & Polearm Weapons',
+  unarmed: 'Unarmed Combat',
+  athletics: 'Athletics & Acrobatics',
+  ground_vehicles: 'Ground Vehicles',
+  water_vehicles: 'Watercraft',
+  air_vehicles: 'Aircraft & Rotorcraft',
+  space_vehicles: 'Spacecraft & Zero-G',
+  electronics_comp: 'Computers & Electronics',
+  mechanics_repair: 'Repair & Mechanics',
+  engineering: 'Engineering & Systems',
+  medical: 'Medical & First Aid',
+  sciences: 'Natural & Social Sciences',
+  outdoors_survival: 'Outdoors, Survival & Tracking',
+  stealth_criminal: 'Stealth, Security & Criminal',
+  social_persuasion: 'Social, Influence & Leadership',
+  arts_performance: 'Arts, Crafts & Performance',
+  languages: 'Languages & Linguistics',
+  cyberspace: 'Cyberspace (Renegade Dreams)',
+};
+
+export interface STDerivedUnboughtSkill {
+  catalogId: string;
+  name: string;
+  abbr: string;
+  govAttrs: STAttrKey[];
+  closeGroup: STCloseGroup;
+  family: STRelatedFamily;
+  apt: number;
+  skillDiff: number;
+  level: number;
+  effectiveLevel: number;
+  relationType: 'closely_related' | 'related';
+  grantedBySkillId: string;
+  grantedBySkillName: string;
+  grantedBySkillLevel: number;
+  spCost: 0;
+  requiresReading?: boolean;
+}
+
 export interface STDerivedSkill {
   id: string;
   govAttrs: STAttrKey[];
   apt: number;
+  startLevel: number;
+  relationType: STSkillRelationType;
+  grantedBySkillId?: string;
+  grantedBySkillName?: string;
+  closelyBase?: number;
+  relatedBase?: number;
   attrCostMod: number;
   totalDiff: number;
   effLevel: number;
@@ -1279,6 +1390,7 @@ export interface STDerived {
   spSpentTotal: number;
   spAvailable: number;
   skillBreakdown: Record<string, STDerivedSkill>;
+  derivedSkills: STDerivedUnboughtSkill[];
   powerLevel: number;
   totalCreditsCr: number;
   totalEquipmentCostCr: number;
@@ -1550,7 +1662,7 @@ export function stActionsForSpeed(
   if (s <= 10) return { phases: [1, 3, 5, 7, 10], offPhaseMod: -5 };
   if (s <= 12) return { phases: [1, 3, 5, 7, 9, 10], offPhaseMod: -4 };
   if (s <= 14) return { phases: [1, 2, 3, 5, 7, 9, 10], offPhaseMod: -3 };
-  if (s <= 16) return { phases: [1, 2, 3, 5, 7, 8, 9, 10], offPhaseMod: -2 };
+  if (s <= 16) return { phases: [1, 3, 4, 5, 7, 8, 9, 10], offPhaseMod: -2 };
   if (s <= 18) return { phases: [1, 2, 3, 4, 5, 7, 8, 9, 10], offPhaseMod: -1 };
   return { phases: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], offPhaseMod: 0 };
 }
@@ -1669,6 +1781,308 @@ export function isSTUnarmedSkill(sk: STSkill): boolean {
   return /martial art|brawl|wrestl|boxing|unarm|hand-to-hand|\bhth\b/i.test(clean);
 }
 
+interface STRelationSkillDef {
+  catalogId: string;
+  name: string;
+  abbr: string;
+  tlAbbr?: string;
+  attrs: STAttrKey[];
+  tlAttrs?: STAttrKey[];
+  diff: number;
+  tlDiff?: number;
+  closeGroup: STCloseGroup;
+  st?: boolean;
+  tl?: boolean;
+  isLanguage?: boolean;
+  isLinguistics?: boolean;
+  requiresReading?: boolean;
+}
+
+/**
+ * Canonical SpaceTime p. 32 / TimeLords p. 18 Skill Relations chart definitions.
+ * Excludes Trade skills like Electrician [ELEC] (DEX/INT), Wounding [WOUN] (no Apt), and Matrix Operation (no Apt).
+ */
+const ST_RELATION_SKILLS: STRelationSkillDef[] = [
+  // Firearms (combat_ranged)
+  { catalogId: 'sk_awpl', name: 'Archaic Weapon Loading', abbr: 'AWPL', attrs: ['DEX'], diff: 0, closeGroup: 'firearms', st: true, tl: true },
+  { catalogId: 'sk_autw', name: 'Automatic Weapon', abbr: 'AUTW', attrs: ['DEX'], diff: 0, tlDiff: -1, closeGroup: 'firearms', st: true, tl: true },
+  { catalogId: 'sk_pist', name: 'Pistol', abbr: 'PIST', attrs: ['DEX'], diff: 0, closeGroup: 'firearms', st: true, tl: true },
+  { catalogId: 'sk_rifl', name: 'Rifle', abbr: 'RIFL', attrs: ['DEX'], diff: 0, closeGroup: 'firearms', st: true, tl: true },
+  { catalogId: 'sk_shot', name: 'Shotgun', abbr: 'SHOT', attrs: ['DEX'], diff: 0, closeGroup: 'firearms', st: true, tl: false },
+
+  // Heavy Weapons (combat_ranged)
+  { catalogId: 'sk_hmg', name: 'Heavy Machine Gun', abbr: 'HMG', attrs: ['DEX'], diff: 0, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_lrkt', name: 'Light Rocket', abbr: 'LRKT', attrs: ['DEX'], diff: 0, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_glch', name: 'Grenade Launcher', abbr: 'GLCH', attrs: ['DEX'], diff: 0, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_fthr', name: 'Flamethrower', abbr: 'FTHR', attrs: ['DEX'], diff: -4, tlDiff: -2, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_hrkt', name: 'Heavy Rocket', abbr: 'HRKT', attrs: ['INT'], diff: 4, tlDiff: 2, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_aart', name: 'Archaic Artillery', abbr: 'AART', attrs: ['INT'], diff: 0, closeGroup: 'heavy_weapons', st: false, tl: true },
+  { catalogId: 'sk_mart', name: 'Modern Artillery', abbr: 'MART', attrs: ['INT'], diff: 6, tlDiff: 2, closeGroup: 'heavy_weapons', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_lmrt', name: 'Light Mortar', abbr: 'LMRT', attrs: ['INT'], diff: 0, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_hmrt', name: 'Heavy Mortar', abbr: 'HMRT', attrs: ['INT'], diff: 2, tlDiff: 1, closeGroup: 'heavy_weapons', st: true, tl: true },
+  { catalogId: 'sk_ssgw', name: 'Small Siege Weapon', abbr: 'SSGW', attrs: ['INT'], diff: 0, closeGroup: 'heavy_weapons', st: false, tl: true },
+  { catalogId: 'sk_msgw', name: 'Medium Siege Weapon', abbr: 'MSGW', attrs: ['INT'], diff: 1, closeGroup: 'heavy_weapons', st: false, tl: true },
+  { catalogId: 'sk_lsgw', name: 'Large Siege Weapon', abbr: 'LSGW', attrs: ['INT'], diff: 2, closeGroup: 'heavy_weapons', st: false, tl: true },
+
+  // Archery & Thrown (combat_ranged)
+  { catalogId: 'sk_bow', name: 'Bow', abbr: 'BOW', attrs: ['DEX'], diff: 4, tlDiff: 1, closeGroup: 'archery_thrown', st: true, tl: true },
+  { catalogId: 'sk_cbow', name: 'Crossbow', abbr: 'CBOW', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: true, tl: true },
+  { catalogId: 'sk_slng', name: 'Sling', abbr: 'SLNG', attrs: ['DEX'], diff: 2, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_slst', name: 'Slingshot', abbr: 'SLST', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_shrk', name: 'Shuriken', abbr: 'SHRK', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_thkn', name: 'Throwing Knife', abbr: 'THKN', attrs: ['DEX'], diff: 6, tlDiff: 2, closeGroup: 'archery_thrown', st: true, tl: true },
+  { catalogId: 'sk_thax', name: 'Throwing Axe', abbr: 'THAX', attrs: ['DEX'], diff: 1, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_dart', name: 'Dart', abbr: 'DART', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_bola', name: 'Bola', abbr: 'BOLA', attrs: ['DEX'], diff: 1, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_tspr', name: 'Thrown Spear', abbr: 'TSPR', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: true, tl: true },
+  { catalogId: 'sk_bmrg', name: 'Boomerang', abbr: 'BMRG', attrs: ['DEX'], diff: 2, closeGroup: 'archery_thrown', st: false, tl: true },
+  { catalogId: 'sk_blgn', name: 'Blowgun', abbr: 'BLGN', attrs: ['DEX'], diff: 0, closeGroup: 'archery_thrown', st: false, tl: true },
+
+  // Melee Blades (combat_hth)
+  { catalogId: 'sk_knfe', name: 'Knife', abbr: 'KNFE', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blades', st: true, tl: true },
+  { catalogId: 'sk_swrd', name: 'Sword', abbr: 'SWD', tlAbbr: 'SWRD', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blades', st: true, tl: true },
+  { catalogId: 'sk_rapr', name: 'Rapier', abbr: 'RAPR', attrs: ['DEX'], diff: 0, closeGroup: 'melee_blades', st: true, tl: true },
+
+  // Melee Blunt & Polearm (combat_hth)
+  { catalogId: 'sk_ax', name: 'Axe', abbr: 'AX', attrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: false, tl: true },
+  { catalogId: 'sk_plrm', name: 'Polearm', abbr: 'PLRM', attrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: false, tl: true },
+  { catalogId: 'sk_shld', name: 'Shield', abbr: 'SHLD', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: true, tl: true },
+  { catalogId: 'sk_club', name: 'Club', abbr: 'CLUB', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: true, tl: true },
+  { catalogId: 'sk_whmr', name: 'War Hammer', abbr: 'WHMR', attrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: false, tl: true },
+  { catalogId: 'sk_staf', name: 'Staff', abbr: 'STAF', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: true, tl: true },
+  { catalogId: 'sk_whip', name: 'Whip', abbr: 'WHIP', attrs: ['DEX'], diff: 2, tlDiff: 1, closeGroup: 'melee_blunt', st: true, tl: true },
+  { catalogId: 'sk_flal', name: 'Flail', abbr: 'FLAL', attrs: ['STR', 'DEX'], diff: 1, closeGroup: 'melee_blunt', st: false, tl: true },
+  { catalogId: 'sk_imhw', name: 'Improvised Hand Weapons', abbr: 'IMHW', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'melee_blunt', st: true, tl: true },
+
+  // Unarmed (combat_hth)
+  { catalogId: 'sk_brwl', name: 'Brawling', abbr: 'BRWL', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'unarmed', st: true, tl: true },
+  { catalogId: 'sk_boxg', name: 'Boxing', abbr: 'BOXG', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 2, tlDiff: 1, closeGroup: 'unarmed', st: true, tl: true },
+  { catalogId: 'sk_mrts', name: 'Martial Arts', abbr: 'MRTS', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 6, tlDiff: 2, closeGroup: 'unarmed', st: true, tl: true },
+  { catalogId: 'sk_wrts', name: 'Wrestling', abbr: 'WRTS', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'unarmed', st: true, tl: true },
+
+  // Athletics (combat_hth)
+  { catalogId: 'sk_runn', name: 'Running', abbr: 'RUNN', attrs: ['STA'], tlAttrs: ['STR', 'STA'], diff: 0, closeGroup: 'athletics', st: true, tl: true },
+  { catalogId: 'sk_swim', name: 'Swimming', abbr: 'SWIM', attrs: ['STA'], tlAttrs: ['STR', 'STA'], diff: 0, closeGroup: 'athletics', st: true, tl: true },
+  { catalogId: 'sk_clmb', name: 'Climbing', abbr: 'CLMB', attrs: ['DEX', 'STR'], diff: 0, closeGroup: 'athletics', st: true, tl: true },
+  { catalogId: 'sk_ctfl', name: 'Catfall', abbr: 'CTFL', attrs: ['STR', 'DEX'], diff: 0, closeGroup: 'athletics', st: true, tl: true },
+
+  // Ground Vehicles (vehicles)
+  { catalogId: 'sk_powa', name: 'Power Armor', abbr: 'POWA', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: false },
+  { catalogId: 'sk_auto', name: 'Auto Driving', abbr: 'AUTO', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_cycl', name: 'Motorcycle Driving', abbr: 'CYCL', attrs: ['DEX'], diff: 2, tlDiff: 1, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_lgtr', name: 'Large Truck', abbr: 'LGTR', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_trtr', name: 'Tractor-Trailer', abbr: 'TRTR', attrs: ['DEX'], diff: 1, closeGroup: 'ground_vehicles', st: false, tl: true },
+  { catalogId: 'sk_atv', name: 'All Terrain Vehicle', abbr: 'ATV', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_trkv', name: 'Tracked Vehicle', abbr: 'TRKV', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_rail', name: 'Rail Vehicle', abbr: 'RAIL', attrs: ['INT'], diff: 0, closeGroup: 'ground_vehicles', st: false, tl: true },
+  { catalogId: 'sk_hvcr', name: 'Hovercraft', abbr: 'HVCR', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: true, tl: true },
+  { catalogId: 'sk_snmb', name: 'Snowmobile', abbr: 'SNMB', attrs: ['DEX'], diff: 0, closeGroup: 'ground_vehicles', st: false, tl: true },
+
+  // Air Vehicles (vehicles)
+  { catalogId: 'sk_ulta', name: 'Ultralight', abbr: 'ULTA', attrs: ['DEX'], diff: 0, closeGroup: 'air_vehicles', st: true, tl: true },
+  { catalogId: 'sk_lgta', name: 'Light Aircraft', abbr: 'LGTA', attrs: ['DEX'], diff: 2, tlDiff: 0, closeGroup: 'air_vehicles', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_meda', name: 'Medium Aircraft', abbr: 'MEDA', attrs: ['DEX'], diff: 4, tlDiff: 2, closeGroup: 'air_vehicles', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_lara', name: 'Large Aircraft', abbr: 'LARA', attrs: ['DEX'], diff: 6, tlDiff: 2, closeGroup: 'air_vehicles', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_glid', name: 'Glider', abbr: 'GLID', attrs: ['DEX'], diff: 2, tlDiff: 1, closeGroup: 'air_vehicles', st: true, tl: true },
+  { catalogId: 'sk_lhel', name: 'Light Helicopter', abbr: 'LHEL', attrs: ['DEX'], diff: 4, tlDiff: 2, closeGroup: 'air_vehicles', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_hhel', name: 'Heavy Helicopter', abbr: 'HHEL', attrs: ['DEX'], diff: 8, tlDiff: 3, closeGroup: 'air_vehicles', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_ball', name: 'Balloon', abbr: 'BALL', attrs: ['INT'], diff: 0, closeGroup: 'air_vehicles', st: true, tl: true },
+  { catalogId: 'sk_blmp', name: 'Dirigible/Blimp', abbr: 'BLMP', attrs: ['INT'], diff: 4, tlDiff: 2, closeGroup: 'air_vehicles', st: true, tl: true },
+
+  // Water Vehicles (vehicles)
+  { catalogId: 'sk_smsb', name: 'Small Sailboat', abbr: 'SMSB', attrs: ['DEX'], diff: 0, closeGroup: 'water_vehicles', st: false, tl: true },
+  { catalogId: 'sk_mdsb', name: 'Medium Sailboat', abbr: 'MDSB', attrs: ['DEX', 'INT'], diff: 1, closeGroup: 'water_vehicles', st: false, tl: true },
+  { catalogId: 'sk_slsp', name: 'Sail Ship', abbr: 'SLSP', attrs: ['DEX', 'INT'], diff: 8, tlDiff: 2, closeGroup: 'water_vehicles', st: true, tl: true },
+  { catalogId: 'sk_pwbt', name: 'Powerboat', abbr: 'PWBT', attrs: ['DEX'], diff: 0, closeGroup: 'water_vehicles', st: true, tl: true },
+  { catalogId: 'sk_mtyt', name: 'Motor Yacht', abbr: 'MTYT', attrs: ['DEX', 'INT'], diff: 2, tlDiff: 1, closeGroup: 'water_vehicles', st: true, tl: true },
+  { catalogId: 'sk_ship', name: 'Ship', abbr: 'SHIP', attrs: ['INT'], diff: 2, closeGroup: 'water_vehicles', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_mnsb', name: 'Mini Sub', abbr: 'MNSB', attrs: ['DEX'], diff: 0, closeGroup: 'water_vehicles', st: true, tl: true },
+  { catalogId: 'sk_subm', name: 'Submarine', abbr: 'SUBM', attrs: ['INT'], diff: 2, closeGroup: 'water_vehicles', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_smpb', name: 'Small Man Powered Boat', abbr: 'SMPB', attrs: ['DEX'], tlAttrs: ['STR', 'DEX'], diff: 0, closeGroup: 'water_vehicles', st: true, tl: true },
+  { catalogId: 'sk_lmpb', name: 'Large Man Powered Boat', abbr: 'LMPB', attrs: ['INT'], diff: 1, closeGroup: 'water_vehicles', st: false, tl: true },
+
+  // Space Vehicles (vehicles)
+  { catalogId: 'sk_shtl', name: 'Shuttle', abbr: 'SHTL', attrs: ['DEX'], diff: 6, closeGroup: 'space_vehicles', st: true, tl: false, requiresReading: true },
+  { catalogId: 'sk_jump', name: 'Jump Pack', abbr: 'JUMP', attrs: ['DEX'], diff: 2, closeGroup: 'space_vehicles', st: true, tl: false },
+  { catalogId: 'sk_zero', name: 'Zero-G', abbr: 'ZERO', attrs: ['DEX'], diff: 0, closeGroup: 'space_vehicles', st: true, tl: false },
+  { catalogId: 'sk_hgee', name: 'High-G', abbr: 'HGEE', attrs: ['DEX'], diff: 0, closeGroup: 'space_vehicles', st: true, tl: false },
+  { catalogId: 'sk_vacc', name: 'Vacc Suit', abbr: 'VACC', attrs: ['INT', 'DEX'], diff: 0, closeGroup: 'space_vehicles', st: true, tl: false },
+
+  // Repair (mechanics_repair in technical) — ST pp. 32, 36
+  { catalogId: 'sk_rmch', name: 'Mechanical Repair', abbr: 'RMCH', attrs: ['INT'], diff: 4, tlDiff: 1, closeGroup: 'mechanics_repair', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_relc', name: 'Electrical Repair', abbr: 'RELC', attrs: ['INT'], diff: 4, tlDiff: 1, closeGroup: 'mechanics_repair', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_relt', name: 'Electronic Repair', abbr: 'RELT', attrs: ['INT'], diff: 4, tlDiff: 2, closeGroup: 'mechanics_repair', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_ratm', name: 'Atomic Repair', abbr: 'RATM', attrs: ['INT'], diff: 4, closeGroup: 'mechanics_repair', st: true, tl: false, requiresReading: true },
+  { catalogId: 'sk_rhyd', name: 'Hydraulic Repair', abbr: 'RHYD', attrs: ['INT'], diff: 1, closeGroup: 'mechanics_repair', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_mchs', name: 'Machinist', abbr: 'MCHS', attrs: ['DEX', 'INT'], diff: 0, closeGroup: 'mechanics_repair', st: true, tl: true, requiresReading: true },
+
+  // Engineering (technical) — ST p. 32: [AERO, CHEM, CIVL, COMP, ELEC (INT), MATS, MECH, NUKE]
+  // Note: Electrician [ELEC] (DEX/INT) is a Trade and MUST NOT be matched here!
+  { catalogId: 'sk_aero', name: 'Aerospace Engineering', abbr: 'AERO', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_agri', name: 'Agriculture Engineering', abbr: 'AGRI', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_chem', name: 'Chemical Engineering', abbr: 'CHEM', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_civl', name: 'Civil Engineering', abbr: 'CIVL', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_comp', name: 'Computer Engineering', abbr: 'COMP', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_elec_eng', name: 'Electrical Engineering', abbr: 'ELEC', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_mats', name: 'Material Science', abbr: 'MATS', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_mech', name: 'Mechanical Engineering', abbr: 'MECH', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_mine', name: 'Mining Engineering', abbr: 'MINE', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_nuke', name: 'Nuclear Engineering', abbr: 'NUKE', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_ocen', name: 'Oceanics Engineering', abbr: 'OCEN', attrs: ['INT'], diff: 0, closeGroup: 'engineering', st: false, tl: true, requiresReading: true },
+
+  // Computers / Electronics (technical)
+  { catalogId: 'sk_cosc', name: 'Computer Science', abbr: 'COSC', attrs: ['INT'], diff: 0, closeGroup: 'electronics_comp', st: true, tl: true, requiresReading: true },
+
+  // Medical (academic_med)
+  { catalogId: 'sk_fsad', name: 'First Aid', abbr: 'FSAD', attrs: ['INT'], diff: 0, closeGroup: 'medical', st: true, tl: true },
+  { catalogId: 'sk_mdic', name: 'Medicine', abbr: 'MDIC', attrs: ['INT'], diff: 10, tlDiff: 2, closeGroup: 'medical', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_vetr', name: 'Veterinary Medicine', abbr: 'VETR', attrs: ['INT'], diff: 2, closeGroup: 'medical', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_frsc', name: 'Forensics', abbr: 'FRSC', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'medical', st: false, tl: true, requiresReading: true },
+
+  // Sciences & Law (academic_med)
+  { catalogId: 'sk_biol', name: 'Biology', abbr: 'BIOL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_econ', name: 'Economics', abbr: 'ECON', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_geol', name: 'Geology', abbr: 'GEOL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_hist', name: 'History', abbr: 'HIST', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_phil', name: 'Philosophy', abbr: 'PHIL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_phys', name: 'Physics', abbr: 'PHYS', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_psyc', name: 'Psychology', abbr: 'PSYC', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_relg', name: 'Religion', abbr: 'RELG', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_socl', name: 'Sociology', abbr: 'SOCL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_mlsc', name: 'Military Science', abbr: 'MLSC', attrs: ['INT'], diff: 4, tlDiff: 2, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_busl', name: 'Business Law', abbr: 'BUSL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_cril', name: 'Criminal Law', abbr: 'CRIL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_intl', name: 'International Law', abbr: 'INTL', attrs: ['INT'], diff: 0, closeGroup: 'sciences', st: true, tl: true, requiresReading: true },
+
+  // Languages & Linguistics (one-way LING -> languages only!)
+  { catalogId: 'sk_ling', name: 'Linguistics', abbr: 'LING', attrs: ['INT'], diff: 4, closeGroup: 'languages', st: true, tl: true, isLinguistics: true, requiresReading: true },
+  { catalogId: 'sk_angl', name: 'Anglic / English', abbr: 'ANGL', tlAbbr: 'ENGL', attrs: ['INT'], diff: 0, closeGroup: 'languages', st: true, tl: true, isLanguage: true },
+  { catalogId: 'sk_uman', name: 'Uman', abbr: 'UMAN', attrs: ['INT'], diff: 0, closeGroup: 'languages', st: true, tl: false, isLanguage: true },
+  { catalogId: 'sk_spac', name: 'Space', abbr: 'SPAC', attrs: ['INT'], diff: -5, closeGroup: 'languages', st: true, tl: false, isLanguage: true },
+  { catalogId: 'sk_strt', name: 'Street', abbr: 'STRT', attrs: ['INT'], diff: -5, closeGroup: 'languages', st: true, tl: false, isLanguage: true },
+
+  // Outdoors & Survival (field_covert)
+  { catalogId: 'sk_arkn', name: 'Area Knowledge', abbr: 'ARKN', attrs: ['INT'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_bsrd', name: 'Beast Riding', abbr: 'BSRD', attrs: ['DEX'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_dgsd', name: 'Dog Sled', abbr: 'DGSD', attrs: ['DEX'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_tmhd', name: 'Team Handling', abbr: 'TMHD', attrs: ['DEX'], diff: 1, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_fish', name: 'Fishing', abbr: 'FISH', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_hunt', name: 'Hunting', abbr: 'HUNT', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_nvgr', name: 'Navigation', abbr: 'NVGR', attrs: ['INT'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true, requiresReading: true },
+  { catalogId: 'sk_trak', name: 'Tracking', abbr: 'TRAK', attrs: ['INT', 'PER'], diff: 2, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_trap', name: 'Trapping', abbr: 'TRAP', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true },
+  { catalogId: 'sk_sura', name: 'Survival — Arctic/Cold', abbr: 'SURA', tlAbbr: 'SURC', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_surt', name: 'Survival — Temperate/Warm', abbr: 'SURT', tlAbbr: 'SURW', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_sure', name: 'Survival — Equatorial/Desert', abbr: 'SURE', tlAbbr: 'SURD', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_suru', name: 'Survival — Urban', abbr: 'SURU', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'outdoors_survival', st: true, tl: true },
+  { catalogId: 'sk_camp', name: 'Camping', abbr: 'CAMP', attrs: ['INT'], diff: 0, closeGroup: 'outdoors_survival', st: false, tl: true },
+
+  // Stealth & Criminal (field_covert)
+  { catalogId: 'sk_demo', name: 'Demolitions', abbr: 'DEMO', attrs: ['INT'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_arcy', name: 'Anarchy', abbr: 'ARCY', attrs: ['INT'], diff: 10, tlDiff: 3, closeGroup: 'stealth_criminal', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_dsgs', name: 'Disguise', abbr: 'DSGS', attrs: ['INT'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_tort', name: 'Torture', abbr: 'TORT', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_forg', name: 'Forgery', abbr: 'FORG', attrs: ['DEX', 'INT'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_sear', name: 'Searching', abbr: 'SEAR', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_detc', name: 'Detective Work', abbr: 'DETC', attrs: ['INT'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_lksm', name: 'Locksmithing', abbr: 'LKSM', attrs: ['DEX', 'INT'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_hidg', name: 'Hiding', abbr: 'HIDG', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: false },
+  { catalogId: 'sk_scsm', name: 'Security Systems', abbr: 'SCSM', attrs: ['INT', 'PER', 'DEX'], diff: 4, tlDiff: 2, closeGroup: 'stealth_criminal', st: true, tl: true, requiresReading: true },
+  { catalogId: 'sk_pcpk', name: 'Pickpocketing', abbr: 'PCPK', attrs: ['DEX'], diff: 4, tlDiff: 2, closeGroup: 'stealth_criminal', st: true, tl: true },
+  { catalogId: 'sk_stlh', name: 'Stealth', abbr: 'STLH', attrs: ['INT', 'DEX'], diff: 0, closeGroup: 'stealth_criminal', st: true, tl: true },
+
+  // Social & Persuasion (social_arts)
+  { catalogId: 'sk_gamb', name: 'Gambling', abbr: 'GAMB', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: true },
+  { catalogId: 'sk_drkn', name: 'Drinking', abbr: 'DRKN', attrs: ['CON'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: true },
+  { catalogId: 'sk_cman', name: 'Con Man', abbr: 'CMAN', attrs: ['INT', 'BRV', 'APP'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: true },
+  { catalogId: 'sk_brib', name: 'Bribery', abbr: 'BRIB', attrs: ['INT', 'BRV'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: true },
+  { catalogId: 'sk_pryg', name: 'Prying', abbr: 'PRYG', attrs: ['INT', 'PER', 'APP'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: true },
+  { catalogId: 'sk_decp', name: 'Deception', abbr: 'DECP', attrs: ['INT', 'PER'], diff: 0, closeGroup: 'social_persuasion', st: true, tl: false },
+
+  // Arts & Performance (social_arts)
+  { catalogId: 'sk_art', name: 'Art', abbr: 'ART', attrs: ['PER'], diff: 0, closeGroup: 'arts_performance', st: false, tl: true },
+  { catalogId: 'sk_msic', name: 'Music', abbr: 'MSIC', attrs: ['INT'], tlAttrs: ['INT', 'PER', 'DEX'], diff: 0, closeGroup: 'arts_performance', st: true, tl: true },
+  { catalogId: 'sk_actg', name: 'Acting', abbr: 'ACTG', attrs: ['INT', 'PER', 'APP'], diff: 0, closeGroup: 'arts_performance', st: true, tl: true },
+  { catalogId: 'sk_writ', name: 'Writing', abbr: 'WRIT', attrs: ['INT'], diff: 0, closeGroup: 'arts_performance', st: false, tl: true, requiresReading: true },
+];
+
+export function isSpokenLanguageSkill(skillName: string, abbr?: string, isFreeNative?: boolean): boolean {
+  if (isFreeNative) return true;
+  const ab = (abbr || /\[([^\]]+)\]/.exec(skillName || '')?.[1] || '').trim().toUpperCase();
+  if (ab === 'LING') return false;
+  if (ab === 'ANGL' || ab === 'ENGL' || ab === 'UMAN' || ab === 'SPAC' || ab === 'STRT') return true;
+  const clean = (skillName || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  if (!clean || clean.includes('linguistics')) return false;
+  return /^(english|anglic|uman|space|street|mandarin|spanish|japanese|korean|russian|french|german|arabic|italian|portuguese|cantonese|hindi|latin|greek|other languages?)\b|\blanguage\b/.test(clean);
+}
+
+export function isLinguisticsSkill(skillName: string, abbr?: string): boolean {
+  const ab = (abbr || /\[([^\]]+)\]/.exec(skillName || '')?.[1] || '').trim().toUpperCase();
+  if (ab === 'LING') return true;
+  const clean = (skillName || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  return clean === 'linguistics' || clean.startsWith('linguistics ');
+}
+
+export function isElectricianTradeSkill(skillName: string, abbr?: string, attrs?: STAttrKey[]): boolean {
+  const clean = (skillName || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  if (clean.includes('electrician')) return true;
+  if (clean.includes('electrical engineering') || clean.includes('electrical repair')) return false;
+  const ab = (abbr || /\[([^\]]+)\]/.exec(skillName || '')?.[1] || '').trim().toUpperCase();
+  if (ab === 'ELEC' && attrs && attrs.includes('DEX')) return true;
+  return false;
+}
+
+export function findSkillRelationSpec(
+  skillName: string,
+  abbr?: string,
+  attrs?: STAttrKey[],
+  isFreeNative?: boolean
+): STRelationSkillDef | undefined {
+  // Never match Electrician [ELEC] (DEX/INT) into Engineering!
+  if (isElectricianTradeSkill(skillName, abbr, attrs)) return undefined;
+  const clean = (skillName || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+  const ab = (abbr || /\[([^\]]+)\]/.exec(skillName || '')?.[1] || '').trim().toUpperCase();
+
+  // 1. Exact cleaned name match (highest priority — avoids duplicate abbr collisions like ELEC)
+  if (clean) {
+    const exactName = ST_RELATION_SKILLS.find((s) => s.name.toLowerCase() === clean);
+    if (exactName) return exactName;
+    if (clean === 'english' || clean === 'anglic') {
+      return ST_RELATION_SKILLS.find((s) => s.catalogId === 'sk_angl');
+    }
+    if (clean === 'electrical' && (!attrs || !attrs.includes('DEX'))) {
+      return ST_RELATION_SKILLS.find((s) => s.catalogId === 'sk_elec_eng');
+    }
+  }
+
+  // 2. Spoken language fallback
+  if (isSpokenLanguageSkill(skillName, abbr, isFreeNative)) {
+    return ST_RELATION_SKILLS.find((s) => s.catalogId === 'sk_angl');
+  }
+
+  // 3. Disambiguated abbreviation match
+  if (ab) {
+    if (ab === 'SWRD' || ab === 'SWD') {
+      return ST_RELATION_SKILLS.find((s) => s.catalogId === 'sk_swrd');
+    }
+    if (ab === 'ELEC') {
+      if (attrs && attrs.includes('DEX')) return undefined;
+      return ST_RELATION_SKILLS.find((s) => s.catalogId === 'sk_elec_eng');
+    }
+    const byAbbr = ST_RELATION_SKILLS.find((s) => s.abbr === ab || s.tlAbbr === ab);
+    if (byAbbr) return byAbbr;
+  }
+
+  // 4. Careful substring match on name (min 4 chars)
+  if (clean.length >= 4) {
+    return ST_RELATION_SKILLS.find((s) => {
+      const sn = s.name.toLowerCase();
+      return clean === sn.replace(/-/g, ' ') || (sn.length >= 4 && clean.includes(sn));
+    });
+  }
+  return undefined;
+}
+
 export function findMatchingWeaponSkill(
   weaponSkillLabel: string,
   weaponName: string,
@@ -1677,7 +2091,8 @@ export function findMatchingWeaponSkill(
   globalSkillUmcImp: number,
   healthyAttrs: Record<STAttrKey, number>,
   effectiveAttrs: Record<STAttrKey, number>,
-  defaultAttr: STAttrKey = 'DEX'
+  defaultAttr: STAttrKey = 'DEX',
+  derivedSkills?: STDerivedUnboughtSkill[]
 ): {
   skillName: string;
   specificBonus: number;
@@ -1685,6 +2100,7 @@ export function findMatchingWeaponSkill(
   healthyLevel: number;
   effectiveSkill: number;
   matched: boolean;
+  derivedBasis?: 'closely_related' | 'related';
 } {
   const rawQuery = (weaponSkillLabel || '').trim();
   const cleanQuery = rawQuery
@@ -1796,6 +2212,43 @@ export function findMatchingWeaponSkill(
     };
   }
 
+  // Fallback to derived Closely Related / Related skills before raw Attribute Aptitude
+  if (derivedSkills && derivedSkills.length > 0) {
+    let bestDerived: STDerivedUnboughtSkill | null = null;
+    let bestDerivedScore = 0;
+    for (const ds of derivedSkills) {
+      const dsAbbr = ds.abbr.trim().toLowerCase();
+      const dsClean = ds.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
+      let score = 0;
+      if (dsAbbr && queryTokens.has(dsAbbr)) score = 100;
+      else if (dsClean && queryTokens.has(dsClean)) score = 95;
+      else {
+        for (const tok of queryTokens) {
+          if (tok.length >= 3 && (dsClean.includes(tok) || (dsClean.length >= 3 && tok.includes(dsClean)))) {
+            score = Math.max(score, 75);
+          }
+        }
+      }
+      if (
+        score > bestDerivedScore ||
+        (score > 0 && score === bestDerivedScore && (!bestDerived || ds.level > bestDerived.level))
+      ) {
+        bestDerivedScore = score;
+        bestDerived = ds;
+      }
+    }
+    if (bestDerived) {
+      return {
+        skillName: `${bestDerived.abbr || bestDerived.name} (${bestDerived.relationType === 'closely_related' ? 'CR' : 'REL'} ← ${bestDerived.grantedBySkillName})`,
+        specificBonus: 0,
+        healthyLevel: bestDerived.level,
+        effectiveSkill: applyLiveSkillMods(bestDerived.level),
+        matched: true,
+        derivedBasis: bestDerived.relationType,
+      };
+    }
+  }
+
   const healthyApt = stAptitude(healthyAttrs[defaultAttr] ?? 10);
   return {
     skillName: rawQuery || `${defaultAttr} Apt`,
@@ -1815,7 +2268,8 @@ export function calcSpaceTimeHthLiveStats(
   initiativeMod: number,
   skills: STSkill[],
   staminaLoss: number,
-  globalSkillUmcImp: number
+  globalSkillUmcImp: number,
+  derivedSkills?: STDerivedUnboughtSkill[]
 ): STLiveHthStats {
   const healthyStrBonus = (Math.round(healthyAttrs.STR) - 10) * 2;
   const strBonus = (Math.round(effectiveAttrs.STR) - 10) * 2;
@@ -1845,7 +2299,8 @@ export function calcSpaceTimeHthLiveStats(
     globalSkillUmcImp,
     healthyAttrs,
     effectiveAttrs,
-    'DEX'
+    'DEX',
+    derivedSkills
   );
   const iaVal = Number(w.ia) || 0;
   const initVal = Number(w.init) || 0;
@@ -1910,7 +2365,8 @@ export function calcSpaceTimeRangedLiveStats(
   skills: STSkill[],
   staminaLoss: number,
   globalSkillUmcImp: number,
-  isTimeLords = false
+  isTimeLords = false,
+  derivedSkills?: STDerivedUnboughtSkill[]
 ): STLiveRangedStats {
   const text = `${w.name || ''} ${w.skill || ''} ${w.caliber || ''} ${w.notes || ''}`;
   const isCrossbow = /\bcrossbow\b|\bcbow\b/i.test(text);
@@ -1947,7 +2403,8 @@ export function calcSpaceTimeRangedLiveStats(
     globalSkillUmcImp,
     healthyAttrs,
     effectiveAttrs,
-    'DEX'
+    'DEX',
+    derivedSkills
   );
   const iaVal = Number(w.ia) || 0;
   const initVal = Number(w.init) || 0;
@@ -2529,13 +2986,22 @@ export function normalizeSpaceTimeCharacter(
  * - Specific Skills (p. 29): start at 0 with 0 Aptitude subtraction (cost = level^2 + bank),
  *   cannot exceed parent.level and parent.level + specific.level <= 40.
  */
+export interface STSkillRelationDiscountInput {
+  relationType?: STSkillRelationType;
+  grantedBySkillId?: string;
+  grantedBySkillName?: string;
+  closelyBase?: number;
+  relatedBase?: number;
+}
+
 export function calcSpaceTimeSkillCost(
   skill: STSkill,
   effectiveAttrsOrVal: Record<STAttrKey, number> | number,
   mode: STSkillCostMode,
   useOptionalDiff: boolean,
   parentSkill?: STSkill | null,
-  illiterate = false
+  illiterate = false,
+  relationInfo?: STSkillRelationDiscountInput
 ): STDerivedSkill {
   const isNoGovAttr = Boolean(skill.noGovAttr) || /\bmatrix operation\b/i.test(skill.name || '');
   const isNoAptitude =
@@ -2558,6 +3024,8 @@ export function calcSpaceTimeSkillCost(
       id: skill.id,
       govAttrs: [],
       apt: 0,
+      startLevel: 0,
+      relationType: 'none',
       attrCostMod: 0,
       totalDiff: 0,
       effLevel: lvl,
@@ -2598,12 +3066,14 @@ export function calcSpaceTimeSkillCost(
     }
   }
 
-  // Specific skill cost: level^2 (0 Aptitude subtraction & no Optional Difficulty, ST p. 29 / TL p. 17)
+  // Specific skill cost: level^2 (0 Aptitude subtraction, no Optional Difficulty, no Relation discount)
   if (skill.isSpecific) {
     return {
       id: skill.id,
       govAttrs,
       apt: 0,
+      startLevel: 0,
+      relationType: 'none',
       attrCostMod: 0,
       totalDiff: 0,
       effLevel: lvl,
@@ -2613,22 +3083,40 @@ export function calcSpaceTimeSkillCost(
     };
   }
 
-  // Free native language: free up to level 14; raising above 14 pays incremental cost (min 1 SP)
-  if (skill.isFreeNative) {
-    if (lvl <= 14) {
-      return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: bank, illiterateBlocked };
-    }
-    const costAt = (targetLvl: number): number => {
-      if (targetLvl <= apt) return 0;
-      const eff = useOptionalDiff ? Math.max(0, targetLvl + totalDiff) : targetLvl;
-      return Math.max(1, eff * eff - apt * apt);
-    };
-    const inc = Math.max(1, costAt(lvl) - costAt(14));
-    return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel, spCost: inc + bank, illiterateBlocked };
-  }
+  const closelyBase = Math.max(0, Math.round(Number(relationInfo?.closelyBase) || 0));
+  const relatedBase = Math.max(0, Math.round(Number(relationInfo?.relatedBase) || 0));
+  const freeNativeBase = skill.isFreeNative ? 14 : 0;
+  const startLevel = isNoAptitude
+    ? 0
+    : Math.max(apt, closelyBase, relatedBase, freeNativeBase);
+  const relationType: STSkillRelationType =
+    !isNoAptitude && (closelyBase > 0 || relatedBase > 0) && Math.max(closelyBase, relatedBase) > apt
+      ? relationInfo?.relationType || (closelyBase >= relatedBase && closelyBase > 0 ? 'closely_related' : 'related')
+      : 'none';
+  const relMeta =
+    relationType !== 'none'
+      ? {
+          grantedBySkillId: relationInfo?.grantedBySkillId,
+          grantedBySkillName: relationInfo?.grantedBySkillName,
+          ...(closelyBase > 0 ? { closelyBase } : {}),
+          ...(relatedBase > 0 ? { relatedBase } : {}),
+        }
+      : {};
 
-  if (lvl <= 0) {
-    return { id: skill.id, govAttrs, apt, attrCostMod, totalDiff, effLevel: 0, spCost: bank, illiterateBlocked };
+  if (lvl <= startLevel) {
+    return {
+      id: skill.id,
+      govAttrs,
+      apt,
+      startLevel,
+      relationType,
+      ...relMeta,
+      attrCostMod,
+      totalDiff,
+      effLevel,
+      spCost: bank,
+      illiterateBlocked,
+    };
   }
 
   let spCost = 0;
@@ -2640,19 +3128,21 @@ export function calcSpaceTimeSkillCost(
     // Wounding (ST p. 38 / TL p. 28): NO Aptitude; bought from 0 with its difficulty & INT modifier (min 1 SP)
     spCost = Math.max(1, effLevel * effLevel) + bank;
   } else {
-    // Official SpaceTime (1988) pp. 21 & 30 & TimeLords 2E RAW (TL p. 37):
-    // effLevel = max(0, level + skillDiff + sum(attrCostMod));
-    // Whenever lvl > apt, minimum cost is 1 SP (never 0 SP even with strong negative attrCostMod).
-    if (lvl <= apt) {
-      spCost = bank;
-    } else {
-      spCost = Math.max(1, effLevel * effLevel - apt * apt) + bank;
-    }
+    // Official SpaceTime pp. 21, 29-32, 37 & TimeLords 2e:
+    // When startLevel > apt (Closely Related, Related, or free native 14), apply totalDiff to startLevel as well.
+    // When startLevel === apt, baseline term is plain apt (do NOT shift apt by totalDiff).
+    const baseTerm = startLevel > apt ? Math.max(apt, startLevel + totalDiff) : apt;
+    const targetTerm = Math.max(apt, lvl + totalDiff);
+    const rawCost = targetTerm * targetTerm - baseTerm * baseTerm;
+    spCost = Math.max(1, rawCost) + bank;
   }
   return {
     id: skill.id,
     govAttrs,
     apt,
+    startLevel,
+    relationType,
+    ...relMeta,
     attrCostMod,
     totalDiff,
     effLevel,
@@ -2997,11 +3487,17 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
   }, 0);
   const runningSkillBonusMs = Math.min(4, Math.floor(runningSkillLevel / 5));
   const encumbranceRunPenalty = encumbranceSteps + (ch.armorVsSpeedRule ? armorSteps : 0);
-  const runningSpeedBase = Math.max(
-    0,
-    Math.min(13, 9 + runningSkillBonusMs) - encumbranceRunPenalty - staminaSpeedPenalty
-  );
-  const runningSpeedMs = runningImpairment <= -20 ? 0 : Math.max(1, stApplyImpairmentUmc(runningSpeedBase, runningImpairment));
+  const runningSpeedBase =
+    effectiveAttrs.STR <= 0
+      ? 0
+      : Math.max(
+          0,
+          Math.min(13, 9 + runningSkillBonusMs) - encumbranceRunPenalty - staminaSpeedPenalty
+        );
+  const runningSpeedMs =
+    effectiveAttrs.STR <= 0 || runningImpairment <= -20 || runningSpeedBase <= 0
+      ? 0
+      : Math.max(1, stApplyImpairmentUmc(runningSpeedBase, runningImpairment));
 
   // 7. Traits & Disadvantage Category Cap Tracking (ST pp. 22-23 / TL pp. 38-40)
   let apSpentTraits = 0;
@@ -3105,40 +3601,216 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     }
   }
 
-  // 8. Skills, Specific Skills, Illiterate refund, Martial Arts & Quick Init
+  // 8. Skills, Related & Closely Related Discounts, Derived Unbought Skills, Specific Skills, Illiterate refund, Martial Arts & Quick Init
+  const skillsList = ch.skills || [];
   const skillById = new Map<string, STSkill>();
-  for (const sk of ch.skills || []) skillById.set(sk.id, sk);
+  for (const sk of skillsList) skillById.set(sk.id, sk);
+
+  // Build deterministic metadata for every non-specific skill (using creation attrs base + adj so in-play impairments don't mutate SP!)
+  type SkillMeta = {
+    sk: STSkill;
+    origIdx: number;
+    govAttrs: STAttrKey[];
+    isNoGovAttr: boolean;
+    isNoAptitude: boolean;
+    apt: number;
+    relSpec?: STRelationSkillDef;
+    closeGroup?: STCloseGroup;
+    family?: STRelatedFamily;
+    isLanguage: boolean;
+    isLinguistics: boolean;
+    boughtAboveStart: boolean;
+    labelShort: string;
+  };
+  const metas: SkillMeta[] = skillsList.map((sk, origIdx) => {
+    const isNoGovAttr = Boolean(sk.noGovAttr) || /\bmatrix operation\b/i.test(sk.name || '');
+    const isNoAptitude =
+      isNoGovAttr ||
+      Boolean(sk.noAptitude) ||
+      /\bwounding\b|\(woun\)|\[woun\]/i.test(sk.name || '');
+    const govAttrs = isNoGovAttr ? [] : getSkillGovAttrs(sk);
+    const baseApt =
+      sk.isSpecific || isNoAptitude || govAttrs.length === 0
+        ? 0
+        : Math.max(...govAttrs.map((a) => stAptitude(basePlusAdjAttrs[a] ?? 10)));
+    const apt =
+      sk.isSpecific || isNoAptitude
+        ? 0
+        : !sk.isCatalog && sk.customApt !== undefined && sk.customApt !== null
+          ? Math.max(0, Math.round(sk.customApt))
+          : baseApt;
+    const relSpec =
+      sk.isSpecific || isNoGovAttr || isNoAptitude
+        ? undefined
+        : findSkillRelationSpec(sk.name, sk.abbr, govAttrs, sk.isFreeNative);
+    const isLanguage = isSpokenLanguageSkill(sk.name, sk.abbr, sk.isFreeNative) || Boolean(relSpec?.isLanguage);
+    const isLinguistics = isLinguisticsSkill(sk.name, sk.abbr) || Boolean(relSpec?.isLinguistics);
+    const closeGroup = relSpec?.closeGroup;
+    const family = closeGroup ? ST_CLOSE_TO_FAMILY[closeGroup] : undefined;
+    const ab = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toUpperCase();
+    const cleanNm = (sk.name || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim();
+    return {
+      sk,
+      origIdx,
+      govAttrs,
+      isNoGovAttr,
+      isNoAptitude,
+      apt,
+      relSpec,
+      closeGroup,
+      family,
+      isLanguage,
+      isLinguistics,
+      boughtAboveStart: false,
+      labelShort: ab ? `${ab} ${sk.level}` : `${cleanNm} ${sk.level}`,
+    };
+  });
+
+  // Deterministic ordering: highest level descending, then sheet array order ascending, then id ascending.
+  // A skill may ONLY receive Closely Related / Related bonuses from qualifying skills ranked strictly ahead of it,
+  // preventing circular self-discounts (e.g., BRWL 12 vs WRTS 12) and preventing chaining from derived/0-SP skills.
+  const orderedNonSpecMetas = metas
+    .filter((m) => !m.sk.isSpecific)
+    .sort(
+      (a, b) =>
+        b.sk.level - a.sk.level ||
+        a.origIdx - b.origIdx ||
+        a.sk.id.localeCompare(b.sk.id)
+    );
 
   const skillBreakdown: Record<string, STDerivedSkill> = {};
-  let spSpentSkills = 0;
-  let martialArtsLevel = 0;
-  let computerSkillLevel = 0;
-  let bestCombatSkill: STSkill | null = null;
+  const qualifyingGranters: SkillMeta[] = [];
+  const ownedCatalogIds = new Set<string>();
 
-  // Use creation attributes (base + adj) for SP cost so in-play impairments don't mutate SP spent!
-  for (const sk of ch.skills || []) {
-    const parentSkill = sk.isSpecific && sk.parentSkillId ? skillById.get(sk.parentSkillId) || null : null;
+  for (const m of orderedNonSpecMetas) {
+    if (m.relSpec && !m.isLanguage) ownedCatalogIds.add(m.relSpec.catalogId);
+    if (m.isLanguage) {
+      const exactLang = ST_RELATION_SKILLS.find(
+        (s) =>
+          s.isLanguage &&
+          (s.name.toLowerCase() ===
+            (m.sk.name || '').replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').trim().toLowerCase() ||
+            (m.sk.abbr && (s.abbr === m.sk.abbr.toUpperCase() || s.tlAbbr === m.sk.abbr.toUpperCase())))
+      );
+      if (exactLang) ownedCatalogIds.add(exactLang.catalogId);
+    }
+
+    let closelyBase = 0;
+    let closelySrc: SkillMeta | null = null;
+    let relatedBase = 0;
+    let relatedSrc: SkillMeta | null = null;
+
+    if (!m.isNoGovAttr && !m.isNoAptitude && m.closeGroup && m.family) {
+      for (const src of qualifyingGranters) {
+        // Languages rule: spoken languages never grant/receive discounts from other languages or other academic skills;
+        // ONLY Linguistics [LING] grants a one-way Closely Related base of ceil(LING / 2) to languages!
+        if (m.isLanguage) {
+          if (src.isLinguistics) {
+            const cb = Math.ceil(src.sk.level / 2);
+            if (cb > closelyBase) {
+              closelyBase = cb;
+              closelySrc = src;
+            }
+          }
+          continue;
+        }
+        // Spoken languages never grant to non-language skills (including LING)
+        if (src.isLanguage) continue;
+        // Avoid self-relation with duplicate entries of the same canonical catalog skill
+        if (m.relSpec && src.relSpec && m.relSpec.catalogId === src.relSpec.catalogId) continue;
+
+        if (src.closeGroup === m.closeGroup) {
+          const cb = Math.max(m.apt + 1, Math.ceil(src.sk.level / 2));
+          if (cb > closelyBase) {
+            closelyBase = cb;
+            closelySrc = src;
+          }
+        } else if (src.family === m.family && src.sk.level >= 2 * m.apt) {
+          const rb = m.apt + 1;
+          if (rb > relatedBase) {
+            relatedBase = rb;
+            relatedSrc = src;
+          }
+        }
+      }
+    }
+
+    const useClosely = closelyBase > 0 && closelyBase >= relatedBase && closelyBase > m.apt;
+    const useRelated = !useClosely && relatedBase > m.apt;
+    const relInput: STSkillRelationDiscountInput | undefined = useClosely
+      ? {
+          relationType: 'closely_related',
+          grantedBySkillId: closelySrc?.sk.id,
+          grantedBySkillName: closelySrc?.labelShort,
+          closelyBase,
+          relatedBase: relatedBase > 0 ? relatedBase : undefined,
+        }
+      : useRelated
+        ? {
+            relationType: 'related',
+            grantedBySkillId: relatedSrc?.sk.id,
+            grantedBySkillName: relatedSrc?.labelShort,
+            closelyBase: closelyBase > 0 ? closelyBase : undefined,
+            relatedBase,
+          }
+        : undefined;
+
     const res = calcSpaceTimeSkillCost(
-      sk,
+      m.sk,
       basePlusAdjAttrs,
       ch.skillCostMode,
       ch.useOptionalDiff,
-      parentSkill,
-      Boolean(ch.illiterate)
+      null,
+      Boolean(ch.illiterate),
+      relInput
     );
-    skillBreakdown[sk.id] = res;
-    spSpentSkills += res.spCost;
+    skillBreakdown[m.sk.id] = res;
+
+    // A skill qualifies to grant to strictly lower-ranked / unbought skills ONLY if actually bought above its starting baseline
+    // (and not a spoken language; LING qualifies when bought above its startLevel).
+    if (
+      !m.isNoGovAttr &&
+      !m.isNoAptitude &&
+      m.closeGroup &&
+      !m.isLanguage &&
+      m.sk.level > res.startLevel &&
+      m.sk.level > 0
+    ) {
+      m.boughtAboveStart = true;
+      qualifyingGranters.push(m);
+    }
+  }
+
+  // Compute SP costs for Specific skills + sum total SP + collect combat/MA/COSC stats
+  let spSpentSkills = 0;
+  let martialArtsLevel = 0;
+  let ownedComputerSkillLevel = 0;
+  let bestCombatSkill: STSkill | null = null;
+
+  for (const sk of skillsList) {
+    if (sk.isSpecific) {
+      const parentSkill = sk.parentSkillId ? skillById.get(sk.parentSkillId) || null : null;
+      const res = calcSpaceTimeSkillCost(
+        sk,
+        basePlusAdjAttrs,
+        ch.skillCostMode,
+        ch.useOptionalDiff,
+        parentSkill,
+        Boolean(ch.illiterate)
+      );
+      skillBreakdown[sk.id] = res;
+    }
+    spSpentSkills += skillBreakdown[sk.id]?.spCost ?? 0;
 
     const lower = (sk.name || '').toLowerCase();
     const skAbbrUp = (sk.abbr || /\[([^\]]+)\]/.exec(sk.name || '')?.[1] || '').trim().toUpperCase();
     if ((lower.includes('martial art') || skAbbrUp === 'MRTS') && !sk.isSpecific) {
       martialArtsLevel = Math.max(martialArtsLevel, sk.level);
     }
-    if ((lower.includes('computer') || skAbbrUp === 'COSC') && !sk.isSpecific) {
-      computerSkillLevel = Math.max(computerSkillLevel, sk.level);
+    if ((lower.includes('computer science') || skAbbrUp === 'COSC') && !sk.isSpecific) {
+      ownedComputerSkillLevel = Math.max(ownedComputerSkillLevel, sk.level);
     }
-    // Only consider actual combat skills (including Brawling, Wrestling, Boxing, Martial Arts, firearms, melee, archaic)
-    // unless the user explicitly pinned initSkillId!
+    // Only consider actual combat skills unless the user explicitly pinned initSkillId
     if (sk.id === ch.initSkillId) {
       bestCombatSkill = sk;
     } else if (ch.initSkillId == null && isSTCombatSkill(sk)) {
@@ -3147,6 +3819,89 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       }
     }
   }
+
+  // Surface derived/unbought Closely Related & Related skills (0 SP) for active sheet & downstream lookups
+  const derivedSkills: STDerivedUnboughtSkill[] = [];
+  if (qualifyingGranters.length > 0) {
+    for (const def of ST_RELATION_SKILLS) {
+      const available = isTimeLords ? Boolean(def.tl) : Boolean(def.st);
+      if (!available) continue;
+      if (ownedCatalogIds.has(def.catalogId)) continue;
+      // Also check if user has a matching custom-named language (e.g. English matching Anglic / English)
+      if (def.isLanguage && metas.some((m) => m.isLanguage && def.catalogId === 'sk_angl' && /english|anglic/i.test(m.sk.name || ''))) {
+        continue;
+      }
+      const attrs = isTimeLords && def.tlAttrs ? def.tlAttrs : def.attrs;
+      const diff = isTimeLords && def.tlDiff !== undefined ? def.tlDiff : def.diff;
+      const abbr = isTimeLords && def.tlAbbr ? def.tlAbbr : def.abbr;
+      const apt = Math.max(...attrs.map((a) => stAptitude(basePlusAdjAttrs[a] ?? 10)));
+      const family = ST_CLOSE_TO_FAMILY[def.closeGroup];
+
+      let closelyBase = 0;
+      let closelySrc: SkillMeta | null = null;
+      let relatedBase = 0;
+      let relatedSrc: SkillMeta | null = null;
+
+      for (const src of qualifyingGranters) {
+        if (def.isLanguage) {
+          if (src.isLinguistics) {
+            const cb = Math.ceil(src.sk.level / 2);
+            if (cb > closelyBase) {
+              closelyBase = cb;
+              closelySrc = src;
+            }
+          }
+          continue;
+        }
+        if (src.isLanguage) continue;
+        if (src.closeGroup === def.closeGroup) {
+          const cb = Math.max(apt + 1, Math.ceil(src.sk.level / 2));
+          if (cb > closelyBase) {
+            closelyBase = cb;
+            closelySrc = src;
+          }
+        } else if (src.family === family && src.sk.level >= 2 * apt) {
+          const rb = apt + 1;
+          if (rb > relatedBase) {
+            relatedBase = rb;
+            relatedSrc = src;
+          }
+        }
+      }
+
+      const useClosely = closelyBase > apt && closelyBase >= relatedBase;
+      const useRelated = !useClosely && relatedBase > apt;
+      if (!useClosely && !useRelated) continue;
+      const derivedLevel = useClosely ? closelyBase : relatedBase;
+      const src = (useClosely ? closelySrc : relatedSrc)!;
+      derivedSkills.push({
+        catalogId: def.catalogId,
+        name: def.name,
+        abbr,
+        govAttrs: attrs,
+        closeGroup: def.closeGroup,
+        family,
+        apt,
+        skillDiff: diff,
+        level: derivedLevel,
+        effectiveLevel: stApplyLiveSkillPenalties(derivedLevel, staminaLoss, totalSkillUmcMod),
+        relationType: useClosely ? 'closely_related' : 'related',
+        grantedBySkillId: src.sk.id,
+        grantedBySkillName: src.labelShort,
+        grantedBySkillLevel: src.sk.level,
+        spCost: 0,
+        requiresReading: def.requiresReading,
+      });
+    }
+    derivedSkills.sort(
+      (a, b) =>
+        b.level - a.level ||
+        (a.relationType === b.relationType ? 0 : a.relationType === 'closely_related' ? -1 : 1) ||
+        a.name.localeCompare(b.name)
+    );
+  }
+  const derivedCosc = derivedSkills.find((ds) => ds.catalogId === 'sk_cosc');
+  const computerSkillLevel = Math.max(ownedComputerSkillLevel, derivedCosc?.level ?? 0);
 
   // SpaceTime p. 37 Illiterate refund: half the cost of buying level 14 native language (+0)
   let apIlliterateRefund = 0;
@@ -3221,7 +3976,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       ch.initiativeMod || 0,
       ch.skills || [],
       staminaLoss,
-      totalSkillUmcMod
+      totalSkillUmcMod,
+      derivedSkills
     );
   }
   const rangedWeaponStats: Record<string, STLiveRangedStats> = {};
@@ -3236,7 +3992,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
       ch.skills || [],
       staminaLoss,
       totalSkillUmcMod,
-      isTimeLords
+      isTimeLords,
+      derivedSkills
     );
   }
 
@@ -3477,6 +4234,7 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     spSpentTotal,
     spAvailable,
     skillBreakdown,
+    derivedSkills,
     powerLevel: stPowerLevel(effectiveAttrs.POW),
     totalCreditsCr,
     totalEquipmentCostCr,
@@ -3631,6 +4389,7 @@ export function buildSpaceTimeDebugSnapshot(ch: SpaceTimeCharacter): {
       hthWeaponStats: d.hthWeaponStats,
       rangedWeaponStats: d.rangedWeaponStats,
       skillBreakdown: d.skillBreakdown,
+      derivedSkills: d.derivedSkills,
     },
   };
 }

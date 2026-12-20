@@ -49,10 +49,17 @@ import {
   stAttrCost,
   calcSpaceTimeSkillCost,
   STAttrKey,
+  STCloseGroup,
+  STRelatedFamily,
+  ST_CLOSE_TO_FAMILY,
+  ST_CLOSE_GROUP_LABELS,
+  isElectricianTradeSkill,
+  isLinguisticsSkill,
+  isSpokenLanguageSkill,
 } from './spacetimeMath';
 
-export type { STCyberProgram, STCyberspaceState };
-export { createDefaultCyberspaceState };
+export type { STCloseGroup, STCyberProgram, STCyberspaceState, STRelatedFamily };
+export { ST_CLOSE_GROUP_LABELS, ST_CLOSE_TO_FAMILY, createDefaultCyberspaceState };
 
 // ── 1. UNIVERSAL MODIFIER CHART (UMC, p. 31) & COMPETENCE TIERS (p. 29) ─────
 
@@ -840,7 +847,7 @@ function lookupShockForTable(
     const stunVal = Math.max(0, Math.min(12, Math.floor((score + c - 8) / 2)));
     if (stunVal >= 1) return { stun: stunVal };
   }
-  if (score >= 2 && score <= 7 && c >= 6 && c <= 8) {
+  if (score >= 2 && score <= 7 && c >= 6) {
     return { daze: true };
   }
   return {};
@@ -1028,12 +1035,55 @@ function resolveWholeBodyDamageEffect(
   };
 }
 
+function shockSeverityRank(s: { daze?: boolean; stun?: number; out?: number; unc?: number }): number {
+  if (s.unc !== undefined) return 400 + s.unc;
+  if (s.out !== undefined) return 300 + s.out;
+  if (s.stun !== undefined) return 200 + s.stun;
+  if (s.daze) return 100;
+  return 0;
+}
+
+function efFatalRank(e: { ef?: number; fatal?: boolean }): number {
+  if (e.fatal) return 1000;
+  if (e.ef !== undefined) return 100 - e.ef;
+  return 0;
+}
+
+/**
+ * Evaluate a shifted cell on a 2D damage table while enforcing row-edge monotonicity:
+ * - Positive shifts wrapping off col 10 never drop below any crossed row's col 10.
+ * - Negative shifts wrapping off col 1 never exceed any crossed row's col 1.
+ */
+function evalWithMonotonicShift<T>(
+  dl: number,
+  baseRoll: number,
+  shift: number,
+  evalCell: (row: number, col: number) => T,
+  rank: (v: T) => number
+): { pos: { row: number; col: number }; value: T } {
+  const pos = wrapTableRowCol(dl, baseRoll, shift);
+  let best = evalCell(pos.row, pos.col);
+  if (shift > 0 && pos.row > dl) {
+    for (let r = Math.max(1, dl); r < pos.row; r++) {
+      const edge = evalCell(r, 10);
+      if (rank(edge) > rank(best)) best = edge;
+    }
+  } else if (shift < 0 && pos.row < dl) {
+    for (let r = dl; r > pos.row; r--) {
+      if (r < 1) break;
+      const edge = evalCell(r, 1);
+      if (rank(edge) < rank(best)) best = edge;
+    }
+  }
+  return { pos, value: best };
+}
+
 /**
  * Resolve a Per-Location Damage Table lookup (ST pp. 61-65, TL pp. 73-77):
  * - Separate Head/Neck, Torso, Arm, Leg, and Whole Body tables.
- * - Left edge wrap (< 1): col += 10, row -= 1 (less severe DL).
- * - Right edge wrap (> 10): col -= 10, row += 1 (more severe DL).
- * - Per-effect column shifts (B, E, S, D, U, O) applied cleanly with wrapping.
+ * - Left edge wrap (< 1): col += 10, row -= 1 (never harsher than starting row's col 1).
+ * - Right edge wrap (> 10): col -= 10, row += 1 (never milder than starting row's col 10).
+ * - Per-effect column shifts (B, E, S, D, U, O) applied cleanly with monotonic wrapping.
  * - Head/Neck: Lethal B converts to F (Instant Fatal).
  * - Arm/Leg: NEVER produces F; reaching -20 (especially B20 / adjacent 20) flags Possible Amputation.
  * - Bruise (BR): strips B, E, F, Possible Amputation, and Permanent Damage Check.
@@ -1066,7 +1116,15 @@ export function resolveDamageTableEffect(
   const shockPosO = wrapTableRowCol(damageLevel, baseRoll, shifts.O);
   const shockPosU = wrapTableRowCol(damageLevel, baseRoll, shifts.U);
 
-  if (impPos.row < 1 && efPos.row < 1 && brokenPos.row < 1 && shockPosS.row < 1 && shockPosU.row < 1) {
+  if (
+    impPos.row < 1 &&
+    efPos.row < 1 &&
+    brokenPos.row < 1 &&
+    shockPosS.row < 1 &&
+    shockPosD.row < 1 &&
+    shockPosO.row < 1 &&
+    shockPosU.row < 1
+  ) {
     return {
       kind,
       tableType,
@@ -1090,9 +1148,31 @@ export function resolveDamageTableEffect(
     };
   }
 
-  const impairment = lookupImpairmentForTable(tableType, impPos.row, impPos.col);
-  const rawBroken = !isBruise && lookupBrokenForTable(tableType, brokenPos.row, brokenPos.col);
-  const rawEfFatal = isBruise ? {} : lookupEfAndFatalForTable(tableType, efPos.row, efPos.col);
+  const impairment = evalWithMonotonicShift(
+    damageLevel,
+    baseRoll,
+    shifts.base,
+    (r, c) => lookupImpairmentForTable(tableType, r, c),
+    (v) => -v
+  ).value;
+  const rawBroken =
+    !isBruise &&
+    evalWithMonotonicShift(
+      damageLevel,
+      baseRoll,
+      shifts.B,
+      (r, c) => lookupBrokenForTable(tableType, r, c),
+      (v) => (v ? 1 : 0)
+    ).value;
+  const rawEfFatal = isBruise
+    ? {}
+    : evalWithMonotonicShift(
+        damageLevel,
+        baseRoll,
+        shifts.E,
+        (r, c) => lookupEfAndFatalForTable(tableType, r, c),
+        efFatalRank
+      ).value;
 
   // CRITICAL (ST p. 63, TL p. 75): On Head/Neck, any lethal B result converts to F (Instant Fatal)!
   const headBrokenToFatal = !isBruise && tableType === 'head' && rawBroken;
@@ -1110,17 +1190,25 @@ export function resolveDamageTableEffect(
   const possibleAmputation =
     !isBruise && isLimb && impairment <= -20 && (brokenBone || leftImp <= -20 || impPos.row >= 20);
 
-  // Single highest shock state using each state's per-effect column shift
+  // Single highest shock state using each state's per-effect column shift (monotonic across row edges)
   let unconsciousMod: number | null = null;
   let outOfItMod: number | null = null;
   let stunMod: number | null = null;
   let daze = false;
 
   if (!fatal) {
-    const uLookup = lookupShockForTable(tableType, shockPosU.row, shockPosU.col);
-    const oLookup = lookupShockForTable(tableType, shockPosO.row, shockPosO.col);
-    const sLookup = lookupShockForTable(tableType, shockPosS.row, shockPosS.col);
-    const dLookup = lookupShockForTable(tableType, shockPosD.row, shockPosD.col);
+    const evalShock = (shift: number) =>
+      evalWithMonotonicShift(
+        damageLevel,
+        baseRoll,
+        shift,
+        (r, c) => lookupShockForTable(tableType, r, c),
+        shockSeverityRank
+      ).value;
+    const uLookup = evalShock(shifts.U);
+    const oLookup = evalShock(shifts.O);
+    const sLookup = evalShock(shifts.S);
+    const dLookup = evalShock(shifts.D);
 
     if (uLookup.unc !== undefined) {
       unconsciousMod = uLookup.unc;
@@ -1848,90 +1936,6 @@ export function calcRecoveryRates(input: STRecoveryInput): STRecoveryRates {
 
 // ── 7. SKILL RELATIONS CHART (p. 32) & AREA KNOWLEDGE TABLE (p. 35) ─────────
 
-export type STCloseGroup =
-  | 'firearms'
-  | 'heavy_weapons'
-  | 'archery_thrown'
-  | 'melee_blades'
-  | 'melee_blunt'
-  | 'unarmed'
-  | 'ground_vehicles'
-  | 'water_vehicles'
-  | 'air_vehicles'
-  | 'space_vehicles'
-  | 'electronics_comp'
-  | 'mechanics_repair'
-  | 'engineering'
-  | 'medical'
-  | 'sciences'
-  | 'outdoors_survival'
-  | 'stealth_criminal'
-  | 'social_persuasion'
-  | 'arts_performance'
-  | 'languages'
-  | 'cyberspace'
-  | 'athletics';
-
-export type STRelatedFamily =
-  | 'combat_ranged'
-  | 'combat_hth'
-  | 'vehicles'
-  | 'technical'
-  | 'academic_med'
-  | 'field_covert'
-  | 'social_arts'
-  | 'cyber_net';
-
-export const ST_CLOSE_TO_FAMILY: Record<STCloseGroup, STRelatedFamily> = {
-  firearms: 'combat_ranged',
-  heavy_weapons: 'combat_ranged',
-  archery_thrown: 'combat_ranged',
-  melee_blades: 'combat_hth',
-  melee_blunt: 'combat_hth',
-  unarmed: 'combat_hth',
-  athletics: 'combat_hth',
-  ground_vehicles: 'vehicles',
-  water_vehicles: 'vehicles',
-  air_vehicles: 'vehicles',
-  space_vehicles: 'vehicles',
-  electronics_comp: 'technical',
-  mechanics_repair: 'technical',
-  engineering: 'technical',
-  medical: 'academic_med',
-  sciences: 'academic_med',
-  languages: 'academic_med',
-  outdoors_survival: 'field_covert',
-  stealth_criminal: 'field_covert',
-  social_persuasion: 'social_arts',
-  arts_performance: 'social_arts',
-  cyberspace: 'cyber_net',
-};
-
-export const ST_CLOSE_GROUP_LABELS: Record<STCloseGroup, string> = {
-  firearms: 'Firearms (Pistol/Rifle/SMG/Shotgun)',
-  heavy_weapons: 'Heavy & Support Weapons',
-  archery_thrown: 'Archery & Thrown Weapons',
-  melee_blades: 'Bladed Melee Weapons',
-  melee_blunt: 'Blunt & Polearm Weapons',
-  unarmed: 'Unarmed Combat',
-  athletics: 'Athletics & Acrobatics',
-  ground_vehicles: 'Ground Vehicles',
-  water_vehicles: 'Watercraft',
-  air_vehicles: 'Aircraft & Rotorcraft',
-  space_vehicles: 'Spacecraft & Zero-G',
-  electronics_comp: 'Computers & Electronics',
-  mechanics_repair: 'Mechanical & Weapons Repair',
-  engineering: 'Engineering & Systems',
-  medical: 'Medical & First Aid',
-  sciences: 'Natural & Social Sciences',
-  outdoors_survival: 'Outdoors, Survival & Tracking',
-  stealth_criminal: 'Stealth, Security & Criminal',
-  social_persuasion: 'Social, Influence & Leadership',
-  arts_performance: 'Arts, Crafts & Performance',
-  languages: 'Languages & Linguistics',
-  cyberspace: 'Cyberspace (Renegade Dreams)',
-};
-
 export interface STSkillDefaultResult {
   skillName: string;
   apt: number;
@@ -1946,6 +1950,9 @@ export interface STSkillDefaultResult {
  * - Closely Related (same box): max(Apt + 1, ceil(bestInBox / 2))
  * - Related (same rounded family): Apt + 1 if bestInFamily >= 2 * Apt
  * - Unrelated: Apt
+ * - Spoken languages do not discount each other; only Linguistics [LING] gives ceil(LING / 2) one-way to languages.
+ * - Electrician [ELEC] (DEX/INT) is excluded from Engineering.
+ * - Only skills bought strictly above their own governing aptitude grant defaults (no chaining).
  */
 export function calcUnboughtSkillDefault(
   targetName: string,
@@ -1953,15 +1960,21 @@ export function calcUnboughtSkillDefault(
   targetCloseGroup: STCloseGroup | undefined,
   ownedSkills: (STSkill & { closeGroup?: STCloseGroup })[],
   effectiveAttrs: Record<STAttrKey, number>,
-  catalogGroupLookup?: (name: string) => STCloseGroup | undefined
+  catalogGroupLookup?: (name: string, abbr?: string, attrs?: STAttrKey[]) => STCloseGroup | undefined
 ): STSkillDefaultResult {
   const noApt = targetAttrs.length === 0 || /\b(wounding|matrix operation)\b|\(woun\)|\[woun\]/i.test(targetName);
   const apt = noApt ? 0 : Math.max(...targetAttrs.map((a) => stAptitude(effectiveAttrs[a] ?? 10)));
   const cleanTarget = targetName.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
 
-  const exactOwned = ownedSkills.find(
-    (s) => !s.isSpecific && s.name.replace(/\([^)]*\)/g, '').trim().toLowerCase() === cleanTarget
-  );
+  const targetIsElectrician = isElectricianTradeSkill(targetName, undefined, targetAttrs);
+  const targetIsSpokenLang = isSpokenLanguageSkill(targetName);
+  const targetIsLing = isLinguisticsSkill(targetName);
+
+  const exactOwned = ownedSkills.find((s) => {
+    if (s.isSpecific) return false;
+    const sClean = s.name.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim().toLowerCase();
+    return sClean === cleanTarget && isElectricianTradeSkill(s.name, s.abbr, s.attrs && s.attrs.length > 0 ? s.attrs : [s.attr]) === targetIsElectrician;
+  });
   if (exactOwned && exactOwned.level > 0) {
     return {
       skillName: targetName,
@@ -1973,7 +1986,38 @@ export function calcUnboughtSkillDefault(
     };
   }
 
-  if (!targetCloseGroup) {
+  if (noApt || !targetCloseGroup || targetIsElectrician) {
+    return { skillName: targetName, apt, defaultLevel: apt, basis: 'unrelated' };
+  }
+
+  // Spoken languages only receive a one-way Closely Related base of ceil(LING / 2) from Linguistics
+  if (targetIsSpokenLang) {
+    let bestLing: { name: string; level: number } | null = null;
+    for (const sk of ownedSkills) {
+      if (sk.isSpecific || sk.level <= 0) continue;
+      if (!isLinguisticsSkill(sk.name, sk.abbr)) continue;
+      const sAttrs = sk.noGovAttr ? [] : (sk.attrs && sk.attrs.length > 0 ? sk.attrs : [sk.attr]);
+      const sApt = sk.noAptitude || sk.noGovAttr || sAttrs.length === 0
+        ? 0
+        : Math.max(...sAttrs.map((a) => stAptitude(effectiveAttrs[a] ?? 10)));
+      if (sk.level <= sApt) continue;
+      if (!bestLing || sk.level > bestLing.level) {
+        bestLing = { name: sk.name, level: sk.level };
+      }
+    }
+    if (bestLing) {
+      const defLvl = Math.ceil(bestLing.level / 2);
+      if (defLvl > apt) {
+        return {
+          skillName: targetName,
+          apt,
+          defaultLevel: defLvl,
+          basis: 'closely_related',
+          sourceSkillName: bestLing.name,
+          sourceSkillLevel: bestLing.level,
+        };
+      }
+    }
     return { skillName: targetName, apt, defaultLevel: apt, basis: 'unrelated' };
   }
 
@@ -1983,7 +2027,19 @@ export function calcUnboughtSkillDefault(
 
   for (const sk of ownedSkills) {
     if (sk.isSpecific || sk.level <= 0) continue;
-    const grp = sk.closeGroup || catalogGroupLookup?.(sk.name);
+    const sAttrs = sk.noGovAttr ? [] : (sk.attrs && sk.attrs.length > 0 ? sk.attrs : [sk.attr]);
+    // Never allow Electrician Trade or spoken languages to grant bonuses to other skills (incl. Linguistics)
+    if (isElectricianTradeSkill(sk.name, sk.abbr, sAttrs)) continue;
+    if (isSpokenLanguageSkill(sk.name, sk.abbr, sk.isFreeNative)) continue;
+    if (targetIsLing && isSpokenLanguageSkill(sk.name, sk.abbr, sk.isFreeNative)) continue;
+
+    // Must be actually bought above aptitude baseline
+    const sApt = sk.noAptitude || sk.noGovAttr || sAttrs.length === 0
+      ? 0
+      : Math.max(...sAttrs.map((a) => stAptitude(effectiveAttrs[a] ?? 10)));
+    if (sk.level <= sApt) continue;
+
+    const grp = sk.closeGroup || catalogGroupLookup?.(sk.name, sk.abbr, sAttrs);
     if (!grp) continue;
     if (grp === targetCloseGroup) {
       if (!bestClose || sk.level > bestClose.level) {
@@ -2075,10 +2131,11 @@ export function calcMovementAndEnvironment(
   derived: STDerived,
   env: STEnvironmentInput
 ): STMovementSummary {
-  const run = Math.max(1, derived.runningSpeedMs);
+  const run = Math.max(0, derived.runningSpeedMs);
+  const canMove = run > 0;
   const rawG = Math.max(0, Number(env.gravityG ?? 1));
   const gEff = Math.max(0.01, rawG);
-  const str = Math.max(1, derived.effectiveAttrs.STR);
+  const str = Math.max(0, derived.effectiveAttrs.STR);
   const dex = Math.max(1, derived.effectiveAttrs.DEX);
   const sta = Math.max(1, derived.effectiveAttrs.STA);
   const wil = Math.max(1, derived.effectiveAttrs.WIL);
@@ -2115,17 +2172,18 @@ export function calcMovementAndEnvironment(
   const throwRangeMult = Math.round((rawG <= 0.01 ? 10 : Math.min(8, Math.max(0.2, 1 / gEff))) * 100) / 100;
   const gravRunMult = rawG > 1 ? Math.max(0.3, 1 / Math.sqrt(rawG)) : rawG < 0.15 ? 0.6 : 1;
 
-  const effRun = Math.max(1, Math.round(run * gravRunMult * 10) / 10);
-  const walkMs = Math.max(0.8, Math.round(Math.min(2.2, effRun * 0.28) * 10) / 10);
-  const type1JogMs = Math.max(1, Math.round(effRun * 0.45 * 10) / 10);
-  const type2RunMs = Math.max(1.5, Math.round(effRun * 0.75 * 10) / 10);
+  const effRun = canMove ? Math.max(1, Math.round(run * gravRunMult * 10) / 10) : 0;
+  const walkMs = canMove ? Math.max(0.8, Math.round(Math.min(2.2, effRun * 0.28) * 10) / 10) : 0;
+  const type1JogMs = canMove ? Math.max(1, Math.round(effRun * 0.45 * 10) / 10) : 0;
+  const type2RunMs = canMove ? Math.max(1.5, Math.round(effRun * 0.75 * 10) / 10) : 0;
   const type3SprintMs = effRun;
-  const crawlMs = Math.max(0.4, Math.round(effRun * 0.15 * 10) / 10);
-  const swimMs = Math.max(0.4, Math.round(effRun * 0.25 * 10) / 10);
+  const crawlMs = canMove ? Math.max(0.4, Math.round(effRun * 0.15 * 10) / 10) : 0;
+  const swimMs = canMove ? Math.max(0.4, Math.round(effRun * 0.25 * 10) / 10) : 0;
 
-  const jumpHorizStandingM = Math.round((str * 0.14 + 0.5) * gravJumpMult * 10) / 10;
-  const jumpHorizRunningM = Math.round((str * 0.22 + effRun * 0.35) * gravJumpMult * 10) / 10;
-  const jumpVertM = Math.round((str * 0.035 + dex * 0.015 + 0.15) * gravJumpMult * 100) / 100;
+  const canJump = canMove && str > 0;
+  const jumpHorizStandingM = canJump ? Math.round((str * 0.14 + 0.5) * gravJumpMult * 10) / 10 : 0;
+  const jumpHorizRunningM = canJump ? Math.round((str * 0.22 + effRun * 0.35) * gravJumpMult * 10) / 10 : 0;
+  const jumpVertM = canJump ? Math.round((str * 0.035 + dex * 0.015 + 0.15) * gravJumpMult * 100) / 100 : 0;
   const fallVelocity10mMs = Math.round(Math.sqrt(2 * 9.81 * rawG * 10) * 10) / 10;
 
   // Breath hold scales down in thin/low-ppO2 air
