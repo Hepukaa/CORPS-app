@@ -27,6 +27,9 @@ import {
   Menu,
   Shield,
   User as UserIcon,
+  AlertTriangle,
+  HardDrive,
+  Megaphone,
 } from 'lucide-react';
 import {
   ACT_OPTS,
@@ -372,16 +375,31 @@ import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { AccountProfileModal } from './components/AccountProfileModal';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
 import {
+  DEFAULT_ANNOUNCEMENT,
+  DEFAULT_CLOUD_LIMITS,
   emptyAdminContext,
+  evaluateCloudStorageStatus,
   formatTimeoutRemaining,
+  getRestrictionSummaryLines,
   hasAnyActiveRestriction,
+  isCloudUploadsBlocked,
   isDmsBlocked,
-  isTimeoutActive,
+  isMessagesBlocked,
+  isPartiesBlocked,
+  isViewSheetsBlocked,
+  loadAnnouncementConfig,
+  loadCloudLimitsConfig,
   loadMyAdminContext,
   loadMyRestriction,
+  loadMyStorageUsage,
+  saveUserStorageUsageSummary,
   syncMyDirectoryEntry,
+  utf8Len,
   type AdminRoleContext,
+  type AnnouncementConfig,
+  type CloudLimitsConfig,
   type UserRestrictionRecord,
+  type UserStorageUsageRecord,
 } from './lib/adminStore';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -1044,6 +1062,56 @@ function WorkbenchApp() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [myAdminCtx, setMyAdminCtx] = useState<AdminRoleContext>(() => emptyAdminContext());
   const [myRestriction, setMyRestriction] = useState<UserRestrictionRecord | null>(null);
+  const [cloudLimits, setCloudLimits] = useState<CloudLimitsConfig>({ ...DEFAULT_CLOUD_LIMITS });
+  const [announcement, setAnnouncement] = useState<AnnouncementConfig>({ ...DEFAULT_ANNOUNCEMENT });
+  const [myStorageUsage, setMyStorageUsage] = useState<UserStorageUsageRecord | null>(null);
+  const lastSyncedUsageSigRef = useRef<string>('');
+
+  const liveCloudUsage = useMemo(() => {
+    const charactersBytes =
+      cloudChars.reduce((s, c) => s + utf8Len(JSON.stringify(c)), 0) +
+      cloudSpaceTimeChars.reduce((s, c) => s + utf8Len(JSON.stringify(c)), 0) +
+      cloudEabaChars.reduce((s, c) => s + utf8Len(JSON.stringify(c)), 0);
+    const buildsBytes = cloudBuilds.reduce((s, b) => s + utf8Len(JSON.stringify(b)), 0);
+    const mapsBytes = cloudMaps.reduce((s, m) => s + utf8Len(JSON.stringify(m)), 0);
+    const docCount =
+      cloudChars.length +
+      cloudSpaceTimeChars.length +
+      cloudEabaChars.length +
+      cloudBuilds.length +
+      cloudMaps.length;
+    return {
+      charactersBytes,
+      buildsBytes,
+      mapsBytes,
+      totalBytes: charactersBytes + buildsBytes + mapsBytes,
+      docCount,
+    };
+  }, [cloudChars, cloudSpaceTimeChars, cloudEabaChars, cloudBuilds, cloudMaps]);
+
+  const cloudStorageEval = useMemo(
+    () =>
+      evaluateCloudStorageStatus(
+        Math.max(liveCloudUsage.totalBytes, myStorageUsage?.totalBytes || 0),
+        cloudLimits,
+        myAdminCtx.isSuperAdmin ? null : myRestriction,
+      ),
+    [liveCloudUsage.totalBytes, myStorageUsage?.totalBytes, cloudLimits, myAdminCtx.isSuperAdmin, myRestriction],
+  );
+
+  const assertCanUploadToCloud = () => {
+    if (myAdminCtx.isSuperAdmin) return;
+    if (isCloudUploadsBlocked(myRestriction)) {
+      throw new Error(
+        'Cloud uploads are restricted on your account. Use Save Local — all offline tools keep working 100%.',
+      );
+    }
+    if (cloudStorageEval.hardLocked) {
+      throw new Error(
+        `${cloudLimits.alertMessage || DEFAULT_CLOUD_LIMITS.alertMessage} (${cloudLimits.resetNote || 'Save Local keeps working 100%.'})`,
+      );
+    }
+  };
   const [profileModalTab, setProfileModalTab] = useState<
     'profile' | 'friends' | 'requests' | 'discord' | 'blocked'
   >('profile');
@@ -1257,6 +1325,8 @@ function WorkbenchApp() {
       .catch((err) => {
         showToast(err instanceof Error ? err.message : 'Google Sign-In redirect failed.');
       });
+    void loadCloudLimitsConfig().then(setCloudLimits);
+    void loadAnnouncementConfig().then(setAnnouncement);
     const unsub = subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
@@ -1264,9 +1334,14 @@ function WorkbenchApp() {
         void syncMyDirectoryEntry(u);
         void loadMyAdminContext(u).then(setMyAdminCtx);
         void loadMyRestriction(u.uid).then(setMyRestriction);
+        void loadMyStorageUsage(u.uid).then(setMyStorageUsage);
+        void loadCloudLimitsConfig().then(setCloudLimits);
+        void loadAnnouncementConfig().then(setAnnouncement);
       } else {
         setMyAdminCtx(emptyAdminContext());
         setMyRestriction(null);
+        setMyStorageUsage(null);
+        lastSyncedUsageSigRef.current = '';
         setAdminModalOpen(false);
       }
     });
@@ -1345,9 +1420,33 @@ function WorkbenchApp() {
     }
   }, [authReady, user?.uid]);
 
+  // Sync user cloud storage footprint to user_storage_usage/{uid} whenever totals change
+  useEffect(() => {
+    if (!authReady || !user?.uid || !cloudRosterReady) return;
+    const sig = `${user.uid}|${liveCloudUsage.totalBytes}|${liveCloudUsage.docCount}`;
+    if (lastSyncedUsageSigRef.current === sig) return;
+    lastSyncedUsageSigRef.current = sig;
+    void saveUserStorageUsageSummary({
+      uid: user.uid,
+      charactersBytes: liveCloudUsage.charactersBytes,
+      buildsBytes: liveCloudUsage.buildsBytes,
+      mapsBytes: liveCloudUsage.mapsBytes,
+      docCount: liveCloudUsage.docCount,
+    }).then(setMyStorageUsage);
+  }, [authReady, user?.uid, cloudRosterReady, liveCloudUsage]);
+
   const handleSaveSpaceTimeToCloud = async (ch: SpaceTimeCharacter) => {
     if (!user?.uid) {
       showToast('Sign in with Google to save SpaceTime / TimeLords characters to the Cloud.');
+      return;
+    }
+    try {
+      assertCanUploadToCloud();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud uploads are currently locked.';
+      setStCloudSaveError(true);
+      setStCloudSaveStatus(msg);
+      showToast(msg);
       return;
     }
     setStCloudSaving(true);
@@ -1422,6 +1521,7 @@ function WorkbenchApp() {
     setLocalEabaChars(nextLocal);
     if (saveToCloud && user?.uid) {
       try {
+        assertCanUploadToCloud();
         const isExisting = cloudEabaChars.some((c) => c.id === rec.id);
         const saved = await saveCloudEabaChar(user.uid, rec, isExisting);
         setCloudEabaChars((prev) => {
@@ -2182,6 +2282,7 @@ function WorkbenchApp() {
   const handleSaveSkillTreeCloud = async (tree: CustomSkillTree) => {
     if (!user) return;
     try {
+      assertCanUploadToCloud();
       await saveCloudSkillTree(user.uid, tree);
       const list = await listCloudSkillTrees(user.uid);
       setCloudSkillTrees(list);
@@ -2323,9 +2424,8 @@ function WorkbenchApp() {
   const handleOpenDmWithUser = (uid: string, displayName: string) => {
     if (!uid) return;
     if (!myAdminCtx.isSuperAdmin && isDmsBlocked(myRestriction)) {
-      const rem = isTimeoutActive(myRestriction)
-        ? ` (${formatTimeoutRemaining(myRestriction!.timeoutUntilMs)})`
-        : '';
+      const dmUntil = Math.max(myRestriction?.timeoutUntilMs || 0, myRestriction?.timeoutDmsUntilMs || 0);
+      const rem = dmUntil > Date.now() ? ` (${formatTimeoutRemaining(dmUntil)})` : '';
       showToast(`Direct messages are currently restricted on your account${rem}.`);
       return;
     }
@@ -2546,6 +2646,7 @@ function WorkbenchApp() {
           showToast('Sign in with Google first to save encounters to Cloud.');
           return;
         }
+        assertCanUploadToCloud();
         const saved = await saveCloudNpcEncounter(user.uid, group);
         setCloudNpcEncounters((prev) => [saved, ...prev.filter((g) => g.id !== saved.id)]);
         showToast(`Saved encounter "${saved.name}" to Cloud.`);
@@ -3517,6 +3618,7 @@ function WorkbenchApp() {
     let savedResult = build;
     if (target === 'cloud') {
       if (!user) throw new Error('Sign in with Google first to save to Cloud.');
+      assertCanUploadToCloud();
       const alreadyInCloud = cloudBuilds.some((b) => b.id === build.id);
       const saved = await saveCloudBuild(user.uid, build, isUpdate || alreadyInCloud);
       savedResult = saved;
@@ -3718,6 +3820,10 @@ function WorkbenchApp() {
     title: string;
     ownerName?: string;
   }) => {
+    if (sub.kind === 'party' && !myAdminCtx.isSuperAdmin && isPartiesBlocked(myRestriction)) {
+      showToast('Joining or using parties is currently restricted on your account.');
+      return;
+    }
     try {
       const saved = await saveUserSubscription(user?.uid || null, sub);
       setLocalSubscriptions(loadLocalSubscriptions());
@@ -3943,11 +4049,7 @@ function WorkbenchApp() {
       };
       if (mode === 'cloud') {
         if (!user) throw new Error('Sign in with Google first to save operatives to Cloud.');
-        if (!myAdminCtx.isSuperAdmin && myRestriction?.blockCloudUploads) {
-          throw new Error(
-            'Cloud uploads are blocked on your account by an administrator. Use Save Local — all offline options still work.'
-          );
-        }
+        assertCanUploadToCloud();
         const isExistingCloudDoc = !saveAsNew && cloudChars.some((c) => c.id === recId);
         const saved = await saveCloudCharacter(user.uid, rec, isExistingCloudDoc);
         setCloudChars((prev) =>
@@ -4033,6 +4135,12 @@ function WorkbenchApp() {
   const handleSyncLocalCharToCloud = async (rec: SavedCharacterRecord) => {
     if (!user) {
       showToast('Sign in with Google first to sync to Cloud.');
+      return;
+    }
+    try {
+      assertCanUploadToCloud();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cloud uploads are restricted.');
       return;
     }
     setCharSaving(true);
@@ -4307,11 +4415,13 @@ function WorkbenchApp() {
       };
       if (rec.storage === 'cloud' && user) {
         try {
+          assertCanUploadToCloud();
           const saved = await saveCloudCharacter(user.uid, updatedRec, true);
           setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
           movedCount += 1;
         } catch (err) {
           console.error('Failed to update cloud character folder:', err);
+          if (err instanceof Error) showToast(err.message);
         }
       } else if (rec.storage === 'local') {
         const nextLocal = await upsertLocalCharacterAsync(updatedRec);
@@ -4433,6 +4543,10 @@ function WorkbenchApp() {
     snap: SharedCharacterSnapshot,
     initialPresence?: LivePresenceEntry[]
   ) => {
+    if (!myAdminCtx.isStaff && isViewSheetsBlocked(myRestriction)) {
+      showToast('Viewing other players’ character sheets is currently restricted on your account.');
+      return;
+    }
     const existing = charTabs.find(
       (t) =>
         t.kind === 'shared' &&
@@ -4612,6 +4726,12 @@ function WorkbenchApp() {
 
   const handleSyncLocalToCloud = async () => {
     if (!user || localBuilds.length === 0) return;
+    try {
+      assertCanUploadToCloud();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cloud uploads are currently restricted.');
+      return;
+    }
     setCloudLoading(true);
     try {
       let synced = 0;
@@ -4688,6 +4808,7 @@ function WorkbenchApp() {
 
   const handleSaveMap = async (map: SavedHexMap, target: 'local' | 'cloud', isUpdate: boolean) => {
     if (target === 'cloud' && user) {
+      assertCanUploadToCloud();
       const saved = await saveCloudMap(user.uid, map, isUpdate);
       setCloudMaps((prev) =>
         isUpdate ? prev.map((m) => (m.id === saved.id ? saved : m)) : [saved, ...prev]
@@ -5109,28 +5230,64 @@ function WorkbenchApp() {
           </div>
         </div>
 
+        {/* Global System Announcement Banner */}
+        {announcement.enabled && (announcement.title || announcement.message) && (
+          <div
+            className={`border-t px-3 sm:px-5 py-2 text-xs flex flex-wrap items-center gap-2 ${
+              announcement.severity === 'alert'
+                ? 'border-rose-500 bg-rose-950/90 text-rose-100'
+                : announcement.severity === 'warn'
+                  ? 'border-amber-500 bg-amber-950/90 text-amber-100'
+                  : 'border-[var(--accent)] bg-[var(--bg-well)] text-[var(--ink-main)]'
+            }`}
+          >
+            <Megaphone className="w-3.5 h-3.5 shrink-0" />
+            {announcement.title && <span className="font-bold uppercase tracking-wide">{announcement.title}:</span>}
+            <span>{announcement.message}</span>
+          </div>
+        )}
+
+        {/* Global Cloud Quota Soft / Hard Alert Banner */}
+        {user && (cloudStorageEval.hardLocked || cloudStorageEval.softExceeded) && (
+          <div
+            className={`border-t px-3 sm:px-5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              cloudStorageEval.hardLocked
+                ? 'border-rose-500 bg-rose-950 text-rose-100'
+                : 'border-amber-500 bg-amber-950/90 text-amber-100'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {cloudStorageEval.hardLocked ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+              ) : (
+                <HardDrive className="w-4 h-4 shrink-0 text-amber-300" />
+              )}
+              <span className="font-semibold">
+                {cloudStorageEval.hardLocked ? 'Cloud Saves Hard-Locked:' : 'Cloud Storage Soft Limit Warning:'}
+              </span>
+              <span>{cloudStorageEval.message}</span>
+              {cloudStorageEval.hardLocked && cloudLimits.resetNote && (
+                <span className="opacity-90">({cloudLimits.resetNote})</span>
+              )}
+            </div>
+            <span className="font-mono-num text-[11px] opacity-90">
+              {(cloudStorageEval.totalBytes / 1024).toFixed(1)} KB
+              {cloudLimits.hardLimitKb > 0
+                ? ` / ${cloudLimits.hardLimitKb} KB hard`
+                : cloudLimits.softLimitKb > 0
+                  ? ` / ${cloudLimits.softLimitKb} KB soft`
+                  : ''}
+            </span>
+          </div>
+        )}
+
         {/* Account Restriction Notice (if restricted by moderator/admin) */}
         {user && !myAdminCtx.isSuperAdmin && hasAnyActiveRestriction(myRestriction) && (
-          <div className="border-t border-amber-500/40 bg-amber-500/15 px-3 sm:px-5 py-1.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="border-t border-amber-500/40 bg-amber-950/85 px-3 sm:px-5 py-1.5 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <Shield className="w-3.5 h-3.5 shrink-0 text-amber-300" />
               <span className="font-semibold">Account restriction active:</span>
-              <span>
-                {[
-                  isTimeoutActive(myRestriction)
-                    ? `Timeout (${formatTimeoutRemaining(myRestriction!.timeoutUntilMs)})`
-                    : null,
-                  myRestriction?.blockMessages ? 'Party Chat blocked' : null,
-                  myRestriction?.blockDms ? 'DMs blocked' : null,
-                  myRestriction?.blockParties ? 'Parties restricted' : null,
-                  myRestriction?.blockViewSheets ? 'Other players’ sheets hidden' : null,
-                  myRestriction?.blockCloudUploads
-                    ? 'Cloud uploads blocked (Save Local & offline tools still work)'
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
+              <span>{getRestrictionSummaryLines(myRestriction).join(' · ')}</span>
               {myRestriction?.reason && (
                 <span className="text-amber-300/90">— Reason: {myRestriction.reason}</span>
               )}
@@ -5287,6 +5444,10 @@ function WorkbenchApp() {
             onShareRollToParty={
               activePartyCode && user
                 ? async (summaryText) => {
+                    if (!myAdminCtx.isSuperAdmin && isMessagesBlocked(myRestriction)) {
+                      showToast('Party chat is currently restricted or timed out on your account.');
+                      return;
+                    }
                     await sendPartyChatMessage(activePartyCode, {
                       senderUid: user.uid,
                       senderName: user.displayName || user.email?.split('@')[0] || 'Player',
@@ -5640,6 +5801,10 @@ function WorkbenchApp() {
             onShareRollToParty={
               activePartyCode && user
                 ? async (summaryText) => {
+                    if (!myAdminCtx.isSuperAdmin && isMessagesBlocked(myRestriction)) {
+                      showToast('Party chat is currently restricted or timed out on your account.');
+                      return;
+                    }
                     await sendPartyChatMessage(activePartyCode, {
                       senderUid: user.uid,
                       senderName: user.displayName || user.email?.split('@')[0] || 'GM',
@@ -6437,6 +6602,10 @@ function WorkbenchApp() {
         friendRequests={friendRequests}
         partyInvites={partyInvites}
         onAcceptPartyInvite={async (partyCode, partyName) => {
+          if (!myAdminCtx.isSuperAdmin && isPartiesBlocked(myRestriction)) {
+            showToast('Joining or using parties is currently restricted on your account.');
+            return;
+          }
           await handleSaveSubscription({
             kind: 'party',
             code: partyCode,
@@ -6573,6 +6742,10 @@ function WorkbenchApp() {
               onShareRollToParty={
                 activePartyCode && user
                   ? async (summaryText) => {
+                      if (!myAdminCtx.isSuperAdmin && isMessagesBlocked(myRestriction)) {
+                        showToast('Party chat is currently restricted or timed out on your account.');
+                        return;
+                      }
                       await sendPartyChatMessage(activePartyCode, {
                         senderUid: user.uid,
                         senderName: user.displayName || user.email?.split('@')[0] || 'GM',
@@ -6638,6 +6811,10 @@ function WorkbenchApp() {
           handleOpenDmWithUser(uid, displayName);
         }}
         onAcceptPartyInvite={async (partyCode, partyName) => {
+          if (!myAdminCtx.isSuperAdmin && isPartiesBlocked(myRestriction)) {
+            showToast('Joining or using parties is currently restricted on your account.');
+            return;
+          }
           await handleSaveSubscription({
             kind: 'party',
             code: partyCode,
@@ -6668,9 +6845,15 @@ function WorkbenchApp() {
             myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Staff'
           }
           adminCtx={myAdminCtx}
+          presence={activePartyPresence}
           onToast={(msg) => showToast(msg)}
           onMyRestrictionChanged={() => {
             if (user) void loadMyRestriction(user.uid).then(setMyRestriction);
+          }}
+          onConfigChanged={() => {
+            void loadCloudLimitsConfig().then(setCloudLimits);
+            void loadAnnouncementConfig().then(setAnnouncement);
+            if (user) void loadMyStorageUsage(user.uid).then(setMyStorageUsage);
           }}
         />
       )}

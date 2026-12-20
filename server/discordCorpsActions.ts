@@ -1431,9 +1431,12 @@ function parseActionCountItem(rawArgs: string): {
   };
   const action = actionMap[rawAction];
   if (!action) {
+    // Allow shorthand search like `!corps inv sword` or `!corps forge Beretta`
     return {
-      ok: false,
-      error: `Unknown action \`${tokens[0]}\`. Use \`list\`, \`find\`, \`equip\`, \`carry\`, or \`stow\`.`,
+      ok: true,
+      action: 'find',
+      count: 1,
+      query: tokens.join(' ').trim(),
     };
   }
 
@@ -1529,20 +1532,29 @@ export function executeDiscordCorpsInventory(
   const equipment: CharEquipmentState[] = Array.isArray(state.equipment) ? state.equipment : [];
 
   if (parsed.action === 'list' || parsed.action === 'find') {
-    const queryLower = parsed.query.toLowerCase();
-    const isListMode = parsed.action === 'list' || !queryLower;
+    const queryLower = parsed.query.trim().toLowerCase();
+    const isListMode = !queryLower;
 
-    const matched = isListMode
-      ? equipment.map((item, idx) => ({ item, idx, score: 100 - idx * 0.01 }))
+    const scored = isListMode
+      ? equipment
+          .map((item, idx) => ({ item, idx, score: 100 - idx * 0.01, exactSub: true }))
+          .sort((a, b) => String(a.item.name || '').localeCompare(String(b.item.name || '')))
       : equipment
-          .map((item, idx) => ({
-            item,
-            idx,
-            nameMatch: String(item.name || '').toLowerCase().includes(queryLower),
-            score: scoreNameMatch(item.name, parsed.query),
-          }))
-          .filter((x) => x.nameMatch)
-          .sort((a, b) => b.score - a.score);
+          .map((item, idx) => {
+            const nameStr = String(item.name || '');
+            const exactSub = nameStr.toLowerCase().includes(queryLower);
+            const score = scoreNameMatch(nameStr, parsed.query);
+            return { item, idx, exactSub, score };
+          })
+          .filter((x) => x.exactSub || x.score > 0)
+          .sort((a, b) => {
+            if (a.exactSub !== b.exactSub) return a.exactSub ? -1 : 1;
+            if (b.score !== a.score) return b.score - a.score;
+            return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+          });
+    const matched = scored.some((x) => x.exactSub) && !isListMode
+      ? scored.filter((x) => x.exactSub)
+      : scored;
 
     if (matched.length === 0) {
       return {
@@ -1845,8 +1857,8 @@ export function executeDiscordCorpsForge(
   }
 
   const catalog = buildUnifiedForgeCatalog(syncedBuilds);
-  const queryLower = parsed.query.toLowerCase();
-  const isListMode = parsed.action === 'list' || !queryLower;
+  const queryLower = parsed.query.trim().toLowerCase();
+  const isListMode = !queryLower;
 
   const exactMatches = isListMode
     ? catalog.map((entry, idx) => ({ entry, score: 100 - idx * 0.001 }))

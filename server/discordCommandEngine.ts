@@ -1733,21 +1733,23 @@ export async function handleDiscordInteraction(
           ? `!corps "${escapeQuotedArg(ch)}" damage ${dv} ${type} ${loc}${specPart}`
           : `!corps damage ${dv} ${type} ${loc}${specPart}`;
       } else if (subName === 'inventory') {
-        const action = getStringOpt(subOpts, 'action') ?? 'find';
-        const item = getStringOpt(subOpts, 'item') ?? '';
+        const rawAction = getStringOpt(subOpts, 'action') ?? 'find';
+        const item = (getStringOpt(subOpts, 'item') ?? '').trim();
+        const action = rawAction === 'list' && item ? 'find' : rawAction;
         const count = getIntOpt(subOpts, 'count');
         const ch = getStringOpt(subOpts, 'character');
-        const countPart = count && count > 1 && action !== 'find' ? ` ${count}` : '';
+        const countPart = count && count > 1 && action !== 'find' && action !== 'list' ? ` ${count}` : '';
         const itemPart = item ? ` ${item}` : '';
         syntheticCmd = ch
           ? `!corps "${escapeQuotedArg(ch)}" inventory ${action}${countPart}${itemPart}`
           : `!corps inventory ${action}${countPart}${itemPart}`;
       } else if (subName === 'forge') {
-        const action = getStringOpt(subOpts, 'action') ?? 'find';
-        const item = getStringOpt(subOpts, 'item') ?? '';
+        const rawAction = getStringOpt(subOpts, 'action') ?? 'find';
+        const item = (getStringOpt(subOpts, 'item') ?? '').trim();
+        const action = rawAction === 'list' && item ? 'find' : rawAction;
         const count = getIntOpt(subOpts, 'count');
         const ch = getStringOpt(subOpts, 'character');
-        const countPart = count && count > 1 && action !== 'find' ? ` ${count}` : '';
+        const countPart = count && count > 1 && action !== 'find' && action !== 'list' ? ` ${count}` : '';
         const itemPart = item ? ` ${item}` : '';
         syntheticCmd = ch
           ? `!corps "${escapeQuotedArg(ch)}" forge ${action}${countPart}${itemPart}`

@@ -5,21 +5,25 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   type Timestamp,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType, withFirestoreTimeout } from './firebase';
+import { auth, db, handleFirestoreError, OperationType, withFirestoreTimeout } from './firebase';
 import { buildSyncedDiscordCharactersPayload } from './discordFoundation';
 import { sanitizeCharDocId } from './discordLinkStore';
 import {
   getPayloadSystem,
   toSpaceTimeRecordFromCloud,
   type SavedCharacterRecord,
+  type SharedCharacterSnapshot,
 } from './storage';
 
 export const SUPER_ADMIN_EMAILS: readonly string[] = [
@@ -61,7 +65,7 @@ export const ALL_ADMIN_PERMS: AdminPermissions = {
 
 export const ADMIN_PRESETS: Record<Exclude<AdminPreset, 'custom'>, AdminPermissions> = {
   moderator: {
-    canViewAccounts: false,
+    canViewAccounts: true,
     canWarnUsers: true,
     canTimeoutMessages: true,
     canBanSocial: false,
@@ -112,7 +116,24 @@ export interface UserDirectoryEntry {
   updatedAtMs: number;
   discordUsername?: string;
   sources?: string[];
+  emailVerified?: boolean;
+  disabledInAuth?: boolean;
 }
+
+export interface AdminUserDiscoveryResult {
+  users: UserDirectoryEntry[];
+  authUsersCount: number;
+  authUsersSynced: boolean;
+  iamNotice: string | null;
+}
+
+export type RestrictionFeatureKey =
+  | 'global'
+  | 'messages'
+  | 'dms'
+  | 'parties'
+  | 'viewSheets'
+  | 'cloudUploads';
 
 export interface UserRestrictionRecord {
   uid: string;
@@ -123,11 +144,62 @@ export interface UserRestrictionRecord {
   blockParties: boolean;
   blockViewSheets: boolean;
   blockCloudUploads: boolean;
+  forceCloudLock: boolean;
   timeoutUntilMs: number;
+  timeoutMessagesUntilMs: number;
+  timeoutDmsUntilMs: number;
+  timeoutPartiesUntilMs: number;
+  timeoutViewSheetsUntilMs: number;
+  timeoutCloudUploadsUntilMs: number;
   reason: string;
   updatedByUid: string;
   updatedByName: string;
   updatedAtMs: number;
+}
+
+export interface CloudLimitsConfig {
+  softLimitKb: number;
+  hardLimitKb: number;
+  enforceHardLock: boolean;
+  alertMessage: string;
+  resetNote: string;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAtMs: number;
+}
+
+export interface UserStorageUsageRecord {
+  uid: string;
+  totalBytes: number;
+  charactersBytes: number;
+  buildsBytes: number;
+  mapsBytes: number;
+  docCount: number;
+  updatedAtMs: number;
+}
+
+export type AnnouncementSeverity = 'info' | 'warn' | 'alert';
+
+export interface AnnouncementConfig {
+  enabled: boolean;
+  severity: AnnouncementSeverity;
+  title: string;
+  message: string;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAtMs: number;
+}
+
+export interface AdminAuditLogRecord {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  targetUid: string;
+  targetName: string;
+  summary: string;
+  createdAtMs: number;
 }
 
 export type WarningSeverity = 'info' | 'warning' | 'urgent';
@@ -183,12 +255,45 @@ export function isTimeoutActive(r: UserRestrictionRecord | null | undefined, now
   return Boolean(r && r.timeoutUntilMs > nowMs);
 }
 
+export function isFeatureTimeoutActive(
+  r: UserRestrictionRecord | null | undefined,
+  feature: RestrictionFeatureKey,
+  nowMs = Date.now(),
+): number {
+  if (!r) return 0;
+  if (feature === 'global') return r.timeoutUntilMs > nowMs ? r.timeoutUntilMs : 0;
+  if (feature === 'messages') {
+    const ms = Math.max(r.timeoutUntilMs || 0, r.timeoutMessagesUntilMs || 0);
+    return ms > nowMs ? ms : 0;
+  }
+  if (feature === 'dms') {
+    const ms = Math.max(r.timeoutUntilMs || 0, r.timeoutDmsUntilMs || 0);
+    return ms > nowMs ? ms : 0;
+  }
+  if (feature === 'parties') return (r.timeoutPartiesUntilMs || 0) > nowMs ? r.timeoutPartiesUntilMs : 0;
+  if (feature === 'viewSheets') return (r.timeoutViewSheetsUntilMs || 0) > nowMs ? r.timeoutViewSheetsUntilMs : 0;
+  if (feature === 'cloudUploads') return (r.timeoutCloudUploadsUntilMs || 0) > nowMs ? r.timeoutCloudUploadsUntilMs : 0;
+  return 0;
+}
+
 export function isMessagesBlocked(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
-  return Boolean(r && (r.blockMessages || r.timeoutUntilMs > nowMs));
+  return Boolean(r && (r.blockMessages || r.timeoutUntilMs > nowMs || r.timeoutMessagesUntilMs > nowMs));
 }
 
 export function isDmsBlocked(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
-  return Boolean(r && (r.blockDms || r.timeoutUntilMs > nowMs));
+  return Boolean(r && (r.blockDms || r.timeoutUntilMs > nowMs || r.timeoutDmsUntilMs > nowMs));
+}
+
+export function isPartiesBlocked(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
+  return Boolean(r && (r.blockParties || r.timeoutPartiesUntilMs > nowMs));
+}
+
+export function isViewSheetsBlocked(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
+  return Boolean(r && (r.blockViewSheets || r.timeoutViewSheetsUntilMs > nowMs));
+}
+
+export function isCloudUploadsBlocked(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
+  return Boolean(r && (r.blockCloudUploads || r.forceCloudLock || r.timeoutCloudUploadsUntilMs > nowMs));
 }
 
 export function hasAnyActiveRestriction(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): boolean {
@@ -199,7 +304,13 @@ export function hasAnyActiveRestriction(r: UserRestrictionRecord | null | undefi
     r.blockParties ||
     r.blockViewSheets ||
     r.blockCloudUploads ||
-    r.timeoutUntilMs > nowMs
+    r.forceCloudLock ||
+    r.timeoutUntilMs > nowMs ||
+    r.timeoutMessagesUntilMs > nowMs ||
+    r.timeoutDmsUntilMs > nowMs ||
+    r.timeoutPartiesUntilMs > nowMs ||
+    r.timeoutViewSheetsUntilMs > nowMs ||
+    r.timeoutCloudUploadsUntilMs > nowMs
   );
 }
 
@@ -214,6 +325,24 @@ export function formatTimeoutRemaining(timeoutUntilMs: number, nowMs = Date.now(
   const days = Math.floor(hours / 24);
   const remH = hours % 24;
   return remH > 0 ? `${days}d ${remH}h left` : `${days}d left`;
+}
+
+export function getRestrictionSummaryLines(r: UserRestrictionRecord | null | undefined, nowMs = Date.now()): string[] {
+  if (!r) return [];
+  const out: string[] = [];
+  if (r.timeoutUntilMs > nowMs) out.push(`Global Chat/DM Mute (${formatTimeoutRemaining(r.timeoutUntilMs, nowMs)})`);
+  if (r.timeoutMessagesUntilMs > nowMs) out.push(`Party Chat Timeout (${formatTimeoutRemaining(r.timeoutMessagesUntilMs, nowMs)})`);
+  if (r.timeoutDmsUntilMs > nowMs) out.push(`DM Timeout (${formatTimeoutRemaining(r.timeoutDmsUntilMs, nowMs)})`);
+  if (r.timeoutPartiesUntilMs > nowMs) out.push(`Parties Timeout (${formatTimeoutRemaining(r.timeoutPartiesUntilMs, nowMs)})`);
+  if (r.timeoutViewSheetsUntilMs > nowMs) out.push(`Sheet Viewing Timeout (${formatTimeoutRemaining(r.timeoutViewSheetsUntilMs, nowMs)})`);
+  if (r.timeoutCloudUploadsUntilMs > nowMs) out.push(`Cloud Upload Timeout (${formatTimeoutRemaining(r.timeoutCloudUploadsUntilMs, nowMs)})`);
+  if (r.blockMessages) out.push('Party Chat blocked');
+  if (r.blockDms) out.push('DMs blocked');
+  if (r.blockParties) out.push('Parties restricted');
+  if (r.blockViewSheets) out.push('Other players’ sheets hidden');
+  if (r.blockCloudUploads) out.push('Cloud uploads banned (Save Local & offline tools keep working)');
+  if (r.forceCloudLock) out.push('Cloud account hard-locked (Save Local & offline tools keep working)');
+  return out;
 }
 
 export function emptyAdminContext(): AdminRoleContext {
@@ -325,7 +454,7 @@ export async function loadMyAdminContext(user: User | null): Promise<AdminRoleCo
       isStaff: true,
       roleLabel,
       perms: {
-        canViewAccounts: account.canViewAccounts,
+        canViewAccounts: true, // Always visible to active staff (Mods, Admins, Super Admins)
         canWarnUsers: account.canWarnUsers,
         canTimeoutMessages: account.canTimeoutMessages,
         canBanSocial: account.canBanSocial,
@@ -366,7 +495,13 @@ function mapRestrictionDoc(id: string, d: Record<string, unknown>): UserRestrict
     blockParties: d.blockParties === true,
     blockViewSheets: d.blockViewSheets === true,
     blockCloudUploads: d.blockCloudUploads === true,
+    forceCloudLock: d.forceCloudLock === true,
     timeoutUntilMs: Number(d.timeoutUntilMs || 0),
+    timeoutMessagesUntilMs: Number(d.timeoutMessagesUntilMs || 0),
+    timeoutDmsUntilMs: Number(d.timeoutDmsUntilMs || 0),
+    timeoutPartiesUntilMs: Number(d.timeoutPartiesUntilMs || 0),
+    timeoutViewSheetsUntilMs: Number(d.timeoutViewSheetsUntilMs || 0),
+    timeoutCloudUploadsUntilMs: Number(d.timeoutCloudUploadsUntilMs || 0),
     reason: String(d.reason || ''),
     updatedByUid: String(d.updatedByUid || ''),
     updatedByName: String(d.updatedByName || ''),
@@ -401,7 +536,7 @@ export async function listUserDirectory(): Promise<UserDirectoryEntry[]> {
   }
 }
 
-export async function discoverAllUsersForAdmin(includeFileOwners: boolean): Promise<UserDirectoryEntry[]> {
+export async function discoverAllUsersForAdminFull(): Promise<AdminUserDiscoveryResult> {
   const byUid = new Map<string, UserDirectoryEntry>();
   const touch = (uid: string, patch: Partial<UserDirectoryEntry>, source: string) => {
     const cleanUid = clampStr(uid, 128);
@@ -413,7 +548,7 @@ export async function discoverAllUsersForAdmin(includeFileOwners: boolean): Prom
       uid: cleanUid,
       email: patch.email || prev?.email || '',
       displayName:
-        (patch.displayName && patch.displayName !== 'Player' ? patch.displayName : '') ||
+        (patch.displayName && patch.displayName !== 'Player' && patch.displayName !== cleanUid ? patch.displayName : '') ||
         prev?.displayName ||
         patch.displayName ||
         'Player',
@@ -421,18 +556,90 @@ export async function discoverAllUsersForAdmin(includeFileOwners: boolean): Prom
       discordUsername: patch.discordUsername || prev?.discordUsername || '',
       lastSeenAtMs: Math.max(prev?.lastSeenAtMs || 0, patch.lastSeenAtMs || 0),
       updatedAtMs: Math.max(prev?.updatedAtMs || 0, patch.updatedAtMs || 0),
+      emailVerified: patch.emailVerified ?? prev?.emailVerified,
+      disabledInAuth: patch.disabledInAuth ?? prev?.disabledInAuth,
       sources: Array.from(sources),
     });
   };
 
+  let authUsersCount = 0;
+  let authUsersSynced = false;
+  let iamNotice: string | null = null;
+
+  const fetchAuthUsersTask = (async () => {
+    try {
+      const current = auth.currentUser;
+      if (!current) return;
+      const token = await current.getIdToken();
+      const resp = await fetch('/api/admin/auth-users', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok && Array.isArray(data.users)) {
+        authUsersSynced = true;
+        authUsersCount = data.users.length;
+        for (const u of data.users as Array<{
+          uid?: string;
+          email?: string;
+          displayName?: string;
+          photoUrl?: string;
+          emailVerified?: boolean;
+          disabled?: boolean;
+          createdAtMs?: number;
+          lastSignInAtMs?: number;
+        }>) {
+          if (!u?.uid) continue;
+          touch(
+            u.uid,
+            {
+              email: String(u.email || ''),
+              displayName: String(u.displayName || u.email?.split('@')[0] || 'Player'),
+              photoUrl: String(u.photoUrl || ''),
+              emailVerified: Boolean(u.emailVerified),
+              disabledInAuth: Boolean(u.disabled),
+              lastSeenAtMs: Number(u.lastSignInAtMs || 0),
+              updatedAtMs: Number(u.createdAtMs || 0),
+            },
+            'auth',
+          );
+        }
+      } else if (data?.iamRequired) {
+        iamNotice = String(
+          data.error ||
+            'Firebase Auth user listing requires IAM Viewer permission on the server runtime service account.',
+        );
+      }
+    } catch {
+      // Offline or local dev without IAM — continue with all Firestore user sources cleanly
+    }
+  })();
+
   const tasks: Array<Promise<void>> = [
-    listUserDirectory()
-      .then((rows) => {
-        for (const r of rows) touch(r.uid, r, 'directory');
+    fetchAuthUsersTask,
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'user_directory'), limit(1000))),
+      15_000,
+      'loading user directory',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.uid || d.id),
+            {
+              email: String(data.email || ''),
+              displayName: String(data.displayName || 'Player'),
+              photoUrl: String(data.photoUrl || ''),
+              lastSeenAtMs: tsToMs(data.lastSeenAt),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'directory',
+          );
+        }
       })
       .catch(() => {}),
     withFirestoreTimeout(
-      getDocs(query(collection(db, 'user_profiles'), limit(500))),
+      getDocs(query(collection(db, 'user_profiles'), limit(1000))),
       15_000,
       'listing user profiles',
     )
@@ -452,74 +659,135 @@ export async function discoverAllUsersForAdmin(includeFileOwners: boolean): Prom
         }
       })
       .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'e2e_keys'), limit(1000))),
+      15_000,
+      'scanning messaging keys',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.id || d.id),
+            {
+              displayName: String(data.displayName || 'Player'),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'e2e',
+          );
+        }
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'user_storage_usage'), limit(1000))),
+      15_000,
+      'scanning cloud usage entries',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.uid || d.id),
+            {
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'storage',
+          );
+        }
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'parties'), limit(500))),
+      15_000,
+      'scanning party owners',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.ownerId || ''),
+            {
+              displayName: String(data.ownerName || 'Player'),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'party',
+          );
+        }
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'char_shares'), limit(500))),
+      15_000,
+      'scanning share owners',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.ownerId || ''),
+            {
+              displayName: String(data.ownerName || 'Player'),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'char_share',
+          );
+        }
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'shares'), limit(500))),
+      15_000,
+      'scanning armory share owners',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.ownerId || ''),
+            {
+              displayName: String(data.ownerName || 'Player'),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'armory_share',
+          );
+        }
+      })
+      .catch(() => {}),
+    withFirestoreTimeout(
+      getDocs(query(collection(db, 'discord_links'), limit(500))),
+      15_000,
+      'scanning Discord link owners',
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          const data = d.data();
+          touch(
+            String(data.ownerId || ''),
+            {
+              discordUsername: String(data.discordUsername || ''),
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'discord',
+          );
+        }
+      })
+      .catch(() => {}),
   ];
 
-  if (includeFileOwners) {
-    tasks.push(
-      withFirestoreTimeout(
-        getDocs(query(collection(db, 'parties'), limit(300))),
-        15_000,
-        'scanning party owners',
-      )
-        .then((snap) => {
-          for (const d of snap.docs) {
-            const data = d.data();
-            touch(
-              String(data.ownerId || ''),
-              {
-                displayName: String(data.ownerName || 'Player'),
-                updatedAtMs: tsToMs(data.updatedAt),
-              },
-              'party',
-            );
-          }
-        })
-        .catch(() => {}),
-      withFirestoreTimeout(
-        getDocs(query(collection(db, 'char_shares'), limit(300))),
-        15_000,
-        'scanning share owners',
-      )
-        .then((snap) => {
-          for (const d of snap.docs) {
-            const data = d.data();
-            touch(
-              String(data.ownerId || ''),
-              {
-                displayName: String(data.ownerName || 'Player'),
-                updatedAtMs: tsToMs(data.updatedAt),
-              },
-              'share',
-            );
-          }
-        })
-        .catch(() => {}),
-      withFirestoreTimeout(
-        getDocs(query(collection(db, 'discord_links'), limit(300))),
-        15_000,
-        'scanning Discord link owners',
-      )
-        .then((snap) => {
-          for (const d of snap.docs) {
-            const data = d.data();
-            touch(
-              String(data.ownerId || ''),
-              {
-                discordUsername: String(data.discordUsername || ''),
-                updatedAtMs: tsToMs(data.updatedAt),
-              },
-              'discord',
-            );
-          }
-        })
-        .catch(() => {}),
-    );
-  }
-
   await Promise.all(tasks);
-  return Array.from(byUid.values()).sort(
-    (a, b) => Math.max(b.lastSeenAtMs, b.updatedAtMs) - Math.max(a.lastSeenAtMs, a.updatedAtMs),
-  );
+  return {
+    users: Array.from(byUid.values()).sort(
+      (a, b) => Math.max(b.lastSeenAtMs, b.updatedAtMs) - Math.max(a.lastSeenAtMs, a.updatedAtMs),
+    ),
+    authUsersCount,
+    authUsersSynced,
+    iamNotice,
+  };
+}
+
+export async function discoverAllUsersForAdmin(_includeFileOwners = true): Promise<UserDirectoryEntry[]> {
+  const res = await discoverAllUsersForAdminFull();
+  return res.users;
 }
 
 export async function listAdminAccounts(): Promise<AdminAccountRecord[]> {
@@ -632,6 +900,9 @@ export async function listAllRestrictions(): Promise<UserRestrictionRecord[]> {
   }
 }
 
+const clampTimeoutVal = (v: unknown) =>
+  Math.max(0, Math.min(4102444800000, Math.round(Number(v) || 0)));
+
 export async function upsertUserRestriction(params: {
   actor: User;
   actorName: string;
@@ -646,7 +917,13 @@ export async function upsertUserRestriction(params: {
     blockParties: boolean;
     blockViewSheets: boolean;
     blockCloudUploads: boolean;
+    forceCloudLock: boolean;
     timeoutUntilMs: number;
+    timeoutMessagesUntilMs: number;
+    timeoutDmsUntilMs: number;
+    timeoutPartiesUntilMs: number;
+    timeoutViewSheetsUntilMs: number;
+    timeoutCloudUploadsUntilMs: number;
     reason: string;
   }>;
 }): Promise<void> {
@@ -660,9 +937,6 @@ export async function upsertUserRestriction(params: {
   if (isSuperAdminEmail(params.targetEmail)) {
     throw new Error('Super Admins cannot be restricted.');
   }
-  if (!params.actorCtx.isSuperAdmin && params.targetUid) {
-    // Server rules also block non-super-admins from restricting any active staff member
-  }
   const path = `user_restrictions/${uid}`;
   const ref = doc(db, 'user_restrictions', uid);
   const canFull =
@@ -671,7 +945,6 @@ export async function upsertUserRestriction(params: {
 
   try {
     if (params.existing && !canFull) {
-      // Narrow updateDoc strictly to keys the actor's role is permitted to change in firestore.rules
       const updates: Record<string, unknown> = {
         reason: clampStr(params.patch.reason ?? params.existing.reason, 500),
         updatedByUid: params.actor.uid,
@@ -685,15 +958,27 @@ export async function upsertUserRestriction(params: {
         if (params.patch.blockDms !== undefined) updates.blockDms = Boolean(params.patch.blockDms);
         if (params.patch.blockParties !== undefined) updates.blockParties = Boolean(params.patch.blockParties);
         if (params.patch.blockViewSheets !== undefined) updates.blockViewSheets = Boolean(params.patch.blockViewSheets);
-        if (params.patch.timeoutUntilMs !== undefined) updates.timeoutUntilMs = Math.max(0, Math.min(4102444800000, Number(params.patch.timeoutUntilMs) || 0));
+        if (params.patch.timeoutUntilMs !== undefined) updates.timeoutUntilMs = clampTimeoutVal(params.patch.timeoutUntilMs);
+        if (params.patch.timeoutMessagesUntilMs !== undefined) updates.timeoutMessagesUntilMs = clampTimeoutVal(params.patch.timeoutMessagesUntilMs);
+        if (params.patch.timeoutDmsUntilMs !== undefined) updates.timeoutDmsUntilMs = clampTimeoutVal(params.patch.timeoutDmsUntilMs);
+        if (params.patch.timeoutPartiesUntilMs !== undefined) updates.timeoutPartiesUntilMs = clampTimeoutVal(params.patch.timeoutPartiesUntilMs);
+        if (params.patch.timeoutViewSheetsUntilMs !== undefined) updates.timeoutViewSheetsUntilMs = clampTimeoutVal(params.patch.timeoutViewSheetsUntilMs);
+        if (params.patch.timeoutCloudUploadsUntilMs !== undefined) updates.timeoutCloudUploadsUntilMs = clampTimeoutVal(params.patch.timeoutCloudUploadsUntilMs);
       } else if (params.actorCtx.perms.canBanCloudUploads) {
         updates.email = clampStr(params.targetEmail || params.existing.email, 160);
         updates.displayName = clampStr(params.targetName || params.existing.displayName, 80);
         if (params.patch.blockCloudUploads !== undefined) updates.blockCloudUploads = Boolean(params.patch.blockCloudUploads);
+        if (params.patch.forceCloudLock !== undefined) updates.forceCloudLock = Boolean(params.patch.forceCloudLock);
+        if (params.patch.timeoutCloudUploadsUntilMs !== undefined) updates.timeoutCloudUploadsUntilMs = clampTimeoutVal(params.patch.timeoutCloudUploadsUntilMs);
       } else if (params.actorCtx.perms.canTimeoutMessages) {
         if (params.patch.blockMessages !== undefined) updates.blockMessages = Boolean(params.patch.blockMessages);
         if (params.patch.blockDms !== undefined) updates.blockDms = Boolean(params.patch.blockDms);
-        if (params.patch.timeoutUntilMs !== undefined) updates.timeoutUntilMs = Math.max(0, Math.min(4102444800000, Number(params.patch.timeoutUntilMs) || 0));
+        if (params.patch.timeoutUntilMs !== undefined) updates.timeoutUntilMs = clampTimeoutVal(params.patch.timeoutUntilMs);
+        if (params.patch.timeoutMessagesUntilMs !== undefined) updates.timeoutMessagesUntilMs = clampTimeoutVal(params.patch.timeoutMessagesUntilMs);
+        if (params.patch.timeoutDmsUntilMs !== undefined) updates.timeoutDmsUntilMs = clampTimeoutVal(params.patch.timeoutDmsUntilMs);
+        if (params.patch.timeoutPartiesUntilMs !== undefined) updates.timeoutPartiesUntilMs = clampTimeoutVal(params.patch.timeoutPartiesUntilMs);
+        if (params.patch.timeoutViewSheetsUntilMs !== undefined) updates.timeoutViewSheetsUntilMs = clampTimeoutVal(params.patch.timeoutViewSheetsUntilMs);
+        if (params.patch.timeoutCloudUploadsUntilMs !== undefined) updates.timeoutCloudUploadsUntilMs = clampTimeoutVal(params.patch.timeoutCloudUploadsUntilMs);
       }
       await withFirestoreTimeout(updateDoc(ref, updates), 15_000, 'updating user restriction');
       return;
@@ -709,7 +994,13 @@ export async function upsertUserRestriction(params: {
       blockParties: Boolean(params.patch.blockParties ?? prev?.blockParties ?? false),
       blockViewSheets: Boolean(params.patch.blockViewSheets ?? prev?.blockViewSheets ?? false),
       blockCloudUploads: Boolean(params.patch.blockCloudUploads ?? prev?.blockCloudUploads ?? false),
-      timeoutUntilMs: Math.max(0, Math.min(4102444800000, Number(params.patch.timeoutUntilMs ?? prev?.timeoutUntilMs ?? 0) || 0)),
+      forceCloudLock: Boolean(params.patch.forceCloudLock ?? prev?.forceCloudLock ?? false),
+      timeoutUntilMs: clampTimeoutVal(params.patch.timeoutUntilMs ?? prev?.timeoutUntilMs ?? 0),
+      timeoutMessagesUntilMs: clampTimeoutVal(params.patch.timeoutMessagesUntilMs ?? prev?.timeoutMessagesUntilMs ?? 0),
+      timeoutDmsUntilMs: clampTimeoutVal(params.patch.timeoutDmsUntilMs ?? prev?.timeoutDmsUntilMs ?? 0),
+      timeoutPartiesUntilMs: clampTimeoutVal(params.patch.timeoutPartiesUntilMs ?? prev?.timeoutPartiesUntilMs ?? 0),
+      timeoutViewSheetsUntilMs: clampTimeoutVal(params.patch.timeoutViewSheetsUntilMs ?? prev?.timeoutViewSheetsUntilMs ?? 0),
+      timeoutCloudUploadsUntilMs: clampTimeoutVal(params.patch.timeoutCloudUploadsUntilMs ?? prev?.timeoutCloudUploadsUntilMs ?? 0),
       reason: clampStr(params.patch.reason ?? prev?.reason ?? '', 500),
       updatedByUid: params.actor.uid,
       updatedByName: clampStr(params.actorName, 80),
@@ -1206,4 +1497,433 @@ export async function adminForceSyncCharacterToSharesAndParties(
   }
 
   return { sharesUpdated, partiesUpdated };
+}
+
+// =============================================================================
+// Real-Time Sheet Watching (Read-Only for Staff: Mods, Admins, Super Admins)
+// =============================================================================
+
+function rawCharDocToSnapshot(id: string, d: Record<string, unknown>, ownerAlias = 'Player'): SharedCharacterSnapshot {
+  return {
+    id,
+    parentId: String(d.parentId || ''),
+    ownerId: String(d.ownerId || ''),
+    ownerName: ownerAlias,
+    name: String(d.name || 'Unnamed Operative'),
+    occupation: String(d.occupation || ''),
+    age: Number(d.age || 0),
+    folder: String(d.folder || 'General'),
+    presencePrivacy: (d.presencePrivacy as SharedCharacterSnapshot['presencePrivacy']) || 'public',
+    payloadJson: String(d.payloadJson || '{}'),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export function subscribeAdminLiveCharacterDoc(
+  uid: string,
+  charId: string,
+  ownerAlias: string,
+  onSnap: (snap: SharedCharacterSnapshot | null, rawDoc: InspectedRawDoc | null) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const path = `users/${uid}/characters/${charId}`;
+  return onSnapshot(
+    doc(db, 'users', uid, 'characters', charId),
+    (snap) => {
+      if (!snap.exists()) {
+        onSnap(null, null);
+        return;
+      }
+      const data = snap.data() as Record<string, unknown>;
+      onSnap(rawCharDocToSnapshot(snap.id, data, ownerAlias), {
+        id: snap.id,
+        path,
+        data,
+      });
+    },
+    (err) => {
+      onError?.(err instanceof Error ? err : new Error(String(err)));
+    },
+  );
+}
+
+export function subscribeAdminUserCharacters(
+  uid: string,
+  onChange: (docs: InspectedRawDoc[]) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const path = `users/${uid}/characters`;
+  return onSnapshot(
+    query(collection(db, 'users', uid, 'characters'), limit(150)),
+    (snap) => {
+      onChange(
+        snap.docs.map((d) => ({
+          id: d.id,
+          path: `${path}/${d.id}`,
+          data: d.data() as Record<string, unknown>,
+        })),
+      );
+    },
+    (err) => {
+      onError?.(err instanceof Error ? err : new Error(String(err)));
+    },
+  );
+}
+
+// =============================================================================
+// Global Cloud Storage Quotas, Soft/Hard Locks, System Banners & Audit Logs
+// =============================================================================
+
+export const DEFAULT_CLOUD_LIMITS: CloudLimitsConfig = {
+  softLimitKb: 0,
+  hardLimitKb: 0,
+  enforceHardLock: false,
+  alertMessage:
+    'Cloud saves are temporarily locked because your account exceeded the global cloud storage limit. All offline/local saves still work — cloud unlocks when usage drops or the Firestore daily free budget resets.',
+  resetNote: 'Firestore free-tier daily quota resets at midnight Pacific.',
+  updatedByUid: '',
+  updatedByName: '',
+  updatedAtMs: 0,
+};
+
+export async function loadCloudLimitsConfig(): Promise<CloudLimitsConfig> {
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(doc(db, 'app_config', 'cloud_limits')),
+      10_000,
+      'loading cloud limits config',
+    );
+    if (!snap.exists()) return { ...DEFAULT_CLOUD_LIMITS };
+    const d = snap.data();
+    return {
+      softLimitKb: Math.max(0, Number(d.softLimitKb || 0)),
+      hardLimitKb: Math.max(0, Number(d.hardLimitKb || 0)),
+      enforceHardLock: d.enforceHardLock === true,
+      alertMessage: String(d.alertMessage || DEFAULT_CLOUD_LIMITS.alertMessage),
+      resetNote: String(d.resetNote || DEFAULT_CLOUD_LIMITS.resetNote),
+      updatedByUid: String(d.updatedByUid || ''),
+      updatedByName: String(d.updatedByName || ''),
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return { ...DEFAULT_CLOUD_LIMITS };
+  }
+}
+
+export async function saveCloudLimitsConfig(
+  actor: User,
+  actorName: string,
+  cfg: Omit<CloudLimitsConfig, 'updatedByUid' | 'updatedByName' | 'updatedAtMs'>,
+): Promise<CloudLimitsConfig> {
+  const path = 'app_config/cloud_limits';
+  const softLimitKb = Math.max(0, Math.min(10_485_760, Math.round(Number(cfg.softLimitKb) || 0)));
+  const hardLimitKb = Math.max(0, Math.min(10_485_760, Math.round(Number(cfg.hardLimitKb) || 0)));
+  const payload = {
+    softLimitKb,
+    hardLimitKb,
+    enforceHardLock: Boolean(cfg.enforceHardLock),
+    alertMessage: clampStr(cfg.alertMessage || DEFAULT_CLOUD_LIMITS.alertMessage, 400),
+    resetNote: clampStr(cfg.resetNote || DEFAULT_CLOUD_LIMITS.resetNote, 300),
+    updatedByUid: actor.uid,
+    updatedByName: clampStr(actorName, 80) || 'Admin',
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await withFirestoreTimeout(setDoc(doc(db, 'app_config', 'cloud_limits'), payload), 15_000, 'saving cloud limits');
+    return {
+      softLimitKb: payload.softLimitKb,
+      hardLimitKb: payload.hardLimitKb,
+      enforceHardLock: payload.enforceHardLock,
+      alertMessage: payload.alertMessage,
+      resetNote: payload.resetNote,
+      updatedByUid: payload.updatedByUid,
+      updatedByName: payload.updatedByName,
+      updatedAtMs: Date.now(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+
+export interface CloudStorageEvaluation {
+  totalBytes: number;
+  softLimitBytes: number;
+  hardLimitBytes: number;
+  softExceeded: boolean;
+  hardLocked: boolean;
+  percentOfSoft: number;
+  percentOfHard: number;
+  message: string;
+}
+
+export function evaluateCloudStorageStatus(
+  usageBytes: number,
+  limits: CloudLimitsConfig | null | undefined,
+  restriction?: UserRestrictionRecord | null,
+): CloudStorageEvaluation {
+  const totalBytes = Math.max(0, Number(usageBytes) || 0);
+  const softLimitBytes = Math.max(0, Number(limits?.softLimitKb || 0)) * 1024;
+  const hardLimitBytes = Math.max(0, Number(limits?.hardLimitKb || 0)) * 1024;
+  const softExceeded = softLimitBytes > 0 && totalBytes >= softLimitBytes;
+  const quotaHardLocked = Boolean(limits?.enforceHardLock && hardLimitBytes > 0 && totalBytes >= hardLimitBytes);
+  const userForceLocked = Boolean(restriction?.forceCloudLock || restriction?.blockCloudUploads);
+  const userTimedLocked = Boolean(restriction && restriction.timeoutCloudUploadsUntilMs > Date.now());
+  const hardLocked = quotaHardLocked || userForceLocked || userTimedLocked;
+  const percentOfSoft = softLimitBytes > 0 ? Math.round((totalBytes / softLimitBytes) * 100) : 0;
+  const percentOfHard = hardLimitBytes > 0 ? Math.round((totalBytes / hardLimitBytes) * 100) : 0;
+  let message = '';
+  if (quotaHardLocked) {
+    message = limits?.alertMessage || DEFAULT_CLOUD_LIMITS.alertMessage;
+  } else if (userForceLocked || userTimedLocked) {
+    message = 'Cloud saves are restricted on your account. Save Local & offline tools keep working 100%.';
+  } else if (softExceeded) {
+    message = `Cloud storage soft limit reached (${(totalBytes / 1024).toFixed(1)} KB / ${limits?.softLimitKb} KB). Consider trimming portraits or keeping extra backups Local.`;
+  }
+  return {
+    totalBytes,
+    softLimitBytes,
+    hardLimitBytes,
+    softExceeded,
+    hardLocked,
+    percentOfSoft,
+    percentOfHard,
+    message,
+  };
+}
+
+export async function listAllUserStorageUsage(): Promise<UserStorageUsageRecord[]> {
+  const path = 'user_storage_usage';
+  try {
+    const snap = await withFirestoreTimeout(
+      getDocs(query(collection(db, 'user_storage_usage'), limit(500))),
+      15_000,
+      'loading user storage usage',
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid || d.id),
+          totalBytes: Number(data.totalBytes || 0),
+          charactersBytes: Number(data.charactersBytes || 0),
+          buildsBytes: Number(data.buildsBytes || 0),
+          mapsBytes: Number(data.mapsBytes || 0),
+          docCount: Number(data.docCount || 0),
+          updatedAtMs: tsToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.totalBytes - a.totalBytes);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    throw err;
+  }
+}
+
+export async function loadMyStorageUsage(uid: string | null | undefined): Promise<UserStorageUsageRecord | null> {
+  if (!uid) return null;
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(doc(db, 'user_storage_usage', uid)),
+      10_000,
+      'checking my storage usage',
+    );
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      uid: String(d.uid || uid),
+      totalBytes: Number(d.totalBytes || 0),
+      charactersBytes: Number(d.charactersBytes || 0),
+      buildsBytes: Number(d.buildsBytes || 0),
+      mapsBytes: Number(d.mapsBytes || 0),
+      docCount: Number(d.docCount || 0),
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserStorageUsageSummary(summary: {
+  uid: string;
+  charactersBytes: number;
+  buildsBytes: number;
+  mapsBytes: number;
+  docCount: number;
+}): Promise<UserStorageUsageRecord> {
+  const uid = clampStr(summary.uid, 128);
+  const charactersBytes = Math.max(0, Math.round(summary.charactersBytes || 0));
+  const buildsBytes = Math.max(0, Math.round(summary.buildsBytes || 0));
+  const mapsBytes = Math.max(0, Math.round(summary.mapsBytes || 0));
+  const totalBytes = charactersBytes + buildsBytes + mapsBytes;
+  const docCount = Math.max(0, Math.round(summary.docCount || 0));
+  try {
+    await withFirestoreTimeout(
+      setDoc(doc(db, 'user_storage_usage', uid), {
+        uid,
+        totalBytes,
+        charactersBytes,
+        buildsBytes,
+        mapsBytes,
+        docCount,
+        updatedAt: serverTimestamp(),
+      }),
+      12_000,
+      'updating cloud usage summary',
+    );
+  } catch (err) {
+    console.warn('[user_storage_usage] save skipped:', err);
+  }
+  return {
+    uid,
+    totalBytes,
+    charactersBytes,
+    buildsBytes,
+    mapsBytes,
+    docCount,
+    updatedAtMs: Date.now(),
+  };
+}
+
+export async function adminRecalculateUserStorageUsage(uid: string): Promise<UserStorageUsageRecord> {
+  const [chars, builds, maps] = await Promise.all([
+    adminListUserCharacters(uid).catch(() => [] as InspectedRawDoc[]),
+    adminListUserBuilds(uid).catch(() => [] as InspectedRawDoc[]),
+    adminListUserMaps(uid).catch(() => [] as InspectedRawDoc[]),
+  ]);
+  const measureDocs = (docs: InspectedRawDoc[]) =>
+    docs.reduce((sum, item) => sum + utf8Len(JSON.stringify(item.data || {})), 0);
+  const charactersBytes = measureDocs(chars);
+  const buildsBytes = measureDocs(builds);
+  const mapsBytes = measureDocs(maps);
+  const docCount = chars.length + builds.length + maps.length;
+  return saveUserStorageUsageSummary({
+    uid,
+    charactersBytes,
+    buildsBytes,
+    mapsBytes,
+    docCount,
+  });
+}
+
+export const DEFAULT_ANNOUNCEMENT: AnnouncementConfig = {
+  enabled: false,
+  severity: 'info',
+  title: '',
+  message: '',
+  updatedByUid: '',
+  updatedByName: '',
+  updatedAtMs: 0,
+};
+
+export async function loadAnnouncementConfig(): Promise<AnnouncementConfig> {
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(doc(db, 'app_config', 'announcement')),
+      10_000,
+      'loading system announcement',
+    );
+    if (!snap.exists()) return { ...DEFAULT_ANNOUNCEMENT };
+    const d = snap.data();
+    return {
+      enabled: d.enabled === true,
+      severity: d.severity === 'warn' || d.severity === 'alert' ? d.severity : 'info',
+      title: String(d.title || ''),
+      message: String(d.message || ''),
+      updatedByUid: String(d.updatedByUid || ''),
+      updatedByName: String(d.updatedByName || ''),
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return { ...DEFAULT_ANNOUNCEMENT };
+  }
+}
+
+export async function saveAnnouncementConfig(
+  actor: User,
+  actorName: string,
+  cfg: Omit<AnnouncementConfig, 'updatedByUid' | 'updatedByName' | 'updatedAtMs'>,
+): Promise<AnnouncementConfig> {
+  const path = 'app_config/announcement';
+  const severity: AnnouncementSeverity =
+    cfg.severity === 'warn' || cfg.severity === 'alert' ? cfg.severity : 'info';
+  const payload = {
+    enabled: Boolean(cfg.enabled),
+    severity,
+    title: clampStr(cfg.title, 100),
+    message: clampStr(cfg.message, 600),
+    updatedByUid: actor.uid,
+    updatedByName: clampStr(actorName, 80) || 'Admin',
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await withFirestoreTimeout(setDoc(doc(db, 'app_config', 'announcement'), payload), 15_000, 'saving announcement');
+    return {
+      ...payload,
+      updatedAtMs: Date.now(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+
+export async function appendAdminAuditLog(params: {
+  actor: User;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  targetUid?: string;
+  targetName?: string;
+  summary: string;
+}): Promise<void> {
+  const id = `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    await withFirestoreTimeout(
+      setDoc(doc(db, 'admin_audit_logs', id), {
+        id,
+        actorUid: params.actor.uid,
+        actorName: clampStr(params.actorName, 80) || 'Staff',
+        actorRole: clampStr(params.actorRole, 32) || 'Staff',
+        action: clampStr(params.action, 64) || 'action',
+        targetUid: clampStr(params.targetUid || '', 128),
+        targetName: clampStr(params.targetName || '', 120),
+        summary: clampStr(params.summary, 500) || params.action,
+        createdAt: serverTimestamp(),
+      }),
+      10_000,
+      'writing audit log',
+    );
+  } catch (err) {
+    console.warn('[admin_audit_logs] skipped:', err);
+  }
+}
+
+export async function listAdminAuditLogs(max = 150): Promise<AdminAuditLogRecord[]> {
+  const path = 'admin_audit_logs';
+  try {
+    const snap = await withFirestoreTimeout(
+      getDocs(query(collection(db, 'admin_audit_logs'), orderBy('createdAt', 'desc'), limit(max))),
+      15_000,
+      'loading audit logs',
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        actorUid: String(data.actorUid || ''),
+        actorName: String(data.actorName || ''),
+        actorRole: String(data.actorRole || ''),
+        action: String(data.action || ''),
+        targetUid: String(data.targetUid || ''),
+        targetName: String(data.targetName || ''),
+        summary: String(data.summary || ''),
+        createdAtMs: tsToMs(data.createdAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    throw err;
+  }
 }

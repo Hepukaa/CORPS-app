@@ -1898,7 +1898,13 @@
         "blockParties": { "type": "boolean" },
         "blockViewSheets": { "type": "boolean" },
         "blockCloudUploads": { "type": "boolean" },
+        "forceCloudLock": { "type": "boolean" },
         "timeoutUntilMs": { "type": "number" },
+        "timeoutMessagesUntilMs": { "type": "number" },
+        "timeoutDmsUntilMs": { "type": "number" },
+        "timeoutPartiesUntilMs": { "type": "number" },
+        "timeoutViewSheetsUntilMs": { "type": "number" },
+        "timeoutCloudUploadsUntilMs": { "type": "number" },
         "reason": { "type": "string", "maxLength": 500 },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedByName": { "type": "string", "maxLength": 80 },
@@ -1935,6 +1941,72 @@
         "authorRole", "severity", "reason", "status", "reviewedByUid", "reviewedByName",
         "createdAt", "updatedAt"
       ]
+    },
+    "CloudLimitsConfig": {
+      "title": "CloudLimitsConfig",
+      "description": "Global per-account soft warning and hard lock cloud storage limits.",
+      "type": "object",
+      "properties": {
+        "softLimitKb": { "type": "number" },
+        "hardLimitKb": { "type": "number" },
+        "enforceHardLock": { "type": "boolean" },
+        "alertMessage": { "type": "string", "maxLength": 400 },
+        "resetNote": { "type": "string", "maxLength": 300 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "softLimitKb", "hardLimitKb", "enforceHardLock", "alertMessage",
+        "resetNote", "updatedByUid", "updatedByName", "updatedAt"
+      ]
+    },
+    "AnnouncementConfig": {
+      "title": "AnnouncementConfig",
+      "description": "Global system announcement banner displayed across the top of the workspace.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "severity": { "type": "string", "enum": ["info", "warn", "alert"] },
+        "title": { "type": "string", "maxLength": 100 },
+        "message": { "type": "string", "maxLength": 600 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "severity", "title", "message", "updatedByUid", "updatedByName", "updatedAt"]
+    },
+    "UserStorageUsage": {
+      "title": "UserStorageUsage",
+      "description": "Tracked cloud byte usage summary per account for soft warning and hard lock enforcement.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalBytes": { "type": "number" },
+        "charactersBytes": { "type": "number" },
+        "buildsBytes": { "type": "number" },
+        "mapsBytes": { "type": "number" },
+        "docCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "totalBytes", "charactersBytes", "buildsBytes", "mapsBytes", "docCount", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable staff moderation and administration audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 80 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 64 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "targetUid", "targetName", "summary", "createdAt"]
     }
   },
   "firestore": {
@@ -2113,6 +2185,22 @@
     "/user_warnings/{warningId}": {
       "schema": { "$ref": "#/entities/UserWarning" },
       "description": "Moderation warnings and flags created by moderators/admins for administrator review."
+    },
+    "/app_config/cloud_limits": {
+      "schema": { "$ref": "#/entities/CloudLimitsConfig" },
+      "description": "Global per-account soft warning and hard lock cloud storage quota config."
+    },
+    "/app_config/announcement": {
+      "schema": { "$ref": "#/entities/AnnouncementConfig" },
+      "description": "Global system announcement banner config."
+    },
+    "/user_storage_usage/{uid}": {
+      "schema": { "$ref": "#/entities/UserStorageUsage" },
+      "description": "Per-account tracked cloud storage byte totals."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable staff moderation and administration audit trail."
     }
   }
 }

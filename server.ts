@@ -54,6 +54,11 @@ import {
   checkMediaImportRateLimit,
   safeFetchExternalMedia,
 } from './server/mediaImportHelpers.ts';
+import {
+  isIamPermissionError,
+  listAllFirebaseAuthUsers,
+  verifyAdminStaffCaller,
+} from './server/firebaseAdminHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -152,6 +157,41 @@ async function startServer() {
   };
   app.get('/api/discord/status', handleStatus);
   app.get('/api/auth/discord/status', handleStatus);
+
+  // ── Admin Console: List all Firebase Authentication users (verified staff only) ─
+  app.get('/api/admin/auth-users', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.header('Authorization') || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (!match || !match[1]) {
+      res.status(401).json({ ok: false, error: 'Sign in with Google first.' });
+      return;
+    }
+    try {
+      const caller = await verifyAdminStaffCaller(match[1].trim());
+      if (!caller) {
+        res.status(403).json({ ok: false, error: 'Staff permissions are required.' });
+        return;
+      }
+      const users = await listAllFirebaseAuthUsers();
+      res.json({ ok: true, users, total: users.length });
+    } catch (err) {
+      if (isIamPermissionError(err)) {
+        res.status(503).json({
+          ok: false,
+          iamRequired: true,
+          requiredRoles: ['roles/firebaseauth.viewer', 'roles/datastore.viewer'],
+          error:
+            'Firebase Auth user listing needs IAM roles/firebaseauth.viewer (and roles/datastore.viewer for non-super-admin staff checks) granted to the preview service account. Showing Firestore-discovered users meanwhile.',
+        });
+        return;
+      }
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to list Firebase Auth users.',
+      });
+    }
+  });
 
   // ── Discord Bot: Verify signed /corps link token with Google Sign-In ───────
   app.post('/api/discord/link/verify', async (req: Request, res: Response) => {

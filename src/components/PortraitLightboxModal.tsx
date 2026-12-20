@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 
 export interface LightboxMediaItem {
   id: string;
@@ -120,7 +121,7 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`${characterName || 'Character'} Fullscreen Portrait Gallery`}
-      onClick={onClose}
+      {...backdropDismissProps(onClose)}
     >
       {/* Top Bar */}
       <div

@@ -35,6 +35,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
@@ -6871,7 +6872,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {gmSettingsOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setGmSettingsOpen(false)}
+          {...backdropDismissProps(() => setGmSettingsOpen(false))}
         >
           <div
             className="w-full max-w-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl text-xs"
@@ -7129,7 +7130,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {debugModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setDebugModalOpen(false)}
+          {...backdropDismissProps(() => setDebugModalOpen(false))}
         >
           <div
             className="w-full max-w-3xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl text-xs flex flex-col max-h-[88vh]"
@@ -7306,7 +7307,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="SpaceTime Discord Export"
-          onClick={() => setDiscordModalOpen(false)}
+          {...backdropDismissProps(() => setDiscordModalOpen(false))}
         >
           <div
             className="w-full max-w-2xl bg-[var(--bg-surface)] border-2 border-[var(--border-strong)] shadow-2xl p-4 space-y-3"
