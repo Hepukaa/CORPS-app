@@ -2411,8 +2411,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
       const locCap = getHitLocPerHitCap(loc);
       const locMod = getHitLocImpMod(loc);
-      const wilApt = Math.max(1, Math.round((Number(prev.attrs?.WIL) || 4) / 4));
-      const { painToleranceIgnore: painIgnore } = parseToughnessAndPainTraits(prev.advDisads, wilApt);
       const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
       const curNl = Math.max(0, Math.min(10 - curLt, Math.round(cur.nl || 0)));
       const curMaxLt = cur.maxLt ?? (curLt > 0 ? Math.min(10, curLt) : 0);
@@ -2422,8 +2420,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           : curNl + curLt > 0
             ? Math.min(10, Math.max(1, curNl + curLt + locMod))
             : 0;
-      const curNlImp = Math.max(0, curNl - painIgnore);
-      const curLethalImp = Math.max(0, curImp - curNlImp);
+      const curLethalImp = Math.max(0, curImp - curNl);
       const curMaxLethalImp =
         cur.maxLethalImp ??
         (curLt > 0 ? Math.min(locCap, Math.max(1, curMaxLt + locMod)) : 0);
@@ -2472,13 +2469,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         // At +10 Imp cap, Lethal replaces NL 1-for-1
         nextNl = Math.max(0, Math.min(nextNl, 10 - nextLt));
       }
+      let nlInc = 0;
       if (addNl > 0) {
-        const nlInc = Math.max(1, Math.ceil(addNl / 10));
+        nlInc = Math.max(1, Math.ceil(addNl / 10));
         nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlInc);
       }
-      const nextNlImp = Math.max(0, nextNl - painIgnore);
-      const nlLastingFromHit = Math.max(0, nextNlImp - curNlImp);
-      const lastingFromHit = hitLtImp + nlLastingFromHit;
+      const lastingFromHit = hitLtImp + nlInc;
       const effTurnImp = turnImp !== undefined ? turnImp : addImp;
       const extraShock = addNl > 0 ? Math.max(0, Math.min(locCap, effTurnImp) - lastingFromHit) : 0;
       const nextShock = Math.min(10, Math.max(0, Math.max(cur.turnShock || 0, extraShock)));
@@ -2502,7 +2498,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             ...cur,
             nl: nextNl,
             lt: nextLt,
-            imp: Math.min(10, nextLethalImp + nextNlImp),
+            imp: Math.min(10, nextLethalImp + nextNl),
             exactImp: true,
             maxLt: nextMaxLt,
             maxLethalImp: nextMaxLethalImp,

@@ -1238,10 +1238,10 @@ export function executeDiscordCorpsDamage(
   const lethalTaken = Math.max(0, Math.round(rawLethal));
   const nlRaw = Math.max(0, Math.round(rawNonLethal));
 
-  // Pain Tolerance (p. 23): ignores up to WIL Aptitude of Non-Lethal Impairment/Stun, NOT NL damage inflicted
+  // Pain Tolerance (p. 23): removes up to WIL Aptitude DV from Non-Lethal damage after Soak, Toughness, and BT
   const painCap = traits.hasPainTolerance ? wilApt : 0;
   const painIgnored = Math.min(nlRaw, painCap);
-  const nlForImp = Math.max(0, nlRaw - painIgnored);
+  const nlEffective = Math.max(0, nlRaw - painIgnored);
 
   // Attack-type Impairment & Eventually Fatal modifiers (p. 47)
   const atkImpMod = parsed.special === 'ap' ? -2 : parsed.special === 'hp' ? 1 : 0;
@@ -1249,12 +1249,24 @@ export function executeDiscordCorpsDamage(
 
   // Impairment Formula (p. 47):
   // - Lethal > 0: clamp(lethalTaken + impMod + atkImpMod, 1, maxImpPerHit)
-  // - NL boxes: Math.ceil(nlRaw / 10)
-  // - Turn impairment: apply impMod ONCE to total (lethalTaken + nlForImp), NOT per component
+  // - NL boxes: Math.ceil(nlEffective / 10)
+  // - Turn impairment: apply impMod ONCE to total (lethalTaken + nlEffective), NOT per component
   const rawLethalImpUnclamped = lethalTaken > 0 ? lethalTaken + locCfg.impMod + atkImpMod : 0;
   const hitLethalImp =
     lethalTaken > 0 ? Math.min(locCfg.maxImpPerHit, Math.max(1, rawLethalImpUnclamped)) : 0;
-  const nlBoxGain = nlRaw > 0 ? Math.max(1, Math.ceil(nlRaw / 10)) : 0;
+  const nlLastingImp = nlEffective > 0 ? Math.min(locCfg.maxImpPerHit, Math.ceil(nlEffective / 10)) : 0;
+  const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImp);
+  const hitTurnImp =
+    lethalTaken > 0 || nlEffective > 0
+      ? Math.min(
+          locCfg.maxImpPerHit,
+          Math.max(
+            lethalTaken > 0 ? 1 : 0,
+            lethalTaken + nlEffective + locCfg.impMod + (lethalTaken > 0 ? atkImpMod : 0),
+          ),
+        )
+      : 0;
+  const nlTurnShockExtra = Math.max(0, hitTurnImp - hitLastingImp);
 
   const hitLocs: Record<CorpsHitLocKey, HitLocDamageState> = {
     head: { nl: 0, lt: 0, imp: 0, ...(state.hitLocs?.head || {}) },
@@ -1277,8 +1289,7 @@ export function executeDiscordCorpsDamage(
       : prevLt + prevNl > 0
         ? Math.min(10, Math.max(1, prevLt + prevNl + locCfg.impMod))
         : 0;
-  const prevNlImpTotal = Math.max(0, prevNl - painCap);
-  const prevLethalImp = Math.max(0, prevImp - prevNlImpTotal);
+  const prevLethalImp = Math.max(0, prevImp - prevNl);
   const prevMaxLethalImp = Math.max(
     0,
     safeParseNum(
@@ -1323,29 +1334,14 @@ export function executeDiscordCorpsDamage(
     }
   }
 
-  if (nlBoxGain > 0) {
-    nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlBoxGain);
+  if (nlLastingImp > 0) {
+    nextNl = Math.min(Math.max(0, 10 - nextLt), nextNl + nlLastingImp);
   }
 
-  const nextNlImpTotal = Math.max(0, nextNl - painCap);
-  const nlLastingImpFromHit = Math.max(0, nextNlImpTotal - prevNlImpTotal);
-  const hitLastingImp = Math.min(locCfg.maxImpPerHit, hitLethalImp + nlLastingImpFromHit);
-  const hitTurnImp =
-    lethalTaken > 0 || nlForImp > 0
-      ? Math.min(
-          locCfg.maxImpPerHit,
-          Math.max(
-            lethalTaken > 0 ? 1 : 0,
-            lethalTaken + nlForImp + locCfg.impMod + (lethalTaken > 0 ? atkImpMod : 0),
-          ),
-        )
-      : 0;
-  const nlTurnShockExtra = Math.max(0, hitTurnImp - hitLastingImp);
-
-  const nextImp = Math.min(10, nextLethalImp + nextNlImpTotal);
+  const nextImp = Math.min(10, nextLethalImp + nextNl);
   const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShockExtra));
 
-  if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlRaw > 0)) {
+  if ((parsed.calledShot === 'groin' || parsed.calledShot === 'eye' || parsed.calledShot === 'throat') && (lethalTaken > 0 || nlEffective > 0)) {
     // Called shot notes preserved without distorting base location imp unless critical
   }
 
@@ -1382,11 +1378,11 @@ export function executeDiscordCorpsDamage(
     `**Armor:** Raw ${rawArmor.soak}/${rawArmor.bt} → Effective **${effSoak}/${effBt}** (Soak/BT)`,
   );
   const impDetail =
-    nlForImp > 0
+    nlEffective > 0
       ? `Turn Imp **-${hitTurnImp}** → Lasting **-${hitLastingImp}**`
       : `Hit Imp **-${hitLastingImp}**`;
   details.push(
-    `**Applied Trauma:** **${lethalTaken}LT** / **${nlRaw}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} NL imp)` : ''} · ${impDetail} → Loc now **${nextLt}LT / ${nextNl}NL** (Imp **-${nextImp}**)`,
+    `**Applied Trauma:** **${lethalTaken}LT** / **${nlEffective}NL**${painIgnored > 0 ? ` (Pain Tol ignored ${painIgnored} of ${nlRaw} NL)` : ''} · ${impDetail} → Loc now **${nextLt}LT / ${nextNl}NL** (Imp **-${nextImp}**)`,
   );
 
   const existingBleeds: BleedingWoundState[] = Array.isArray(state.bleedingWounds)
@@ -1396,7 +1392,7 @@ export function executeDiscordCorpsDamage(
   const locFirstWord = HIT_LOC_LABELS[parsed.loc].toLowerCase().split(' ')[0];
   const bleeds = existingBleeds.map((w) =>
     w.status === 'bandaged' &&
-    (lethalTaken > 0 || nlRaw > 0) &&
+    (lethalTaken > 0 || nlEffective > 0) &&
     String(w.location || '').toLowerCase().includes(locFirstWord)
       ? { ...w, status: 'bleeding' as const }
       : w,
@@ -1454,11 +1450,11 @@ export function executeDiscordCorpsDamage(
   state.injuries = injuries;
 
   // Stun / Knockout Check (CORPS pp. 50, 23-24)
-  const largestDamage = Math.max(lethalTaken, nlForImp);
+  const largestDamage = Math.max(lethalTaken, nlEffective);
   if (largestDamage > 0) {
     const koLocMod = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 1 : isLimb ? -1 : 0;
     const koStunCap = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 12 : isLimb ? 8 : 10;
-    const koAtkMod = lethalTaken >= nlForImp && lethalTaken > 0 ? atkEfMod : 0;
+    const koAtkMod = lethalTaken >= nlEffective && lethalTaken > 0 ? atkEfMod : 0;
     const stunDiff = Math.min(koStunCap, 2 * Math.max(0, largestDamage + koLocMod + koAtkMod));
     if (stunDiff > 0) {
       const stunResult = resolveStunCheckRoll({
@@ -1488,10 +1484,10 @@ export function executeDiscordCorpsDamage(
       ? `☠️ ${charName} — INSTANT AUTOKILL (${parsed.locLabel})`
       : `💥 ${charName} — Damage Resolved (${parsed.locLabel})`,
     summary: instantAutokill
-      ? `**INSTANT AUTOKILL** on **${parsed.locLabel}** (**${lethalTaken}LT / ${nlRaw}NL**, Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`
-      : `Applied **${lethalTaken}LT / ${nlRaw}NL** (Imp **-${hitLastingImp}**) to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
+      ? `**INSTANT AUTOKILL** on **${parsed.locLabel}** (**${lethalTaken}LT / ${nlEffective}NL**, Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`
+      : `Applied **${lethalTaken}LT / ${nlEffective}NL** (Imp **-${hitLastingImp}**) to **${parsed.locLabel}** (Eff HLT ${vitals.currentHlt}/${vitals.baseHlt}).`,
     details,
-    color: instantAutokill ? 0x991b1b : lethalTaken > 0 ? 0xdc2626 : nlRaw > 0 ? 0xf59e0b : 0x10b981,
+    color: instantAutokill ? 0x991b1b : lethalTaken > 0 ? 0xdc2626 : nlEffective > 0 ? 0xf59e0b : 0x10b981,
     nextState: state,
     nextEmbed: rebuilt.embed,
     nextDiscordText: rebuilt.discordText,

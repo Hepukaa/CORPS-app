@@ -399,7 +399,7 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
       hitRes.lethalImp
     );
     setLiveStatus(
-      `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT (${hitRes.lethalImp} LT Imp) / ${hitRes.impairment} Imp${hitRes.turnImpairment > hitRes.impairment ? ` (${hitRes.turnImpairment} turn)` : ''}${hitRes.painIgnored > 0 ? ` [PT −${hitRes.painIgnored} NL imp]` : ''} to ${locLabel}.${rollMsg}`
+      `Applied ${hitRes.nonLethal} NL / ${hitRes.lethal} LT (${hitRes.lethalImp} LT Imp) / ${hitRes.impairment} Imp${hitRes.turnImpairment > hitRes.impairment ? ` (${hitRes.turnImpairment} turn)` : ''}${hitRes.painIgnored > 0 ? ` [PT −${hitRes.painIgnored} of ${hitRes.rawNonLethal} NL]` : ''} to ${locLabel}.${rollMsg}`
     );
   };
 
@@ -586,6 +586,9 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
                   <span className={hitRes.lethal > 0 ? 'text-[var(--danger)]' : ''}>{hitRes.lethal} LT</span>
                   {' / '}
                   <span className={hitRes.nonLethal > 0 ? 'text-[var(--warn)]' : ''}>{hitRes.nonLethal} NL</span>
+                  {hitRes.rawNonLethal > hitRes.nonLethal && (
+                    <span className="text-[10px] text-[var(--ok)] ml-1">(raw {hitRes.rawNonLethal}, −PT)</span>
+                  )}
                 </div>
               </div>
               <div>
