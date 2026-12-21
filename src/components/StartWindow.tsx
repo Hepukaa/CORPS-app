@@ -1,8 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Settings2, Check, ExternalLink } from 'lucide-react';
 import { CharPhoto, CorpsCharacter } from '../engine/characterMath';
-import { SavedBuild, SavedCharacterRecord } from '../lib/storage';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import {
+  SavedBuild,
+  SavedCharacterRecord,
+  resolveCloudCharacterThumbnail,
+} from '../lib/storage';
+import {
+  CLOUD_MEDIA_PREFIX,
+  IDB_MEDIA_PREFIX,
+  getLocalMediaBlobs,
+  isRenderableMediaUrl,
+} from '../lib/localMediaStore';
 import { useAppUpdater } from '../hooks/useAppUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -16,22 +25,34 @@ interface StartWindowProps {
   activeCharacter?: CorpsCharacter;
   activeRecordId?: string | null;
   activeRecordStorage?: 'local' | 'cloud' | null;
+  ownerUid?: string | null;
 }
 
-function pickSelectedPhoto(photos: unknown, activePhotoIdx: unknown): string | null {
+function isUsablePhotoEntry(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const src = raw.trim();
+  if (!src) return false;
+  return (
+    src.startsWith(CLOUD_MEDIA_PREFIX) ||
+    src.startsWith(IDB_MEDIA_PREFIX) ||
+    isRenderableMediaUrl(src)
+  );
+}
+
+function pickSelectedPhotoRaw(photos: unknown, activePhotoIdx: unknown): string | null {
   if (!Array.isArray(photos) || photos.length === 0) return null;
   const list = photos as Partial<CharPhoto>[];
   if (list.length === 1) {
     const src = typeof list[0]?.imageData === 'string' ? list[0].imageData.trim() : '';
-    return isRenderableMediaUrl(src) ? src : null;
+    return isUsablePhotoEntry(src) ? src : null;
   }
   const rawIdx = Number(activePhotoIdx);
   const clampedIdx = Number.isFinite(rawIdx)
     ? Math.max(0, Math.min(Math.round(rawIdx), list.length - 1))
     : 0;
   const selected = typeof list[clampedIdx]?.imageData === 'string' ? list[clampedIdx].imageData.trim() : '';
-  if (isRenderableMediaUrl(selected)) return selected;
-  const fallback = list.find((p) => isRenderableMediaUrl(p?.imageData));
+  if (isUsablePhotoEntry(selected)) return selected;
+  const fallback = list.find((p) => isUsablePhotoEntry(p?.imageData));
   return fallback?.imageData?.trim() || null;
 }
 
@@ -52,37 +73,123 @@ export const StartWindow: React.FC<StartWindowProps> = ({
   activeCharacter,
   activeRecordId,
   activeRecordStorage,
+  ownerUid,
 }) => {
   const recentChars = useMemo(() => characters.slice(0, 4), [characters]);
   const recentBuilds = builds.slice(0, 4);
   const [brokenPhotoKeys, setBrokenPhotoKeys] = useState<Record<string, boolean>>({});
+  const [resolvedPointerPhotos, setResolvedPointerPhotos] = useState<Record<string, string>>({});
   const [repoEditorOpen, setRepoEditorOpen] = useState(false);
 
   const updater = useAppUpdater();
   const [repoDraft, setRepoDraft] = useState(updater.repoSlug);
   const [tokenDraft, setTokenDraft] = useState(updater.githubToken);
 
-  const recentCharPhotos = useMemo(() => {
+  // Clear resolved portrait URLs whenever the signed-in account changes
+  useEffect(() => {
+    setResolvedPointerPhotos({});
+    setBrokenPhotoKeys({});
+  }, [ownerUid]);
+
+  const { recentCharPhotos, pendingCloudPhotos, pendingIdbPhotos } = useMemo(() => {
     const map: Record<string, string | null> = {};
+    const pendingCloud: Array<{ cacheKey: string; uid: string; charId: string; mediaId: string }> = [];
+    const pendingIdb: Array<{ cacheKey: string; idbKey: string }> = [];
+
     for (const ch of recentChars) {
       const recKey = `${ch.storage}:${ch.id}`;
       const isLiveActive =
         Boolean(activeCharacter && activeRecordId) &&
         ch.id === activeRecordId &&
         (!activeRecordStorage || ch.storage === activeRecordStorage);
+
+      let rawSrc: string | null = null;
       if (isLiveActive && activeCharacter) {
-        map[recKey] = pickSelectedPhoto(activeCharacter.photos, activeCharacter.activePhotoIdx);
-        continue;
+        rawSrc = pickSelectedPhotoRaw(activeCharacter.photos, activeCharacter.activePhotoIdx);
       }
-      try {
-        const parsed = JSON.parse(ch.payloadJson) as Partial<CorpsCharacter>;
-        map[recKey] = pickSelectedPhoto(parsed.photos, parsed.activePhotoIdx);
-      } catch {
+      if (!rawSrc) {
+        try {
+          const parsed = JSON.parse(ch.payloadJson) as Partial<CorpsCharacter>;
+          rawSrc = pickSelectedPhotoRaw(parsed.photos, parsed.activePhotoIdx);
+        } catch {
+          rawSrc = null;
+        }
+      }
+
+      if (!rawSrc) {
+        map[recKey] = null;
+      } else if (rawSrc.startsWith(CLOUD_MEDIA_PREFIX)) {
+        const mediaId = rawSrc.slice(CLOUD_MEDIA_PREFIX.length);
+        const uid = ch.ownerId || ownerUid || '';
+        const cacheKey = `cloud:${uid}:${ch.id}:${mediaId}`;
+        if (resolvedPointerPhotos[cacheKey]) {
+          map[recKey] = resolvedPointerPhotos[cacheKey];
+        } else {
+          map[recKey] = null;
+          if (ch.storage === 'cloud' && uid && mediaId) {
+            pendingCloud.push({ cacheKey, uid, charId: ch.id, mediaId });
+          }
+        }
+      } else if (rawSrc.startsWith(IDB_MEDIA_PREFIX)) {
+        const idbKey = rawSrc.slice(IDB_MEDIA_PREFIX.length);
+        const cacheKey = `idb:${idbKey}`;
+        if (resolvedPointerPhotos[cacheKey]) {
+          map[recKey] = resolvedPointerPhotos[cacheKey];
+        } else {
+          map[recKey] = null;
+          if (idbKey) {
+            pendingIdb.push({ cacheKey, idbKey });
+          }
+        }
+      } else if (isRenderableMediaUrl(rawSrc)) {
+        map[recKey] = rawSrc;
+      } else {
         map[recKey] = null;
       }
     }
-    return map;
-  }, [recentChars, activeCharacter, activeRecordId, activeRecordStorage]);
+
+    return {
+      recentCharPhotos: map,
+      pendingCloudPhotos: pendingCloud,
+      pendingIdbPhotos: pendingIdb,
+    };
+  }, [recentChars, activeCharacter, activeRecordId, activeRecordStorage, ownerUid, resolvedPointerPhotos]);
+
+  useEffect(() => {
+    if (pendingCloudPhotos.length === 0 && pendingIdbPhotos.length === 0) return;
+    let cancelled = false;
+
+    for (const item of pendingCloudPhotos) {
+      void resolveCloudCharacterThumbnail(item.uid, item.charId, item.mediaId).then((url) => {
+        if (cancelled || !url) return;
+        setResolvedPointerPhotos((prev) =>
+          prev[item.cacheKey] === url ? prev : { ...prev, [item.cacheKey]: url }
+        );
+      });
+    }
+
+    if (pendingIdbPhotos.length > 0) {
+      const idbKeys = pendingIdbPhotos.map((p) => p.idbKey);
+      void getLocalMediaBlobs(idbKeys).then((blobs) => {
+        if (cancelled) return;
+        setResolvedPointerPhotos((prev) => {
+          let next: Record<string, string> | null = null;
+          for (const item of pendingIdbPhotos) {
+            const url = blobs[item.idbKey];
+            if (url && prev[item.cacheKey] !== url) {
+              if (!next) next = { ...prev };
+              next[item.cacheKey] = url;
+            }
+          }
+          return next || prev;
+        });
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingCloudPhotos, pendingIdbPhotos]);
 
   const handlePrimaryUpdateClick = async () => {
     if (updater.status?.hasUpdate || updater.swUpdateWaiting) {

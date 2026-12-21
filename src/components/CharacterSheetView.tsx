@@ -1,6 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
-import { CLOUD_MEDIA_PREFIX, isRenderableMediaUrl } from '../lib/localMediaStore';
+import {
+  CLOUD_MEDIA_PREFIX,
+  IDB_MEDIA_PREFIX,
+  getLocalMediaBlobs,
+  isRenderableMediaUrl,
+} from '../lib/localMediaStore';
 import {
   ArrowRightLeft,
   Backpack,
@@ -679,9 +684,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   // Memoize thumbnail extraction for Roster cards (never feed raw cloudmedia:// / idbmedia:// pointers to <img>)
   const [resolvedRosterThumbs, setResolvedRosterThumbs] = useState<Record<string, string>>({});
-  const { rosterThumbByKey, pendingCloudThumbs } = useMemo(() => {
+  const { rosterThumbByKey, pendingCloudThumbs, pendingIdbThumbs } = useMemo(() => {
     const map: Record<string, string> = {};
-    const pending: Array<{ recKey: string; uid: string; charId: string; mediaId: string }> = [];
+    const pendingCloud: Array<{ recKey: string; uid: string; charId: string; mediaId: string }> = [];
+    const pendingIdb: Array<{ recKey: string; idbKey: string }> = [];
     for (const rec of savedCharacters) {
       const key = `${rec.storage}:${rec.id}`;
       try {
@@ -689,29 +695,42 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         const photos = Array.isArray(parsed.photos) ? parsed.photos : [];
         if (photos.length > 0) {
           const idx = Math.max(0, Math.min(Number(parsed.activePhotoIdx) || 0, photos.length - 1));
-          const img = String(photos[idx]?.imageData || photos[0]?.imageData || '');
-          if (img.startsWith(CLOUD_MEDIA_PREFIX)) {
+          const candidate =
+            String(photos[idx]?.imageData || '').trim() ||
+            String(
+              photos.find((p) => typeof p?.imageData === 'string' && p.imageData.trim().length > 0)?.imageData || ''
+            ).trim();
+          if (candidate.startsWith(CLOUD_MEDIA_PREFIX)) {
             if (rec.storage === 'cloud' && rec.ownerId) {
-              const mediaId = img.slice(CLOUD_MEDIA_PREFIX.length);
-              if (resolvedRosterThumbs[`${key}:${mediaId}`]) {
-                map[key] = resolvedRosterThumbs[`${key}:${mediaId}`];
+              const mediaId = candidate.slice(CLOUD_MEDIA_PREFIX.length);
+              const recKey = `${key}:${mediaId}`;
+              if (resolvedRosterThumbs[recKey]) {
+                map[key] = resolvedRosterThumbs[recKey];
               } else if (mediaId) {
-                pending.push({ recKey: `${key}:${mediaId}`, uid: rec.ownerId, charId: rec.id, mediaId });
+                pendingCloud.push({ recKey, uid: rec.ownerId, charId: rec.id, mediaId });
               }
             }
-          } else if (isRenderableMediaUrl(img)) {
-            map[key] = img;
+          } else if (candidate.startsWith(IDB_MEDIA_PREFIX)) {
+            const idbKey = candidate.slice(IDB_MEDIA_PREFIX.length);
+            const recKey = `${key}:idb:${idbKey}`;
+            if (resolvedRosterThumbs[recKey]) {
+              map[key] = resolvedRosterThumbs[recKey];
+            } else if (idbKey) {
+              pendingIdb.push({ recKey, idbKey });
+            }
+          } else if (isRenderableMediaUrl(candidate)) {
+            map[key] = candidate;
           }
         }
       } catch {
         // ignore invalid payload
       }
     }
-    return { rosterThumbByKey: map, pendingCloudThumbs: pending };
+    return { rosterThumbByKey: map, pendingCloudThumbs: pendingCloud, pendingIdbThumbs: pendingIdb };
   }, [savedCharacters, resolvedRosterThumbs]);
 
   useEffect(() => {
-    if (subTab !== 'roster' || pendingCloudThumbs.length === 0) return;
+    if (subTab !== 'roster' || (pendingCloudThumbs.length === 0 && pendingIdbThumbs.length === 0)) return;
     let cancelled = false;
     for (const item of pendingCloudThumbs) {
       void resolveCloudCharacterThumbnail(item.uid, item.charId, item.mediaId).then((url) => {
@@ -721,10 +740,26 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         );
       });
     }
+    if (pendingIdbThumbs.length > 0) {
+      void getLocalMediaBlobs(pendingIdbThumbs.map((p) => p.idbKey)).then((blobs) => {
+        if (cancelled) return;
+        setResolvedRosterThumbs((prev) => {
+          let next: Record<string, string> | null = null;
+          for (const item of pendingIdbThumbs) {
+            const url = blobs[item.idbKey];
+            if (url && prev[item.recKey] !== url) {
+              if (!next) next = { ...prev };
+              next[item.recKey] = url;
+            }
+          }
+          return next || prev;
+        });
+      });
+    }
     return () => {
       cancelled = true;
     };
-  }, [subTab, pendingCloudThumbs]);
+  }, [subTab, pendingCloudThumbs, pendingIdbThumbs]);
 
   const [customCharFolders, setCustomCharFolders] = useState<string[]>(() => {
     try {

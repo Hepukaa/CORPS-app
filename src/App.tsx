@@ -1125,6 +1125,7 @@ function WorkbenchApp() {
   const [partyInvites, setPartyInvites] = useState<PartyInviteRecord[]>([]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [pendingSignOutAction, setPendingSignOutAction] = useState<'sign_out' | 'switch_account' | null>(null);
   const [myAdminCtx, setMyAdminCtx] = useState<AdminRoleContext>(() => emptyAdminContext());
   const [myRestriction, setMyRestriction] = useState<UserRestrictionRecord | null>(null);
   const [cloudLimits, setCloudLimits] = useState<CloudLimitsConfig>({ ...DEFAULT_CLOUD_LIMITS });
@@ -4244,22 +4245,119 @@ function WorkbenchApp() {
     }
   };
 
-  const handleSignOut = async () => {
-    await signOutAccount();
+  const getUnsavedOpenSheets = () => {
+    const unsaved: Array<{ key: string; name: string; system: string; storageLabel: string }> = [];
+    for (const t of charTabs) {
+      if (t.kind === 'own' && t.dirty) {
+        unsaved.push({
+          key: `corps:${t.tabId}`,
+          name: t.character.name?.trim() || 'Unnamed Operative',
+          system: 'CORPS',
+          storageLabel: t.storage === 'cloud' ? 'Cloud' : t.storage === 'local' ? 'Local' : 'New Draft',
+        });
+      }
+    }
+    for (const t of stCharTabs) {
+      if (t.dirty) {
+        unsaved.push({
+          key: `st:${t.tabId}`,
+          name: t.character.name?.trim() || 'Unnamed Operative',
+          system: 'SpaceTime / TL',
+          storageLabel: t.storage === 'cloud' ? 'Cloud' : t.storage === 'local' ? 'Local' : 'New Draft',
+        });
+      }
+    }
+    return unsaved;
+  };
+
+  const closeAllOpenSheetsAndSensitiveViews = () => {
+    suppressEditMarkRef.current = true;
+    const freshCorpsTabId = makeSafeId('tab');
+    setCharTabs([
+      {
+        tabId: freshCorpsTabId,
+        kind: 'own',
+        character: makeDefaultCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+        locked: false,
+      },
+    ]);
+    setActiveCharTabId(freshCorpsTabId);
+    setCharSaveStatus('');
+
+    const freshStTabId = makeSafeId('sttab');
+    setStCharTabs([
+      {
+        tabId: freshStTabId,
+        character: createBlankSpaceTimeCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+      },
+    ]);
+    setActiveStTabId(freshStTabId);
+    setStCloudSaveStatus('');
+    setStCloudSaveError(false);
+
+    try {
+      localStorage.removeItem('3g3_spacetime_tabs_v1');
+      localStorage.removeItem('3g3_spacetime_active_tab_v1');
+      localStorage.removeItem('3g3_spacetime_active_char_v1');
+    } catch {
+      // ignore storage errors
+    }
+
+    setActiveShareCode(null);
+    setActiveCharShareCode(null);
+    setActivePartyCode(null);
     setProfileModalOpen(false);
     setAdminModalOpen(false);
-    showToast('Signed out (local saves remain available).');
+    setShareModalOpen(false);
+    setShareCharModalOpen(false);
+    setSaveModalOpen(false);
+    setEditingBuild(null);
+    setSidebarOpen(false);
+    setWorkspaceMode('start');
+  };
+
+  const performSignOutOrSwitch = async (action: 'sign_out' | 'switch_account') => {
+    setPendingSignOutAction(null);
+    try {
+      await signOutAccount();
+      closeAllOpenSheetsAndSensitiveViews();
+      if (action === 'switch_account') {
+        await handleSignIn();
+      } else {
+        showToast('Signed out and closed all open sheets (local saves remain available).');
+      }
+    } catch (err) {
+      console.error(action === 'switch_account' ? 'Switch Google account failed:' : 'Sign out failed:', err);
+      showToast(
+        err instanceof Error
+          ? err.message
+          : action === 'switch_account'
+            ? 'Could not switch Google account.'
+            : 'Could not sign out.'
+      );
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (getUnsavedOpenSheets().length > 0) {
+      setPendingSignOutAction('sign_out');
+      return;
+    }
+    await performSignOutOrSwitch('sign_out');
   };
 
   const handleSwitchAccount = async () => {
-    try {
-      await signOutAccount();
-      setAdminModalOpen(false);
-      await handleSignIn();
-    } catch (err) {
-      console.error('Switch Google account failed:', err);
-      showToast(err instanceof Error ? err.message : 'Could not switch Google account.');
+    if (getUnsavedOpenSheets().length > 0) {
+      setPendingSignOutAction('switch_account');
+      return;
     }
+    await performSignOutOrSwitch('switch_account');
   };
 
   const handleSaveBuild = async (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => {
@@ -6105,6 +6203,7 @@ function WorkbenchApp() {
             activeCharacter={character}
             activeRecordId={activeCharRecordId}
             activeRecordStorage={activeCharStorage}
+            ownerUid={user?.uid}
           />
         ) : workspaceMode === 'character' ? (
           <CharacterSheetView
@@ -7696,6 +7795,70 @@ function WorkbenchApp() {
           }}
         />
       )}
+
+      {/* Unsaved Sheets Confirmation Modal for Sign Out / Switch Account */}
+      {pendingSignOutAction && (() => {
+        const unsavedSheets = getUnsavedOpenSheets();
+        const isSwitch = pendingSignOutAction === 'switch_account';
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="signout-unsaved-title"
+            className="fixed inset-0 z-[120] bg-black/65 flex items-center justify-center p-3"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPendingSignOutAction(null);
+            }}
+          >
+            <div className="w-full max-w-md border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl">
+              <div className="px-4 py-3 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--danger)] shrink-0" />
+                <h2 id="signout-unsaved-title" className="text-sm font-bold text-[var(--ink-main)]">
+                  {isSwitch ? 'Unsaved Changes — Switch Account?' : 'Unsaved Changes — Sign Out?'}
+                </h2>
+              </div>
+              <div className="p-4 space-y-3 text-xs text-[var(--ink-main)]">
+                <p className="text-[var(--ink-muted)] leading-relaxed">
+                  {isSwitch ? 'Switching Google accounts' : 'Signing out'} will close all open character sheets
+                  so no one else can access them. The following open sheets have unsaved changes that will be lost:
+                </p>
+                <div className="max-h-48 overflow-y-auto overscroll-contain border border-[var(--border-line)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-line)]">
+                  {unsavedSheets.map((s) => (
+                    <div key={s.key} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink-main)] truncate">{s.name}</div>
+                        <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                          {s.system} · {s.storageLabel}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono-num font-bold uppercase text-[var(--danger)] shrink-0">
+                        Unsaved
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="px-4 py-3 border-t border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingSignOutAction(null)}
+                  className="px-3 py-1.5 text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void performSignOutOrSwitch(pendingSignOutAction)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[var(--danger)] bg-[var(--danger)] text-white hover:opacity-90 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{isSwitch ? 'Discard & Switch Account' : 'Discard & Sign Out'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Toast Feedback Banner */}
       {toast && (
