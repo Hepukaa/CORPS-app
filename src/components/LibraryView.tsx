@@ -1261,6 +1261,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const previewBugs = getAttachedBugs(previewBuild);
         return (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewBuild.name}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
             {...backdropDismissProps(() => setPreviewBuild(null))}
           >

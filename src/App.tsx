@@ -29,6 +29,7 @@ import {
   User as UserIcon,
   AlertTriangle,
   HardDrive,
+  LogOut,
   Megaphone,
 } from 'lucide-react';
 import {
@@ -110,6 +111,7 @@ import {
 } from './engine/vehicleMath';
 import {
   CharEquipmentItem,
+  CharPhoto,
   CharPowerEntry,
   CorpsCharacter,
   HitLocKey,
@@ -393,6 +395,7 @@ import { RightWorkbenchSidebar, SidebarPanelId } from './components/RightWorkben
 import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { AccountProfileModal } from './components/AccountProfileModal';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
+import { installGlobalOverlayScrollGuard } from './utils/scrollLock';
 import {
   DEFAULT_ANNOUNCEMENT,
   DEFAULT_CLOUD_LIMITS,
@@ -650,6 +653,40 @@ function WorkbenchApp() {
     if (recordId) {
       const existing = stCharTabs.find((t) => t.recordId === recordId && t.storage === storage);
       if (existing) {
+        setStCharTabs((prev) =>
+          prev.map((t) => {
+            if (t.tabId !== existing.tabId) return t;
+            if (!t.dirty) {
+              const nextIdx =
+                norm.photos.length > 0
+                  ? Math.min(t.character.activePhotoIdx || 0, norm.photos.length - 1)
+                  : 0;
+              return {
+                ...t,
+                character: {
+                  ...norm,
+                  photoViewMode: t.character.photoViewMode,
+                  activePhotoIdx: nextIdx,
+                },
+              };
+            }
+            const incomingById = new Map(
+              norm.photos
+                .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+                .map((p) => [p.id, p.imageData])
+            );
+            if (incomingById.size === 0) return t;
+            let changed = false;
+            const patchedPhotos = (t.character.photos || []).map((p) => {
+              if (!isRenderableMediaUrl(p.imageData) && incomingById.has(p.id)) {
+                changed = true;
+                return { ...p, imageData: incomingById.get(p.id)! };
+              }
+              return p;
+            });
+            return changed ? { ...t, character: { ...t.character, photos: patchedPhotos } } : t;
+          })
+        );
         setActiveStTabId(existing.tabId);
         return;
       }
@@ -730,9 +767,13 @@ function WorkbenchApp() {
         ...t,
         character: {
           ...t.character,
-          photos: (t.character.photos || []).map((ph) =>
-            ph.imageData.length > 180000 ? { ...ph, imageData: '' } : ph
-          ),
+          photos: (t.character.photos || []).map((ph) => {
+            if (ph.imageData.length <= 180000) return ph;
+            if (t.storage === 'cloud' && t.recordId && ph.id) {
+              return { ...ph, imageData: `${CLOUD_MEDIA_PREFIX}${ph.id}` };
+            }
+            return { ...ph, imageData: '' };
+          }),
         },
       }));
       localStorage.setItem('3g3_spacetime_tabs_v1', JSON.stringify(lightTabs));
@@ -1396,6 +1437,9 @@ function WorkbenchApp() {
       unsubLegacyAnnouncement();
     };
   }, []);
+
+  // Lock background sheet scroll whenever any modal/dialog/overlay is open, and block scroll chaining
+  useEffect(() => installGlobalOverlayScrollGuard(), []);
 
   // Load Cloud builds, maps, characters, shares & parties whenever user signs in
   const refreshCloud = async (uid: string) => {
@@ -2198,6 +2242,147 @@ function WorkbenchApp() {
       for (const u of unsubs) u();
     };
   }, [openSharedTabsKey]);
+
+  // Automatically hydrate any unresolved cloudmedia:// / idbmedia:// (or draft-stripped) photos
+  // in open CORPS and SpaceTime tabs whenever the user is signed in or cloud records arrive.
+  const autoHydratedPhotoKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    autoHydratedPhotoKeysRef.current.clear();
+  }, [user?.uid]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const uid = user?.uid || '';
+
+    // 1. Own CORPS tabs with unresolved media pointers
+    for (const t of charTabs) {
+      if (t.kind !== 'own') continue;
+      const pending = (t.character.photos || []).filter((p) => p && isMediaPointer(p.imageData));
+      if (pending.length === 0) continue;
+      const charId = t.recordId || t.character.id;
+      const needsCloud = pending.some((p) => p.imageData.startsWith(CLOUD_MEDIA_PREFIX));
+      if (needsCloud && (!uid || !charId)) continue;
+      const attemptKey = `corps|${uid}|${t.tabId}|${charId}|${pending.map((p) => `${p.id}:${p.imageData}`).join(',')}`;
+      if (autoHydratedPhotoKeysRef.current.has(attemptKey)) continue;
+      autoHydratedPhotoKeysRef.current.add(attemptKey);
+
+      const scope =
+        needsCloud && uid && charId ? ({ kind: 'user', uid, charId } as const) : undefined;
+      void hydrateCharacterPayloadMedia(JSON.stringify({ photos: t.character.photos }), scope)
+        .then((hydratedJson) => {
+          if (cancelled) return;
+          const hydrated = JSON.parse(hydratedJson) as { photos?: CharPhoto[] };
+          if (!Array.isArray(hydrated.photos)) return;
+          const resolvedById = new Map(
+            hydrated.photos
+              .filter((p) => p && typeof p.id === 'string' && isRenderableMediaUrl(p.imageData))
+              .map((p) => [p.id, p.imageData])
+          );
+          if (resolvedById.size === 0) return;
+          suppressEditMarkRef.current = true;
+          setCharTabs((prev) =>
+            prev.map((tab) => {
+              if (tab.tabId !== t.tabId || tab.kind !== 'own') return tab;
+              let changed = false;
+              const nextPhotos = tab.character.photos.map((p) => {
+                if (!isRenderableMediaUrl(p.imageData) && resolvedById.has(p.id)) {
+                  changed = true;
+                  return { ...p, imageData: resolvedById.get(p.id)! };
+                }
+                return p;
+              });
+              return changed ? { ...tab, character: { ...tab.character, photos: nextPhotos } } : tab;
+            })
+          );
+        })
+        .catch(() => {});
+    }
+
+    // 2. SpaceTime / TimeLords tabs with unresolved pointers or previously draft-stripped empty photos
+    for (const t of stCharTabs) {
+      const charId = t.recordId || t.character.id;
+      const cloudMatch = charId ? cloudSpaceTimeChars.find((c) => c.id === charId) : undefined;
+      const isCloudBacked = t.storage === 'cloud' || Boolean(cloudMatch);
+      const photos = t.character.photos || [];
+      const pending = photos.filter(
+        (p) => p && (isMediaPointer(p.imageData) || (!p.imageData && isCloudBacked))
+      );
+      if (pending.length === 0) continue;
+
+      const needsCloud =
+        isCloudBacked &&
+        pending.some((p) => !p.imageData || p.imageData.startsWith(CLOUD_MEDIA_PREFIX));
+      if (needsCloud && (!uid || !charId)) continue;
+
+      // Recover any empty imageData slots from the matching cloud record's photo pointers first
+      let cloudPhotoPointerById = new Map<string, string>();
+      if (cloudMatch) {
+        try {
+          const parsedCloud = JSON.parse(cloudMatch.payloadJson || '{}') as { photos?: CharPhoto[] };
+          if (Array.isArray(parsedCloud.photos)) {
+            cloudPhotoPointerById = new Map(
+              parsedCloud.photos
+                .filter((p) => p && typeof p.id === 'string' && typeof p.imageData === 'string' && p.imageData.length > 0)
+                .map((p) => [p.id, p.imageData])
+            );
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+
+      const candidatePhotos = photos.map((p) => {
+        if (!p.imageData && isCloudBacked) {
+          const recovered = cloudPhotoPointerById.get(p.id);
+          if (recovered) return { ...p, imageData: recovered };
+          if (p.id) return { ...p, imageData: `${CLOUD_MEDIA_PREFIX}${p.id}` };
+        }
+        return p;
+      });
+      const stillActionable = candidatePhotos.filter(
+        (p) => isMediaPointer(p.imageData) || (!photos.find((orig) => orig.id === p.id)?.imageData && isRenderableMediaUrl(p.imageData))
+      );
+      if (stillActionable.length === 0) continue;
+
+      const attemptKey = `st|${uid}|${t.tabId}|${charId}|${stillActionable.map((p) => `${p.id}:${p.imageData}`).join(',')}`;
+      if (autoHydratedPhotoKeysRef.current.has(attemptKey)) continue;
+      autoHydratedPhotoKeysRef.current.add(attemptKey);
+
+      const scope =
+        isCloudBacked && uid && charId ? ({ kind: 'user', uid, charId } as const) : undefined;
+      void hydrateCharacterPayloadMedia(JSON.stringify({ photos: candidatePhotos }), scope)
+        .then((hydratedJson) => {
+          if (cancelled) return;
+          const hydrated = JSON.parse(hydratedJson) as { photos?: CharPhoto[] };
+          if (!Array.isArray(hydrated.photos)) return;
+          const resolvedById = new Map(
+            hydrated.photos
+              .filter((p) => p && typeof p.id === 'string' && isRenderableMediaUrl(p.imageData))
+              .map((p) => [p.id, p.imageData])
+          );
+          if (resolvedById.size === 0) return;
+          setStCharTabs((prev) =>
+            prev.map((tab) => {
+              if (tab.tabId !== t.tabId) return tab;
+              let changed = false;
+              const nextPhotos = (tab.character.photos || []).map((p) => {
+                if (!isRenderableMediaUrl(p.imageData) && resolvedById.has(p.id)) {
+                  changed = true;
+                  return { ...p, imageData: resolvedById.get(p.id)! };
+                }
+                return p;
+              });
+              return changed ? { ...tab, character: { ...tab.character, photos: nextPhotos } } : tab;
+            })
+          );
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, charTabs, stCharTabs, cloudSpaceTimeChars]);
 
   // Mark active own character edits (NEVER mark editing when sheet is locked or shared!)
   useEffect(() => {
@@ -4049,7 +4234,20 @@ function WorkbenchApp() {
 
   const handleSignOut = async () => {
     await signOutAccount();
-    showToast('Signed out (local builds remain available).');
+    setProfileModalOpen(false);
+    setAdminModalOpen(false);
+    showToast('Signed out (local saves remain available).');
+  };
+
+  const handleSwitchAccount = async () => {
+    try {
+      await signOutAccount();
+      setAdminModalOpen(false);
+      await handleSignIn();
+    } catch (err) {
+      console.error('Switch Google account failed:', err);
+      showToast(err instanceof Error ? err.message : 'Could not switch Google account.');
+    }
   };
 
   const handleSaveBuild = async (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => {
@@ -4642,6 +4840,52 @@ function WorkbenchApp() {
         setActiveCharTabId(alreadyOpen.tabId);
         setWorkspaceMode('character');
         setCharSaveStatus(`Switched to open tab "${rec.name}".`);
+        const hasMissingMedia =
+          alreadyOpen.character.photos.some((p) => !isRenderableMediaUrl(p.imageData)) ||
+          (!alreadyOpen.dirty && alreadyOpen.character.photos.length === 0 && rec.payloadJson.includes('"photos"'));
+        if (hasMissingMedia) {
+          const cloudScope =
+            rec.storage === 'cloud' && user ? ({ kind: 'user', uid: user.uid, charId: rec.id } as const) : undefined;
+          void hydrateCharacterPayloadMedia(rec.payloadJson, cloudScope)
+            .then((hydratedJson) => {
+              const hydratedParsed = JSON.parse(hydratedJson) as Partial<CorpsCharacter>;
+              if (!Array.isArray(hydratedParsed.photos) || hydratedParsed.photos.length === 0) return;
+              const resolvedById = new Map(
+                hydratedParsed.photos
+                  .filter((p) => p && typeof p.id === 'string' && isRenderableMediaUrl(p.imageData))
+                  .map((p) => [p.id, p.imageData])
+              );
+              suppressEditMarkRef.current = true;
+              setCharTabs((prev) =>
+                prev.map((t) => {
+                  if (t.tabId !== alreadyOpen.tabId || t.kind !== 'own') return t;
+                  if (!t.dirty && t.character.photos.length === 0 && resolvedById.size > 0) {
+                    return {
+                      ...t,
+                      character: {
+                        ...t.character,
+                        photos: hydratedParsed.photos!,
+                        activePhotoIdx: Math.min(
+                          Math.max(0, Number(hydratedParsed.activePhotoIdx) || 0),
+                          hydratedParsed.photos!.length - 1
+                        ),
+                      },
+                    };
+                  }
+                  let changed = false;
+                  const nextPhotos = t.character.photos.map((p) => {
+                    if (!isRenderableMediaUrl(p.imageData) && resolvedById.has(p.id)) {
+                      changed = true;
+                      return { ...p, imageData: resolvedById.get(p.id)! };
+                    }
+                    return p;
+                  });
+                  return changed ? { ...t, character: { ...t.character, photos: nextPhotos } } : t;
+                })
+              );
+            })
+            .catch(() => {});
+        }
         return;
       }
 
@@ -5478,33 +5722,44 @@ function WorkbenchApp() {
           <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
             <PWAInstallButton compact />
             {user ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setProfileModalTab(socialAlertCount > 0 ? 'requests' : 'profile');
-                  setProfileModalOpen(true);
-                }}
-                title="Open Profile, Friends, Invites, Blocked Users & Discord Sync"
-                className="relative inline-flex items-center gap-1.5 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
-              >
-                {myProfile?.avatarData || user.photoURL ? (
-                  <img
-                    src={myProfile?.avatarData || user.photoURL || ''}
-                    alt="Profile avatar"
-                    className="w-5 h-5 object-cover border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0"
-                  />
-                ) : (
-                  <UserIcon className="w-3.5 h-3.5 text-[var(--ok)] shrink-0" />
-                )}
-                <span className="max-w-[96px] truncate font-medium">
-                  {myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Profile'}
-                </span>
-                {socialAlertCount > 0 && (
-                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--danger)] text-white text-[9.5px] font-mono-num font-bold flex items-center justify-center">
-                    {socialAlertCount}
+              <div className="inline-flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModalTab(socialAlertCount > 0 ? 'requests' : 'profile');
+                    setProfileModalOpen(true);
+                  }}
+                  title={`Open Profile, Friends, Invites, Blocked Users & Discord Sync${user.email ? ` (${user.email})` : ''}`}
+                  className="relative inline-flex items-center gap-1.5 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                >
+                  {myProfile?.avatarData || user.photoURL ? (
+                    <img
+                      src={myProfile?.avatarData || user.photoURL || ''}
+                      alt="Profile avatar"
+                      className="w-5 h-5 object-cover border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0"
+                    />
+                  ) : (
+                    <UserIcon className="w-3.5 h-3.5 text-[var(--ok)] shrink-0" />
+                  )}
+                  <span className="max-w-[96px] truncate font-medium">
+                    {myProfile?.displayName || user.displayName || user.email?.split('@')[0] || 'Profile'}
                   </span>
-                )}
-              </button>
+                  {socialAlertCount > 0 && (
+                    <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--danger)] text-white text-[9.5px] font-mono-num font-bold flex items-center justify-center">
+                      {socialAlertCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  aria-label="Sign out"
+                  title="Sign out of your Google account"
+                  className="inline-flex items-center justify-center px-2 py-1 text-xs border border-l-0 border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -5683,13 +5938,13 @@ function WorkbenchApp() {
                       : 'border-t-[var(--accent)]/40 border-l-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink-main)]'
                 }`}
               >
-                <div className="w-full max-w-[2560px] mx-auto flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-                  <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <Megaphone className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                <div className="w-full max-w-[2560px] mx-auto flex items-start gap-2">
+                  <Megaphone className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span
-                          className={`px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded ${
+                          className={`shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded ${
                             ann.severity === 'alert'
                               ? 'bg-rose-600 text-white'
                               : ann.severity === 'warn'
@@ -5699,20 +5954,26 @@ function WorkbenchApp() {
                         >
                           {ann.severity === 'alert' ? 'Alert' : ann.severity === 'warn' ? 'Warning' : 'Announcement'}
                         </span>
-                        {ann.title && <span className="font-bold tracking-wide break-words">{ann.title}</span>}
+                        {ann.title && (
+                          <span className="font-bold tracking-wide break-words [overflow-wrap:anywhere] min-w-0">
+                            {ann.title}
+                          </span>
+                        )}
                       </div>
-                      {ann.message && (
-                        <p className="whitespace-pre-wrap break-words leading-relaxed opacity-95">{ann.message}</p>
+                      {(ann.authorName || ann.createdAtMs > 0) && (
+                        <div className="text-[10px] opacity-75 font-mono-num break-words [overflow-wrap:anywhere]">
+                          {ann.authorName ? `${ann.authorName} (${ann.authorRole || 'Staff'})` : ''}
+                          {ann.authorName && ann.createdAtMs > 0 ? ' · ' : ''}
+                          {ann.createdAtMs > 0 ? new Date(ann.createdAtMs).toLocaleDateString() : ''}
+                        </div>
                       )}
                     </div>
+                    {ann.message && (
+                      <p className="w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed opacity-95">
+                        {ann.message}
+                      </p>
+                    )}
                   </div>
-                  {(ann.authorName || ann.createdAtMs > 0) && (
-                    <div className="shrink-0 text-[10px] opacity-75 font-mono-num">
-                      {ann.authorName ? `${ann.authorName} (${ann.authorRole || 'Staff'})` : ''}
-                      {ann.authorName && ann.createdAtMs > 0 ? ' · ' : ''}
-                      {ann.createdAtMs > 0 ? new Date(ann.createdAtMs).toLocaleDateString() : ''}
-                    </div>
-                  )}
                 </div>
               </div>
             ))}
@@ -7337,6 +7598,8 @@ function WorkbenchApp() {
           showToast(`Joined party "${partyName || partyCode}"!`);
         }}
         onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onSwitchAccount={handleSwitchAccount}
         onNotify={showToast}
         pendingDiscordLinkToken={pendingDiscordLinkToken}
         onClearPendingDiscordLinkToken={() => setPendingDiscordLinkToken(null)}

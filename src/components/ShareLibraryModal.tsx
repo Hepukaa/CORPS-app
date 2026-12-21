@@ -132,6 +132,9 @@ export const ShareLibraryModal: React.FC<ShareLibraryModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Share Library"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4 overflow-y-auto"
       {...backdropDismissProps(onClose)}
     >

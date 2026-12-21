@@ -1514,6 +1514,9 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
 
   const lightbox = lightboxImg ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
           data-keep-sidebar-open="true"
           className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
           {...backdropDismissProps(() => setLightboxImg(null))}

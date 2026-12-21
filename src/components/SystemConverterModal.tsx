@@ -139,7 +139,12 @@ export const SystemConverterModal: React.FC<SystemConverterModalProps> = ({
       : `${corpsCharacter?.name || 'Character'} (CORPS)`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="System Converter"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+    >
       <div className="w-full max-w-5xl max-h-[92vh] bg-[var(--bg-surface)] text-[var(--ink-main)] border-2 border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="px-4 py-3 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-3">

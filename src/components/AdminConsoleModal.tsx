@@ -1427,7 +1427,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-surface)] p-3 sm:p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-surface)] p-3 sm:p-4">
           {iamNotice && (
             <div className="mb-3 rounded-lg border border-amber-500 bg-[var(--bg-well)] px-3 py-2 text-[11px] text-[var(--ink-main)]">
               <strong className="text-amber-700 dark:text-amber-300">Firebase Auth Server Sync Note:</strong>{' '}

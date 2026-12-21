@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  LogOut,
   Mail,
   MessageSquare,
   RefreshCw,
@@ -95,6 +96,8 @@ interface AccountProfileModalProps {
   onOpenDmWithUser: (uid: string, displayName: string) => void;
   onAcceptPartyInvite: (partyCode: string, partyName: string) => Promise<void>;
   onSignIn: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
+  onSwitchAccount?: () => Promise<void>;
   onNotify: (msg: string) => void;
   pendingDiscordLinkToken?: string | null;
   onClearPendingDiscordLinkToken?: () => void;
@@ -120,6 +123,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   onOpenDmWithUser,
   onAcceptPartyInvite,
   onSignIn,
+  onSignOut,
+  onSwitchAccount,
   onNotify,
   pendingDiscordLinkToken = null,
   onClearPendingDiscordLinkToken,
@@ -868,14 +873,27 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close account profile modal"
-            className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {user && onSignOut && (
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                title="Sign out of your Google account"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close account profile modal"
+              className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Tab Strip */}
@@ -911,7 +929,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 overflow-y-auto flex-1 space-y-4 text-xs">
+        <div className="p-4 overflow-y-auto overscroll-contain flex-1 space-y-4 text-xs">
           {!user && tab !== 'discord' ? (
             <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-6 text-center space-y-3">
               <div className="font-semibold text-sm text-[var(--ink-main)]">
@@ -1303,6 +1321,40 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {/* Google Account Session (Switch / Sign Out) */}
+                  {(onSignOut || onSwitchAccount) && (
+                    <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink-main)]">Google Account</div>
+                        <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                          {user.email || 'Signed in with Google'}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {onSwitchAccount && (
+                          <button
+                            type="button"
+                            onClick={() => void onSwitchAccount()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Switch Account</span>
+                          </button>
+                        )}
+                        {onSignOut && (
+                          <button
+                            type="button"
+                            onClick={() => void onSignOut()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border border-[var(--danger)]/50 bg-[var(--bg-surface)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Sign Out</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

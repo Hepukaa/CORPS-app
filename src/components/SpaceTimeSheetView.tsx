@@ -136,7 +136,7 @@ import {
   readImagePreservingGif,
   upsertLocalSpaceTimeCharAsync,
 } from '../lib/storage';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import { isMediaPointer, isRenderableMediaUrl } from '../lib/localMediaStore';
 import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 import {
   SPACETIME_DISCORD_MODES,
@@ -796,7 +796,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
   const handleLoadRecord = async (rec: SavedSpaceTimeRecord & { storage?: 'cloud' | 'local' }) => {
     try {
-      const hydrated = await hydrateSpaceTimePayload(rec.payloadJson);
+      const cloudScope =
+        rec.storage === 'cloud' && currentUserUid
+          ? ({ kind: 'user', uid: currentUserUid, charId: rec.id } as const)
+          : undefined;
+      const hydrated = await hydrateSpaceTimePayload(rec.payloadJson, cloudScope);
       const parsed = normalizeSpaceTimeCharacter(JSON.parse(hydrated));
       if (onOpenRecordInTab) {
         onOpenRecordInTab(parsed, rec.id, rec.storage || 'local');
@@ -4158,6 +4162,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     className={`w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none`}
                                   />
                                 )
+                              ) : isMediaPointer(ph.imageData) ? (
+                                <span className="text-[11px] text-[var(--ink-muted)] animate-pulse">Loading media…</span>
                               ) : (
                                 <span className="text-[11px] text-[var(--ink-muted)]">Media</span>
                               )}
@@ -4269,6 +4275,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                             className={`absolute inset-0 w-full h-full ${photoFitMode === 'cover' ? 'object-cover' : 'object-contain'} select-none cursor-zoom-in`}
                           />
                         )
+                      ) : activePhoto && isMediaPointer(activePhoto.imageData) ? (
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <span className="text-xs text-[var(--ink-muted)] animate-pulse">Loading media…</span>
+                        </div>
                       ) : (
                         <div className="absolute inset-0 flex items-center justify-center">
                           <span className="text-xs text-[var(--ink-muted)]">No preview</span>
@@ -4634,10 +4644,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           </div>
 
           {/* ── COLUMN 3: SKILLS TABLE (ALIGNED, FOLDABLE, SORTABLE, DRAG-REORDER) + EQUIPMENT ── */}
-          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col justify-between">
-            {/* Skills Section */}
-            <div className="flex-1 flex flex-col">
-              <div className="px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">
+          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col xl:relative xl:min-h-[600px]">
+            <div className="flex-1 min-h-0 flex flex-col justify-between xl:absolute xl:inset-0">
+              {/* Skills Section */}
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <div className="shrink-0 px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-bold text-[var(--ink-main)]">Skills</span>
                   <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
@@ -4726,7 +4737,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
               {/* Searchable SpaceTime & TimeLords Skill Catalog Drawer */}
               {skillCatalogOpen && !locked && (
-                <div className="p-2.5 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] space-y-1.5">
+                <div className="shrink-0 p-2.5 border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
@@ -4855,8 +4866,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               )}
 
-              {/* Aligned Skills Grid (Bounded scrollable box so large skill lists scroll cleanly instead of stretching page) */}
-              <div className="overflow-x-auto flex-1">
+              {/* Aligned Skills Grid (Fills full available Column 3 height and scrolls internally when overflowing) */}
+              <div className="overflow-auto flex-1 min-h-0 max-h-[68vh] xl:max-h-none">
                 <table className="w-full border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
@@ -5508,7 +5519,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
 
             {/* Bottom: Detailed Main-Sheet Equipment, Weapons & Armor Cards (Live STR/Skill/Init Stats) */}
-            <div className="border-t-2 border-[var(--border-strong)]">
+            <div className="shrink-0 border-t-2 border-[var(--border-strong)]">
               <div className="px-2.5 py-1.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] flex items-center justify-between gap-2">
                 <span className="text-sm font-bold text-[var(--ink-main)]">
                   Equipment &amp; Live Combat Gear
@@ -5521,7 +5532,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   Manage &amp; Wallet ({derived.carriedMassKg} kg) →
                 </button>
               </div>
-              <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-line)] text-[11px]">
+              <div className="max-h-64 xl:max-h-72 overflow-y-auto divide-y divide-[var(--border-line)] text-[11px]">
                 {wireframeEquipRows.length === 0 ? (
                   <div className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)] italic">
                     No gear equipped. Open Equipment &amp; Weapons to add or import from Forge.
@@ -6135,6 +6146,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   </>
                 )}
               </div>
+            </div>
             </div>
           </div>
         </div>
@@ -8505,6 +8517,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {gmSettingsOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Campaign and GM Settings"
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
           {...backdropDismissProps(() => setGmSettingsOpen(false))}
         >
@@ -8763,6 +8778,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {debugModalOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Debug JSON Inspector"
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
           {...backdropDismissProps(() => setDebugModalOpen(false))}
         >
@@ -9092,6 +9110,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       {/* Clean Square Printable Character Dossier Modal */}
       {printDossierOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Printable Character Dossier"
           {...backdropDismissProps(() => setPrintDossierOpen(false))}
           className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 overflow-y-auto"
         >

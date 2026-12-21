@@ -45,6 +45,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
 
         {showIOSGuide && (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Install on iPhone or iPad"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
             {...backdropDismissProps(() => setShowIOSGuide(false))}
           >

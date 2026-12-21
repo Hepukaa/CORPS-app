@@ -104,6 +104,15 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+[role="dialog"][aria-modal="true"],
+[data-scroll-lock-overlay="true"],
+[data-prevent-scroll-chain="true"],
+[role="dialog"][aria-modal="true"] *,
+[data-scroll-lock-overlay="true"] *,
+[data-prevent-scroll-chain="true"] * {
+  overscroll-behavior: contain;
+}
+
 @media print {
   body.st-printing-dossier * {
     visibility: hidden;

@@ -32,6 +32,7 @@ import {
 } from './LiveCharacterViewerModal';
 import { computeMemberDamageSummary } from './PartyCollaborationPanels';
 import { CommsTab, DirectMessagesModal, DmPeerContact } from './DirectMessagesModal';
+import { useScrollLock } from '../utils/scrollLock';
 
 export type SidebarPanelId = 'party' | 'dm' | 'party_chat' | 'requests';
 
@@ -131,6 +132,19 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
     onStickyChange?.(next);
   };
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const shouldLockBackground = open && (!sticky || isMobileViewport);
+  useScrollLock(shouldLockBackground);
 
   useEffect(() => {
     if (!open || sticky) return;
@@ -244,7 +258,10 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       aria-label="Workbench Comms and Party Sidebar"
     >
       {/* Slim Non-Overlapping Vertical Edge Pull-Tabs */}
-      <div className="flex flex-col justify-start pt-2 gap-1 pointer-events-auto">
+      <div
+        data-prevent-scroll-chain="true"
+        className="flex flex-col justify-start pt-2 gap-1 pointer-events-auto"
+      >
         {pullTabs
           .filter((t) => t.show)
           .map((tab) => {
@@ -287,6 +304,8 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       {/* Collapsible Drawer Body */}
       {open && (
         <aside
+          data-scroll-lock-overlay={shouldLockBackground ? 'true' : undefined}
+          data-prevent-scroll-chain="true"
           className={`${
             wideDrawer
               ? sticky

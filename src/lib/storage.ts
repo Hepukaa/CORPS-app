@@ -1389,10 +1389,10 @@ function clearMediaCachesForScope(scope: CloudMediaScope): void {
 function splitCharacterPayloadForCloud(
   payloadJson: string,
   maxInlineBytes = MAX_CLOUD_INLINE_BYTES
-): { mainPayloadJson: string; offloadedMedia: OffloadedMediaItem[] } {
+): { mainPayloadJson: string; offloadedMedia: OffloadedMediaItem[]; preservedMediaIds: string[] } {
   const raw = String(payloadJson || '{}');
   if (!raw.includes('data:') && !raw.includes(CLOUD_MEDIA_PREFIX)) {
-    return { mainPayloadJson: raw, offloadedMedia: [] };
+    return { mainPayloadJson: raw, offloadedMedia: [], preservedMediaIds: [] };
   }
   try {
     const parsed = JSON.parse(raw) as {
@@ -1401,7 +1401,7 @@ function splitCharacterPayloadForCloud(
       [k: string]: unknown;
     };
     if (!Array.isArray(parsed.photos) || parsed.photos.length === 0) {
-      return { mainPayloadJson: raw, offloadedMedia: [] };
+      return { mainPayloadJson: raw, offloadedMedia: [], preservedMediaIds: [] };
     }
 
     const activeIdx = Math.max(
@@ -1410,7 +1410,19 @@ function splitCharacterPayloadForCloud(
     );
     const nextPhotos = parsed.photos.map((ph) => ({ ...ph }));
     const offloadedMedia: OffloadedMediaItem[] = [];
+    const preservedMediaIds: string[] = [];
     const usedIds = new Set<string>();
+
+    // Preserve any existing cloudmedia:// pointers so a save before hydration can never wipe Firestore media docs
+    for (const ph of nextPhotos) {
+      if (ph && typeof ph.imageData === 'string' && ph.imageData.startsWith(CLOUD_MEDIA_PREFIX)) {
+        const existingId = ph.imageData.slice(CLOUD_MEDIA_PREFIX.length);
+        if (existingId && ID_REGEX.test(existingId)) {
+          usedIds.add(existingId);
+          if (!preservedMediaIds.includes(existingId)) preservedMediaIds.push(existingId);
+        }
+      }
+    }
 
     // Offload non-active inline data: photos first, and keep offloading until <= maxInlineBytes
     // (when maxInlineBytes === 0, offload every inline data: item > 2 KB to /media).
@@ -1448,13 +1460,13 @@ function splitCharacterPayloadForCloud(
     }
 
     if (offloadedMedia.length === 0) {
-      return { mainPayloadJson: raw, offloadedMedia: [] };
+      return { mainPayloadJson: raw, offloadedMedia: [], preservedMediaIds };
     }
     const mainPayloadJson = JSON.stringify({ ...parsed, photos: nextPhotos });
-    return { mainPayloadJson, offloadedMedia };
+    return { mainPayloadJson, offloadedMedia, preservedMediaIds };
   } catch (err) {
     if (err instanceof Error && err.message.includes('single-file cloud limit')) throw err;
-    return { mainPayloadJson: raw, offloadedMedia: [] };
+    return { mainPayloadJson: raw, offloadedMedia: [], preservedMediaIds: [] };
   }
 }
 
@@ -1492,9 +1504,10 @@ function buildMediaListQuery(scope: CloudMediaScope) {
 async function syncCharacterMediaSubcollection(
   scope: CloudMediaScope,
   offloadedMedia: OffloadedMediaItem[],
-  hadPriorOffloadedMedia: boolean
+  hadPriorOffloadedMedia: boolean,
+  preservedMediaIds: string[] = []
 ): Promise<void> {
-  if (offloadedMedia.length === 0 && !hadPriorOffloadedMedia) return;
+  if (offloadedMedia.length === 0 && preservedMediaIds.length === 0 && !hadPriorOffloadedMedia) return;
 
   const scopeKey = getCloudMediaScopeKey(scope);
   const nextManifest = new Map<string, string>();
@@ -1502,7 +1515,7 @@ async function syncCharacterMediaSubcollection(
     nextManifest.set(m.mediaId, computeMediaBlobSig(m.mediaType, m.imageData));
   }
   const cachedManifest = syncedMediaManifestCache.get(scopeKey);
-  if (cachedManifest && manifestsEqual(cachedManifest, nextManifest)) {
+  if (preservedMediaIds.length === 0 && cachedManifest && manifestsEqual(cachedManifest, nextManifest)) {
     return; // 0 Firestore reads & 0 writes — media subcollection already matches!
   }
 
@@ -1525,11 +1538,11 @@ async function syncCharacterMediaSubcollection(
       if (imageData) rememberHydratedMedia(scope, d.id, imageData);
     }
   } catch {
-    // Subcollection may not exist yet, have no docs, or timed out while listing
+    // Subcollection may not exist yet, have no docs, or require an index while listing
   }
   const listedExhaustive = listedSuccessfully && listedCount < 250;
 
-  const wantedIds = new Set(offloadedMedia.map((m) => m.mediaId));
+  const wantedIds = new Set([...offloadedMedia.map((m) => m.mediaId), ...preservedMediaIds]);
 
   // Delete obsolete offloaded media docs that were removed from the character
   for (const existingId of existingMap.keys()) {
@@ -1624,7 +1637,9 @@ async function syncCharacterMediaSubcollection(
     idbToPersist.push({ key: `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${m.mediaId}`, dataUrl: m.imageData });
   }
 
-  syncedMediaManifestCache.set(scopeKey, nextManifest);
+  if (preservedMediaIds.length === 0) {
+    syncedMediaManifestCache.set(scopeKey, nextManifest);
+  }
   if (idbToPersist.length > 0) {
     void putLocalMediaBlobs(idbToPersist).catch(() => {});
   }
@@ -1745,26 +1760,33 @@ export async function hydrateCharacterPayloadMedia(
     }
 
     if (missingAfterIdb.length > 0) {
-      const snap = await withFirestoreTimeout(
-        getDocs(buildMediaListQuery(cloudScope)),
-        12_000,
-        'loading cloud media'
-      );
-      const manifest = new Map<string, string>();
+      // Fetch each media doc directly by ID (getDoc) rather than running a multi-field
+      // where() collection query, so mobile & cross-device loads never fail due to missing
+      // composite indexes and only read the exact photos referenced by this character.
       const idbToPersist: Array<{ key: string; dataUrl: string }> = [];
-      for (const d of snap.docs) {
-        const dd = d.data();
-        const imageData = typeof dd.imageData === 'string' ? dd.imageData : '';
-        const mediaType = String(dd.mediaType || 'image');
-        if (imageData.length > 0) {
-          mediaMap.set(d.id, imageData);
-          rememberHydratedMedia(cloudScope, d.id, imageData);
-          manifest.set(d.id, computeMediaBlobSig(mediaType, imageData));
-          idbToPersist.push({ key: `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${d.id}`, dataUrl: imageData });
+      const results = await Promise.allSettled(
+        missingAfterIdb.map(async (mediaId) => {
+          if (!ID_REGEX.test(mediaId)) return null;
+          const docSnap = await withFirestoreTimeout(
+            getDoc(getMediaDocRef(cloudScope, mediaId)),
+            20_000,
+            `loading cloud media (${mediaId})`
+          );
+          if (!docSnap.exists()) return null;
+          const dd = docSnap.data();
+          const imageData = typeof dd?.imageData === 'string' ? dd.imageData : '';
+          return imageData.length > 0 ? { mediaId, imageData } : null;
+        })
+      );
+      for (const res of results) {
+        if (res.status === 'fulfilled' && res.value) {
+          const { mediaId, imageData } = res.value;
+          mediaMap.set(mediaId, imageData);
+          rememberHydratedMedia(cloudScope, mediaId, imageData);
+          idbToPersist.push({ key: `${CLOUD_MEDIA_IDB_PREFIX}${scopeKey}:${mediaId}`, dataUrl: imageData });
+        } else if (res.status === 'rejected') {
+          console.warn('Cloud media fetch failed:', res.reason);
         }
-      }
-      if (snap.size < 250) {
-        syncedMediaManifestCache.set(scopeKey, manifest);
       }
       if (idbToPersist.length > 0) {
         void putLocalMediaBlobs(idbToPersist).catch(() => {});
@@ -1868,7 +1890,7 @@ export async function saveCloudCharacter(
   // Hydrate any local IndexedDB or prior cloud pointers before splitting cleanly for Firestore
   const userScope: CloudMediaScope = { kind: 'user', uid, charId: safeId };
   const fullPayload = await hydrateCharacterPayloadMedia(String(rec.payloadJson || '{}'), userScope);
-  const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(fullPayload);
+  const { mainPayloadJson, offloadedMedia, preservedMediaIds } = splitCharacterPayloadForCloud(fullPayload);
   if (utf8ByteLength(mainPayloadJson) > 790000) {
     throw new Error(
       'Character sheet text/equipment images exceed the 790 KB cloud limit. Try removing or replacing large item thumbnails with https:// URLs.'
@@ -1890,7 +1912,7 @@ export async function saveCloudCharacter(
   try {
     // Fast path: if the main doc is byte-for-byte unchanged in this session, skip the write!
     if (cachedMain && cachedMain.sig === mainSig && _isExistingCloudDoc !== false) {
-      await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded);
+      await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded, preservedMediaIds);
       return {
         ...rec,
         id: safeId,
@@ -1952,10 +1974,10 @@ export async function saveCloudCharacter(
       }
     }
 
-    await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded);
+    await syncCharacterMediaSubcollection(userScope, offloadedMedia, hadPriorOffloaded, preservedMediaIds);
     lastCloudMainSigCache.set(path, {
       sig: mainSig,
-      hadOffloaded: offloadedMedia.length > 0,
+      hadOffloaded: offloadedMedia.length > 0 || preservedMediaIds.length > 0,
     });
     const now = Date.now();
     return {
@@ -2357,7 +2379,7 @@ async function upsertSingleCharShareItem(
     String(rec.payloadJson || '{}'),
     rec.storage === 'cloud' ? { kind: 'user', uid, charId: safeCharId } : undefined
   );
-  const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(hydratedPayload);
+  const { mainPayloadJson, offloadedMedia, preservedMediaIds } = splitCharacterPayloadForCloud(hydratedPayload);
   if (utf8ByteLength(mainPayloadJson) > 790000) {
     throw new Error(`Character "${cleanName}" exceeds 790 KB limit for live sharing even after offloading photos.`);
   }
@@ -2374,7 +2396,7 @@ async function upsertSingleCharShareItem(
   ]);
   const cachedShare = lastShareItemSigCache.get(itemPath);
   if (mode === 'auto' && cachedShare && cachedShare.sig === itemSig) {
-    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, cachedShare.hadOffloaded);
+    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, cachedShare.hadOffloaded, preservedMediaIds);
     return;
   }
 
@@ -2423,10 +2445,10 @@ async function upsertSingleCharShareItem(
         'creating shared character'
       );
     }
-    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, hadPriorOffloadedMedia);
+    await syncCharacterMediaSubcollection(shareScope, offloadedMedia, hadPriorOffloadedMedia, preservedMediaIds);
     lastShareItemSigCache.set(itemPath, {
       sig: itemSig,
-      hadOffloaded: offloadedMedia.length > 0,
+      hadOffloaded: offloadedMedia.length > 0 || preservedMediaIds.length > 0,
     });
   } catch (error) {
     handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, itemPath);
@@ -3169,7 +3191,7 @@ export async function linkCharacterToParty(
     String(rec.payloadJson || '{}'),
     rec.storage === 'cloud' ? { kind: 'user', uid, charId: safeCharId } : undefined
   );
-  const { mainPayloadJson, offloadedMedia } = splitCharacterPayloadForCloud(hydratedPayload);
+  const { mainPayloadJson, offloadedMedia, preservedMediaIds } = splitCharacterPayloadForCloud(hydratedPayload);
   if (utf8ByteLength(mainPayloadJson) > 790000) {
     throw new Error('Character dossier exceeds 790 KB cloud limit even after offloading photos.');
   }
@@ -3194,7 +3216,7 @@ export async function linkCharacterToParty(
   ]);
   const cachedMember = lastPartyMemberSigCache.get(path);
   if (cachedMember && cachedMember.sig === memberSig) {
-    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, cachedMember.hadOffloaded);
+    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, cachedMember.hadOffloaded, preservedMediaIds);
     return;
   }
 
@@ -3239,10 +3261,10 @@ export async function linkCharacterToParty(
         );
       }
     }
-    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, hadPriorOffloadedMedia);
+    await syncCharacterMediaSubcollection(partyScope, offloadedMedia, hadPriorOffloadedMedia, preservedMediaIds);
     lastPartyMemberSigCache.set(path, {
       sig: memberSig,
-      hadOffloaded: offloadedMedia.length > 0,
+      hadOffloaded: offloadedMedia.length > 0 || preservedMediaIds.length > 0,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -6447,8 +6469,11 @@ export function deleteLocalSpaceTimeChar(id: string): SavedSpaceTimeRecord[] {
   return next;
 }
 
-export async function hydrateSpaceTimePayload(payloadJson: string): Promise<string> {
-  return hydrateLocalCharacterPayload(payloadJson);
+export async function hydrateSpaceTimePayload(
+  payloadJson: string,
+  cloudScope?: CloudMediaScope
+): Promise<string> {
+  return hydrateCharacterPayloadMedia(payloadJson, cloudScope);
 }
 
 /** Detect which RPG system a SavedCharacterRecord payloadJson belongs to */

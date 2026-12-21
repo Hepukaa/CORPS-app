@@ -123,6 +123,7 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ label, tipKey, customT
       {/* Mobile tap-to-open bottom sheet card */}
       {tapOpen && (
         <div
+          data-scroll-lock-overlay="true"
           className="fixed inset-0 z-50 bg-black/40 flex items-end justify-center p-3 pb-[calc(4.25rem+env(safe-area-inset-bottom,0px))] sm:hidden"
           {...backdropDismissProps(() => setTapOpen(false))}
         >
