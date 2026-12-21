@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_ST_SURVIVAL,
+  DEFAULT_ST_TIME_CLOCK,
   ST_IMPAIR_LOCS,
   ST_IMPAIR_STATS,
   STActiveCondition,
@@ -38,12 +39,16 @@ import {
   STImpairStatKey,
   STImpairmentMatrix,
   STSurvivalState,
+  STTimeClockState,
+  STTimelineEvent,
   STToxinEntry,
   SpaceTimeCharacter,
   calcSpaceTimeCharacter,
   createBlankSpaceTimeCharacter,
   createEmptyImpairments,
+  formatSTElapsedTime,
   getSTCarryState,
+  makeStId,
   stApplyUmc,
 } from '../engine/spacetimeMath';
 import { CompactNumInput } from './FormFields';
@@ -68,17 +73,49 @@ import {
   getCharacterDamageRuleset,
   getHitLocationDef,
   lookupHitLocationByRoll,
+  resetSpaceTimeTimerKeepDamage,
   resolveIncomingHit,
   revertSpaceTimeHitEntry,
   rollPermanentDamageCheck,
+  tickSpaceTimeTimerOnly,
+  undoSpaceTimeTimeStep,
 } from '../engine/spacetimeRulesEngine';
 
 export interface STTargetCharacterOption {
   id: string;
   name: string;
-  source: 'tab' | 'cloud' | 'local';
+  source: 'tab' | 'cloud' | 'local' | 'party';
   tabId?: string;
+  ownerId?: string;
+  ownerName?: string;
+  partyCode?: string;
+  memberKey?: string;
   character: SpaceTimeCharacter;
+}
+
+export interface STPartyDamageRequestPayload {
+  target: STTargetCharacterOption;
+  sourceLabel: string;
+  hitLocationCode: string;
+  hitLocationName: string;
+  sector: STHitSector;
+  rawDamage: number;
+  damageType: STDamageClass;
+  weaponEffect: STWeaponEffect;
+  specialAmmo: STSpecialAmmo;
+  optionalNeckX4: boolean;
+  quickResults: boolean;
+  ballisticClothSharpThrust: boolean;
+  flamePhase: number | null;
+  manualColShift: number;
+  rollBp: number;
+  rollBr: number;
+  statsToApply: STImpairStatKey[];
+  bpTaken: number;
+  brTaken: number;
+  lethalCode: string;
+  bruiseCode: string;
+  summaryLine: string;
 }
 
 interface SpaceTimeDamageRecoveryPanelProps {
@@ -91,6 +128,7 @@ interface SpaceTimeDamageRecoveryPanelProps {
     target: STTargetCharacterOption,
     updater: (prev: SpaceTimeCharacter) => SpaceTimeCharacter
   ) => void;
+  onSendPartyDamageRequest?: (payload: STPartyDamageRequestPayload) => void | Promise<void>;
   pendingHazardHit?: STHazardDamageResult | null;
   onConsumePendingHazardHit?: () => void;
 }
@@ -169,11 +207,18 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
   onNotify,
   targetCharacters = [],
   onApplyHitToTargetCharacter,
+  onSendPartyDamageRequest,
   pendingHazardHit,
   onConsumePendingHazardHit,
 }) => {
   const activeRuleset = getCharacterDamageRuleset(character);
-  const [panelTab, setPanelTab] = useState<'incoming' | 'deal'>('incoming');
+  const [panelTab, setPanelTab] = useState<'incoming' | 'deal' | 'timeline'>('incoming');
+
+  // ── TIMELINE STATE ────────────────────────────────────────────────────────
+  const [tlStepValue, setTlStepValue] = useState<number>(5);
+  const [tlStepUnit, setTlStepUnit] = useState<'sec' | 'min' | 'hr' | 'day'>('min');
+  const [tlStepHeal, setTlStepHeal] = useState<boolean>(true);
+  const [tlNoteText, setTlNoteText] = useState<string>('');
 
   // ── INCOMING / MY HEALTH STATE ────────────────────────────────────────────
   const [hitSource, setHitSource] = useState<string>('');
@@ -182,7 +227,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
   const [incLocModId, setIncLocModId] = useState<string>('none');
   const [incLastRollNote, setIncLastRollNote] = useState<string>('');
   const [rawDamage, setRawDamage] = useState<number>(18);
-  const [damageType, setDamageType] = useState<STDamageClass>('II');
+  const [damageType, setDamageType] = useState<STDamageClass>('I');
   const [weaponEffect, setWeaponEffect] = useState<STWeaponEffect>('normal');
   const [specialAmmo, setSpecialAmmo] = useState<STSpecialAmmo>('standard');
   const [optionalNeckX4, setOptionalNeckX4] = useState<boolean>(false);
@@ -249,7 +294,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
 
   const [selectedWeaponId, setSelectedWeaponId] = useState<string>('custom');
   const [dealRawDamage, setDealRawDamage] = useState<number>(18);
-  const [dealDamageType, setDealDamageType] = useState<STDamageClass>('II');
+  const [dealDamageType, setDealDamageType] = useState<STDamageClass>('I');
   const [dealWeaponEffect, setDealWeaponEffect] = useState<STWeaponEffect>('normal');
   const [dealSpecialAmmo, setDealSpecialAmmo] = useState<STSpecialAmmo>('standard');
   const [dealSector, setDealSector] = useState<STHitSector>('I');
@@ -602,7 +647,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       locationCode: 'manual',
       locationName: manualNoteLoc.trim() || 'General',
       rawDamage: 0,
-      damageType: 'II',
+      damageType: 'I',
       armorStopped: 0,
       bluntedPoints: 0,
       penetratedDamage: 0,
@@ -678,6 +723,35 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
     const targetName = selectedTargetOption ? selectedTargetOption.name : customTargetName.trim() || 'Target NPC';
     const wpLabel = attackerWeapons.find((w) => w.id === selectedWeaponId)?.label || 'Custom Attack';
     const summaryLine = `${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — ${character.name || 'Attacker'} → ${targetName} (${dealHitRes.location.name}, DV ${dealRawDamage} Type ${dealDamageType}): BP ${dealHitRes.totalBpTaken} [${lEff?.code ?? '0'}] / BR ${dealHitRes.totalBrTaken} [${bEff?.code ?? '0'}]`;
+
+    if (selectedTargetOption?.source === 'party' && onSendPartyDamageRequest) {
+      void onSendPartyDamageRequest({
+        target: selectedTargetOption,
+        sourceLabel: `${character.name || 'Attacker'} — ${wpLabel}`,
+        hitLocationCode: dealHitLocCode,
+        hitLocationName: dealHitRes.location.name,
+        sector: dealSector,
+        rawDamage: dealRawDamage,
+        damageType: dealDamageType,
+        weaponEffect: dealWeaponEffect,
+        specialAmmo: dealSpecialAmmo,
+        optionalNeckX4: dealOptionalNeckX4,
+        quickResults: dealQuickResults,
+        ballisticClothSharpThrust: dealBcSharpThrust,
+        flamePhase: dealFlamePhase,
+        manualColShift: dealManualColShift,
+        rollBp: dealRollBp,
+        rollBr: dealRollBr,
+        statsToApply: [...dealTargetStats],
+        bpTaken: dealHitRes.totalBpTaken,
+        brTaken: dealHitRes.totalBrTaken,
+        lethalCode: lEff?.code ?? '0',
+        bruiseCode: bEff?.code ?? '0',
+        summaryLine,
+      });
+      setDealLog((prev) => [`[SENT TO PARTY] ${summaryLine}`, ...prev].slice(0, 12));
+      return;
+    }
 
     if (selectedTargetOption && onApplyHitToTargetCharacter) {
       onApplyHitToTargetCharacter(selectedTargetOption, (prev) =>
@@ -816,7 +890,7 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
           activity: activityLevel,
         },
         {
-          advanceSurvival: alsoAdvanceSurvival || preset === '8h',
+          advanceSurvival: alsoAdvanceSurvival,
           restingSleep: preset === '8h',
         }
       );
@@ -824,6 +898,101 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
       return res.next;
     });
     onNotify(summaryOut || `Advanced recovery by ${preset}.`);
+  };
+
+  const timeClock: STTimeClockState = character.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const elapsedLabel = formatSTElapsedTime(timeClock.elapsedMin || 0);
+  const snapshotCount = (timeClock.snapshots || []).length;
+
+  const handleTickOnly = (mins: number, label: string) => {
+    onUpdateInPlay((prev) => tickSpaceTimeTimerOnly(prev, mins, label));
+    onNotify(`Clock ticked ${label}`);
+  };
+
+  const handleUndoTime = (snapshotIndex?: number) => {
+    let restored: string | null = null;
+    onUpdateInPlay((prev) => {
+      const res = undoSpaceTimeTimeStep(prev, snapshotIndex);
+      restored = res.restoredLabel;
+      return res.next;
+    });
+    onNotify(restored ? `Reversed time to ${restored}.` : 'No saved time snapshot to undo.');
+  };
+
+  const handleResetTimerKeepDamage = () => {
+    onUpdateInPlay((prev) => resetSpaceTimeTimerKeepDamage(prev));
+    onNotify('Timer reset to T+0m (all injuries, healing, and conditions kept).');
+  };
+
+  const handleCustomTimeStep = () => {
+    const val = Math.max(1, Number(tlStepValue) || 1);
+    const mins =
+      tlStepUnit === 'sec'
+        ? val / 60
+        : tlStepUnit === 'min'
+          ? val
+          : tlStepUnit === 'hr'
+            ? val * 60
+            : val * 1440;
+    const lbl = `+${val}${tlStepUnit === 'sec' ? 's' : tlStepUnit === 'min' ? 'm' : tlStepUnit === 'hr' ? 'h' : 'd'}`;
+    if (!tlStepHeal) {
+      handleTickOnly(mins, lbl);
+      return;
+    }
+    let summaryOut = '';
+    onUpdateInPlay((prev) => {
+      const res = advanceSpaceTimeGlobalTime(
+        prev,
+        derived,
+        mins,
+        {
+          careCondition,
+          trainedCareSkill: trainedSkill,
+          techLevel: recoveryTL,
+          activity: activityLevel,
+        },
+        { advanceSurvival: alsoAdvanceSurvival, label: lbl }
+      );
+      summaryOut = res.summary;
+      return res.next;
+    });
+    onNotify(summaryOut || `Advanced ${lbl}.`);
+  };
+
+  const handleAddTimelineNote = () => {
+    const text = tlNoteText.trim();
+    if (!text) return;
+    const ev: STTimelineEvent = {
+      id: makeStId('tl'),
+      atMin: Math.max(0, Number(timeClock.elapsedMin) || 0),
+      kind: 'note',
+      label: text,
+    };
+    onUpdateInPlay((prev) => {
+      const cc = prev.timeClock || { ...DEFAULT_ST_TIME_CLOCK, timeline: [], snapshots: [] };
+      return { ...prev, timeClock: { ...cc, timeline: [...(cc.timeline || []), ev].slice(-120) } };
+    });
+    setTlNoteText('');
+    onNotify(`Logged timeline event at ${elapsedLabel}.`);
+  };
+
+  const handleDeleteTimelineEvent = (id: string) => {
+    onUpdateInPlay((prev) => {
+      const cc = prev.timeClock || { ...DEFAULT_ST_TIME_CLOCK, timeline: [], snapshots: [] };
+      return { ...prev, timeClock: { ...cc, timeline: (cc.timeline || []).filter((e) => e.id !== id) } };
+    });
+  };
+
+  const handleClearTimeline = () => {
+    onUpdateInPlay((prev) => {
+      const cc = prev.timeClock || { ...DEFAULT_ST_TIME_CLOCK, timeline: [], snapshots: [] };
+      return { ...prev, timeClock: { ...cc, timeline: [] } };
+    });
+    onNotify('Cleared timeline log.');
   };
 
   const wilNow = derived.effectiveAttrs.WIL;
@@ -1012,11 +1181,244 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
             <Crosshair className="w-3.5 h-3.5" />
             Deal Damage (To Target)
           </button>
+          <button
+            type="button"
+            onClick={() => setPanelTab('timeline')}
+            className={`px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${
+ panelTab === 'timeline'
+ ? 'bg-[var(--warn)]/15 border-[var(--warn)] text-[var(--warn)]'
+ : 'bg-[var(--bg-well)] border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+ }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Timeline ({elapsedLabel})
+          </button>
         </div>
         <span className="text-[11px] font-mono text-[var(--ink-muted)]">
           Ruleset: <strong className="text-[var(--ink-main)]">{activeRuleset === 'timelords' ? 'TimeLords 2e (UMC ≤40)' : 'SpaceTime 1988 (UMC ≤30)'}</strong>
         </span>
       </div>
+
+      {/* ════════════════════════════════════════════════════════════════════ */}
+      {/* SUB-TAB 3: TIME CLOCK & EVENT TIMELINE                              */}
+      {/* ════════════════════════════════════════════════════════════════════ */}
+      {panelTab === 'timeline' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          {/* Left: Elapsed Timer, Controls, Undo/Reset & Snapshot Stack */}
+          <div className="xl:col-span-5 border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 space-y-3">
+            <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-2">
+              <h3 className="text-sm font-bold text-[var(--warn)] flex items-center gap-2">
+                <Clock className="w-4 h-4" />
+                Elapsed Timer
+              </h3>
+              <span className="font-mono text-lg font-bold text-[var(--ink-main)]">{elapsedLabel}</span>
+            </div>
+
+            <div className="text-[10.5px] font-mono text-[var(--ink-muted)] bg-[var(--bg-well)] border border-[var(--border-line)] p-2 space-y-0.5">
+              <div>
+                Carried toward next heal:{' '}
+                <span className="text-[var(--accent)]">STA {Math.round((timeClock.staminaCarryMin || 0) * 10) / 10}m</span> ·{' '}
+                <span className="text-[var(--warn)]">BR {Math.round((timeClock.bruiseCarryHr || 0) * 10) / 10}h</span> ·{' '}
+                <span className="text-[var(--danger)]">BP {Math.round((timeClock.lethalCarryDay || 0) * 100) / 100}d</span>
+                {(character.powerBurned || 0) > 0 && (
+                  <>
+                    {' '}· <span className="text-[var(--accent-sec)]">POW {Math.round((timeClock.powerCarryHr || 0) * 10) / 10}h</span>
+                  </>
+                )}
+              </div>
+              <div>
+                Next thresholds: STA {recovery.staminaMinutesPerPoint}m/pt · BR {recovery.bruiseHoursPerPoint}h/pt · BP {recovery.lethalDaysPerPoint}d/pt
+              </div>
+            </div>
+
+            {/* Quick Recovery + Time Advance */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
+                  Advance Time &amp; Recovery
+                </span>
+                <label className="flex items-center gap-1.5 text-[var(--ink-muted)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alsoAdvanceSurvival}
+                    onChange={(e) => setAlsoAdvanceSurvival(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Also tick Sleep/Hunger/Thirst
+                </label>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-[11px]">
+                <button type="button" onClick={() => handlePassTimeHeal('15m')} className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--accent)] font-semibold cursor-pointer">+15m</button>
+                <button type="button" onClick={() => handlePassTimeHeal('1h')} className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--warn)] font-semibold cursor-pointer">+1 hr</button>
+                <button type="button" onClick={() => handlePassTimeHeal('8h')} className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--accent)]/40 text-[var(--accent)] font-semibold cursor-pointer">+8h Sleep</button>
+                <button type="button" onClick={() => handlePassTimeHeal('1d')} className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer">+1 day</button>
+                <button type="button" onClick={() => handlePassTimeHeal('1w')} className="py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ok)] font-semibold cursor-pointer">+1 wk</button>
+              </div>
+            </div>
+
+            {/* Tick Clock Only (Combat / Scenes) */}
+            <div className="space-y-1.5">
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] block">
+                Tick Clock Only (No Healing / No Survival)
+              </span>
+              <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                <button type="button" onClick={() => handleTickOnly(0.1, '+6s')} className="py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer">+6s</button>
+                <button type="button" onClick={() => handleTickOnly(1, '+1m')} className="py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer">+1m</button>
+                <button type="button" onClick={() => handleTickOnly(5, '+5m')} className="py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer">+5m</button>
+                <button type="button" onClick={() => handleTickOnly(15, '+15m')} className="py-1 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer">+15m</button>
+              </div>
+            </div>
+
+            {/* Custom Step */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs bg-[var(--bg-well)] border border-[var(--border-line)] p-2">
+              <span className="text-[10px] uppercase text-[var(--ink-muted)] font-semibold">Custom</span>
+              <CompactNumInput
+                min={1}
+                value={tlStepValue}
+                onChange={(n) => setTlStepValue(Math.max(1, n))}
+                className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1.5 py-1 font-mono text-xs text-[var(--ink-main)]"
+              />
+              <select
+                value={tlStepUnit}
+                onChange={(e) => setTlStepUnit(e.target.value as 'sec' | 'min' | 'hr' | 'day')}
+                className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1.5 py-1 text-xs text-[var(--ink-main)]"
+              >
+                <option value="sec">sec</option>
+                <option value="min">min</option>
+                <option value="hr">hr</option>
+                <option value="day">day</option>
+              </select>
+              <label className="flex items-center gap-1 text-[10px] text-[var(--ink-muted)] cursor-pointer">
+                <input type="checkbox" checked={tlStepHeal} onChange={(e) => setTlStepHeal(e.target.checked)} className="accent-emerald-500" />
+                Heal
+              </label>
+              <button
+                type="button"
+                onClick={handleCustomTimeStep}
+                className="ml-auto px-2.5 py-1 bg-[var(--accent)] text-white font-bold text-[11px] cursor-pointer"
+              >
+                Advance
+              </button>
+            </div>
+
+            {/* Undo / Reverse / Reset Actions */}
+            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[var(--border-line)] text-[11px]">
+              <button
+                type="button"
+                disabled={snapshotCount === 0}
+                onClick={() => handleUndoTime()}
+                className="py-1.5 px-2 border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] font-bold flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer"
+                title="Reverse the last time advance and restore prior injuries, conditions, and carries"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Undo ({snapshotCount})
+              </button>
+              <button
+                type="button"
+                disabled={snapshotCount === 0}
+                onClick={() => handleUndoTime(0)}
+                className="py-1.5 px-2 border border-[var(--warn)]/50 bg-[var(--warn)]/10 text-[var(--warn)] font-bold flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer"
+                title="Rewind character state and timer back to the earliest saved snapshot"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Rewind
+              </button>
+              <button
+                type="button"
+                onClick={handleResetTimerKeepDamage}
+                className="py-1.5 px-2 border border-[var(--border-strong)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] text-[var(--ink-main)] font-bold cursor-pointer"
+                title="Set elapsed timer to 0 without reversing any damage, healing, or conditions"
+              >
+                Reset to 0
+              </button>
+            </div>
+            <p className="text-[10px] text-[var(--ink-muted)] leading-snug">
+              <strong>Undo / Rewind</strong> restores the snapshot (reversing healing &amp; survival ticked during those steps).{' '}
+              <strong>Reset to 0</strong> only zeroes the clock and keeps all current injuries.
+            </p>
+          </div>
+
+          {/* Right: Chronological Timeline Log */}
+          <div className="xl:col-span-7 border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-2">
+              <h3 className="text-sm font-bold text-[var(--ink-main)] flex items-center gap-2">
+                <History className="w-4 h-4 text-[var(--accent)]" />
+                Session Timeline ({(timeClock.timeline || []).length})
+              </h3>
+              {(timeClock.timeline || []).length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearTimeline}
+                  className="text-[11px] text-[var(--danger)] hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" /> Clear Timeline
+                </button>
+              )}
+            </div>
+
+            {/* Add Custom Note */}
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={tlNoteText}
+                onChange={(e) => setTlNoteText(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddTimelineNote()}
+                placeholder={`Log an event at ${elapsedLabel} (e.g. Entered cryo bay, took medkit)...`}
+                className="flex-1 bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1.5 text-xs text-[var(--ink-main)]"
+              />
+              <button
+                type="button"
+                onClick={handleAddTimelineNote}
+                className="px-3 py-1.5 bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-bold text-[var(--ink-main)] cursor-pointer"
+              >
+                + Log
+              </button>
+            </div>
+
+            {/* Event List */}
+            <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+              {(timeClock.timeline || []).length === 0 ? (
+                <div className="text-xs text-[var(--ink-muted)] italic py-6 text-center bg-[var(--bg-well)] border border-[var(--border-line)]">
+                  No timeline events yet. Tick the clock, apply hits, or pass recovery time to build a timestamped log.
+                </div>
+              ) : (
+                [...(timeClock.timeline || [])].reverse().map((ev) => (
+                  <div
+                    key={ev.id}
+                    className={`flex items-start justify-between gap-2 px-2.5 py-1.5 border text-xs ${
+                      ev.kind === 'hit'
+                        ? 'bg-[var(--danger)]/8 border-[var(--danger)]/40'
+                        : ev.kind === 'heal'
+                          ? 'bg-[var(--ok)]/8 border-[var(--ok)]/40'
+                          : ev.kind === 'reset'
+                            ? 'bg-[var(--warn)]/10 border-[var(--warn)]/40'
+                            : 'bg-[var(--bg-well)] border-[var(--border-line)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--bg-card)] border border-[var(--border-line)] text-[var(--accent)]">
+                          {formatSTElapsedTime(ev.atMin)}
+                        </span>
+                        <span className="font-semibold text-[var(--ink-main)]">{ev.label}</span>
+                      </div>
+                      {ev.detail && (
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)] mt-0.5">{ev.detail}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTimelineEvent(ev.id)}
+                      className="text-[var(--ink-muted)] hover:text-[var(--danger)] p-0.5 shrink-0 cursor-pointer"
+                      title="Delete timeline entry"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ════════════════════════════════════════════════════════════════════ */}
       {/* SUB-TAB 2: DEAL DAMAGE (TO TARGET)                                  */}
@@ -1057,9 +1459,17 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                       <option value="custom">Custom Target (Enter BP / BR / WIL / Armor manually)</option>
                       {targetCharacters.map((t) => {
                         const td = calcSpaceTimeCharacter(t.character);
+                        const srcTag =
+                          t.source === 'party'
+                            ? `Party · ${t.ownerName || 'Teammate'}`
+                            : t.source === 'tab'
+                              ? 'Open Tab'
+                              : t.source === 'cloud'
+                                ? 'Cloud'
+                                : 'Local';
                         return (
                           <option key={t.id} value={t.id}>
-                            {t.name} [{t.source === 'tab' ? 'Open Tab' : t.source === 'cloud' ? 'Cloud' : 'Local'}] — BP {td.bodyPoints} / BR {td.bruisePoints} / WIL {td.effectiveAttrs.WIL}
+                            {t.name} [{srcTag}] — BP {td.bodyPoints} / BR {td.bruisePoints} / WIL {td.effectiveAttrs.WIL}
                           </option>
                         );
                       })}
@@ -1512,12 +1922,16 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                 >
                   <Crosshair className="w-4 h-4" />
                   {selectedTargetOption
-                    ? `Apply Injury to Target (${selectedTargetOption.name})`
+                    ? selectedTargetOption.source === 'party'
+                      ? `Send Hit Request to ${selectedTargetOption.name}`
+                      : `Apply Injury to Target (${selectedTargetOption.name})`
                     : `Log Hit vs ${customTargetName.trim() || 'Target NPC'}`}
                 </button>
                 {selectedTargetOption && (
                   <p className="text-[10.5px] text-[var(--ink-muted)] text-center">
-                    Updates {selectedTargetOption.name}&apos;s Impairment Matrix, Broken Bones, and Active Trauma Conditions immediately.
+                    {selectedTargetOption.source === 'party'
+                      ? `Sends a pending damage request to ${selectedTargetOption.ownerName || selectedTargetOption.name}'s sheet & posts to Party Chat.`
+                      : `Updates ${selectedTargetOption.name}'s Impairment Matrix, Broken Bones, and Active Trauma Conditions immediately.`}
                   </p>
                 )}
               </div>
@@ -2784,18 +3198,40 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
               {/* Pass Time / Heal Step Buttons */}
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold flex items-center gap-1.5">
                     Unified Time &amp; Recovery Clock
+                    <span className="font-mono text-[var(--accent)] bg-[var(--bg-well)] border border-[var(--border-line)] px-1.5 py-0.5">
+                      {elapsedLabel}
+                    </span>
                   </span>
-                  <label className="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={alsoAdvanceSurvival}
-                      onChange={(e) => setAlsoAdvanceSurvival(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    Also tick Sleep/Hunger/Thirst
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={snapshotCount === 0}
+                      onClick={() => handleUndoTime()}
+                      className="text-[10px] px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] font-bold disabled:opacity-40 cursor-pointer"
+                      title="Reverse last time step and restore prior state"
+                    >
+                      Undo ({snapshotCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetTimerKeepDamage}
+                      className="text-[10px] px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] font-bold cursor-pointer"
+                      title="Reset elapsed clock to 0 without reversing damage"
+                    >
+                      Reset 0
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={alsoAdvanceSurvival}
+                        onChange={(e) => setAlsoAdvanceSurvival(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      Also tick Sleep/Hunger/Thirst
+                    </label>
+                  </div>
                 </div>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px]">
                   <button

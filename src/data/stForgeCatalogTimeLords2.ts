@@ -257,7 +257,7 @@ export const ST_TIMELORDS_ITEMS_PART2: STForgeItem[] = [
   },
   {
     id: 'tl_sp_girandoni', code: 'TL-SP5', name: 'Girandoni Windbüchse (1779 Air Rifle)', source: 'TimeLords 2e', pageRef: 'p. 99',
-    category: 'firearm_tl_bp', caliber: '11.75mm Air', aimRc: 4, dmgRc: 3, dv: 16, dmgClass: 'II', ia: 1, init: -1,
+    category: 'firearm_tl_bp', caliber: '11.75mm Air', aimRc: 4, dmgRc: 3, dv: 16, dmgClass: 'I', ia: 1, init: -1,
     skill: 'Rifle', massKg: 4.5, bulkSize: 'L (7)', tl: 6, costCr: 1200, clip: '20I', shots: 20, action: 'LA',
     rof: '1/2', hands: '2H', av: 7, bp: 15, notes: 'Austrian military repeating compressed-air rifle; quiet, smokeless, 30 shots per buttstock flask',
   },

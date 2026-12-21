@@ -846,6 +846,72 @@ export const DEFAULT_ST_SURVIVAL: STSurvivalState = {
   toxins: [],
 };
 
+export interface STTimelineEvent {
+  id: string;
+  atMin: number;
+  kind: 'hit' | 'time' | 'heal' | 'condition' | 'note' | 'reset';
+  label: string;
+  detail?: string;
+}
+
+export interface STTimeSnapshot {
+  elapsedMin: number;
+  label: string;
+  staminaLoss: number;
+  drugImpairment: number;
+  powerBurned: number;
+  lethalImpairments: STImpairmentMatrix;
+  bruiseImpairments: STImpairmentMatrix;
+  brokenLocations: Record<STImpairLocKey, boolean>;
+  activeConditions: STActiveCondition[];
+  survival: STSurvivalState;
+  staminaCarryMin: number;
+  bruiseCarryHr: number;
+  lethalCarryDay: number;
+  drugCarryHr: number;
+  powerCarryHr: number;
+  brokenCarryDay?: Record<STImpairLocKey, number>;
+}
+
+export interface STTimeClockState {
+  elapsedMin: number;
+  staminaCarryMin: number;
+  bruiseCarryHr: number;
+  lethalCarryDay: number;
+  drugCarryHr: number;
+  powerCarryHr: number;
+  brokenCarryDay?: Record<STImpairLocKey, number>;
+  timeline: STTimelineEvent[];
+  snapshots: STTimeSnapshot[];
+}
+
+export const DEFAULT_ST_TIME_CLOCK: STTimeClockState = {
+  elapsedMin: 0,
+  staminaCarryMin: 0,
+  bruiseCarryHr: 0,
+  lethalCarryDay: 0,
+  drugCarryHr: 0,
+  powerCarryHr: 0,
+  timeline: [],
+  snapshots: [],
+};
+
+export function formatSTElapsedTime(minutes: number): string {
+  const totalSec = Math.max(0, Math.round((Number(minutes) || 0) * 60));
+  const days = Math.floor(totalSec / 86400);
+  const remAfterDays = totalSec % 86400;
+  const hrs = Math.floor(remAfterDays / 3600);
+  const remAfterHrs = remAfterDays % 3600;
+  const mins = Math.floor(remAfterHrs / 60);
+  const secs = remAfterHrs % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hrs > 0 || days > 0) parts.push(`${hrs}h`);
+  if (mins > 0 || secs === 0) parts.push(`${mins}m`);
+  if (secs > 0) parts.push(`${secs}s`);
+  return `T+${parts.join(' ')}`;
+}
+
 export interface STRollHistoryEntry {
   id: string;
   timestamp: string;
@@ -1054,6 +1120,8 @@ export interface SpaceTimeCharacter {
   combatTracker?: STCombatTrackerState;
   /** Survival & Exposure Tracker (Sleep, Hunger, Thirst, Radiation, Toxins) */
   survival?: STSurvivalState;
+  /** Compounding Elapsed Timer, Carry Remainders, Timeline Log & Undo Snapshots */
+  timeClock?: STTimeClockState;
   /** Click-to-roll 1d20 Roll History Log */
   rollHistory?: STRollHistoryEntry[];
   /** Named Gear Loadout Presets */
@@ -2591,6 +2659,7 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     environment: { ...DEFAULT_ST_ENVIRONMENT },
     combatTracker: { ...DEFAULT_ST_COMBAT_TRACKER },
     survival: { ...DEFAULT_ST_SURVIVAL, toxins: [] },
+    timeClock: { ...DEFAULT_ST_TIME_CLOCK, timeline: [], snapshots: [] },
     rollHistory: [],
     loadoutPresets: [],
     snapshots: [],
@@ -2951,6 +3020,23 @@ export function normalizeSpaceTimeCharacter(
             toxins: Array.isArray(raw.survival.toxins) ? raw.survival.toxins : [],
           }
         : { ...DEFAULT_ST_SURVIVAL, toxins: [] },
+    timeClock:
+      raw.timeClock && typeof raw.timeClock === 'object'
+        ? {
+            elapsedMin: Math.max(0, Number(raw.timeClock.elapsedMin) || 0),
+            staminaCarryMin: Math.max(0, Number(raw.timeClock.staminaCarryMin) || 0),
+            bruiseCarryHr: Math.max(0, Number(raw.timeClock.bruiseCarryHr) || 0),
+            lethalCarryDay: Math.max(0, Number(raw.timeClock.lethalCarryDay) || 0),
+            drugCarryHr: Math.max(0, Number(raw.timeClock.drugCarryHr) || 0),
+            powerCarryHr: Math.max(0, Number(raw.timeClock.powerCarryHr) || 0),
+            brokenCarryDay:
+              raw.timeClock.brokenCarryDay && typeof raw.timeClock.brokenCarryDay === 'object'
+                ? (raw.timeClock.brokenCarryDay as Record<STImpairLocKey, number>)
+                : undefined,
+            timeline: Array.isArray(raw.timeClock.timeline) ? raw.timeClock.timeline.slice(0, 120) : [],
+            snapshots: Array.isArray(raw.timeClock.snapshots) ? raw.timeClock.snapshots.slice(0, 20) : [],
+          }
+        : { ...DEFAULT_ST_TIME_CLOCK, timeline: [], snapshots: [] },
     rollHistory: Array.isArray(raw.rollHistory) ? raw.rollHistory.slice(0, 60) : [],
     loadoutPresets: Array.isArray(raw.loadoutPresets) ? raw.loadoutPresets : [],
     snapshots: Array.isArray(raw.snapshots) ? raw.snapshots.slice(0, 12) : [],
@@ -4406,8 +4492,8 @@ export function corpsTypeToDmgClass(damageType?: string, isBlunt = false): STDam
   const s = (damageType || '').toLowerCase();
   if (s.includes('non-lethal') || s.includes('stun') || s.includes('nl')) return 'V';
   if (s.includes('comb')) return isBlunt ? 'IV' : 'III';
-  if (s.includes('lethal')) return s.includes('cut') || s.includes('pierc') || s.includes('punc') ? 'I' : 'II';
-  return isBlunt ? 'III' : 'II';
+  if (s.includes('lethal')) return s.includes('blunt') || s.includes('crush') || s.includes('blast') ? 'II' : 'I';
+  return isBlunt ? 'III' : 'I';
 }
 
 /** 3G3 p. 81 inverse Aiming RC lookup from CORPS Range Mod */
@@ -4844,8 +4930,12 @@ export function convertForgeBuildToTimeLords(opts: {
         : input.boreMm
           ? `${num(input.boreMm)}mm`
           : 'Std';
+    const rawDmgClass =
+      typeof input.dmgClass === 'string' && ['I', 'II', 'III', 'IV', 'V'].includes(input.dmgClass)
+        ? (input.dmgClass as STDamageClass)
+        : undefined;
     const dmgClass: STDamageClass =
-      category === 'energy' ? 'I' : subTab === 'explosion' ? 'II' : 'II';
+      rawDmgClass || (subTab === 'explosion' ? 'III' : 'I');
     const hands = aimRc >= 4 || massKg >= 2.2 ? '2H' : '1H';
     const bulkStr = String(derived.bulkStr || (massKg < 0.8 ? 'VS' : massKg < 2.2 ? 'S' : massKg < 6 ? 'M' : 'L'));
     const clipMassKg = Math.round(num(derived.extraClipMassKg ?? summary?.extraClipMassKg, massKg * 0.15) * 100) / 100;

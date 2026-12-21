@@ -4621,7 +4621,7 @@ export function subscribeToPartyNotes(
 
 // ── CROSS-PLAYER ACTION REQUESTS (/parties/{partyCode}/action_requests/{id}) ─
 
-export type PartyActionType = 'carry' | 'bandage' | 'stitch' | 'first_aid';
+export type PartyActionType = 'carry' | 'bandage' | 'stitch' | 'first_aid' | 'damage';
 export type PartyActionStatus = 'pending' | 'approved' | 'declined' | 'applied' | 'undone';
 
 export interface PartyActionRequest {

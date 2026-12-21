@@ -33,11 +33,16 @@ import {
   STImpairmentMatrix,
   STSkill,
   STSurvivalState,
+  STTimeClockState,
+  STTimeSnapshot,
+  STTimelineEvent,
   SpaceTimeCharacter,
   STDerived,
   DEFAULT_ST_COMBAT_TRACKER,
   DEFAULT_ST_ENVIRONMENT,
   DEFAULT_ST_SURVIVAL,
+  DEFAULT_ST_TIME_CLOCK,
+  formatSTElapsedTime,
   createDefaultCyberspaceState,
   createEmptyImpairments,
   isSTUnarmedSkill,
@@ -1744,16 +1749,23 @@ export function applySpaceTimeHitToCharacter(
       : null;
 
   const ct = prev.combatTracker || DEFAULT_ST_COMBAT_TRACKER;
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const elapsedAtHit = Math.max(0, Number(curClock.elapsedMin) || 0);
+  const stampStr = elapsedAtHit > 0 ? formatSTElapsedTime(elapsedAtHit) : nowStr;
   const historyEntry: STHitHistoryEntry = {
     id: makeStId('hit'),
-    timestamp: nowStr,
+    timestamp: stampStr,
     turnPhase: `T${ct.turn}·P${ct.phase}`,
     source: meta?.source?.trim() || 'Incoming Attack',
     locationCode: hitRes.location.code,
     locationName: hitRes.location.name,
     sector: meta?.sector,
     rawDamage: meta?.rawDamage ?? hitRes.dmgVsArmor,
-    damageType: meta?.damageType ?? hitRes.bluntedClass ?? 'II',
+    damageType: meta?.damageType ?? hitRes.bluntedClass ?? 'I',
     specialAmmo: meta?.specialAmmo && meta.specialAmmo !== 'standard' ? meta.specialAmmo : undefined,
     armorStopped: hitRes.stoppedByBlunt,
     bluntedPoints: hitRes.bluntedPoints,
@@ -1774,6 +1786,14 @@ export function applySpaceTimeHitToCharacter(
     },
   };
 
+  const timelineEvent: STTimelineEvent = {
+    id: makeStId('tl'),
+    atMin: elapsedAtHit,
+    kind: 'hit',
+    label: `${historyEntry.source} → #${hitRes.location.code} ${hitRes.location.name}`,
+    detail: `Raw ${historyEntry.rawDamage} Class ${historyEntry.damageType} · BP ${hitRes.totalBpTaken} (${lEff?.code ?? '0'}) / BR ${hitRes.totalBrTaken} (${bEff?.code ?? '0'})${newlyBroken ? ' · BROKEN' : ''}`,
+  };
+
   return {
     ...prev,
     lethalImpairments: nextLethal,
@@ -1782,6 +1802,10 @@ export function applySpaceTimeHitToCharacter(
     brokenLocations: nextBroken,
     activeConditions: nextConds,
     hitHistory: [historyEntry, ...(prev.hitHistory || [])].slice(0, 100),
+    timeClock: {
+      ...curClock,
+      timeline: [...(curClock.timeline || []), timelineEvent].slice(-120),
+    },
   };
 }
 
@@ -2959,6 +2983,13 @@ export function advanceSpaceTimeCombatPhase(
     nextConds.push(c);
   }
 
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const nextElapsedMin = Math.round(((curClock.elapsedMin || 0) + elapsedSec / 60) * 10000) / 10000;
+
   return {
     next: {
       ...prev,
@@ -2971,27 +3002,87 @@ export function advanceSpaceTimeCombatPhase(
         heldPhases: turnedOver ? [] : cur.heldPhases,
         consecutiveShots: turnedOver ? 1 : cur.consecutiveShots,
       },
+      timeClock: {
+        ...curClock,
+        elapsedMin: nextElapsedMin,
+      },
     },
     turnedOver,
     alerts,
   };
 }
 
+function makeEmptyBrokenCarry(): Record<STImpairLocKey, number> {
+  return { head: 0, rArm: 0, lArm: 0, torso: 0, rLeg: 0, lLeg: 0, all: 0 };
+}
+
+function captureTimeSnapshot(prev: SpaceTimeCharacter, label: string): STTimeSnapshot {
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  return {
+    elapsedMin: Number(curClock.elapsedMin) || 0,
+    label,
+    staminaLoss: prev.staminaLoss || 0,
+    drugImpairment: prev.drugImpairment || 0,
+    powerBurned: prev.powerBurned || 0,
+    lethalImpairments: cloneImpairMatrix(prev.lethalImpairments),
+    bruiseImpairments: cloneImpairMatrix(prev.bruiseImpairments),
+    brokenLocations: {
+      ...(prev.brokenLocations || {
+        head: false,
+        rArm: false,
+        lArm: false,
+        torso: false,
+        rLeg: false,
+        lLeg: false,
+        all: false,
+      }),
+    },
+    activeConditions: (prev.activeConditions || []).map((c) => ({ ...c })),
+    survival: { ...(prev.survival || DEFAULT_ST_SURVIVAL) },
+    staminaCarryMin: Number(curClock.staminaCarryMin) || 0,
+    bruiseCarryHr: Number(curClock.bruiseCarryHr) || 0,
+    lethalCarryDay: Number(curClock.lethalCarryDay) || 0,
+    drugCarryHr: Number(curClock.drugCarryHr) || 0,
+    powerCarryHr: Number(curClock.powerCarryHr) || 0,
+    brokenCarryDay: { ...(curClock.brokenCarryDay || makeEmptyBrokenCarry()) },
+  };
+}
+
+function formatStepDuration(mins: number): string {
+  if (mins < 1) return `${Math.round(mins * 60)}s`;
+  if (mins < 60) return `${Math.round(mins * 10) / 10}m`;
+  if (mins < 1440) return `${Math.round((mins / 60) * 10) / 10}h`;
+  return `${Math.round((mins / 1440) * 10) / 10}d`;
+}
+
 /**
- * Unified Global Time Advance: recovers Stamina Loss, Bruise, Lethal, Broken Limbs,
- * Drug Impairment, and Burned Power (TL2e: 1 pt per half(Burned POW) hrs; ST: 1 pt/hr),
- * and optionally advances survival clocks (sleep, hunger, thirst) & EF countdowns.
+ * Unified Global Time Advance: compounds elapsed time & fractional recovery carries across small steps,
+ * snapshots prior state for undo/reverse, logs a timeline event, and ONLY ticks survival clocks when
+ * `opts.advanceSurvival === true`.
  */
 export function advanceSpaceTimeGlobalTime(
   prev: SpaceTimeCharacter,
   derived: STDerived,
   minutes: number,
   recoveryOpts?: Partial<STRecoveryInput>,
-  opts?: { advanceSurvival?: boolean; restingSleep?: boolean }
+  opts?: { advanceSurvival?: boolean; restingSleep?: boolean; label?: string }
 ): { next: SpaceTimeCharacter; summary: string } {
-  const mins = Math.max(1, Math.round(minutes));
+  const mins = Math.max(0.05, Number(minutes) || 0);
   const hours = mins / 60;
   const days = mins / 1440;
+  const stepLabel = opts?.label || `+${formatStepDuration(mins)}`;
+
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const snap = captureTimeSnapshot(prev, stepLabel);
+  const nextElapsedMin = Math.round(((Number(curClock.elapsedMin) || 0) + mins) * 10000) / 10000;
 
   const rec = calcRecoveryRates({
     baseCon: derived.effectiveAttrs.CON,
@@ -3015,52 +3106,93 @@ export function advanceSpaceTimeGlobalTime(
     }),
   };
 
-  const staminaHealed = Math.floor(mins / Math.max(1, rec.staminaMinutesPerPoint));
-  const bruisePts = Math.floor(hours / Math.max(0.1, rec.bruiseHoursPerPoint));
-  const lethalPts = Math.floor(days / Math.max(0.1, rec.lethalDaysPerPoint));
+  // Compound fractional recovery carries so 24× "+1 hr" matches "+1 day"
+  const EPS = 1e-6;
+  const staInterval = Math.max(1, rec.staminaMinutesPerPoint);
+  const totalStaMin = (Number(curClock.staminaCarryMin) || 0) + mins;
+  const staminaHealed = Math.floor((totalStaMin + EPS) / staInterval);
+  const nextStaCarry = Math.max(0, totalStaMin - staminaHealed * staInterval);
+
+  const bruiseInterval = Math.max(0.1, rec.bruiseHoursPerPoint);
+  const totalBruiseHr = (Number(curClock.bruiseCarryHr) || 0) + hours;
+  const bruisePts = Math.floor((totalBruiseHr + EPS) / bruiseInterval);
+  const nextBruiseCarry = Math.max(0, totalBruiseHr - bruisePts * bruiseInterval);
+
+  const lethalInterval = Math.max(0.1, rec.lethalDaysPerPoint);
+  const totalLethalDay = (Number(curClock.lethalCarryDay) || 0) + days;
+  const lethalPts = Math.floor((totalLethalDay + EPS) / lethalInterval);
+  const nextLethalCarry = Math.max(0, totalLethalDay - lethalPts * lethalInterval);
+
+  const totalDrugHr = (Number(curClock.drugCarryHr) || 0) + hours;
+  const drugWholeHrs = Math.floor(totalDrugHr + EPS);
+  const nextDrugCarry = Math.max(0, totalDrugHr - drugWholeHrs);
   const drugHealed =
-    Math.floor(hours) > 0 && (prev.drugImpairment || 0) > 0
-      ? Math.max(1, Math.ceil((prev.drugImpairment || 0) * 0.1 * Math.floor(hours)))
+    drugWholeHrs > 0 && (prev.drugImpairment || 0) > 0
+      ? Math.max(1, Math.ceil((prev.drugImpairment || 0) * 0.1 * drugWholeHrs))
       : 0;
 
   // Power recovery: TL2e = 1 pt per (burned * 0.5) hours; ST = 1 pt per hour
   const curBurned = Math.max(0, Math.round(prev.powerBurned || 0));
+  const totalPowerHr = curBurned > 0 ? (Number(curClock.powerCarryHr) || 0) + hours : 0;
   let powerRecovered = 0;
+  let nextPowerCarry = 0;
   if (curBurned > 0) {
     const hrsPerPt = prev.skillCostMode === 'timelords_2e' ? Math.max(0.5, curBurned * 0.5) : 1;
-    powerRecovered = Math.min(curBurned, Math.floor(hours / hrsPerPt));
+    powerRecovered = Math.min(curBurned, Math.floor((totalPowerHr + EPS) / hrsPerPt));
+    nextPowerCarry =
+      powerRecovered >= curBurned ? 0 : Math.max(0, totalPowerHr - powerRecovered * hrsPerPt);
   }
+
+  const nextBrokenCarry: Record<STImpairLocKey, number> = {
+    ...makeEmptyBrokenCarry(),
+    ...(curClock.brokenCarryDay || {}),
+  };
+
+  let actualBruiseHealed = 0;
+  let actualLethalHealed = 0;
+  const unbrokeLocs: string[] = [];
 
   for (const loc of ST_IMPAIR_LOCS) {
     if (bruisePts > 0) {
       for (const st of ST_IMPAIR_STATS) {
         if (nextBruise[loc.key][st] < 0) {
-          nextBruise[loc.key][st] = Math.min(0, nextBruise[loc.key][st] + bruisePts);
+          const before = nextBruise[loc.key][st];
+          nextBruise[loc.key][st] = Math.min(0, before + bruisePts);
+          actualBruiseHealed = Math.max(actualBruiseHealed, nextBruise[loc.key][st] - before);
         }
       }
     }
     let effLethal = lethalPts;
     if (nextBroken[loc.key]) {
-      if (days >= rec.brokenFirstPointDays) {
+      const bankedBroken = (nextBrokenCarry[loc.key] || 0) + days;
+      if (bankedBroken + EPS >= rec.brokenFirstPointDays) {
         nextBroken[loc.key] = false;
-        effLethal = 1 + Math.floor((days - rec.brokenFirstPointDays) / Math.max(0.1, rec.lethalDaysPerPoint));
+        nextBrokenCarry[loc.key] = 0;
+        unbrokeLocs.push(loc.label);
+        effLethal =
+          1 + Math.floor(Math.max(0, bankedBroken - rec.brokenFirstPointDays + EPS) / lethalInterval);
       } else {
+        nextBrokenCarry[loc.key] = bankedBroken;
         effLethal = 0;
       }
+    } else {
+      nextBrokenCarry[loc.key] = 0;
     }
     if (effLethal > 0) {
       for (const st of ST_IMPAIR_STATS) {
         if (nextLethal[loc.key][st] < 0) {
-          nextLethal[loc.key][st] = Math.min(0, nextLethal[loc.key][st] + effLethal);
+          const before = nextLethal[loc.key][st];
+          nextLethal[loc.key][st] = Math.min(0, before + effLethal);
+          actualLethalHealed = Math.max(actualLethalHealed, nextLethal[loc.key][st] - before);
         }
       }
     }
   }
 
-  // Advance survival clocks if requested
+  // Strictly opt-in survival clocks: never tick hunger/thirst/sleep unless explicitly checked
   const curSurv: STSurvivalState = prev.survival || DEFAULT_ST_SURVIVAL;
   let nextSurv = curSurv;
-  if (opts?.advanceSurvival) {
+  if (opts?.advanceSurvival === true) {
     nextSurv = {
       ...curSurv,
       sleepHoursAwake: opts.restingSleep
@@ -3068,6 +3200,11 @@ export function advanceSpaceTimeGlobalTime(
         : Math.round((curSurv.sleepHoursAwake + hours) * 10) / 10,
       hungerHours: Math.round((curSurv.hungerHours + hours) * 10) / 10,
       thirstHours: Math.round((curSurv.thirstHours + hours) * 10) / 10,
+    };
+  } else if (opts?.restingSleep && curSurv.sleepHoursAwake > 0) {
+    nextSurv = {
+      ...curSurv,
+      sleepHoursAwake: 0,
     };
   }
 
@@ -3085,11 +3222,27 @@ export function advanceSpaceTimeGlobalTime(
 
   const parts: string[] = [];
   if (staminaHealed > 0 && prev.staminaLoss > 0) parts.push(`-${Math.min(prev.staminaLoss, staminaHealed)} STA loss`);
-  if (bruisePts > 0) parts.push(`+${bruisePts} Bruise heal`);
-  if (lethalPts > 0) parts.push(`+${lethalPts} Lethal heal`);
+  if (actualBruiseHealed > 0) parts.push(`+${actualBruiseHealed} Bruise heal`);
+  if (actualLethalHealed > 0) parts.push(`+${actualLethalHealed} Lethal heal`);
+  if (unbrokeLocs.length > 0) parts.push(`Unbroke ${unbrokeLocs.join(', ')}`);
   if (powerRecovered > 0) parts.push(`+${powerRecovered} POW recovered`);
   if (drugHealed > 0) parts.push(`-${Math.min(prev.drugImpairment, drugHealed)} Drug`);
+  if (opts?.advanceSurvival === true) parts.push('survival ticked');
 
+  const summary =
+    parts.length > 0
+      ? `${stepLabel} → ${parts.join(' · ')}`
+      : `${stepLabel} (${formatSTElapsedTime(nextElapsedMin)}) — banked toward next healing threshold.`;
+
+  const tlEvent: STTimelineEvent = {
+    id: makeStId('tl'),
+    atMin: nextElapsedMin,
+    kind: parts.some((p) => !p.includes('survival')) ? 'heal' : 'time',
+    label: `Time ${stepLabel}${opts?.restingSleep ? ' (Sleep)' : ''}`,
+    detail: parts.length > 0 ? parts.join(' · ') : 'No recovery threshold reached yet (progress banked)',
+  };
+
+  // Avoid leaking carry when nothing is injured? Keep carries running so compounding always works seamlessly
   return {
     next: {
       ...prev,
@@ -3102,8 +3255,149 @@ export function advanceSpaceTimeGlobalTime(
       brokenLocations: nextBroken,
       activeConditions: nextConds,
       survival: nextSurv,
+      timeClock: {
+        elapsedMin: nextElapsedMin,
+        staminaCarryMin: nextStaCarry,
+        bruiseCarryHr: nextBruiseCarry,
+        lethalCarryDay: nextLethalCarry,
+        drugCarryHr: nextDrugCarry,
+        powerCarryHr: nextPowerCarry,
+        brokenCarryDay: nextBrokenCarry,
+        timeline: [...(curClock.timeline || []), tlEvent].slice(-120),
+        snapshots: (() => {
+          const next = [...(curClock.snapshots || []), snap];
+          return next.length > 20 ? [next[0], ...next.slice(-19)] : next;
+        })(),
+      },
     },
-    summary: parts.length > 0 ? parts.join(' · ') : 'Time advanced (no thresholds reached).',
+    summary,
+  };
+}
+
+/** Tick only the elapsed clock & EF timers (no healing/survival) — useful for tracking combat/scene minutes */
+export function tickSpaceTimeTimerOnly(
+  prev: SpaceTimeCharacter,
+  minutes: number,
+  label?: string
+): SpaceTimeCharacter {
+  const mins = Math.max(0.05, Number(minutes) || 0);
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const stepLabel = label || `+${formatStepDuration(mins)} (Clock)`;
+  const snap = captureTimeSnapshot(prev, stepLabel);
+  const nextElapsedMin = Math.round(((Number(curClock.elapsedMin) || 0) + mins) * 10000) / 10000;
+  const elapsedSec = mins * 60;
+  const nextConds = (prev.activeConditions || []).map((c) => {
+    if (c.kind === 'eventually_fatal' && !c.efStabilized && c.efCountdown) {
+      const rem = parseCountdownToSeconds(c.efCountdown);
+      if (rem !== null) {
+        return { ...c, efCountdown: formatSecondsCompact(Math.max(0, rem - elapsedSec)) };
+      }
+    }
+    return c;
+  });
+  const tlEvent: STTimelineEvent = {
+    id: makeStId('tl'),
+    atMin: nextElapsedMin,
+    kind: 'time',
+    label: stepLabel,
+    detail: 'Timer ticked (no healing or survival applied)',
+  };
+  return {
+    ...prev,
+    activeConditions: nextConds,
+    timeClock: {
+      ...curClock,
+      elapsedMin: nextElapsedMin,
+      timeline: [...(curClock.timeline || []), tlEvent].slice(-120),
+      snapshots: (() => {
+        const next = [...(curClock.snapshots || []), snap];
+        return next.length > 20 ? [next[0], ...next.slice(-19)] : next;
+      })(),
+    },
+  };
+}
+
+/** Reset the elapsed clock & carries to 0 WITHOUT reversing any injuries, healing, or conditions */
+export function resetSpaceTimeTimerKeepDamage(prev: SpaceTimeCharacter): SpaceTimeCharacter {
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const prevElapsed = formatSTElapsedTime(curClock.elapsedMin || 0);
+  const tlEvent: STTimelineEvent = {
+    id: makeStId('tl'),
+    atMin: 0,
+    kind: 'reset',
+    label: `Timer reset to T+0m (from ${prevElapsed})`,
+    detail: 'Kept all current injuries, healing, and conditions',
+  };
+  return {
+    ...prev,
+    timeClock: {
+      elapsedMin: 0,
+      staminaCarryMin: 0,
+      bruiseCarryHr: 0,
+      lethalCarryDay: 0,
+      drugCarryHr: 0,
+      powerCarryHr: 0,
+      brokenCarryDay: makeEmptyBrokenCarry(),
+      timeline: [...(curClock.timeline || []), tlEvent].slice(-120),
+      snapshots: [],
+    },
+  };
+}
+
+/** Undo/Reverse time back to a saved snapshot (default: most recent step; pass 0 to rewind to earliest) */
+export function undoSpaceTimeTimeStep(
+  prev: SpaceTimeCharacter,
+  snapshotIndex?: number
+): { next: SpaceTimeCharacter; restoredLabel: string | null } {
+  const curClock: STTimeClockState = prev.timeClock || {
+    ...DEFAULT_ST_TIME_CLOCK,
+    timeline: [],
+    snapshots: [],
+  };
+  const snaps = curClock.snapshots || [];
+  if (snaps.length === 0) return { next: prev, restoredLabel: null };
+  const idx =
+    snapshotIndex === undefined
+      ? snaps.length - 1
+      : Math.max(0, Math.min(snaps.length - 1, snapshotIndex));
+  const target = snaps[idx];
+  const remainingSnaps = snaps.slice(0, idx);
+  const prunedTimeline = (curClock.timeline || []).filter((e) => e.atMin <= target.elapsedMin);
+  const nextLethal = cloneImpairMatrix(target.lethalImpairments);
+  const nextBruise = cloneImpairMatrix(target.bruiseImpairments);
+  return {
+    next: {
+      ...prev,
+      staminaLoss: target.staminaLoss,
+      drugImpairment: target.drugImpairment,
+      powerBurned: target.powerBurned,
+      lethalImpairments: nextLethal,
+      bruiseImpairments: nextBruise,
+      impairments: sumImpairMatrices(nextLethal, nextBruise),
+      brokenLocations: { ...target.brokenLocations },
+      activeConditions: target.activeConditions.map((c) => ({ ...c })),
+      survival: { ...target.survival },
+      timeClock: {
+        elapsedMin: target.elapsedMin,
+        staminaCarryMin: target.staminaCarryMin,
+        bruiseCarryHr: target.bruiseCarryHr,
+        lethalCarryDay: target.lethalCarryDay,
+        drugCarryHr: target.drugCarryHr,
+        powerCarryHr: target.powerCarryHr,
+        brokenCarryDay: { ...(target.brokenCarryDay || makeEmptyBrokenCarry()) },
+        timeline: prunedTimeline,
+        snapshots: remainingSnaps,
+      },
+    },
+    restoredLabel: `${formatSTElapsedTime(target.elapsedMin)} (undid ${target.label})`,
   };
 }
 

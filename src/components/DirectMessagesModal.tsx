@@ -136,6 +136,14 @@ function summarizeActionRequestPayload(req: PartyActionRequest): string {
       if (mass > 0) parts.push(`${Math.round(mass * 10) / 10} kg`);
       return parts.join(' · ') || 'Carry request';
     }
+    if (req.actionType === 'damage') {
+      const sys = parsed.system === 'spacetime' ? 'SpaceTime' : 'CORPS';
+      const summary = typeof parsed.summaryLine === 'string' ? parsed.summaryLine : '';
+      if (summary) return `[${sys}] ${summary}`;
+      const loc = typeof parsed.locLabel === 'string' ? parsed.locLabel : typeof parsed.hitLocationName === 'string' ? parsed.hitLocationName : 'Hit';
+      const dv = Number(parsed.rawDamage ?? parsed.rawDv ?? 0);
+      return `[${sys}] ${loc} · DV ${dv}`;
+    }
     const loc = typeof parsed.woundLocation === 'string' ? parsed.woundLocation : '';
     const woundId = typeof parsed.woundId === 'string' ? parsed.woundId : '';
     const note = typeof parsed.note === 'string' ? parsed.note : '';
@@ -145,7 +153,7 @@ function summarizeActionRequestPayload(req: PartyActionRequest): string {
     if (note) parts.push(note);
     return parts.join(' · ') || 'Medical / First Aid treatment';
   } catch {
-    return req.actionType === 'carry' ? 'Carry request' : 'Medical treatment';
+    return req.actionType === 'carry' ? 'Carry request' : req.actionType === 'damage' ? 'Incoming hit / damage' : 'Medical treatment';
   }
 }
 
@@ -153,6 +161,8 @@ function actionTypeLabel(t: PartyActionRequest['actionType']): string {
   switch (t) {
     case 'carry':
       return 'Carry / Lift';
+    case 'damage':
+      return 'Incoming Hit';
     case 'bandage':
       return 'Bandage Wound';
     case 'stitch':

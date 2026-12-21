@@ -112,9 +112,12 @@ import {
   CharEquipmentItem,
   CharPowerEntry,
   CorpsCharacter,
+  HitLocKey,
+  applyCorpsHitToLocation,
   calcCharacter,
   makeDefaultCharacter,
   normalizeTraitCostMod,
+  parseToughnessAndPainTraits,
   resolveAgingConfig,
   resolveArmorSoak,
   sanitizeEquipmentAmmo,
@@ -240,6 +243,7 @@ import {
   clearCharSharePresence,
   clearPartyPresence,
   createCharShare,
+  createPartyActionRequest,
   createSharedCollection,
   deleteCharShare,
   SavedEabaRecord,
@@ -352,12 +356,23 @@ import { ConversionsView } from './components/ConversionsView';
 import type { EabaCharacter } from './engine/eabaConverter';
 import {
   SpaceTimeCharacter,
+  STDamageClass,
+  STImpairStatKey,
   calcSpaceTimeCharacter,
   convertForgeBuildToTimeLords,
   convertSavedBuildToTimeLords,
   createBlankSpaceTimeCharacter,
   normalizeSpaceTimeCharacter,
 } from './engine/spacetimeMath';
+import {
+  STHitSector,
+  STSpecialAmmo,
+  STWeaponEffect,
+  applySpaceTimeHitToCharacter,
+  resolveIncomingHit,
+  revertSpaceTimeHitEntry,
+} from './engine/spacetimeRulesEngine';
+import type { STPartyDamageRequestPayload } from './components/SpaceTimeDamageRecoveryPanel';
 import { CharacterTabSession } from './components/CharacterSheetPopovers';
 import {
   buildSyncedDiscordBuildsPayload,
@@ -2661,6 +2676,307 @@ function WorkbenchApp() {
     return Boolean(updatedChar);
   };
 
+  // Store prior damage state locally by request ID so Undo restores exact pre-hit state
+  const damageUndoRef = useRef<Map<string, { system: 'corps'; locKey: HitLocKey; prevLoc: any } | { system: 'spacetime'; hitEntryId: string }>>(new Map());
+
+  const handleSendCorpsPartyDamageRequest = async (payload: {
+    partyCode: string;
+    targetUid: string;
+    targetCharId: string;
+    targetCharName: string;
+    sourceCharId: string;
+    sourceCharName: string;
+    weaponName: string;
+    locKey: HitLocKey;
+    locLabel: string;
+    rawDv: number;
+    damageMode: 'lethal' | 'non_lethal' | 'combination';
+    ammoMode: 'normal' | 'ap' | 'hp';
+    summaryLine: string;
+  }) => {
+    if (!user) {
+      showToast('Sign in with Google first to send damage requests to party teammates.');
+      return;
+    }
+    try {
+      const senderName = user.displayName || user.email?.split('@')[0] || 'Player';
+      await createPartyActionRequest(payload.partyCode, {
+        actionType: 'damage',
+        requesterUid: user.uid,
+        requesterName: senderName,
+        requesterCharId: sanitizeCharDocId(payload.sourceCharId || 'attacker'),
+        requesterCharName: payload.sourceCharName,
+        targetUid: payload.targetUid,
+        targetCharId: sanitizeCharDocId(payload.targetCharId),
+        targetCharName: payload.targetCharName,
+        skillName: payload.weaponName.slice(0, 64),
+        skillLevel: 0,
+        customMessage: `${payload.sourceCharName} hit ${payload.targetCharName} (${payload.locLabel}, DV ${payload.rawDv})`.slice(0, 500),
+        payloadJson: JSON.stringify({ system: 'corps', ...payload }),
+        status: 'pending',
+      });
+      await sendPartyChatMessage(payload.partyCode, {
+        senderUid: user.uid,
+        senderName,
+        kind: 'roll',
+        text: `[HIT REQUEST] ${payload.summaryLine}`,
+      }).catch(() => {});
+      showToast(`Sent hit request to ${payload.targetCharName} (awaiting owner approval).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to send party hit request.');
+    }
+  };
+
+  const handleSendSpaceTimePartyDamageRequest = async (p: STPartyDamageRequestPayload) => {
+    if (!user) {
+      showToast('Sign in with Google first to send damage requests to party teammates.');
+      return;
+    }
+    const partyCode = p.target.partyCode || activePartyCode;
+    if (!partyCode || !p.target.ownerId) {
+      showToast('Join a party first to damage a teammate.');
+      return;
+    }
+    try {
+      const senderName = user.displayName || user.email?.split('@')[0] || 'Player';
+      await createPartyActionRequest(partyCode, {
+        actionType: 'damage',
+        requesterUid: user.uid,
+        requesterName: senderName,
+        requesterCharId: sanitizeCharDocId(spaceTimeChar.id || 'attacker'),
+        requesterCharName: spaceTimeChar.name || 'Operative',
+        targetUid: p.target.ownerId,
+        targetCharId: sanitizeCharDocId(p.target.memberKey || p.target.id),
+        targetCharName: p.target.name,
+        skillName: p.sourceLabel.slice(0, 64),
+        skillLevel: 0,
+        customMessage: `${p.sourceLabel} → ${p.target.name} (#${p.hitLocationCode} ${p.hitLocationName}, DV ${p.rawDamage} Class ${p.damageType})`.slice(0, 500),
+        payloadJson: JSON.stringify({
+          system: 'spacetime',
+          sourceLabel: p.sourceLabel,
+          hitLocationCode: p.hitLocationCode,
+          hitLocationName: p.hitLocationName,
+          sector: p.sector,
+          rawDamage: p.rawDamage,
+          damageType: p.damageType,
+          weaponEffect: p.weaponEffect,
+          specialAmmo: p.specialAmmo,
+          optionalNeckX4: p.optionalNeckX4,
+          quickResults: p.quickResults,
+          ballisticClothSharpThrust: p.ballisticClothSharpThrust,
+          flamePhase: p.flamePhase,
+          manualColShift: p.manualColShift,
+          rollBp: p.rollBp,
+          rollBr: p.rollBr,
+          statsToApply: p.statsToApply,
+          summaryLine: p.summaryLine,
+        }),
+        status: 'pending',
+      });
+      await sendPartyChatMessage(partyCode, {
+        senderUid: user.uid,
+        senderName,
+        kind: 'roll',
+        text: `[HIT REQUEST] ${p.summaryLine}`,
+      }).catch(() => {});
+      showToast(`Sent SpaceTime hit request to ${p.target.name} (awaiting owner approval).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to send SpaceTime party hit request.');
+    }
+  };
+
+  const applyDamageRequestToMyCharacter = async (
+    req: PartyActionRequest,
+    revert: boolean
+  ): Promise<boolean> => {
+    if (!user) return false;
+    let payload: Record<string, any> = {};
+    try {
+      payload = JSON.parse(req.payloadJson || '{}');
+    } catch {
+      return false;
+    }
+
+    if (payload.system === 'spacetime') {
+      const applySt = (ch: SpaceTimeCharacter): SpaceTimeCharacter => {
+        if (revert) {
+          const saved = damageUndoRef.current.get(req.id);
+          if (saved && saved.system === 'spacetime') {
+            return revertSpaceTimeHitEntry(ch, saved.hitEntryId);
+          }
+          return ch;
+        }
+        const td = calcSpaceTimeCharacter(ch);
+        const hitRes = resolveIncomingHit(ch, td, {
+          hitLocationCode: String(payload.hitLocationCode || '11'),
+          rawDamage: Number(payload.rawDamage) || 0,
+          damageType: (payload.damageType || 'I') as STDamageClass,
+          weaponEffect: (payload.weaponEffect || 'normal') as STWeaponEffect,
+          specialAmmo: (payload.specialAmmo || 'standard') as STSpecialAmmo,
+          optionalNeckX4: Boolean(payload.optionalNeckX4),
+          quickResults: Boolean(payload.quickResults),
+          ballisticClothSharpThrust: Boolean(payload.ballisticClothSharpThrust),
+          flamePhase: typeof payload.flamePhase === 'number' ? payload.flamePhase : null,
+          manualColShift: Number(payload.manualColShift) || 0,
+          rollBp: Number(payload.rollBp) || 5,
+          rollBr: Number(payload.rollBr) || 5,
+        });
+        const stats = Array.isArray(payload.statsToApply) && payload.statsToApply.length > 0
+          ? (payload.statsToApply as STImpairStatKey[])
+          : hitRes.location.affectedStats;
+        const next = applySpaceTimeHitToCharacter(ch, hitRes, stats, {
+          source: String(payload.sourceLabel || `${req.requesterCharName} (Party Hit)`),
+          sector: payload.sector as STHitSector | undefined,
+          specialAmmo: payload.specialAmmo as STSpecialAmmo | undefined,
+          targetWil: td.effectiveAttrs.WIL,
+          rawDamage: Number(payload.rawDamage) || 0,
+          damageType: (payload.damageType || 'I') as STDamageClass,
+        });
+        const newestId = next.hitHistory?.[0]?.id;
+        if (newestId) {
+          damageUndoRef.current.set(req.id, { system: 'spacetime', hitEntryId: newestId });
+        }
+        return next;
+      };
+
+      let updatedSt: SpaceTimeCharacter | null = null;
+      setStCharTabs((prev) =>
+        prev.map((t) => {
+          if (t.recordId === req.targetCharId || t.character.id === req.targetCharId) {
+            updatedSt = applySt(t.character);
+            return { ...t, character: updatedSt, dirty: true };
+          }
+          return t;
+        })
+      );
+      const existingCloudSt = cloudSpaceTimeChars.find((c) => c.id === req.targetCharId);
+      if (existingCloudSt) {
+        let base: SpaceTimeCharacter | null = updatedSt;
+        if (!base) {
+          try {
+            base = applySt(normalizeSpaceTimeCharacter(JSON.parse(existingCloudSt.payloadJson)));
+          } catch {
+            base = null;
+          }
+        }
+        if (base) {
+          try {
+            await handleSaveSpaceTimeToCloud(base);
+            return true;
+          } catch {
+            // ignore cloud save failure
+          }
+        }
+      }
+      return Boolean(updatedSt);
+    }
+
+    // CORPS target damage
+    const locKey = (payload.locKey || 'torso') as HitLocKey;
+    const applyCorps = (ch: CorpsCharacter): CorpsCharacter => {
+      if (revert) {
+        const saved = damageUndoRef.current.get(req.id);
+        if (saved && saved.system === 'corps') {
+          return {
+            ...ch,
+            hitLocs: { ...ch.hitLocs, [saved.locKey]: saved.prevLoc },
+          };
+        }
+        return ch;
+      }
+      const td = calcCharacter(ch);
+      const tRow = td.hitLocRows.find((r) => r.key === locKey);
+      const curLoc = ch.hitLocs[locKey] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      damageUndoRef.current.set(req.id, { system: 'corps', locKey, prevLoc: { ...curLoc } });
+      const { toughnessMult, painToleranceIgnore } = parseToughnessAndPainTraits(
+        ch.advDisads || [],
+        td.attrApt.WIL
+      );
+      const dmgMode =
+        payload.damageMode === 'non_lethal' || payload.damageMode === 'combination'
+          ? payload.damageMode
+          : 'lethal';
+      const ammoMode =
+        payload.ammoMode === 'ap' || payload.ammoMode === 'hp' ? payload.ammoMode : 'normal';
+      const res = applyCorpsHitToLocation(curLoc, locKey, {
+        rawDv: Number(payload.rawDv) || 0,
+        isLethal: dmgMode !== 'non_lethal',
+        damageMode: dmgMode,
+        ammoMode,
+        soak: tRow?.soak ?? 0,
+        bt: tRow?.bt ?? 0,
+        toughnessMult,
+        painToleranceIgnore,
+      });
+      return {
+        ...ch,
+        hitLocs: { ...ch.hitLocs, [locKey]: res.next },
+        journal: [
+          {
+            id: makeSafeId('jrn'),
+            date: new Date().toLocaleDateString(),
+            title: `Hit by ${req.requesterCharName} (${payload.weaponName || 'Attack'})`,
+            notes: `${payload.locLabel || locKey}: ${res.summary}`,
+            apDelta: 0,
+            spDelta: 0,
+            aspDelta: 0,
+            bankDelta: 0,
+            incomeDelta: 0,
+            goodsDelta: 0,
+          },
+          ...(ch.journal || []),
+        ],
+      };
+    };
+
+    let updatedCorps: CorpsCharacter | null = null;
+    setCharTabs((prev) =>
+      prev.map((t) => {
+        if (t.kind === 'own' && (t.recordId === req.targetCharId || t.character.id === req.targetCharId)) {
+          updatedCorps = applyCorps(t.character);
+          return { ...t, character: updatedCorps, dirty: true };
+        }
+        return t;
+      })
+    );
+    const existingCloud = cloudChars.find((c) => c.id === req.targetCharId);
+    if (existingCloud) {
+      let base: CorpsCharacter | null = updatedCorps;
+      if (!base) {
+        try {
+          base = applyCorps(JSON.parse(existingCloud.payloadJson) as CorpsCharacter);
+        } catch {
+          base = null;
+        }
+      }
+      if (base) {
+        const nextRec: SavedCharacterRecord = {
+          ...existingCloud,
+          payloadJson: JSON.stringify(base),
+          updatedAtMs: Date.now(),
+        };
+        try {
+          const saved = await saveCloudCharacter(user.uid, nextRec, true);
+          setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+          const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+          if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+            void syncCharacterToMySharesAndParties(
+              user.uid,
+              ownerAlias,
+              saved,
+              myCharShares,
+              joinedPartyCodes
+            ).catch(() => {});
+          }
+          return true;
+        } catch (err) {
+          console.error('Failed saving damage action update:', err);
+        }
+      }
+    }
+    return Boolean(updatedCorps);
+  };
+
   // Auto-reconcile direct ('applied') medical actions performed under 'allow' policy (exactly once per request)
   useEffect(() => {
     if (!user?.uid || activePartyActionRequests.length === 0) return;
@@ -2669,6 +2985,7 @@ function WorkbenchApp() {
         r.targetUid === user.uid &&
         r.status === 'applied' &&
         r.actionType !== 'carry' &&
+        r.actionType !== 'damage' &&
         !reconciledReqIdsRef.current.has(r.id)
     );
     if (directApplied.length === 0) return;
@@ -2723,6 +3040,8 @@ function WorkbenchApp() {
           itemsJson: String(p.itemsJson || '[]'),
           totalCarriedMassKg: Number(p.totalCarriedMassKg) || 0,
         });
+      } else if (req.actionType === 'damage') {
+        await applyDamageRequestToMyCharacter(req, false);
       } else {
         await applyMedicalRequestToMyCharacter(req, false);
       }
@@ -2746,6 +3065,8 @@ function WorkbenchApp() {
     try {
       if (req.actionType === 'carry') {
         await deletePartyCarry(req.partyId, makePartyCarryId(req.requesterCharId, req.targetCharId));
+      } else if (req.actionType === 'damage') {
+        await applyDamageRequestToMyCharacter(req, true);
       } else {
         await applyMedicalRequestToMyCharacter(req, true);
       }
@@ -5590,6 +5911,34 @@ function WorkbenchApp() {
             onOpenDmWithUser={handleOpenDmWithUser}
             onOpenPartyChat={() => openCommsModal('party', null)}
             onUndoActionRequest={handleUndoActionRequest}
+            onSendPartyDamageRequest={handleSendCorpsPartyDamageRequest}
+            onApplyDamageToSavedCharacter={async (recordId, updated) => {
+              setCharTabs((prev) =>
+                prev.map((t) =>
+                  t.kind === 'own' && (t.recordId === recordId || t.character.id === recordId)
+                    ? { ...t, character: updated, dirty: true }
+                    : t
+                )
+              );
+              const existingCloud = cloudChars.find((c) => c.id === recordId);
+              if (existingCloud && user) {
+                const saved = await saveCloudCharacter(
+                  user.uid,
+                  { ...existingCloud, payloadJson: JSON.stringify(updated), updatedAtMs: Date.now() },
+                  true
+                );
+                setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+              } else {
+                const existingLocal = localChars.find((c) => c.id === recordId);
+                if (existingLocal) {
+                  await upsertLocalCharacterAsync({
+                    ...existingLocal,
+                    payloadJson: JSON.stringify(updated),
+                    updatedAtMs: Date.now(),
+                  });
+                }
+              }
+            }}
             onOpenOwnCharacter={handleOpenOwnCharacterFromParty}
             onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
             onShareRollToParty={
@@ -5692,6 +6041,10 @@ function WorkbenchApp() {
             savedEabaRecords={allEabaRecords}
             onSaveEabaCharacter={handleSaveEabaCharacter}
             onDeleteEabaRecord={handleDeleteEabaRecord}
+            activePartyMembers={activePartyMembers}
+            activePartyCode={activePartyCode}
+            currentUserUid={user?.uid || null}
+            onSendPartyDamageRequest={handleSendSpaceTimePartyDamageRequest}
             onConvertToCorps={(corpsConv, report) => {
               const newTabId = makeSafeId('tab');
               setCharTabs((prev) => [

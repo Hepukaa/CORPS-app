@@ -188,7 +188,7 @@ export function forgeItemToSpaceTimeEntry(it: STForgeItem): STSheetItemTarget {
         aimRc: it.aimRc ?? 3,
         dmgRc: it.dmgRc ?? 3,
         dv: it.dv ?? 10,
-        dmgClass: it.dmgClass || 'II',
+        dmgClass: it.dmgClass || 'I',
         ia: it.ia ?? 0,
         init: it.init ?? 0,
         skill: it.skill || 'Rifle',

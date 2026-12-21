@@ -62,6 +62,7 @@ import {
   STCarryState,
   STCharSnapshot,
   STContactEntry,
+  STDamageClass,
   STDisadCategory,
   STEnhancementItem,
   STGearItem,
@@ -128,6 +129,7 @@ import {
   SavedCharacterRecord,
   SavedEabaRecord,
   SavedSpaceTimeRecord,
+  SharedCharacterSnapshot,
   deleteLocalSpaceTimeChar,
   hydrateSpaceTimePayload,
   loadLocalSpaceTimeChars,
@@ -145,7 +147,11 @@ import {
 } from '../utils/formatters';
 import { useStickyPortraitFitMode } from '../utils/portraitFit';
 import { PortraitLightboxModal } from './PortraitLightboxModal';
-import { SpaceTimeDamageRecoveryPanel, type STTargetCharacterOption } from './SpaceTimeDamageRecoveryPanel';
+import {
+  SpaceTimeDamageRecoveryPanel,
+  type STPartyDamageRequestPayload,
+  type STTargetCharacterOption,
+} from './SpaceTimeDamageRecoveryPanel';
 import { SpaceTimeCyberspacePanel } from './SpaceTimeCyberspacePanel';
 import { SpaceTimePlayHelpersPanel } from './SpaceTimePlayHelpersPanel';
 import { SystemConverterModal } from './SystemConverterModal';
@@ -190,6 +196,10 @@ interface SpaceTimeSheetViewProps {
   savedEabaRecords?: SavedEabaRecord[];
   onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
   onDeleteEabaRecord?: (id: string, storage?: 'local' | 'cloud') => Promise<void> | void;
+  activePartyMembers?: SharedCharacterSnapshot[];
+  activePartyCode?: string | null;
+  currentUserUid?: string | null;
+  onSendPartyDamageRequest?: (payload: STPartyDamageRequestPayload) => void | Promise<void>;
 }
 
 type STSubTab = 'sheet' | 'equipment' | 'play' | 'roster';
@@ -432,6 +442,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   savedEabaRecords = [],
   onSaveEabaCharacter,
   onDeleteEabaRecord,
+  activePartyMembers = [],
+  activePartyCode = null,
+  currentUserUid = null,
+  onSendPartyDamageRequest,
 }) => {
   const [subTab, setSubTab] = useState<STSubTab>('sheet');
   const [playSubMode, setPlaySubMode] = useState<STPlaySubMode>('combat');
@@ -1835,8 +1849,38 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
         // ignore malformed saved record
       }
     }
+    for (const m of activePartyMembers || []) {
+      if (!m?.payloadJson) continue;
+      if (currentUserUid && m.ownerId === currentUserUid) continue;
+      if (seenIds.has(m.id) || (m.parentId && seenIds.has(m.parentId))) continue;
+      try {
+        const raw = JSON.parse(m.payloadJson);
+        const isSt =
+          raw &&
+          typeof raw === 'object' &&
+          ('lethalImpairments' in raw ||
+            'bruiseImpairments' in raw ||
+            'skillCostMode' in raw ||
+            ('rangedWeapons' in raw && !('hitLocs' in raw)));
+        if (!isSt) continue;
+        const parsed = normalizeSpaceTimeCharacter(raw);
+        seenIds.add(m.id);
+        list.push({
+          id: m.id,
+          name: parsed.name || m.name || 'Party Operative',
+          source: 'party',
+          ownerId: m.ownerId,
+          ownerName: m.ownerName,
+          partyCode: activePartyCode || undefined,
+          memberKey: m.parentId || m.id,
+          character: parsed,
+        });
+      } catch {
+        // ignore non-SpaceTime or malformed party snapshot
+      }
+    }
     return list;
-  }, [stTabs, activeStTabId, combinedRosterRecords, character.id]);
+  }, [stTabs, activeStTabId, combinedRosterRecords, character.id, activePartyMembers, activePartyCode, currentUserUid]);
 
   const handleApplyHitToTargetCharacter = (
     target: STTargetCharacterOption,
@@ -1944,7 +1988,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           aimRc: 2,
           dmgRc: 2,
           dv: customDv,
-          dmgClass: 'II',
+          dmgClass: 'I',
           ia: 0,
           init: 0,
           skill: 'Pistol',
@@ -4812,7 +4856,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
               )}
 
               {/* Aligned Skills Grid (Bounded scrollable box so large skill lists scroll cleanly instead of stretching page) */}
-              <div className="overflow-x-auto max-h-[460px] overflow-y-auto flex-1">
+              <div className="overflow-x-auto flex-1">
                 <table className="w-full border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
@@ -7493,8 +7537,26 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
 
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num border-t border-[var(--border-line)] pt-1">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                            <span>
-                              DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}{w.dmgClass}</strong>
+                            <span className="inline-flex items-center gap-0.5">
+                              DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}</strong>
+                              <select
+                                value={w.dmgClass}
+                                title="Damage Class (I–V)"
+                                onChange={(e) => {
+                                  const cls = e.target.value as STDamageClass;
+                                  updateChar((p) => ({
+                                    ...p,
+                                    rangedWeapons: p.rangedWeapons.map((x) =>
+                                      x.id === w.id ? { ...x, dmgClass: cls } : x
+                                    ),
+                                  }), true);
+                                }}
+                                className="bg-[var(--bg-well)] border border-[var(--border-line)] text-[10px] font-bold text-[var(--danger)] px-0.5 py-0 cursor-pointer"
+                              >
+                                {(['I', 'II', 'III', 'IV', 'V'] as STDamageClass[]).map((c) => (
+                                  <option key={c} value={c}>{c}</option>
+                                ))}
+                              </select>
                             </span>
                             <span>RC <strong>{w.aimRc}/{w.dmgRc}</strong></span>
                             <span>
@@ -7712,8 +7774,26 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num border-t border-[var(--border-line)] pt-1">
-                          <span title="STR ±2 UMC/pt & 2H +10 UMC (×1.5 DV) applied via UMC per TL2e p. 70 / 3G3 p. 67">
-                            Live DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}{w.dmgClass}</strong>
+                          <span className="inline-flex items-center gap-0.5" title="STR ±2 UMC/pt & 2H +10 UMC (×1.5 DV) applied via UMC per TL2e p. 70 / 3G3 p. 67">
+                            Live DV <strong className="text-[var(--danger)]">{st ? st.effectiveDv : w.dv}</strong>
+                            <select
+                              value={w.dmgClass}
+                              title="Damage Class (I–V)"
+                              onChange={(e) => {
+                                const cls = e.target.value as STDamageClass;
+                                updateChar((p) => ({
+                                  ...p,
+                                  hthWeapons: p.hthWeapons.map((x) =>
+                                    x.id === w.id ? { ...x, dmgClass: cls } : x
+                                  ),
+                                }), true);
+                              }}
+                              className="bg-[var(--bg-well)] border border-[var(--border-line)] text-[10px] font-bold text-[var(--danger)] px-0.5 py-0 cursor-pointer"
+                            >
+                              {(['I', 'II', 'III', 'IV', 'V'] as STDamageClass[]).map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
+                            </select>
                             {st?.effectiveDvSecondary !== undefined && ` / ${st.effectiveDvSecondary}${w.dmgClassSecondary || w.dmgClass}`}
                             <span className="text-[9.5px] text-[var(--ink-muted)]"> (base {w.dv})</span>
                           </span>
@@ -8059,6 +8139,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             onNotify={onNotify}
             targetCharacters={damageTargetCharacters}
             onApplyHitToTargetCharacter={handleApplyHitToTargetCharacter}
+            onSendPartyDamageRequest={onSendPartyDamageRequest}
             pendingHazardHit={pendingHazardHit}
             onConsumePendingHazardHit={() => setPendingHazardHit(null)}
           />

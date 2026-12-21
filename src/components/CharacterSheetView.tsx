@@ -66,6 +66,7 @@ import {
   EquipSlot,
   HIT_LOCATION_META,
   HitLocKey,
+  HitLocationDamage,
   PresencePrivacy,
   SurvivalTrackerState,
   TRAIT_MOD_TARGET_META,
@@ -241,6 +242,22 @@ interface CharacterSheetViewProps {
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
   onOpenPartyChat?: () => void;
   onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
+  onSendPartyDamageRequest?: (payload: {
+    partyCode: string;
+    targetUid: string;
+    targetCharId: string;
+    targetCharName: string;
+    sourceCharId: string;
+    sourceCharName: string;
+    weaponName: string;
+    locKey: HitLocKey;
+    locLabel: string;
+    rawDv: number;
+    damageMode: 'lethal' | 'non_lethal' | 'combination';
+    ammoMode: 'normal' | 'ap' | 'hp';
+    summaryLine: string;
+  }) => Promise<void>;
+  onApplyDamageToSavedCharacter?: (recordId: string, updated: CorpsCharacter) => Promise<void> | void;
   onOpenOwnCharacter?: (charId: string, fallbackChar?: CorpsCharacter) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onShareRollToParty?: (summaryText: string, record: DiceRollRecord) => Promise<void>;
@@ -517,6 +534,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onOpenDmWithUser,
   onOpenPartyChat,
   onUndoActionRequest,
+  onSendPartyDamageRequest,
+  onApplyDamageToSavedCharacter,
   onOpenOwnCharacter,
   onCopyBorrowedItemsPermanently,
   onShareRollToParty,
@@ -735,6 +754,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [quickHitMode, setQuickHitMode] = useState<'lt' | 'nl' | 'comb'>('lt');
   const [quickHitAmmo, setQuickHitAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
   const [healRestOpen, setHealRestOpen] = useState(false);
+  const [dealDmgOpen, setDealDmgOpen] = useState(false);
+  const [dealTargetKey, setDealTargetKey] = useState<string>('custom');
+  const [dealCustomName, setDealCustomName] = useState<string>('Target NPC');
+  const [dealCustomSoak, setDealCustomSoak] = useState<number>(0);
+  const [dealCustomBt, setDealCustomBt] = useState<number>(4);
+  const [dealWeaponLabel, setDealWeaponLabel] = useState<string>('Custom Attack');
+  const [dealLocKey, setDealLocKey] = useState<HitLocKey>('torso');
+  const [dealDv, setDealDv] = useState<number>(5);
+  const [dealMode, setDealMode] = useState<'lt' | 'nl' | 'comb'>('lt');
+  const [dealAmmo, setDealAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
+  const [dealRecentLog, setDealRecentLog] = useState<string[]>([]);
   const [survivalOpen, setSurvivalOpen] = useState(false);
 
   const libraryPowerBuilds = useMemo(
@@ -1807,150 +1837,435 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce('End of turn: temporary blunt shock impairment cleared.');
   };
 
-  const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
-    const rawCurHlt = Math.round(derived.currentHlt);
-    const curHlt = Math.max(1, rawCurHlt || derived.effectiveAttrs.HLT);
-    // CORPS Basic p. 51: 30-day lethal healing uses Current Effective HLT (if <= 0, wounds worsen instead of healing)
-    if (mode === '30days' && rawCurHlt <= 0) {
-      announce(
-        'Current Effective HLT is 0 or less — per CORPS p. 51, wounds cannot heal naturally and are worsening until bleeding/exertion are treated.'
-      );
-      setHealRestOpen(false);
-      return;
+  const HLT_RECOVERY_PRESETS: { id: string; label: string; mod: number }[] = [
+    { id: 'hospital', label: 'Hospital / Clinic (+2)', mod: 2 },
+    { id: 'good_rest', label: 'Good Rest (+1)', mod: 1 },
+    { id: 'standard', label: 'Standard (0)', mod: 0 },
+    { id: 'poor', label: 'Poor / High Exertion (-1)', mod: -1 },
+    { id: 'terrible', label: 'Terrible Conditions (-2)', mod: -2 },
+  ];
+
+  const corpsRecClock = character.recoveryClock || {
+    elapsedHours: 0,
+    carryNlHours: 0,
+    carryLtDays: 0,
+    hltMod: 0,
+    hltModPreset: 'standard',
+  };
+  const corpsHltMod = Math.round(Number(corpsRecClock.hltMod) || 0);
+  const corpsEffRecHltRaw = Math.round(derived.currentHlt) + corpsHltMod;
+  const corpsEffRecHlt = Math.max(1, corpsEffRecHltRaw);
+
+  const formatCorpsElapsed = (hrs: number) => {
+    const h = Math.max(0, Math.round(hrs));
+    const d = Math.floor(h / 24);
+    const rem = h % 24;
+    if (d === 0) return `${h}h`;
+    if (rem === 0) return `${d}d`;
+    return `${d}d ${rem}h`;
+  };
+
+  const updateCorpsRecoveryMod = (mod: number, presetId?: string) => {
+    setCharacter((prev) => {
+      const cur = prev.recoveryClock || {
+        elapsedHours: 0,
+        carryNlHours: 0,
+        carryLtDays: 0,
+        hltMod: 0,
+        hltModPreset: 'standard',
+      };
+      return {
+        ...prev,
+        recoveryClock: {
+          ...cur,
+          hltMod: Math.max(-10, Math.min(10, Math.round(mod))),
+          hltModPreset: presetId ?? 'custom',
+        },
+      };
+    });
+  };
+
+  const handleResetCorpsRecoveryClock = () => {
+    setCharacter((prev) => {
+      const cur = prev.recoveryClock || {
+        elapsedHours: 0,
+        carryNlHours: 0,
+        carryLtDays: 0,
+        hltMod: 0,
+        hltModPreset: 'standard',
+      };
+      return {
+        ...prev,
+        recoveryClock: {
+          ...cur,
+          elapsedHours: 0,
+          carryNlHours: 0,
+          carryLtDays: 0,
+        },
+      };
+    });
+    announce('Recovery timer reset to 0h (all injuries and HLT recovery modifier kept).');
+  };
+
+  const applyCorpsNlBudget = (nextLocs: Record<HitLocKey, HitLocationDamage>, budget: number): number => {
+    let rem = budget;
+    let healed = 0;
+    while (rem > 0) {
+      let bestKey: HitLocKey | null = null;
+      let bestNl = 0;
+      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+        const nl = Math.max(0, nextLocs[k]?.nl || 0);
+        if (nl > bestNl) {
+          bestNl = nl;
+          bestKey = k;
+        }
+      }
+      if (!bestKey || bestNl <= 0) break;
+      const cur = nextLocs[bestKey];
+      const nextNl = Math.max(0, (cur.nl || 0) - 1);
+      const curLt = Math.max(0, cur.lt || 0);
+      nextLocs[bestKey] = {
+        ...cur,
+        nl: nextNl,
+        imp: Math.min(10, nextNl + curLt),
+      };
+      rem--;
+      healed++;
     }
+    return healed;
+  };
+
+  const applyCorpsLtCycle = (
+    prev: CorpsCharacter,
+    nextLocs: Record<HitLocKey, HitLocationDamage>,
+    budget: number
+  ): { healedLtPts: number; bankedBrokenHlt: number } => {
     let healedLtPts = 0;
     let bankedBrokenHlt = 0;
+    const bleedBrokenLocs = (prev.bleedingWounds || [])
+      .filter((w) => w.brokenBone)
+      .map((w) => w.location.toLowerCase());
+    const isLocBroken = (k: HitLocKey, ltVal: number): boolean => {
+      const rawBroken = nextLocs[k]?.brokenBone;
+      if (rawBroken !== undefined) return Boolean(rawBroken);
+      if (k !== 'head' && k !== 'wholeBody' && ltVal > 5) return true;
+      const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
+      return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
+    };
+    for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+      const cur = nextLocs[k];
+      if (!cur) continue;
+      const ltVal = Math.max(0, Math.round(cur.lt || 0));
+      const modImp = ltVal > 0 ? Math.min(10, Math.max(1, ltVal + getHitLocImpMod(k))) : 0;
+      nextLocs[k] = { ...cur, nl: 0, imp: modImp, exactImp: true };
+    }
+    let ltBudget = budget;
+    while (ltBudget > 0) {
+      let bestKey: HitLocKey | null = null;
+      let bestLt = 0;
+      let bestCost = 1;
+      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+        const cur = nextLocs[k];
+        const lt = Math.max(0, cur?.lt || 0);
+        if (lt <= 0) continue;
+        const broken = isLocBroken(k, lt);
+        const progress = Math.max(0, Math.min(3, Math.round(Number(cur?.ltHealProgress) || 0)));
+        const needed = broken ? Math.max(1, 4 - progress) : 1;
+        if (needed <= ltBudget && lt > bestLt) {
+          bestLt = lt;
+          bestKey = k;
+          bestCost = needed;
+        }
+      }
+      if (bestKey && bestLt > 0) {
+        const cur = nextLocs[bestKey];
+        const nextLt = Math.max(0, (cur.lt || 0) - 1);
+        const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
+        const locMod = getHitLocImpMod(bestKey);
+        const curImp = Math.max(0, Math.min(10, Math.round(cur.imp ?? (cur.lt > 0 ? Math.max(1, cur.lt + locMod) : 0))));
+        const nextImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1, nextLt + locMod)));
+        const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(cur.maxLethalImp ?? nextImp, nextImp);
+        nextLocs[bestKey] = {
+          ...cur,
+          lt: nextLt,
+          imp: nextImp,
+          exactImp: true,
+          maxLt: nextMaxLt,
+          maxLethalImp: nextMaxLethalImp,
+          ltHealProgress: 0,
+        };
+        ltBudget -= bestCost;
+        healedLtPts++;
+        continue;
+      }
+      let bankKey: HitLocKey | null = null;
+      let bankLt = 0;
+      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+        const lt = Math.max(0, nextLocs[k]?.lt || 0);
+        if (lt > bankLt && isLocBroken(k, lt)) {
+          bankLt = lt;
+          bankKey = k;
+        }
+      }
+      if (!bankKey) break;
+      const cur = nextLocs[bankKey];
+      const prevProg = Math.max(0, Math.min(3, Math.round(Number(cur.ltHealProgress) || 0)));
+      nextLocs[bankKey] = { ...cur, ltHealProgress: Math.min(3, prevProg + ltBudget) };
+      bankedBrokenHlt += ltBudget;
+      ltBudget = 0;
+    }
+    return { healedLtPts, bankedBrokenHlt };
+  };
+
+  const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
+    const rawEffHlt = Math.round(derived.currentHlt) + corpsHltMod;
+    const curHlt = Math.max(1, rawEffHlt);
+    if (mode === '30days' && rawEffHlt <= 0) {
+      announce(
+        `Effective Recovery HLT is ${rawEffHlt} (≤ 0) — per CORPS p. 51, wounds cannot heal naturally and are worsening until bleeding/exertion/conditions improve.`
+      );
+      return;
+    }
+    let healedNlPts = 0;
+    let healedLtPts = 0;
+    let bankedBrokenHlt = 0;
+    let triggeredDays = 0;
+    let triggered30d = 0;
+    let blockedLtWorsen = false;
+    let nextElapsedHrs = 0;
+
     setCharacter((prev) => {
       const nextLocs = { ...prev.hitLocs };
-      // Clear turn shock on any rest
       (Object.keys(nextLocs) as HitLocKey[]).forEach((k) => {
         if (nextLocs[k] && (nextLocs[k].turnShock || 0) > 0) {
           nextLocs[k] = { ...nextLocs[k], turnShock: 0 };
         }
       });
-      if (mode === '1hr') {
-        const nextEx = Math.max(0, (prev.exertionUsed || 0) - curHlt);
-        return { ...prev, exertionUsed: nextEx, hitLocs: nextLocs };
-      }
-      if (mode === '1day') {
-        // Recover all exertion and heal curHlt pts of Non-Lethal across injured locations (highest NL first)
-        let nlBudget = curHlt;
-        while (nlBudget > 0) {
-          let bestKey: HitLocKey | null = null;
-          let bestNl = 0;
-          for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-            const nl = Math.max(0, nextLocs[k]?.nl || 0);
-            if (nl > bestNl) {
-              bestNl = nl;
-              bestKey = k;
-            }
-          }
-          if (!bestKey || bestNl <= 0) break;
-          const cur = nextLocs[bestKey];
-          const nextNl = Math.max(0, (cur.nl || 0) - 1);
-          const curLt = Math.max(0, cur.lt || 0);
-          nextLocs[bestKey] = {
-            ...cur,
-            nl: nextNl,
-            imp: Math.min(10, nextNl + curLt),
-          };
-          nlBudget--;
-        }
-        return { ...prev, exertionUsed: 0, hitLocs: nextLocs };
-      }
-      // 30 days (CORPS Basic p. 51): clears exertion & NL, heals Current Effective HLT pts of Lethal across injured locations.
-      // Broken bones require 4 HLT per 1 point of lethal impairment healed (4× healing time shorthand; partial HLT banked in ltHealProgress).
-      const bleedBrokenLocs = (prev.bleedingWounds || [])
-        .filter((w) => w.brokenBone)
-        .map((w) => w.location.toLowerCase());
-      const isLocBroken = (k: HitLocKey, ltVal: number): boolean => {
-        const rawBroken = nextLocs[k]?.brokenBone;
-        if (rawBroken !== undefined) return Boolean(rawBroken);
-        if (k !== 'head' && k !== 'wholeBody' && ltVal > 5) return true;
-        const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
-        return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
+      const prevClock = prev.recoveryClock || {
+        elapsedHours: 0,
+        carryNlHours: 0,
+        carryLtDays: 0,
+        hltMod: 0,
+        hltModPreset: 'standard',
       };
-      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-        const cur = nextLocs[k];
-        if (!cur) continue;
-        const ltVal = Math.max(0, Math.round(cur.lt || 0));
-        const modImp = ltVal > 0 ? Math.min(10, Math.max(1, ltVal + getHitLocImpMod(k))) : 0;
-        nextLocs[k] = { ...cur, nl: 0, imp: modImp, exactImp: true };
+      const addHours = mode === '1hr' ? 1 : mode === '1day' ? 24 : 720;
+      nextElapsedHrs = (prevClock.elapsedHours || 0) + addHours;
+      let carryNlHours = prevClock.carryNlHours || 0;
+      let carryLtDays = prevClock.carryLtDays || 0;
+      let nextEx = prev.exertionUsed || 0;
+
+      if (mode === '1hr') {
+        nextEx = Math.max(0, nextEx - curHlt);
+        carryNlHours += 1;
+        while (carryNlHours >= 24) {
+          carryNlHours -= 24;
+          triggeredDays += 1;
+          nextEx = 0;
+          healedNlPts += applyCorpsNlBudget(nextLocs, curHlt);
+          carryLtDays += 1;
+        }
+      } else if (mode === '1day') {
+        nextEx = 0;
+        triggeredDays += 1;
+        healedNlPts += applyCorpsNlBudget(nextLocs, curHlt);
+        carryLtDays += 1;
+      } else {
+        nextEx = 0;
+        triggered30d += 1;
+        const r = applyCorpsLtCycle(prev, nextLocs, curHlt);
+        healedLtPts += r.healedLtPts;
+        bankedBrokenHlt += r.bankedBrokenHlt;
       }
-      let ltBudget = curHlt;
-      while (ltBudget > 0) {
-        let bestKey: HitLocKey | null = null;
-        let bestLt = 0;
-        let bestCost = 1;
-        // Prefer highest LT location we can actually heal at least 1 pt of (or bank progress toward broken bone)
-        for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-          const cur = nextLocs[k];
-          const lt = Math.max(0, cur?.lt || 0);
-          if (lt <= 0) continue;
-          const broken = isLocBroken(k, lt);
-          const progress = Math.max(0, Math.min(3, Math.round(Number(cur?.ltHealProgress) || 0)));
-          const needed = broken ? Math.max(1, 4 - progress) : 1;
-          if (needed <= ltBudget && lt > bestLt) {
-            bestLt = lt;
-            bestKey = k;
-            bestCost = needed;
-          }
+
+      while (carryLtDays >= 30) {
+        carryLtDays -= 30;
+        if (rawEffHlt <= 0) {
+          blockedLtWorsen = true;
+          break;
         }
-        if (bestKey && bestLt > 0) {
-          const cur = nextLocs[bestKey];
-          const nextLt = Math.max(0, (cur.lt || 0) - 1);
-          const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
-          const locMod = getHitLocImpMod(bestKey);
-          const curImp = Math.max(0, Math.min(10, Math.round(cur.imp ?? (cur.lt > 0 ? Math.max(1, cur.lt + locMod) : 0))));
-          const nextImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1, nextLt + locMod)));
-          const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(cur.maxLethalImp ?? nextImp, nextImp);
-          nextLocs[bestKey] = {
-            ...cur,
-            lt: nextLt,
-            imp: nextImp,
-            exactImp: true,
-            maxLt: nextMaxLt,
-            maxLethalImp: nextMaxLethalImp,
-            ltHealProgress: 0,
-          };
-          ltBudget -= bestCost;
-          healedLtPts++;
-          continue;
-        }
-        // Remaining budget < 4 HLT and only broken-bone locations remain: bank progress on highest LT broken bone
-        let bankKey: HitLocKey | null = null;
-        let bankLt = 0;
-        for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-          const lt = Math.max(0, nextLocs[k]?.lt || 0);
-          if (lt > bankLt && isLocBroken(k, lt)) {
-            bankLt = lt;
-            bankKey = k;
-          }
-        }
-        if (!bankKey) break;
-        const cur = nextLocs[bankKey];
-        const prevProg = Math.max(0, Math.min(3, Math.round(Number(cur.ltHealProgress) || 0)));
-        const nextProg = prevProg + ltBudget;
-        nextLocs[bankKey] = { ...cur, ltHealProgress: Math.min(3, nextProg) };
-        bankedBrokenHlt += ltBudget;
-        ltBudget = 0;
+        triggered30d += 1;
+        const r = applyCorpsLtCycle(prev, nextLocs, curHlt);
+        healedLtPts += r.healedLtPts;
+        bankedBrokenHlt += r.bankedBrokenHlt;
       }
+
       const nextWholeLt = Math.max(0, nextLocs.wholeBody?.lt || 0);
       const nextSurvival = prev.survivalState
         ? { ...prev.survivalState, secondWindActive: nextWholeLt > 0 ? prev.survivalState.secondWindActive : false }
         : prev.survivalState;
-      return { ...prev, exertionUsed: 0, hitLocs: nextLocs, survivalState: nextSurvival };
+
+      return {
+        ...prev,
+        exertionUsed: nextEx,
+        hitLocs: nextLocs,
+        survivalState: nextSurvival,
+        recoveryClock: {
+          ...prevClock,
+          elapsedHours: nextElapsedHrs,
+          carryNlHours,
+          carryLtDays,
+        },
+      };
     });
+
+    const extras: string[] = [];
+    if (triggeredDays > 0 && mode === '1hr') extras.push(`hit 24h → healed ${healedNlPts} NL`);
+    if (triggered30d > 0 && mode !== '30days') {
+      extras.push(
+        `hit 30d → healed ${healedLtPts} LT${bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT broken-bone)` : ''}`
+      );
+    }
+    if (blockedLtWorsen) extras.push('30d LT cycle blocked (Eff HLT ≤ 0)');
+
+    const modTag = corpsHltMod !== 0 ? ` (HLT mod ${corpsHltMod > 0 ? `+${corpsHltMod}` : corpsHltMod})` : '';
     announce(
       mode === '1hr'
-        ? `Rested 1 hour: recovered up to ${curHlt} Exertion.`
+        ? `Rested +1h (total ${formatCorpsElapsed(nextElapsedHrs)}): -${curHlt} Ex${modTag}${extras.length ? ` · ${extras.join(' · ')}` : ''}.`
         : mode === '1day'
-          ? `Rested 1 day: cleared Exertion & healed up to ${curHlt} NL damage.`
-          : `Rested 30 days (${curHlt} current HLT budget, Broken Bones = 4 HLT/pt): healed ${healedLtPts} LT${
+          ? `Rested +1d (total ${formatCorpsElapsed(nextElapsedHrs)}): cleared Ex, healed ${healedNlPts} NL${modTag}${extras.length ? ` · ${extras.join(' · ')}` : ''}.`
+          : `Rested +30d (total ${formatCorpsElapsed(nextElapsedHrs)}, ${curHlt} HLT budget${modTag}): healed ${healedLtPts} LT${
               bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT banked on broken bone)` : ''
             }.`
     );
-    setHealRestOpen(false);
+  };
+
+  const corpsDamageTargets = useMemo(() => {
+    const out: {
+      key: string;
+      name: string;
+      kind: 'party' | 'saved';
+      ownerId?: string;
+      ownerName?: string;
+      charId: string;
+      recordId?: string;
+      ch: CorpsCharacter;
+    }[] = [];
+    const seen = new Set<string>();
+    for (const t of parsedPartyTeammates) {
+      if (!t.ch || !('hitLocs' in t.ch) || !('stats' in t.ch)) continue;
+      if (user?.uid && t.snap.ownerId === user.uid) continue;
+      const k = `party:${t.snap.id}`;
+      seen.add(t.snap.parentId || t.snap.id);
+      out.push({
+        key: k,
+        name: t.ch.name || t.snap.name || 'Teammate',
+        kind: 'party',
+        ownerId: t.snap.ownerId,
+        ownerName: t.snap.ownerName,
+        charId: t.snap.parentId || t.snap.id,
+        ch: t.ch,
+      });
+    }
+    for (const rec of savedCharacters) {
+      if (rec.id === activeRecordId || seen.has(rec.id)) continue;
+      try {
+        const parsed = JSON.parse(rec.payloadJson);
+        if (!parsed || typeof parsed !== 'object' || !('hitLocs' in parsed) || !('stats' in parsed)) continue;
+        out.push({
+          key: `saved:${rec.id}`,
+          name: parsed.name || rec.name || 'Saved Character',
+          kind: 'saved',
+          charId: rec.id,
+          recordId: rec.id,
+          ch: parsed as CorpsCharacter,
+        });
+      } catch {
+        // skip invalid record
+      }
+    }
+    return out;
+  }, [parsedPartyTeammates, savedCharacters, activeRecordId, user?.uid]);
+
+  const selectedDealTarget = useMemo(
+    () => corpsDamageTargets.find((t) => t.key === dealTargetKey) || null,
+    [corpsDamageTargets, dealTargetKey]
+  );
+
+  const dealPreview = useMemo(() => {
+    const locMeta = HIT_LOCATION_META.find((m) => m.key === dealLocKey);
+    const dmgMode = dealMode === 'lt' ? 'lethal' : dealMode === 'nl' ? 'non_lethal' : 'combination';
+    if (selectedDealTarget) {
+      const td = calcCharacter(selectedDealTarget.ch);
+      const tRow = td.hitLocRows.find((r) => r.key === dealLocKey);
+      const curLoc = selectedDealTarget.ch.hitLocs[dealLocKey] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      const { toughnessMult, painToleranceIgnore } = parseToughnessAndPainTraits(
+        selectedDealTarget.ch.advDisads || [],
+        td.attrApt.WIL
+      );
+      const res = applyCorpsHitToLocation(curLoc, dealLocKey, {
+        rawDv: dealDv,
+        isLethal: dealMode !== 'nl',
+        damageMode: dmgMode,
+        ammoMode: dealAmmo,
+        soak: tRow?.soak ?? 0,
+        bt: tRow?.bt ?? 0,
+        toughnessMult,
+        painToleranceIgnore,
+      });
+      return { res, soak: tRow?.soak ?? 0, bt: tRow?.bt ?? 0, locLabel: locMeta?.label || dealLocKey };
+    }
+    const res = applyCorpsHitToLocation(
+      { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 },
+      dealLocKey,
+      {
+        rawDv: dealDv,
+        isLethal: dealMode !== 'nl',
+        damageMode: dmgMode,
+        ammoMode: dealAmmo,
+        soak: dealCustomSoak,
+        bt: dealCustomBt,
+        toughnessMult: 1,
+        painToleranceIgnore: 0,
+      }
+    );
+    return { res, soak: dealCustomSoak, bt: dealCustomBt, locLabel: locMeta?.label || dealLocKey };
+  }, [selectedDealTarget, dealLocKey, dealDv, dealMode, dealAmmo, dealCustomSoak, dealCustomBt]);
+
+  const handleApplyCorpsDealDamage = async () => {
+    const dmgMode = dealMode === 'lt' ? 'lethal' : dealMode === 'nl' ? 'non_lethal' : 'combination';
+    const targetName = selectedDealTarget ? selectedDealTarget.name : dealCustomName.trim() || 'Target NPC';
+    const summaryLine = `${character.name || 'Attacker'} → ${targetName} (${dealPreview.locLabel}, DV ${dealDv} ${dealMode.toUpperCase()}${dealAmmo !== 'normal' ? ` ${dealAmmo.toUpperCase()}` : ''}): ${dealPreview.res.summary}`;
+
+    if (selectedDealTarget?.kind === 'party') {
+      if (!activePartyCode || !onSendPartyDamageRequest || !selectedDealTarget.ownerId) {
+        announce('Join a party and sign in to send damage requests to teammates.');
+        return;
+      }
+      await onSendPartyDamageRequest({
+        partyCode: activePartyCode,
+        targetUid: selectedDealTarget.ownerId,
+        targetCharId: selectedDealTarget.charId,
+        targetCharName: selectedDealTarget.name,
+        sourceCharId: activeRecordId || character.name || 'attacker',
+        sourceCharName: character.name || 'Attacker',
+        weaponName: dealWeaponLabel.trim() || 'Attack',
+        locKey: dealLocKey,
+        locLabel: dealPreview.locLabel,
+        rawDv: dealDv,
+        damageMode: dmgMode,
+        ammoMode: dealAmmo,
+        summaryLine,
+      });
+      setDealRecentLog((prev) => [`[SENT] ${summaryLine}`, ...prev].slice(0, 8));
+      return;
+    }
+
+    if (selectedDealTarget?.kind === 'saved' && selectedDealTarget.recordId && onApplyDamageToSavedCharacter) {
+      const updated: CorpsCharacter = {
+        ...selectedDealTarget.ch,
+        hitLocs: {
+          ...selectedDealTarget.ch.hitLocs,
+          [dealLocKey]: dealPreview.res.next,
+        },
+      };
+      await onApplyDamageToSavedCharacter(selectedDealTarget.recordId, updated);
+      setDealRecentLog((prev) => [`[APPLIED] ${summaryLine}`, ...prev].slice(0, 8));
+      announce(`Applied damage to ${targetName}: ${dealPreview.res.summary}`);
+      return;
+    }
+
+    setDealRecentLog((prev) => [`[LOGGED] ${summaryLine}`, ...prev].slice(0, 8));
+    announce(`Logged hit vs ${targetName}: ${dealPreview.res.summary}`);
   };
 
   // CORPS Basic p. 84: Second Wind — resets Exertion to 0 at the cost of +1 Lethal & +1 Impairment (Whole Body); cannot repeat until healed
@@ -7539,18 +7854,30 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           End Turn
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setDealDmgOpen((o) => !o)}
+                        title="Deal damage to a party teammate, saved character, or custom NPC"
+                        className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                          dealDmgOpen
+                            ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--danger)]'
+                        }`}
+                      >
+                        Deal Dmg
+                      </button>
                       {!isLocked && (
                         <button
                           type="button"
                           onClick={() => setHealRestOpen((o) => !o)}
-                          title="CORPS p. 51 healing & rest recovery shortcuts (Broken bones = 4 HLT per 1 LT)"
+                          title="CORPS p. 51 healing & rest recovery timer with compounding hours/days and HLT modifiers"
                           className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
                             healRestOpen
                               ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
                               : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
                           }`}
                         >
-                          Heal / Rest
+                          Heal / Rest{corpsRecClock.elapsedHours > 0 ? ` (${formatCorpsElapsed(corpsRecClock.elapsedHours)})` : ''}
                         </button>
                       )}
                     </div>
@@ -7561,49 +7888,220 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                   )}
                   {!isLocked && healRestOpen && (
-                    <div className="px-1.5 py-1 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                      <span className="text-[var(--ink-muted)] font-semibold">Rest (p. 51 · Broken = 4 HLT/LT):</span>
-                      <div className="flex flex-wrap items-center gap-1">
+                    <div className="px-1.5 py-1.5 bg-[var(--bg-canvas)] border-b border-[var(--border-line)] space-y-1.5 text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[var(--ink-muted)] font-semibold">
+                          Clock: <strong className="font-mono-num text-[var(--accent)]">{formatCorpsElapsed(corpsRecClock.elapsedHours)}</strong>
+                          {' '}· Bank: <span className="font-mono-num">NL {corpsRecClock.carryNlHours}/24h · LT {corpsRecClock.carryLtDays}/30d</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <select
+                            value={corpsRecClock.hltModPreset || 'custom'}
+                            onChange={(e) => {
+                              const found = HLT_RECOVERY_PRESETS.find((p) => p.id === e.target.value);
+                              if (found) updateCorpsRecoveryMod(found.mod, found.id);
+                            }}
+                            title="HLT Recovery Modifier (Hospital, Good Rest, High Exertion, Terrible Conditions)"
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                          >
+                            {HLT_RECOVERY_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id}>{p.label}</option>
+                            ))}
+                            {!HLT_RECOVERY_PRESETS.some((p) => p.id === corpsRecClock.hltModPreset) && (
+                              <option value="custom">Custom ({corpsHltMod >= 0 ? `+${corpsHltMod}` : corpsHltMod})</option>
+                            )}
+                          </select>
+                          <label className="inline-flex items-center gap-0.5 font-mono-num">
+                            <span className="text-[var(--ink-muted)]">±HLT</span>
+                            <input
+                              type="number"
+                              min={-10}
+                              max={10}
+                              value={corpsHltMod}
+                              onChange={(e) => updateCorpsRecoveryMod(Number(e.target.value) || 0, 'custom')}
+                              className="w-10 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-center text-[var(--ink-main)]"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={handleResetCorpsRecoveryClock}
+                            title="Reset elapsed recovery timer to 0h without reversing any damage"
+                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--warn)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] font-semibold cursor-pointer"
+                          >
+                            Reset 0h
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="text-[var(--ink-muted)] font-semibold">
+                          Eff Rec HLT: <strong className={corpsEffRecHltRaw <= 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>{corpsEffRecHltRaw}</strong> (Broken = 4/LT)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleHealRest('1hr')}
+                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                          >
+                            +1 Hr (−{corpsEffRecHlt} Ex)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleHealRest('1day')}
+                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                          >
+                            +1 Day (−{corpsEffRecHlt} NL)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleHealRest('30days')}
+                            title="CORPS p. 51: Heals Eff Recovery HLT pts of Lethal per 30 days (Broken Bones = 4 HLT/pt)."
+                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                          >
+                            +30 Days ({Math.max(0, corpsEffRecHltRaw)} LT)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSecondWind}
+                            disabled={Boolean(character.survivalState?.secondWindActive)}
+                            title={
+                              character.survivalState?.secondWindActive
+                                ? 'Second Wind already active — must heal Entire Body LT before using again (CORPS p. 84).'
+                                : 'CORPS p. 84 Second Wind: Resets Exertion to 0 at the cost of +1 Lethal / +1 Imp to Entire Body.'
+                            }
+                            className={`px-1.5 py-0.5 border font-mono-num ${
+                              character.survivalState?.secondWindActive
+                                ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
+                                : 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 font-semibold cursor-pointer'
+                            }`}
+                          >
+                            {character.survivalState?.secondWindActive ? '2nd Wind Used' : 'Second Wind (+1 LT)'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {dealDmgOpen && (
+                    <div className="px-1.5 py-1.5 bg-[var(--bg-canvas)] border-b border-[var(--danger)]/40 space-y-1.5 text-[10px]">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                        <label className="col-span-2 flex flex-col gap-0.5">
+                          <span className="text-[var(--ink-muted)] font-semibold">Target</span>
+                          <select
+                            value={dealTargetKey}
+                            onChange={(e) => setDealTargetKey(e.target.value)}
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                          >
+                            <option value="custom">Custom Target (NPC)</option>
+                            {corpsDamageTargets.map((t) => (
+                              <option key={t.key} value={t.key}>
+                                {t.name} [{t.kind === 'party' ? `Party · ${t.ownerName || 'Player'}` : 'Own Saved'}]
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span className="text-[var(--ink-muted)] font-semibold">Location</span>
+                          <select
+                            value={dealLocKey}
+                            onChange={(e) => setDealLocKey(e.target.value as HitLocKey)}
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                          >
+                            {HIT_LOCATION_META.map((m) => (
+                              <option key={m.key} value={m.key}>{m.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span className="text-[var(--ink-muted)] font-semibold">Attack Label</span>
+                          <input
+                            type="text"
+                            value={dealWeaponLabel}
+                            onChange={(e) => setDealWeaponLabel(e.target.value)}
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                          />
+                        </label>
+                      </div>
+                      {!selectedDealTarget && (
+                        <div className="grid grid-cols-3 gap-1">
+                          <input
+                            type="text"
+                            value={dealCustomName}
+                            onChange={(e) => setDealCustomName(e.target.value)}
+                            placeholder="NPC Name"
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                          />
+                          <label className="inline-flex items-center gap-1 font-mono-num">
+                            <span className="text-[var(--ink-muted)]">Sk</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={dealCustomSoak}
+                              onChange={(e) => setDealCustomSoak(Math.max(0, Number(e.target.value) || 0))}
+                              className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 font-mono-num">
+                            <span className="text-[var(--ink-muted)]">BT</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={dealCustomBt}
+                              onChange={(e) => setDealCustomBt(Math.max(0, Number(e.target.value) || 0))}
+                              className="w-full bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                            />
+                          </label>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1 font-mono-num">
+                          <span className="text-[var(--ink-muted)] font-semibold">DV</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={dealDv}
+                            onChange={(e) => setDealDv(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-12 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] font-bold text-[var(--danger)]"
+                          />
+                        </label>
+                        <select
+                          value={dealMode}
+                          onChange={(e) => setDealMode(e.target.value as 'lt' | 'nl' | 'comb')}
+                          className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                        >
+                          <option value="lt">Lethal</option>
+                          <option value="nl">Non-Lethal</option>
+                          <option value="comb">Combination</option>
+                        </select>
+                        <select
+                          value={dealAmmo}
+                          onChange={(e) => setDealAmmo(e.target.value as 'normal' | 'ap' | 'hp')}
+                          className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                        >
+                          <option value="normal">Normal</option>
+                          <option value="ap">AP</option>
+                          <option value="hp">HP</option>
+                        </select>
+                        <span className="font-mono-num text-[var(--ink-muted)]">
+                          Sk {dealPreview.soak}/BT {dealPreview.bt} → <strong className="text-[var(--ink-main)]">{dealPreview.res.summary}</strong>
+                        </span>
                         <button
                           type="button"
-                          onClick={() => handleHealRest('1hr')}
-                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                          onClick={() => void handleApplyCorpsDealDamage()}
+                          className="ml-auto px-2 py-0.5 bg-[var(--danger)] text-white font-bold text-[10px] cursor-pointer hover:opacity-90"
                         >
-                          1 Hr (−{Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT)} Ex)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleHealRest('1day')}
-                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
-                        >
-                          1 Day (−{Math.max(1, derived.currentHlt || derived.effectiveAttrs.HLT)} NL)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleHealRest('30days')}
-                          title="CORPS p. 51: Heals Current Effective HLT pts of Lethal per 30 days (Broken Bones = 4 HLT/pt). If Current HLT ≤ 0, wounds worsen."
-                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
-                        >
-                          30 Days ({Math.max(0, Math.round(derived.currentHlt))} cur HLT → LT)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSecondWind}
-                          disabled={Boolean(character.survivalState?.secondWindActive)}
-                          title={
-                            character.survivalState?.secondWindActive
-                              ? 'Second Wind already active — must heal Entire Body LT before using again (CORPS p. 84).'
-                              : 'CORPS p. 84 Second Wind: Resets Exertion to 0 at the cost of +1 Lethal / +1 Imp to Entire Body.'
-                          }
-                          className={`px-1.5 py-0.5 border font-mono-num ${
-                            character.survivalState?.secondWindActive
-                              ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
-                              : 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 font-semibold cursor-pointer'
-                          }`}
-                        >
-                          {character.survivalState?.secondWindActive ? '2nd Wind Used' : 'Second Wind (+1 LT)'}
+                          {selectedDealTarget?.kind === 'party'
+                            ? `Send Hit → ${selectedDealTarget.name}`
+                            : selectedDealTarget?.kind === 'saved'
+                              ? `Apply → ${selectedDealTarget.name}`
+                              : 'Log Hit'}
                         </button>
                       </div>
+                      {dealRecentLog.length > 0 && (
+                        <div className="max-h-16 overflow-y-auto space-y-0.5 font-mono-num text-[9.5px] text-[var(--ink-muted)] border-t border-[var(--border-line)] pt-1">
+                          {dealRecentLog.map((line, i) => (
+                            <div key={i}>{line}</div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                   <div className="w-full overflow-x-auto">

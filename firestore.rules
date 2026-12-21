@@ -799,7 +799,7 @@ service cloud.firestore {
       data.id == reqId &&
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
-      data.actionType is string && data.actionType in ['carry', 'bandage', 'stitch', 'first_aid'] &&
+      data.actionType is string && data.actionType in ['carry', 'bandage', 'stitch', 'first_aid', 'damage'] &&
       isValidId(data.requesterUid) &&
       data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 64 &&
       data.requesterCharId is string && data.requesterCharId.size() <= 64 &&
@@ -1272,7 +1272,8 @@ service cloud.firestore {
             ('carryPolicy' in getPartyMember(partyCode, targetCharId) && getPartyMember(partyCode, targetCharId).carryPolicy != 'deny') ||
             (!('carryPolicy' in getPartyMember(partyCode, targetCharId)) && (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true))
           )) ||
-          (actionType != 'carry' && (
+          (actionType == 'damage') ||
+          (actionType != 'carry' && actionType != 'damage' && (
             !('medicalPolicy' in getPartyMember(partyCode, targetCharId)) ||
             getPartyMember(partyCode, targetCharId).medicalPolicy != 'deny'
           ))
@@ -2719,7 +2720,7 @@ service cloud.firestore {
           && targetAllowsActionRequest(partyCode, incoming().targetCharId, incoming().actionType)
           && (
             incoming().status == 'pending' ||
-            (incoming().status == 'applied' && incoming().actionType != 'carry' && targetAllowsDirectMedical(partyCode, incoming().targetCharId))
+            (incoming().status == 'applied' && incoming().actionType != 'carry' && incoming().actionType != 'damage' && targetAllowsDirectMedical(partyCode, incoming().targetCharId))
           )
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;

@@ -1803,6 +1803,14 @@ export interface CorpsCharacter {
   /** When true, disables all automatic penalties/changes caused by taking damage (movement drop, bleed HLT loss, impairment & spillover penalties) */
   disableAutoDamageEffects?: boolean;
   exertionUsed: number;
+  /** CORPS compounding rest/recovery timer + HLT modifier (Hospital, Good Rest, Harsh, etc.) */
+  recoveryClock?: {
+    elapsedHours: number;
+    carryNlHours: number;
+    carryLtDays: number;
+    hltMod: number;
+    hltModPreset?: string;
+  };
   /** CORPS Basic p. 52: Lifetime cumulative lethal impairment taken (every +10 = −1 AP or equivalent Physical Lim) */
   cumulativeLethalTaken?: number;
   permanentInjuries?: PermanentInjuryEntry[];

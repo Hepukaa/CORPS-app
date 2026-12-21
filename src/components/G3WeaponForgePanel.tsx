@@ -59,7 +59,7 @@ const DEFAULT_G3_CONV: G3ConvInput = {
   form: 'pistol',
   rounds: 15,
   caseless: false,
-  dmgClass: 'II',
+  dmgClass: 'I',
 };
 
 const DEFAULT_G3_ENERGY: G3EnergyInput = {
@@ -840,7 +840,7 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                         lenCm: 115,
                         massKg: 2.6,
                         kind: 'unbalanced_cut',
-                        dmgClass: 'II',
+                        dmgClass: 'I',
                         hands: '2H',
                         skill: 'Melee Weapon',
                       })
