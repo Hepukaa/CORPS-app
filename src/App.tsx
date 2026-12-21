@@ -396,6 +396,7 @@ import { CampaignLogWidget } from './components/CampaignLogWidget';
 import { AccountProfileModal } from './components/AccountProfileModal';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
 import { installGlobalOverlayScrollGuard } from './utils/scrollLock';
+import { installPwaAutoUpdate } from './hooks/useAppUpdater';
 import {
   DEFAULT_ANNOUNCEMENT,
   DEFAULT_CLOUD_LIMITS,
@@ -1440,6 +1441,17 @@ function WorkbenchApp() {
 
   // Lock background sheet scroll whenever any modal/dialog/overlay is open, and block scroll chaining
   useEffect(() => installGlobalOverlayScrollGuard(), []);
+
+  // Check for PWA service worker updates globally on launch/focus (not only on the Start screen)
+  useEffect(
+    () =>
+      installPwaAutoUpdate(() => {
+        const msg = 'New app version ready — reload to apply.';
+        setToast(msg);
+        window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 6000);
+      }),
+    []
+  );
 
   // Load Cloud builds, maps, characters, shares & parties whenever user signs in
   const refreshCloud = async (uid: string) => {

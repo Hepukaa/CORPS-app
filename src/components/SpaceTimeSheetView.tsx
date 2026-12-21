@@ -4644,8 +4644,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           </div>
 
           {/* ── COLUMN 3: SKILLS TABLE (ALIGNED, FOLDABLE, SORTABLE, DRAG-REORDER) + EQUIPMENT ── */}
-          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col xl:relative xl:min-h-[600px]">
-            <div className="flex-1 min-h-0 flex flex-col justify-between xl:absolute xl:inset-0">
+          <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col xl:relative xl:min-h-[600px] xl:overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col justify-between xl:absolute xl:inset-0 xl:overflow-hidden">
               {/* Skills Section */}
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                 <div className="shrink-0 px-2.5 py-1.5 border-b-2 border-[var(--border-strong)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2">

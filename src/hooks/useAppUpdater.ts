@@ -30,6 +30,95 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+let swGuardInstalled = false;
+let swUpdateReady = false;
+let reloadedForSwUpdate = false;
+let lastSwCheckMs = 0;
+const swUpdateListeners = new Set<() => void>();
+
+function notifySwUpdateReady() {
+  swUpdateReady = true;
+  swUpdateListeners.forEach((fn) => fn());
+}
+
+export function installPwaAutoUpdate(onUpdateWaiting?: () => void): () => void {
+  if (typeof window === 'undefined' || Boolean(window.corpsDesktop?.isDesktop)) {
+    return () => {};
+  }
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => {};
+  }
+
+  if (onUpdateWaiting) {
+    swUpdateListeners.add(onUpdateWaiting);
+    if (swUpdateReady) onUpdateWaiting();
+  }
+
+  if (!swGuardInstalled) {
+    swGuardInstalled = true;
+    const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
+
+    const handleControllerChange = () => {
+      if (!hadControllerAtBoot || reloadedForSwUpdate) return;
+      reloadedForSwUpdate = true;
+      // On cold app launch, reload immediately so stale cached UI/CSS is replaced before editing;
+      // otherwise notify listeners so mid-session edits are never wiped unexpectedly.
+      if (typeof performance !== 'undefined' && performance.now() < 10_000) {
+        window.location.reload();
+      } else {
+        notifySwUpdateReady();
+      }
+    };
+
+    const checkSwUpdate = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSwCheckMs < 60_000) return;
+      lastSwCheckMs = now;
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (!reg) return;
+          if (reg.waiting) notifySwUpdateReady();
+          void reg.update().catch(() => {});
+        })
+        .catch(() => {
+          // ignore
+        });
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => {
+        if (!reg) return;
+        if (reg.waiting) notifySwUpdateReady();
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+              notifySwUpdateReady();
+            }
+          });
+        });
+        checkSwUpdate(true);
+      })
+      .catch(() => {
+        // ignore
+      });
+
+    window.addEventListener('focus', () => checkSwUpdate(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkSwUpdate(false);
+    });
+  }
+
+  return () => {
+    if (onUpdateWaiting) swUpdateListeners.delete(onUpdateWaiting);
+  };
+}
+
 export function useAppUpdater() {
   const isDesktop = typeof window !== 'undefined' && Boolean(window.corpsDesktop?.isDesktop);
   const buildVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
@@ -57,7 +146,7 @@ export function useAppUpdater() {
   const [updating, setUpdating] = useState(false);
   const [status, setStatus] = useState<UpdateCheckResult | null>(null);
   const [feedback, setFeedback] = useState<string>('');
-  const [swUpdateWaiting, setSwUpdateWaiting] = useState(false);
+  const [swUpdateWaiting, setSwUpdateWaiting] = useState(swUpdateReady);
 
   useEffect(() => {
     if (isDesktop && window.corpsDesktop) {
@@ -75,31 +164,10 @@ export function useAppUpdater() {
     }
   }, [isDesktop, repoSlug]);
 
-  // Listen for waiting PWA Service Worker updates on web / installed PWA
+  // Listen for waiting PWA Service Worker updates on web / installed PWA and check on focus/launch
   useEffect(() => {
-    if (isDesktop || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    let active = true;
-    navigator.serviceWorker
-      .getRegistration()
-      .then((reg) => {
-        if (!active || !reg) return;
-        if (reg.waiting) setSwUpdateWaiting(true);
-        reg.addEventListener('updatefound', () => {
-          const installing = reg.installing;
-          if (!installing) return;
-          installing.addEventListener('statechange', () => {
-            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-              setSwUpdateWaiting(true);
-            }
-          });
-        });
-      })
-      .catch(() => {
-        // ignore
-      });
-    return () => {
-      active = false;
-    };
+    if (isDesktop) return;
+    return installPwaAutoUpdate(() => setSwUpdateWaiting(true));
   }, [isDesktop]);
 
   const setRepoConfig = useCallback(
