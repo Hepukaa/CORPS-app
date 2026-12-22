@@ -1289,14 +1289,20 @@ function WorkbenchApp() {
   );
   const [cloudSkillTrees, setCloudSkillTrees] = useState<CustomSkillTree[]>([]);
   const [partySkillTrees, setPartySkillTrees] = useState<CustomSkillTree[]>([]);
+  const [charLinkedPartyCodes, setCharLinkedPartyCodes] = useState<string[]>([]);
+  const [sheetSkillTreesByParty, setSheetSkillTreesByParty] = useState<
+    Record<string, CustomSkillTree[]>
+  >({});
 
   const allCustomSkillTrees = useMemo<CustomSkillTree[]>(() => {
     const map = new Map<string, CustomSkillTree>();
     for (const t of localSkillTrees) map.set(t.id, t);
     for (const t of cloudSkillTrees) map.set(t.id, t);
-    for (const t of partySkillTrees) map.set(t.id, t);
+    for (const list of Object.values(sheetSkillTreesByParty)) {
+      for (const t of list) map.set(t.id, t);
+    }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [localSkillTrees, cloudSkillTrees, partySkillTrees]);
+  }, [localSkillTrees, cloudSkillTrees, sheetSkillTreesByParty]);
 
   // Cultural Skill Limits (Local + Cloud + Active Party + Active Character's Linked Parties)
   const [localCulturalLimits, setLocalCulturalLimits] = useState<StoredCulturalLimitPack[]>(() =>
@@ -1304,7 +1310,6 @@ function WorkbenchApp() {
   );
   const [cloudCulturalLimits, setCloudCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
   const [partyCulturalLimits, setPartyCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
-  const [charLinkedPartyCodes, setCharLinkedPartyCodes] = useState<string[]>([]);
   const [sheetCulturalLimitsByParty, setSheetCulturalLimitsByParty] = useState<
     Record<string, StoredCulturalLimitPack[]>
   >({});
@@ -1319,28 +1324,25 @@ function WorkbenchApp() {
     Record<string, StoredDutyPackage[]>
   >({});
 
+  // Sheet-level cultural limits ONLY come from parties the active character is actually linked to
   const sheetCulturalLimits = useMemo<StoredCulturalLimitPack[]>(() => {
     const map = new Map<string, StoredCulturalLimitPack>();
     for (const list of Object.values(sheetCulturalLimitsByParty)) {
       for (const pack of list) map.set(pack.id, pack);
     }
-    if (map.size === 0) {
-      for (const pack of partyCulturalLimits) map.set(pack.id, pack);
-    }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [sheetCulturalLimitsByParty, partyCulturalLimits]);
+  }, [sheetCulturalLimitsByParty]);
 
+  // Sheet-level duty packages include personal (local/cloud) + ONLY parties the active character is linked to
   const availableDutyPackages = useMemo<DutyPackage[]>(() => {
     const map = new Map<string, DutyPackage>();
-    // Party packages take precedence over cloud/local if same id
     for (const p of localDutyPackages) map.set(p.id, p);
     for (const p of cloudDutyPackages) map.set(p.id, p);
-    for (const p of partyDutyPackages) map.set(p.id, p);
     for (const list of Object.values(sheetDutyPackagesByParty)) {
       for (const p of list) map.set(p.id, p);
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [localDutyPackages, cloudDutyPackages, partyDutyPackages, sheetDutyPackagesByParty]);
+  }, [localDutyPackages, cloudDutyPackages, sheetDutyPackagesByParty]);
 
   // Standalone CORPS Bestiary target sheet picker (defaults to active CORPS sheet tab)
   const [bestiaryTargetTabId, setBestiaryTargetTabId] = useState<string>(() => activeCharTabId);
@@ -2735,28 +2737,27 @@ function WorkbenchApp() {
     }
   }, [activePartyCode, joinedPartyCodes]);
 
-  // Discover which joined party(s) the active character belongs to
+  // Discover which joined party(s) the active character is actually linked to
   useEffect(() => {
     if (activeCharTab.kind === 'shared' && activeCharTab.shareSource?.sourceType === 'party') {
       setCharLinkedPartyCodes([activeCharTab.shareSource.code]);
       return;
     }
-    const targetCharId = activeCharRecordId || character.id;
-    if (!targetCharId || joinedPartyCodes.length === 0) {
+    if (activeCharTab.kind === 'shared') {
+      setCharLinkedPartyCodes([]);
+      return;
+    }
+    if (!activeCharRecordId || activeCharTab.storage !== 'cloud' || joinedPartyCodes.length === 0) {
       setCharLinkedPartyCodes([]);
       return;
     }
     let cancelled = false;
-    const immediate: string[] = [];
-    if (activePartyCode && activePartyMembers.some((m) => m.id === targetCharId)) {
-      immediate.push(activePartyCode);
-    }
-    if (immediate.length > 0) {
-      setCharLinkedPartyCodes((prev) =>
-        prev.includes(immediate[0]) ? prev : [...immediate, ...prev]
-      );
-    }
-    void findPartiesContainingCharacter(joinedPartyCodes, targetCharId).then((codes) => {
+    const immediate =
+      activePartyCode && activePartyMembers.some((m) => m.id === activeCharRecordId)
+        ? [activePartyCode]
+        : [];
+    setCharLinkedPartyCodes(immediate);
+    void findPartiesContainingCharacter(joinedPartyCodes, activeCharRecordId).then((codes) => {
       if (!cancelled) {
         setCharLinkedPartyCodes(codes);
       }
@@ -2766,20 +2767,17 @@ function WorkbenchApp() {
     };
   }, [
     activeCharTab.kind,
+    activeCharTab.storage,
     activeCharTab.shareSource?.sourceType,
     activeCharTab.shareSource?.code,
     activeCharRecordId,
-    character.id,
     joinedPartyCodes,
     activePartyCode,
     activePartyMembers,
   ]);
 
-  // Subscribe to Cultural Limits & Duty Packages for the active character's linked party(s) (or activePartyCode fallback)
-  const effectiveSheetPartyCodes = useMemo(() => {
-    if (charLinkedPartyCodes.length > 0) return charLinkedPartyCodes;
-    return activePartyCode ? [activePartyCode] : [];
-  }, [charLinkedPartyCodes, activePartyCode]);
+  // Subscribe to Cultural Limits, Duty Packages & Custom Skill Trees ONLY for parties the active character is linked to
+  const effectiveSheetPartyCodes = charLinkedPartyCodes;
 
   const effectiveSheetPartyCodesKey = effectiveSheetPartyCodes.join('|');
 
@@ -2787,6 +2785,7 @@ function WorkbenchApp() {
     if (effectiveSheetPartyCodes.length === 0) {
       setSheetCulturalLimitsByParty({});
       setSheetDutyPackagesByParty({});
+      setSheetSkillTreesByParty({});
       return;
     }
     const activeSet = new Set(effectiveSheetPartyCodes);
@@ -2804,6 +2803,13 @@ function WorkbenchApp() {
       }
       return next;
     });
+    setSheetSkillTreesByParty((prev) => {
+      const next: Record<string, CustomSkillTree[]> = {};
+      for (const [code, list] of Object.entries(prev)) {
+        if (activeSet.has(code)) next[code] = list;
+      }
+      return next;
+    });
     const unsubs: Array<() => void> = [];
     for (const code of effectiveSheetPartyCodes) {
       unsubs.push(
@@ -2814,6 +2820,11 @@ function WorkbenchApp() {
       unsubs.push(
         subscribeToPartyDutyPackages(code, (pkgs) => {
           setSheetDutyPackagesByParty((prev) => ({ ...prev, [code]: pkgs }));
+        })
+      );
+      unsubs.push(
+        subscribeToPartySkillTrees(code, (trees) => {
+          setSheetSkillTreesByParty((prev) => ({ ...prev, [code]: trees }));
         })
       );
     }
@@ -3167,24 +3178,28 @@ function WorkbenchApp() {
     if (
       activePartyCode &&
       activeCharRecordId &&
+      activeCharTab.storage === 'cloud' &&
       activePartyMembers.some((m) => m.id === activeCharRecordId)
     ) {
       linkedSet.add(activePartyCode);
     }
-    if (linkedSet.size > 0) {
-      const sorted = [...availableParties].sort((a, b) => {
-        const aIn = linkedSet.has(a.code) ? 0 : 1;
-        const bIn = linkedSet.has(b.code) ? 0 : 1;
-        if (aIn !== bIn) return aIn - bIn;
+    if (linkedSet.size === 0) return [];
+    return availableParties
+      .filter((p) => linkedSet.has(p.code))
+      .sort((a, b) => {
         if (activePartyCode) {
           return a.code === activePartyCode ? -1 : b.code === activePartyCode ? 1 : 0;
         }
         return 0;
       });
-      return sorted;
-    }
-    return availableParties;
-  }, [charLinkedPartyCodes, activePartyCode, activeCharRecordId, activePartyMembers, availableParties]);
+  }, [
+    charLinkedPartyCodes,
+    activePartyCode,
+    activeCharRecordId,
+    activeCharTab.storage,
+    activePartyMembers,
+    availableParties,
+  ]);
 
   const selectSidebarPanel = (panel: SidebarPanelId) => {
     setSidebarPanel(panel);

@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import { isRenderableMediaUrl } from '../lib/localMediaStore';
-import { backdropDismissProps } from '../utils/modalBackdrop';
 
 export interface LightboxMediaItem {
   id: string;
@@ -57,6 +56,31 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const thumbRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const backdropPressRef = useRef<{ x: number; y: number } | null>(null);
+
+  const isBackdropTarget = (target: EventTarget | null) =>
+    target instanceof HTMLElement && target.dataset.lightboxBackdrop === 'true';
+
+  const handleBackdropPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    const isPrimary = e.pointerType !== 'mouse' || e.button === 0;
+    if (isPrimary && isBackdropTarget(e.target)) {
+      backdropPressRef.current = { x: e.clientX, y: e.clientY };
+    } else {
+      backdropPressRef.current = null;
+    }
+  };
+
+  const handleBackdropPointerCancel = () => {
+    backdropPressRef.current = null;
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent<HTMLElement>) => {
+    const start = backdropPressRef.current;
+    backdropPressRef.current = null;
+    if (!start || !isBackdropTarget(e.target)) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
+    onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -117,16 +141,19 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
 
   return (
     <div
+      data-lightbox-backdrop="true"
       className="fixed inset-0 z-[90] bg-black/92 backdrop-blur-sm flex flex-col select-none"
       role="dialog"
       aria-modal="true"
       aria-label={`${characterName || 'Character'} Fullscreen Portrait Gallery`}
-      {...backdropDismissProps(onClose)}
+      onPointerDown={handleBackdropPointerDown}
+      onPointerCancel={handleBackdropPointerCancel}
+      onClick={handleBackdropClick}
     >
       {/* Top Bar */}
       <div
+        data-lightbox-backdrop="true"
         className="px-4 py-2.5 flex items-center justify-between gap-3 bg-gradient-to-b from-black/75 to-transparent text-white shrink-0"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0 flex items-center gap-2.5">
           <div className="min-w-0">
@@ -226,7 +253,10 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
       </div>
 
       {/* Main Media Stage */}
-      <div className="flex-1 min-h-0 relative flex items-center justify-center px-10 sm:px-16 py-2">
+      <div
+        data-lightbox-backdrop="true"
+        className="flex-1 min-h-0 relative flex items-center justify-center px-10 sm:px-16 py-2 cursor-zoom-out"
+      >
         {photos.length > 1 && (
           <button
             type="button"
@@ -241,10 +271,7 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
           </button>
         )}
 
-        <div
-          className="max-w-full max-h-full flex items-center justify-center"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="max-w-full max-h-full flex items-center justify-center cursor-default">
           {!currentReady ? (
             <div className="px-6 py-4 bg-white/10 border border-white/20 text-xs text-white/75 animate-pulse">
               Loading media…
@@ -288,8 +315,8 @@ export const PortraitLightboxModal: React.FC<PortraitLightboxModalProps> = ({
       {/* Discord-style Bottom Horizontal Scroller Thumbnail Strip */}
       {photos.length > 0 && (
         <div
+          data-lightbox-backdrop="true"
           className="px-4 py-3 bg-gradient-to-t from-black/85 via-black/70 to-transparent shrink-0 flex justify-center"
-          onClick={(e) => e.stopPropagation()}
         >
           <div
             ref={stripRef}

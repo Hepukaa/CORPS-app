@@ -9,6 +9,7 @@ import {
   makeStId,
   resolveSTAgingConfig,
 } from '../engine/spacetimeMath';
+import { ViewportPopover } from './ViewportPopover';
 
 interface SpaceTimeAgePopoverProps {
   ageText: string;
@@ -52,24 +53,6 @@ export const SpaceTimeAgePopover: React.FC<SpaceTimeAgePopoverProps> = ({
   useEffect(() => {
     setRollTargetAge(Math.max(31, Math.round(mechanicalAge)));
   }, [mechanicalAge]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
 
   if (locked) return null;
 
@@ -142,11 +125,17 @@ export const SpaceTimeAgePopover: React.FC<SpaceTimeAgePopoverProps> = ({
         </span>
       </button>
 
-      {open && (
-        <div
-          className="absolute right-0 sm:left-0 top-full mt-1 z-50 w-[360px] max-w-[94vw] max-h-[82vh] overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2.5 text-[11px] font-normal normal-case"
-          onClick={(e) => e.stopPropagation()}
-        >
+      <ViewportPopover
+        open={open}
+        anchorRef={boxRef}
+        onClose={() => setOpen(false)}
+        preferredWidth={360}
+        minWidth={240}
+        align="auto"
+        preferVertical="below"
+        minPreferredHeight={300}
+        className="z-40 overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2.5 text-[11px] font-normal normal-case"
+      >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
             <span className="font-bold text-[var(--ink-main)]">
               Age Rules — Mechanical vs. Apparent
@@ -454,8 +443,7 @@ export const SpaceTimeAgePopover: React.FC<SpaceTimeAgePopoverProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
+      </ViewportPopover>
     </div>
   );
 };

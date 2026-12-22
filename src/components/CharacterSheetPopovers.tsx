@@ -19,6 +19,7 @@ import {
 import { signed } from '../engine/weaponMath';
 import { LivePresenceEntry, filterFreshPresence } from '../lib/storage';
 import { CompactNumInput } from './FormFields';
+import { ViewportPopover } from './ViewportPopover';
 
 export interface SharedTabSource {
   sourceType: 'char_share' | 'party';
@@ -82,24 +83,6 @@ export const TraitCostModPopover: React.FC<{
     setDraftKind(norm.kind === 'multiply' ? 'multiply' : 'divide');
     setDraftFactor(norm.kind === 'normal' ? '2' : String(norm.factor));
   }, [open, norm.kind, norm.factor]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
 
   if (locked) {
     if (norm.kind === 'normal' && !checkDiffPenalty) return null;
@@ -167,11 +150,17 @@ export const TraitCostModPopover: React.FC<{
         {buttonText}
       </button>
 
-      {open && (
-        <div
-          className="absolute left-0 top-full mt-1 z-40 w-60 max-w-[calc(100vw-2rem)] border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
-          onClick={(e) => e.stopPropagation()}
-        >
+      <ViewportPopover
+        open={open}
+        anchorRef={boxRef}
+        onClose={() => setOpen(false)}
+        preferredWidth={240}
+        minWidth={200}
+        align="auto"
+        preferVertical="below"
+        minPreferredHeight={220}
+        className="z-40 overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 text-[11px]"
+      >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
             <span className="font-bold text-[var(--ink-main)] truncate">
               {labelContext} Apt / Deb
@@ -287,8 +276,7 @@ export const TraitCostModPopover: React.FC<{
               </div>
             </div>
           )}
-        </div>
-      )}
+      </ViewportPopover>
     </div>
   );
 };
@@ -327,24 +315,6 @@ export const AgingRulesPopover: React.FC<{
   const [open, setOpen] = useState(false);
   const [blockYears, setBlockYears] = useState<1 | 5>(1);
   const boxRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
 
   if (locked) return null;
 
@@ -455,11 +425,17 @@ export const AgingRulesPopover: React.FC<{
         <span>Age Rules{agingRolls.length > 0 ? ` (${agingRolls.length})` : ''}</span>
       </button>
 
-      {open && (
-        <div
-          className="absolute right-0 sm:left-0 top-full mt-1 z-40 w-[340px] max-w-[94vw] max-h-[80vh] overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2 text-[11px] font-normal normal-case"
-          onClick={(e) => e.stopPropagation()}
-        >
+      <ViewportPopover
+        open={open}
+        anchorRef={boxRef}
+        onClose={() => setOpen(false)}
+        preferredWidth={340}
+        minWidth={240}
+        align="auto"
+        preferVertical="below"
+        minPreferredHeight={300}
+        className="z-40 overflow-y-auto border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2.5 space-y-2 text-[11px] font-normal normal-case"
+      >
           <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1.5">
             <span className="font-bold text-[var(--ink-main)]">
               Species &amp; Mechanical Aging Rules
@@ -864,8 +840,7 @@ export const AgingRulesPopover: React.FC<{
               )}
             </div>
           )}
-        </div>
-      )}
+      </ViewportPopover>
     </div>
   );
 };

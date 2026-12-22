@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { HelpCircle, X } from 'lucide-react';
 import { lookupFieldTooltip, FieldTip } from '../data/fieldTooltips';
 import { backdropDismissProps } from '../utils/modalBackdrop';
+import { useAnchoredPopoverPosition } from './ViewportPopover';
 
 interface HelpTooltipProps {
   label: string;
@@ -19,9 +21,16 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ label, tipKey, customT
   const tip = customTip || lookupFieldTooltip(label, tipKey);
   const [hoverOpen, setHoverOpen] = useState(false);
   const [tapOpen, setTapOpen] = useState(false);
-  const [placeBelow, setPlaceBelow] = useState(false);
   const timerRef = useRef<number | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const hoverPos = useAnchoredPopoverPosition(hoverOpen, wrapRef, {
+    preferredWidth: 320,
+    minWidth: 220,
+    align: 'auto',
+    preferVertical: 'above',
+    minPreferredHeight: 190,
+    gap: 6,
+  });
 
   useEffect(() => {
     return () => {
@@ -47,10 +56,6 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ label, tipKey, customT
     if (isTouchOnly()) return;
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      if (wrapRef.current) {
-        const rect = wrapRef.current.getBoundingClientRect();
-        setPlaceBelow(rect.top < 190);
-      }
       setHoverOpen(true);
     }, 1000);
   };
@@ -86,39 +91,53 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ label, tipKey, customT
         </button>
       </div>
 
-      {/* Desktop 1-second hover popover */}
-      {hoverOpen && (
-        <div
-          role="tooltip"
-          className={`hidden sm:block pointer-events-none absolute left-0 z-50 w-80 border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-lg p-3 text-[11px] leading-snug ${
-            placeBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5 mb-2">
-            <span className="font-mono font-bold text-[11px] text-[var(--accent)]">{label}</span>
-            <span className="text-[9px] uppercase tracking-wider text-[var(--ink-muted)] shrink-0">CORPS / VDS Rule</span>
-          </div>
-          <div className="mb-2">
-            <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">The Rule</div>
-            <p className="text-[var(--ink-main)]">{tip.rule || tip.summary}</p>
-            {tip.rule && tip.summary !== tip.rule && (
-              <p className="text-[var(--ink-muted)] mt-1 text-[10.5px]">{tip.summary}</p>
-            )}
-          </div>
-          {tip.formula && (
-            <div className="mb-2">
-              <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">Formula</div>
-              <div className="font-mono text-[10px] bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-[var(--ink-main)] break-words">
-                {tip.formula}
-              </div>
+      {/* Desktop 1-second hover popover (portaled to stay clear of overflow clipping and sidebar) */}
+      {hoverOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={
+              hoverPos
+                ? {
+                    position: 'fixed',
+                    left: hoverPos.left,
+                    width: hoverPos.width,
+                    maxHeight: hoverPos.maxHeight,
+                    ...(hoverPos.top !== undefined
+                      ? { top: hoverPos.top }
+                      : { bottom: hoverPos.bottom }),
+                  }
+                : { position: 'fixed', visibility: 'hidden', left: 0, top: 0, width: 320 }
+            }
+            className="hidden sm:block pointer-events-none z-[55] overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-lg p-3 text-[11px] leading-snug"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5 mb-2">
+              <span className="font-mono font-bold text-[11px] text-[var(--accent)]">{label}</span>
+              <span className="text-[9px] uppercase tracking-wider text-[var(--ink-muted)] shrink-0">CORPS / VDS Rule</span>
             </div>
-          )}
-          <div>
-            <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">Gameplay Effect</div>
-            <p className="text-[var(--ink-muted)] text-[10.5px]">{tip.effect}</p>
-          </div>
-        </div>
-      )}
+            <div className="mb-2">
+              <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">The Rule</div>
+              <p className="text-[var(--ink-main)]">{tip.rule || tip.summary}</p>
+              {tip.rule && tip.summary !== tip.rule && (
+                <p className="text-[var(--ink-muted)] mt-1 text-[10.5px]">{tip.summary}</p>
+              )}
+            </div>
+            {tip.formula && (
+              <div className="mb-2">
+                <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">Formula</div>
+                <div className="font-mono text-[10px] bg-[var(--bg-well)] border border-[var(--border-line)] px-2 py-1 text-[var(--ink-main)] break-words">
+                  {tip.formula}
+                </div>
+              </div>
+            )}
+            <div>
+              <div className="text-[9px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mb-0.5">Gameplay Effect</div>
+              <p className="text-[var(--ink-muted)] text-[10.5px]">{tip.effect}</p>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Mobile tap-to-open bottom sheet card */}
       {tapOpen && (
