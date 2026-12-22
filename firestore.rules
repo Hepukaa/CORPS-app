@@ -521,6 +521,100 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidCulturalLimitPack(data, userId, packId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == packId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 48 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.rulesJson is string && data.rulesJson.size() >= 2 && data.rulesJson.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyCulturalLimitPack(data, partyCode, packId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == packId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 48 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.rulesJson is string && data.rulesJson.size() >= 2 && data.rulesJson.size() <= 160000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDutyPackage(data, userId, pkgId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'organization', 'folder', 'description',
+        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'organization', 'folder', 'description',
+        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == pkgId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.organization is string && data.organization.size() <= 80 &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 48 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.apCost is int && data.apCost >= -50 && data.apCost <= 50 &&
+      data.spCost is int && data.spCost >= -50 && data.spCost <= 50 &&
+      data.entriesJson is string && data.entriesJson.size() >= 2 && data.entriesJson.size() <= 120000 &&
+      data.extraNotes is string && data.extraNotes.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyDutyPackage(data, partyCode, pkgId) {
+      return data.keys().hasAll([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'organization', 'folder', 'description',
+        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'organization', 'folder', 'description',
+        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == pkgId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.ownerId) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.organization is string && data.organization.size() <= 80 &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 48 &&
+      data.description is string && data.description.size() <= 300 &&
+      data.apCost is int && data.apCost >= -50 && data.apCost <= 50 &&
+      data.spCost is int && data.spCost >= -50 && data.spCost <= 50 &&
+      data.entriesJson is string && data.entriesJson.size() >= 2 && data.entriesJson.size() <= 120000 &&
+      data.extraNotes is string && data.extraNotes.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidPartyActivityLog(data, partyCode, logId) {
       return data.keys().hasAll([
         'id', 'partyId', 'actorUid', 'actorName', 'charName', 'kind', 'summary', 'detail', 'createdAt'
@@ -1948,6 +2042,70 @@ service cloud.firestore {
         && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
     }
 
+    // User-owned CORPS cultural skill limit packs
+    match /users/{userId}/cultural_limits/{packId} {
+      allow get: if isValidId(userId) && isValidDocId(packId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
+      allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
+        && isValidId(userId)
+        && isValidDocId(packId)
+        && isValidCulturalLimitPack(incoming(), userId, packId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && canUploadCloud()
+        && isValidId(userId)
+        && isValidDocId(packId)
+        && existing().ownerId == request.auth.uid
+        && isValidCulturalLimitPack(incoming(), userId, packId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update cultural limit pack fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'folder', 'description', 'rulesJson', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId)
+        && isValidDocId(packId)
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
+    }
+
+    // User-owned CORPS duty packages
+    match /users/{userId}/duty_packages/{pkgId} {
+      allow get: if isValidId(userId) && isValidDocId(pkgId) && ((isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid)) || canAdminInspectFiles());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || canAdminInspectFiles();
+      allow create: if isVerifiedOwner(userId)
+        && canUploadCloud()
+        && isValidId(userId)
+        && isValidDocId(pkgId)
+        && isValidDutyPackage(incoming(), userId, pkgId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && canUploadCloud()
+        && isValidId(userId)
+        && isValidDocId(pkgId)
+        && existing().ownerId == request.auth.uid
+        && isValidDutyPackage(incoming(), userId, pkgId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update duty package fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'organization', 'folder', 'description', 'apCost', 'spCost', 'entriesJson', 'extraNotes', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId)
+        && isValidDocId(pkgId)
+        && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
+    }
+
     // Live-updating shared campaign folders & shared libraries (zero PII)
     match /shares/{shareCode} {
       allow get: if isValidShareCode(shareCode)
@@ -2895,6 +3053,101 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(treeId)
+          && (
+            existing().ownerId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Party-applied CORPS cultural skill limit packs
+      match /cultural_limits/{packId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(packId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(packId)
+          && isValidPartyCulturalLimitPack(incoming(), partyCode, packId)
+          && incoming().ownerId == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(packId)
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && isValidPartyCulturalLimitPack(incoming(), partyCode, packId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update party-applied cultural skill limit pack
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'name', 'folder', 'description', 'rulesJson', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(packId)
+          && (
+            existing().ownerId == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Party-published CORPS duty packages
+      match /duty_packages/{pkgId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(pkgId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(pkgId)
+          && isValidPartyDutyPackage(incoming(), partyCode, pkgId)
+          && incoming().ownerId == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(pkgId)
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && isValidPartyDutyPackage(incoming(), partyCode, pkgId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update party-published duty package
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'name', 'organization', 'folder', 'description',
+              'apCost', 'spCost', 'entriesJson', 'extraNotes', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(pkgId)
           && (
             existing().ownerId == request.auth.uid ||
             (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)

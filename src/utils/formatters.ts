@@ -1699,8 +1699,9 @@ export function formatCharacterDiscord(
       lines.push('');
       lines.push('AGING ROLLS');
       for (const ar of agingRolls) {
+        const rollText = ar.roll === 0 && ar.note?.startsWith('Auto-Pass') ? 'Auto-Pass' : `Roll ${ar.roll}`;
         lines.push(
-          `  - Age ${ar.ageRolled} (${ar.blockYears}yr block): HLT ${ar.hltUsed} vs Diff ${ar.diff}, Roll ${ar.roll} → ${ar.passed ? 'PASSED' : `FAILED (-${ar.apSpLost} AP/SP${ar.offsetWithFrailness ? ', offset w/ Frailness' : ''})`}${ar.note ? ` — ${ar.note}` : ''}`
+          `  - Age ${ar.blockYears === 5 ? `${ar.ageRolled - 4}–${ar.ageRolled}` : ar.ageRolled} (${ar.blockYears}yr block): HLT ${ar.hltUsed} vs Diff ${ar.diff}, ${rollText} → ${ar.passed ? 'PASSED' : `FAILED (-${ar.offsetWithFrailness ? 0 : ar.apSpLost} AP / -${ar.apSpLost} SP${ar.offsetWithFrailness ? ', AP offset w/ Frailness' : ''})`}${ar.note && !(ar.roll === 0 && ar.note.startsWith('Auto-Pass')) ? ` — ${ar.note}` : ''}`
         );
       }
     }
@@ -2017,8 +2018,9 @@ export function formatCharacterDiscord(
   if (agingRolls.length > 0) {
     const arLines = ['### Aging Rolls'];
     for (const ar of agingRolls) {
+      const rollText = ar.roll === 0 && ar.note?.startsWith('Auto-Pass') ? 'Auto-Pass' : `Roll ${ar.roll}`;
       arLines.push(
-        `• **Age ${ar.ageRolled}** (${ar.blockYears}yr) — HLT ${ar.hltUsed} vs Diff ${ar.diff}, Roll ${ar.roll}: **${ar.passed ? 'Passed' : `Failed (−${ar.apSpLost} AP/SP${ar.offsetWithFrailness ? ', Frailness offset' : ''})`}**${ar.note ? ` · *${ar.note}*` : ''}`
+        `• **Age ${ar.blockYears === 5 ? `${ar.ageRolled - 4}–${ar.ageRolled}` : ar.ageRolled}** (${ar.blockYears}yr) — HLT ${ar.hltUsed} vs Diff ${ar.diff}, ${rollText}: **${ar.passed ? 'Passed' : `Failed (−${ar.offsetWithFrailness ? 0 : ar.apSpLost} AP / −${ar.apSpLost} SP${ar.offsetWithFrailness ? ', AP Frailness offset' : ''})`}**${ar.note && !(ar.roll === 0 && ar.note.startsWith('Auto-Pass')) ? ` · *${ar.note}*` : ''}`
       );
     }
     sections.push(arLines.join('\n'));

@@ -62,6 +62,17 @@ interface ReferenceCompendiumPanelProps {
   character: CorpsCharacter;
   derived: CharDerived;
   onAddCompanion: (comp: CharCompanion) => void;
+  /** Optional multi-sheet attachment picker when Bestiary is rendered in its own standalone tab */
+  attachTargets?: Array<{
+    tabId: string;
+    label: string;
+    locked?: boolean;
+    wil: number;
+  }>;
+  selectedTargetTabId?: string;
+  onSelectTargetTabId?: (tabId: string) => void;
+  onOpenTargetSheet?: (tabId: string) => void;
+  onSendCreatureToHexMap?: (creature: BestiaryCreature) => void;
 }
 
 export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> = ({
@@ -69,6 +80,11 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
   character,
   derived,
   onAddCompanion,
+  attachTargets,
+  selectedTargetTabId,
+  onSelectTargetTabId,
+  onOpenTargetSheet,
+  onSendCreatureToHexMap,
 }) => {
   // Bestiary state (session-persisted across tabs until browser tab/app closes)
   const [search, setSearch] = useSessionState<string>('corps_bestiary_search', '');
@@ -149,6 +165,14 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
     );
   };
 
+  const selectedAttachTarget = useMemo(
+    () =>
+      attachTargets?.find((t) => t.tabId === selectedTargetTabId) ||
+      attachTargets?.[0] ||
+      null,
+    [attachTargets, selectedTargetTabId]
+  );
+
   const handleAddAsCompanion = (c: BestiaryCreature) => {
     const comp: CharCompanion = {
       id: `comp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -171,7 +195,9 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
       notes: `${c.toughness} · ${c.specialAbilities[0] || c.notes}`,
     };
     onAddCompanion(comp);
-    setLiveStatus(`Added ${c.name} to Character Companions / Mounts.`);
+    setLiveStatus(
+      `Attached ${c.name} to ${selectedAttachTarget ? `"${selectedAttachTarget.label}"` : character.name || 'Character'} Companions / Mounts.`
+    );
   };
 
   // Concealment & Spotting calculations (CORPS pp. 89-90)
@@ -234,24 +260,52 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                 CORPS Rules Expansion Bestiary ({filteredCreatures.length} / {CORPS_BESTIARY.length} Creatures)
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                pp. 57–210 · Interactive 1d10 Reaction Rolls, Fear Checks vs Character WIL ({character.attrs.WIL}), and Companion / Mount tracker integration.
+                pp. 57–210 · Standalone Creature Compendium with 1d10 Reaction Rolls, Fear Checks (vs WIL {character.attrs.WIL}), Hex Map tokens, and optional Companion / Mount attachment to any open CORPS sheet.
               </p>
             </div>
-            <label className="flex items-center gap-1.5 text-[11px]">
-              <span className="text-[var(--ink-muted)] font-semibold">Fear World:</span>
-              <select
-                aria-label="Campaign fear rating world modifier"
-                value={fearWorld}
-                onChange={(e) => setFearWorld(e.target.value as typeof fearWorld)}
-                className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
-              >
-                {CREATURE_FEAR_WORLD_MODS.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              {attachTargets && attachTargets.length > 0 && onSelectTargetTabId && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] px-2 py-1">
+                  <span className="text-[var(--ink-muted)] font-semibold">Attach / Fear Target:</span>
+                  <select
+                    aria-label="Target character sheet for attaching creatures"
+                    value={selectedAttachTarget?.tabId || ''}
+                    onChange={(e) => onSelectTargetTabId(e.target.value)}
+                    className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-xs text-[var(--ink-main)] max-w-[190px]"
+                  >
+                    {attachTargets.map((t) => (
+                      <option key={t.tabId} value={t.tabId}>
+                        {t.label}{t.locked ? ' (Locked)' : ''} · WIL {t.wil}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedAttachTarget && onOpenTargetSheet && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTargetSheet(selectedAttachTarget.tabId)}
+                      className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent)] font-semibold hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      Open Sheet →
+                    </button>
+                  )}
+                </div>
+              )}
+              <label className="flex items-center gap-1.5 text-[11px]">
+                <span className="text-[var(--ink-muted)] font-semibold">Fear World:</span>
+                <select
+                  aria-label="Campaign fear rating world modifier"
+                  value={fearWorld}
+                  onChange={(e) => setFearWorld(e.target.value as typeof fearWorld)}
+                  className="px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+                >
+                  {CREATURE_FEAR_WORLD_MODS.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-1">
@@ -340,11 +394,29 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                       <button
                         type="button"
                         onClick={() => handleAddAsCompanion(c)}
-                        aria-label={`Add ${c.name} as companion or mount`}
-                        className="px-2 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                        disabled={Boolean(selectedAttachTarget?.locked)}
+                        title={
+                          selectedAttachTarget?.locked
+                            ? `"${selectedAttachTarget.label}" is locked/read-only — pick another sheet above to attach`
+                            : `Attach ${c.name} to ${selectedAttachTarget ? selectedAttachTarget.label : character.name || 'Character'} as Companion / Mount`
+                        }
+                        aria-label={`Attach ${c.name} as companion or mount`}
+                        className="px-2 py-1 min-h-[30px] text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                       >
-                        + Companion
+                        {selectedAttachTarget
+                          ? `+ Attach to ${selectedAttachTarget.label.slice(0, 14)}`
+                          : '+ Companion'}
                       </button>
+                      {onSendCreatureToHexMap && (
+                        <button
+                          type="button"
+                          onClick={() => onSendCreatureToHexMap(c)}
+                          title={`Send ${c.name} token directly to the Tactical Hex Map`}
+                          className="px-2 py-1 min-h-[30px] text-[11px] font-semibold border border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          + Hex Map
+                        </button>
+                      )}
                     </div>
                   </div>
 

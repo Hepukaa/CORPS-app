@@ -2671,7 +2671,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-[minmax(400px,1.08fr)_minmax(290px,0.82fr)_minmax(470px,1.38fr)] gap-3 items-stretch">
+        <div className="@container min-w-0">
+          <div className="grid grid-cols-1 @[820px]:grid-cols-2 @[1220px]:grid-cols-[minmax(400px,1.08fr)_minmax(290px,0.82fr)_minmax(470px,1.38fr)] gap-3 items-stretch">
           {/* ── COLUMN 1: SPACE TIME IDENTITY, VITALS, ATTRIBUTES, ACTIONS, TRAITS ── */}
           <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col">
             {/* Title Bar */}
@@ -6675,6 +6676,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
           </div>
         </div>
 

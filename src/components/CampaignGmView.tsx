@@ -12,6 +12,7 @@ import {
   ScrollText,
   Search,
   Share2,
+  ShieldAlert,
   Skull,
   Square,
   Trash2,
@@ -44,23 +45,33 @@ import {
   SavedCharacterRecord,
   SavedSubscription,
   SharedCharacterSnapshot,
+  StoredCulturalLimitPack,
+  StoredDutyPackage,
   UserProfileRecord,
   deletePartyActivityLog,
   makeSafeId,
   updatePartyActivityLog,
 } from '../lib/storage';
+import type { CulturalLimitPack, DutyPackage } from '../data/campaignRules';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 import { NpcEncounterPanel } from './NpcEncounterPanel';
+import { CampaignRulesManager } from './CampaignRulesManager';
 import { DiceRollPresetRequest, DiceRollRecord, DiceRollerModal } from './DiceRollerModal';
 
-export type CampaignSubTab = 'party' | 'npcs' | 'skill_trees' | 'activity_log';
+export type CampaignSubTab = 'party' | 'npcs' | 'skill_trees' | 'rules' | 'activity_log';
 
 const CAMPAIGN_SUBTAB_KEY = 'corps_campaign_subtab_v1';
 
 function loadSavedCampaignSubTab(): CampaignSubTab {
   try {
     const raw = localStorage.getItem(CAMPAIGN_SUBTAB_KEY);
-    if (raw === 'party' || raw === 'npcs' || raw === 'skill_trees' || raw === 'activity_log') {
+    if (
+      raw === 'party' ||
+      raw === 'npcs' ||
+      raw === 'skill_trees' ||
+      raw === 'rules' ||
+      raw === 'activity_log'
+    ) {
       return raw;
     }
   } catch {
@@ -138,6 +149,26 @@ interface CampaignGmViewProps {
   onSaveSkillTreeCloud: (tree: CustomSkillTree) => Promise<void>;
   onPublishSkillTreeToParty: (tree: CustomSkillTree) => Promise<void>;
   onDeleteSkillTree: (tree: CustomSkillTree, scope: 'local' | 'cloud' | 'party') => Promise<void>;
+  // Cultural Skill Limits & Duty Packages
+  localCulturalLimits?: StoredCulturalLimitPack[];
+  cloudCulturalLimits?: StoredCulturalLimitPack[];
+  partyCulturalLimits?: StoredCulturalLimitPack[];
+  onSaveLocalCulturalLimit?: (pack: CulturalLimitPack) => void;
+  onDeleteLocalCulturalLimit?: (packId: string) => void;
+  onSaveCloudCulturalLimit?: (pack: CulturalLimitPack) => Promise<void>;
+  onDeleteCloudCulturalLimit?: (packId: string) => Promise<void>;
+  onApplyCulturalLimitToParty?: (pack: CulturalLimitPack) => Promise<void>;
+  onRemoveCulturalLimitFromParty?: (packId: string) => Promise<void>;
+  localDutyPackages?: StoredDutyPackage[];
+  cloudDutyPackages?: StoredDutyPackage[];
+  partyDutyPackages?: StoredDutyPackage[];
+  onSaveLocalDutyPackage?: (pkg: DutyPackage) => void;
+  onDeleteLocalDutyPackage?: (pkgId: string) => void;
+  onSaveCloudDutyPackage?: (pkg: DutyPackage) => Promise<void>;
+  onDeleteCloudDutyPackage?: (pkgId: string) => Promise<void>;
+  onPublishDutyPackageToParty?: (pkg: DutyPackage) => Promise<void>;
+  onRemoveDutyPackageFromParty?: (pkgId: string) => Promise<void>;
+  onAddDutyPackageToSheet?: (pkg: DutyPackage) => void;
   onShareRollToParty?: (summaryText: string, roll: DiceRollRecord) => Promise<void>;
   onLogActivity?: (kind: PartyActivityLogKind, summary: string, detail?: string) => void;
   onSignIn: () => Promise<void>;
@@ -214,6 +245,25 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onSaveSkillTreeCloud,
   onPublishSkillTreeToParty,
   onDeleteSkillTree,
+  localCulturalLimits = [],
+  cloudCulturalLimits = [],
+  partyCulturalLimits = [],
+  onSaveLocalCulturalLimit,
+  onDeleteLocalCulturalLimit,
+  onSaveCloudCulturalLimit,
+  onDeleteCloudCulturalLimit,
+  onApplyCulturalLimitToParty,
+  onRemoveCulturalLimitFromParty,
+  localDutyPackages = [],
+  cloudDutyPackages = [],
+  partyDutyPackages = [],
+  onSaveLocalDutyPackage,
+  onDeleteLocalDutyPackage,
+  onSaveCloudDutyPackage,
+  onDeleteCloudDutyPackage,
+  onPublishDutyPackageToParty,
+  onRemoveDutyPackageFromParty,
+  onAddDutyPackageToSheet,
   onShareRollToParty,
   onLogActivity,
   onSignIn,
@@ -487,6 +537,13 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
               ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
               ['npcs', compactSidebar ? `NPCs (${npcEncounters.length})` : `NPCs & Enemies (${npcEncounters.length})`, Skull],
               ['skill_trees', compactSidebar ? `Skills (${allTreeCards.length})` : `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
+              [
+                'rules',
+                compactSidebar
+                  ? `Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`
+                  : `Cultural Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`,
+                ShieldAlert,
+              ],
               ['activity_log', `Activity Log (${partyActivityLogs.length})`, ScrollText],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -1016,7 +1073,38 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
         </div>
       )}
 
-      {/* SUB-TAB 4: CAMPAIGN ACTIVITY LOG (CURRENT & PREVIOUS SESSIONS) */}
+      {/* SUB-TAB 4: CULTURAL SKILL LIMITS & DUTY PACKAGES */}
+      {subTab === 'rules' && (
+        <CampaignRulesManager
+          userUid={user?.uid || null}
+          activePartyCode={activePartyCode}
+          activePartyName={activePartyMeta?.name || null}
+          isPartyOwner={Boolean(user && activePartyMeta && activePartyMeta.ownerId === user.uid)}
+          activeCharacterName={activeCharacter.name || 'Active Character'}
+          localCulturalLimits={localCulturalLimits}
+          cloudCulturalLimits={cloudCulturalLimits}
+          partyCulturalLimits={partyCulturalLimits}
+          onSaveLocalCulturalLimit={(p) => onSaveLocalCulturalLimit?.(p)}
+          onDeleteLocalCulturalLimit={(id) => onDeleteLocalCulturalLimit?.(id)}
+          onSaveCloudCulturalLimit={onSaveCloudCulturalLimit}
+          onDeleteCloudCulturalLimit={onDeleteCloudCulturalLimit}
+          onApplyCulturalLimitToParty={onApplyCulturalLimitToParty}
+          onRemoveCulturalLimitFromParty={onRemoveCulturalLimitFromParty}
+          localDutyPackages={localDutyPackages}
+          cloudDutyPackages={cloudDutyPackages}
+          partyDutyPackages={partyDutyPackages}
+          onSaveLocalDutyPackage={(p) => onSaveLocalDutyPackage?.(p)}
+          onDeleteLocalDutyPackage={(id) => onDeleteLocalDutyPackage?.(id)}
+          onSaveCloudDutyPackage={onSaveCloudDutyPackage}
+          onDeleteCloudDutyPackage={onDeleteCloudDutyPackage}
+          onPublishDutyPackageToParty={onPublishDutyPackageToParty}
+          onRemoveDutyPackageFromParty={onRemoveDutyPackageFromParty}
+          onAddDutyPackageToSheet={onAddDutyPackageToSheet}
+          compact={compactSidebar}
+        />
+      )}
+
+      {/* SUB-TAB 5: CAMPAIGN ACTIVITY LOG (CURRENT & PREVIOUS SESSIONS) */}
       {subTab === 'activity_log' && (
         <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">

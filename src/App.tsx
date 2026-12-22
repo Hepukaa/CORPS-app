@@ -110,6 +110,7 @@ import {
   reactionMaxFuelMult,
 } from './engine/vehicleMath';
 import {
+  CharCompanion,
   CharEquipmentItem,
   CharPhoto,
   CharPowerEntry,
@@ -250,24 +251,34 @@ import {
   deleteCharShare,
   SavedEabaRecord,
   SavedSpaceTimeRecord,
+  StoredCulturalLimitPack,
+  StoredDutyPackage,
   deleteCloudBuild,
   deleteCloudCharacter,
+  deleteCloudCulturalLimit,
+  deleteCloudDutyPackage,
   deleteCloudMap,
   deleteCloudNpcEncounter,
   deleteCloudSkillTree,
   deleteCloudSpaceTimeChar,
   deleteLocalBuild,
   deleteLocalCharacter,
+  deleteLocalCulturalLimit,
+  deleteLocalDutyPackage,
   deleteLocalEabaChar,
   deleteLocalMap,
   deleteLocalNpcEncounter,
   deleteLocalSkillTree,
   deletePartyCarry,
+  deletePartyCulturalLimit,
+  deletePartyDutyPackage,
   deletePartySkillTree,
   deleteSharedCollection,
   getPayloadSystem,
   listCloudBuilds,
   listCloudCharacters,
+  listCloudCulturalLimits,
+  listCloudDutyPackages,
   listCloudMaps,
   listCloudNpcEncounters,
   listCloudSkillTrees,
@@ -276,6 +287,8 @@ import {
   listMyShares,
   loadLocalBuilds,
   loadLocalCharacters,
+  loadLocalCulturalLimits,
+  loadLocalDutyPackages,
   loadLocalEabaChars,
   loadLocalSpaceTimeChars,
   loadLocalMaps,
@@ -297,6 +310,8 @@ import {
   sanitizePresencePrivacy,
   saveCloudBuild,
   saveCloudCharacter,
+  saveCloudCulturalLimit,
+  saveCloudDutyPackage,
   saveCloudEabaChar,
   saveCloudMap,
   saveCloudNpcEncounter,
@@ -317,6 +332,8 @@ import {
   subscribeToPartyActivityLogs,
   subscribeToPartyCarries,
   subscribeToPartyChat,
+  subscribeToPartyCulturalLimits,
+  subscribeToPartyDutyPackages,
   subscribeToPartyInvites,
   subscribeToPartySkillTrees,
   subscribeToSingleSharedCharacter,
@@ -330,15 +347,24 @@ import {
   upsertCharSharePresence,
   upsertLocalBuild,
   upsertLocalCharacterAsync,
+  upsertLocalCulturalLimit,
+  upsertLocalDutyPackage,
   upsertLocalMap,
   upsertLocalNpcEncounter,
   upsertLocalSkillTree,
   upsertPartyCarry,
+  upsertPartyCulturalLimit,
+  upsertPartyDutyPackage,
   upsertPartyParticipant,
   upsertPartyPresence,
   upsertPartySharedFolder,
   upsertPartySkillTree,
 } from './lib/storage';
+import {
+  CulturalLimitPack,
+  DutyPackage,
+  dutyPackageToAdvDisad,
+} from './data/campaignRules';
 import {
   CLOUD_MEDIA_PREFIX,
   IDB_MEDIA_PREFIX,
@@ -353,6 +379,7 @@ import { LibraryView } from './components/LibraryView';
 import { HexMapView, buildToHexToken } from './components/HexMapView';
 import { StartWindow } from './components/StartWindow';
 import { CharacterSheetView } from './components/CharacterSheetView';
+import { ReferenceCompendiumPanel } from './components/ReferenceCompendiumPanel';
 import { SpaceTimeSheetView, SpaceTimeTabSession } from './components/SpaceTimeSheetView';
 import { ConversionsView } from './components/ConversionsView';
 import type { EabaCharacter } from './engine/eabaConverter';
@@ -560,7 +587,7 @@ function WorkbenchApp() {
     return code || null;
   }, []);
 
-  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'spacetime' | 'forge' | 'powers' | 'conversions' | 'hexmap' | 'campaign'>(() =>
+  const [workspaceMode, setWorkspaceMode] = useState<'start' | 'character' | 'spacetime' | 'forge' | 'powers' | 'conversions' | 'hexmap' | 'bestiary' | 'campaign'>(() =>
     initialPartyCode || initialCharShareCode ? 'campaign' : initialShareCode ? 'forge' : 'start'
   );
   const [stCharTabs, setStCharTabs] = useState<SpaceTimeTabSession[]>(() => {
@@ -1262,6 +1289,51 @@ function WorkbenchApp() {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [localSkillTrees, cloudSkillTrees, partySkillTrees]);
 
+  // Cultural Skill Limits (Local + Cloud + Active Party)
+  const [localCulturalLimits, setLocalCulturalLimits] = useState<StoredCulturalLimitPack[]>(() =>
+    loadLocalCulturalLimits()
+  );
+  const [cloudCulturalLimits, setCloudCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
+  const [partyCulturalLimits, setPartyCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
+
+  // Duty Packages (Local + Cloud + Active Party)
+  const [localDutyPackages, setLocalDutyPackages] = useState<StoredDutyPackage[]>(() =>
+    loadLocalDutyPackages()
+  );
+  const [cloudDutyPackages, setCloudDutyPackages] = useState<StoredDutyPackage[]>([]);
+  const [partyDutyPackages, setPartyDutyPackages] = useState<StoredDutyPackage[]>([]);
+
+  const availableDutyPackages = useMemo<DutyPackage[]>(() => {
+    const map = new Map<string, DutyPackage>();
+    // Party packages take precedence over cloud/local if same id
+    for (const p of localDutyPackages) map.set(p.id, p);
+    for (const p of cloudDutyPackages) map.set(p.id, p);
+    for (const p of partyDutyPackages) map.set(p.id, p);
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [localDutyPackages, cloudDutyPackages, partyDutyPackages]);
+
+  // Standalone CORPS Bestiary target sheet picker (defaults to active CORPS sheet tab)
+  const [bestiaryTargetTabId, setBestiaryTargetTabId] = useState<string>(() => activeCharTabId);
+  const bestiaryTargetTab = useMemo(
+    () => charTabs.find((t) => t.tabId === bestiaryTargetTabId) || activeCharTab,
+    [charTabs, bestiaryTargetTabId, activeCharTab]
+  );
+  const bestiaryTargetChar = bestiaryTargetTab?.character || character;
+  const bestiaryTargetDerived = useMemo(
+    () => calcCharacter(bestiaryTargetChar),
+    [bestiaryTargetChar]
+  );
+  const bestiaryAttachTargets = useMemo(
+    () =>
+      charTabs.map((t) => ({
+        tabId: t.tabId,
+        label: `${t.character.name || 'Unnamed Operative'}${t.kind === 'shared' ? ' (Shared)' : ''}`,
+        locked: t.kind === 'shared' || t.locked,
+        wil: calcCharacter(t.character).effectiveAttrs.WIL,
+      })),
+    [charTabs]
+  );
+
   // Unread tracking for DMs, Party Chat, and Incoming Requests (with audible pings)
   const [dmUnreadCount, setDmUnreadCount] = useState(0);
   const [partyChatUnreadCount, setPartyChatUnreadCount] = useState(0);
@@ -1459,7 +1531,7 @@ function WorkbenchApp() {
     setCloudLoading(true);
     try {
       let charErrMsg: string | null = null;
-      const [bList, mList, cList, sList, csList, pList, nList, stList] = await Promise.all([
+      const [bList, mList, cList, sList, csList, pList, nList, stList, clList, dpList] = await Promise.all([
         listCloudBuilds(uid),
         listCloudMaps(uid),
         listCloudCharacters(uid).catch((err) => {
@@ -1472,6 +1544,8 @@ function WorkbenchApp() {
         listMyParties(uid).catch(() => [] as PartyCollection[]),
         listCloudNpcEncounters(uid).catch(() => [] as NpcEncounterGroup[]),
         listCloudSkillTrees(uid).catch(() => [] as CustomSkillTree[]),
+        listCloudCulturalLimits(uid).catch(() => [] as StoredCulturalLimitPack[]),
+        listCloudDutyPackages(uid).catch(() => [] as StoredDutyPackage[]),
       ]);
       setCloudBuilds(bList);
       setCloudMaps(mList);
@@ -1490,12 +1564,14 @@ function WorkbenchApp() {
       setMyParties(pList);
       setCloudNpcEncounters(nList);
       setCloudSkillTrees(stList);
+      setCloudCulturalLimits(clList);
+      setCloudDutyPackages(dpList);
       if (charErrMsg) {
         showToast(charErrMsg);
       } else {
         setCloudRosterReady(true);
       }
-      return { bList, mList, cList: corpsCloudList, sList, csList, pList, nList, stList };
+      return { bList, mList, cList: corpsCloudList, sList, csList, pList, nList, stList, clList, dpList };
     } catch (err) {
       console.error('Failed loading cloud library:', err);
       showToast(err instanceof Error ? err.message : 'Could not refresh cloud library.');
@@ -1523,6 +1599,8 @@ function WorkbenchApp() {
       setCloudSubscriptions([]);
       setCloudNpcEncounters([]);
       setCloudSkillTrees([]);
+      setCloudCulturalLimits([]);
+      setCloudDutyPackages([]);
     }
   }, [authReady, user?.uid]);
 
@@ -2476,6 +2554,8 @@ function WorkbenchApp() {
       setActivePartyActionRequests([]);
       setActivePartyActivityLogs([]);
       setPartySkillTrees([]);
+      setPartyCulturalLimits([]);
+      setPartyDutyPackages([]);
       setPartyChatUnreadCount(0);
       return;
     }
@@ -2498,6 +2578,12 @@ function WorkbenchApp() {
     );
     const unsubSkillTrees = subscribeToPartySkillTrees(activePartyCode, (trees) =>
       setPartySkillTrees(trees)
+    );
+    const unsubCulturalLimits = subscribeToPartyCulturalLimits(activePartyCode, (packs) =>
+      setPartyCulturalLimits(packs)
+    );
+    const unsubDutyPackages = subscribeToPartyDutyPackages(activePartyCode, (pkgs) =>
+      setPartyDutyPackages(pkgs)
     );
     const unsubLogs = subscribeToPartyActivityLogs(activePartyCode, (logs) =>
       setActivePartyActivityLogs(logs)
@@ -2558,6 +2644,8 @@ function WorkbenchApp() {
       unsubParty();
       unsubCarries();
       unsubSkillTrees();
+      unsubCulturalLimits();
+      unsubDutyPackages();
       unsubLogs();
       unsubChat();
       unsubReqs();
@@ -2652,6 +2740,133 @@ function WorkbenchApp() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete skill tree.');
     }
+  };
+
+  // --- Cultural Skill Limits Handlers ---
+  const handleSaveLocalCulturalLimit = (pack: CulturalLimitPack) => {
+    const next = upsertLocalCulturalLimit(pack);
+    setLocalCulturalLimits(next);
+    showToast(`Saved Cultural Limit "${pack.name}" locally.`);
+  };
+
+  const handleDeleteLocalCulturalLimit = (packId: string) => {
+    setLocalCulturalLimits(deleteLocalCulturalLimit(packId));
+    showToast('Deleted local Cultural Limit.');
+  };
+
+  const handleSaveCloudCulturalLimit = async (pack: CulturalLimitPack) => {
+    if (!user) return;
+    try {
+      assertCanUploadToCloud();
+      await saveCloudCulturalLimit(user.uid, pack);
+      const list = await listCloudCulturalLimits(user.uid);
+      setCloudCulturalLimits(list);
+      showToast(`Saved Cultural Limit "${pack.name}" to Cloud.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save Cultural Limit to Cloud.');
+    }
+  };
+
+  const handleDeleteCloudCulturalLimit = async (packId: string) => {
+    if (!user) return;
+    try {
+      await deleteCloudCulturalLimit(user.uid, packId);
+      setCloudCulturalLimits((prev) => prev.filter((p) => p.id !== packId));
+      showToast('Deleted cloud Cultural Limit.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete cloud Cultural Limit.');
+    }
+  };
+
+  const handleApplyCulturalLimitToParty = async (pack: CulturalLimitPack) => {
+    if (!user || !activePartyCode) return;
+    try {
+      const ownerName = user.displayName || user.email?.split('@')[0] || 'GM';
+      await upsertPartyCulturalLimit(activePartyCode, user.uid, ownerName, pack);
+      showToast(`Applied Cultural Limit "${pack.name}" to Party ${activePartyCode}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not apply Cultural Limit to Party.');
+    }
+  };
+
+  const handleRemoveCulturalLimitFromParty = async (packId: string) => {
+    if (!activePartyCode) return;
+    try {
+      await deletePartyCulturalLimit(activePartyCode, packId);
+      showToast('Removed Cultural Limit from Party.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove Cultural Limit from Party.');
+    }
+  };
+
+  // --- Duty Packages Handlers ---
+  const handleSaveLocalDutyPackage = (pkg: DutyPackage) => {
+    const next = upsertLocalDutyPackage(pkg);
+    setLocalDutyPackages(next);
+    showToast(`Saved Duty Package "${pkg.name}" locally.`);
+  };
+
+  const handleDeleteLocalDutyPackage = (pkgId: string) => {
+    setLocalDutyPackages(deleteLocalDutyPackage(pkgId));
+    showToast('Deleted local Duty Package.');
+  };
+
+  const handleSaveCloudDutyPackage = async (pkg: DutyPackage) => {
+    if (!user) return;
+    try {
+      assertCanUploadToCloud();
+      await saveCloudDutyPackage(user.uid, pkg);
+      const list = await listCloudDutyPackages(user.uid);
+      setCloudDutyPackages(list);
+      showToast(`Saved Duty Package "${pkg.name}" to Cloud.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save Duty Package to Cloud.');
+    }
+  };
+
+  const handleDeleteCloudDutyPackage = async (pkgId: string) => {
+    if (!user) return;
+    try {
+      await deleteCloudDutyPackage(user.uid, pkgId);
+      setCloudDutyPackages((prev) => prev.filter((p) => p.id !== pkgId));
+      showToast('Deleted cloud Duty Package.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete cloud Duty Package.');
+    }
+  };
+
+  const handlePublishDutyPackageToParty = async (pkg: DutyPackage) => {
+    if (!user || !activePartyCode) return;
+    try {
+      const ownerName = user.displayName || user.email?.split('@')[0] || 'GM';
+      await upsertPartyDutyPackage(activePartyCode, user.uid, ownerName, pkg);
+      showToast(`Published Duty Package "${pkg.name}" to Party ${activePartyCode}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not publish Duty Package to Party.');
+    }
+  };
+
+  const handleRemoveDutyPackageFromParty = async (pkgId: string) => {
+    if (!activePartyCode) return;
+    try {
+      await deletePartyDutyPackage(activePartyCode, pkgId);
+      showToast('Removed Duty Package from Party.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove Duty Package from Party.');
+    }
+  };
+
+  const handleAddDutyPackageToActiveSheet = (pkg: DutyPackage) => {
+    if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+      warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+      return;
+    }
+    const trait = dutyPackageToAdvDisad(pkg, makeSafeId('ad'));
+    setCharacter((prev) => ({
+      ...prev,
+      advDisads: [...prev.advDisads, trait],
+    }));
+    showToast(`Added Duty Package "${pkg.name}" as a trait on ${character.name || 'active CORPS sheet'}!`);
   };
 
   const blockedUids = useMemo(() => blockedUsers.map((b) => b.blockedUid), [blockedUsers]);
@@ -5787,7 +6002,7 @@ function WorkbenchApp() {
               3G3 &amp; CORPS Workbench
             </button>
 
-            {/* 8-Way Top-Level Workspace Switcher */}
+            {/* 9-Way Top-Level Workspace Switcher */}
             <div className="flex flex-nowrap sm:flex-wrap items-stretch overflow-x-auto no-scrollbar max-w-full border border-[var(--border-line)] bg-[var(--bg-well)]" role="tablist" aria-label="Workspace mode">
               {(
                 [
@@ -5798,6 +6013,7 @@ function WorkbenchApp() {
                   ['powers', 'Powers Forge'],
                   ['conversions', 'Conversions'],
                   ['hexmap', 'Hex Map'],
+                  ['bestiary', 'Bestiary'],
                   ['campaign', 'Campaign / GM'],
                 ] as const
               ).map(([mode, lbl]) => {
@@ -6353,6 +6569,12 @@ function WorkbenchApp() {
             onSaveNpcEncounter={handleSaveNpcEncounter}
             onDeleteNpcEncounter={handleDeleteNpcEncounter}
             customSkillTrees={allCustomSkillTrees}
+            activeCulturalLimitPacks={partyCulturalLimits}
+            availableDutyPackages={availableDutyPackages}
+            onOpenBestiaryTab={() => {
+              setBestiaryTargetTabId(activeCharTab.tabId);
+              setWorkspaceMode('bestiary');
+            }}
             onLogActivity={emitCampaignLog}
             onOpenCampaignTab={() => setWorkspaceMode('campaign')}
             linkedParties={linkedPartiesForActiveChar}
@@ -6674,6 +6896,25 @@ function WorkbenchApp() {
             onSaveSkillTreeCloud={handleSaveSkillTreeCloud}
             onPublishSkillTreeToParty={handlePublishSkillTreeToParty}
             onDeleteSkillTree={handleDeleteSkillTree}
+            localCulturalLimits={localCulturalLimits}
+            cloudCulturalLimits={cloudCulturalLimits}
+            partyCulturalLimits={partyCulturalLimits}
+            onSaveLocalCulturalLimit={handleSaveLocalCulturalLimit}
+            onDeleteLocalCulturalLimit={handleDeleteLocalCulturalLimit}
+            onSaveCloudCulturalLimit={handleSaveCloudCulturalLimit}
+            onDeleteCloudCulturalLimit={handleDeleteCloudCulturalLimit}
+            onApplyCulturalLimitToParty={handleApplyCulturalLimitToParty}
+            onRemoveCulturalLimitFromParty={handleRemoveCulturalLimitFromParty}
+            localDutyPackages={localDutyPackages}
+            cloudDutyPackages={cloudDutyPackages}
+            partyDutyPackages={partyDutyPackages}
+            onSaveLocalDutyPackage={handleSaveLocalDutyPackage}
+            onDeleteLocalDutyPackage={handleDeleteLocalDutyPackage}
+            onSaveCloudDutyPackage={handleSaveCloudDutyPackage}
+            onDeleteCloudDutyPackage={handleDeleteCloudDutyPackage}
+            onPublishDutyPackageToParty={handlePublishDutyPackageToParty}
+            onRemoveDutyPackageFromParty={handleRemoveDutyPackageFromParty}
+            onAddDutyPackageToSheet={handleAddDutyPackageToActiveSheet}
             onShareRollToParty={
               activePartyCode && user
                 ? async (summaryText) => {
@@ -6695,6 +6936,65 @@ function WorkbenchApp() {
             onSignIn={handleSignIn}
             onNotify={showToast}
           />
+        ) : workspaceMode === 'bestiary' ? (
+          <div className="space-y-3">
+            <ReferenceCompendiumPanel
+              mode="bestiary"
+              character={bestiaryTargetChar}
+              derived={bestiaryTargetDerived}
+              attachTargets={bestiaryAttachTargets}
+              selectedTargetTabId={bestiaryTargetTab?.tabId || activeCharTab.tabId}
+              onSelectTargetTabId={(tabId) => setBestiaryTargetTabId(tabId)}
+              onOpenTargetSheet={(tabId) => {
+                setActiveCharTabId(tabId);
+                setWorkspaceMode('character');
+              }}
+              onAddCompanion={(comp: CharCompanion) => {
+                const target = bestiaryTargetTab || activeCharTab;
+                if (!target || target.kind === 'shared' || target.locked) {
+                  warnSheetLocked(target?.kind === 'shared', target?.character.name);
+                  return;
+                }
+                setCharTabs((prev) =>
+                  prev.map((t) =>
+                    t.tabId === target.tabId
+                      ? {
+                          ...t,
+                          character: {
+                            ...t.character,
+                            companions: [...(t.character.companions || []), comp],
+                          },
+                          dirty: true,
+                        }
+                      : t
+                  )
+                );
+                showToast(
+                  `Attached "${comp.name}" to ${target.character.name || 'CORPS sheet'}!`
+                );
+              }}
+              onSendCreatureToHexMap={(creature) => {
+                const moveMatch = creature.movement.match(/(\d+(?:\.\d+)?)/);
+                const moveVal = moveMatch ? parseFloat(moveMatch[1]) : 6;
+                setPendingDropToken({
+                  buildId: makeSafeId('bst'),
+                  name: creature.name,
+                  category: 'npc',
+                  color: '#b91c1c',
+                  rangeM: 0,
+                  blastM: 0,
+                  lengthM: 0.6,
+                  widthM: 0.6,
+                  speedMs: Number.isFinite(moveVal) ? moveVal : 6,
+                  dvSummary: `STR ${creature.str} · AGL ${creature.agl} · AV ${creature.av}`,
+                  avSummary: `Size ${creature.sizeMod} · Fear ${creature.fearRating}`,
+                  notes: `${creature.attacks.join('; ')}${creature.notes ? ` — ${creature.notes}` : ''}`,
+                });
+                setWorkspaceMode('hexmap');
+                showToast(`Sent "${creature.name}" to Tactical Hex Map!`);
+              }}
+            />
+          </div>
         ) : workspaceMode === 'hexmap' ? (
           <HexMapView
             savedBuilds={allBuilds}
@@ -7617,6 +7917,25 @@ function WorkbenchApp() {
               onSaveSkillTreeCloud={handleSaveSkillTreeCloud}
               onPublishSkillTreeToParty={handlePublishSkillTreeToParty}
               onDeleteSkillTree={handleDeleteSkillTree}
+              localCulturalLimits={localCulturalLimits}
+              cloudCulturalLimits={cloudCulturalLimits}
+              partyCulturalLimits={partyCulturalLimits}
+              onSaveLocalCulturalLimit={handleSaveLocalCulturalLimit}
+              onDeleteLocalCulturalLimit={handleDeleteLocalCulturalLimit}
+              onSaveCloudCulturalLimit={handleSaveCloudCulturalLimit}
+              onDeleteCloudCulturalLimit={handleDeleteCloudCulturalLimit}
+              onApplyCulturalLimitToParty={handleApplyCulturalLimitToParty}
+              onRemoveCulturalLimitFromParty={handleRemoveCulturalLimitFromParty}
+              localDutyPackages={localDutyPackages}
+              cloudDutyPackages={cloudDutyPackages}
+              partyDutyPackages={partyDutyPackages}
+              onSaveLocalDutyPackage={handleSaveLocalDutyPackage}
+              onDeleteLocalDutyPackage={handleDeleteLocalDutyPackage}
+              onSaveCloudDutyPackage={handleSaveCloudDutyPackage}
+              onDeleteCloudDutyPackage={handleDeleteCloudDutyPackage}
+              onPublishDutyPackageToParty={handlePublishDutyPackageToParty}
+              onRemoveDutyPackageFromParty={handleRemoveDutyPackageFromParty}
+              onAddDutyPackageToSheet={handleAddDutyPackageToActiveSheet}
               onShareRollToParty={
                 activePartyCode && user
                   ? async (summaryText) => {

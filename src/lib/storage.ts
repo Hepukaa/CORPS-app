@@ -16,6 +16,13 @@ import {
 import { OperationType, auth, db, handleFirestoreError, withFirestoreTimeout } from './firebase';
 import type { CustomSkillTree, SkillCatalogEntry } from '../data/corpsSkills';
 import {
+  sanitizeRuleFolder,
+  type CulturalLimitPack,
+  type CulturalSkillLimitRule,
+  type DutyPackage,
+  type DutyPackageEntry,
+} from '../data/campaignRules';
+import {
   CLOUD_MEDIA_PREFIX,
   IDB_MEDIA_PREFIX,
   dehydrateLocalCharacterPayload,
@@ -6643,3 +6650,670 @@ export async function saveCloudEabaChar(
   const saved = await saveCloudCharacter(uid, cloudRec, isExistingCloudDoc);
   return toEabaRecordFromCloud(saved);
 }
+
+// ── CULTURAL SKILL LIMIT PACKS (LOCAL + CLOUD + PARTY) ──────────────────────
+
+const LOCAL_CULTURAL_LIMITS_KEY = 'corps_cultural_limits_v1';
+
+export interface StoredCulturalLimitPack extends CulturalLimitPack {
+  storage: 'local' | 'cloud' | 'party';
+  updatedAtMs: number;
+}
+
+function normalizeCulturalPack(raw: Partial<StoredCulturalLimitPack>, fallbackStorage: 'local' | 'cloud' | 'party'): StoredCulturalLimitPack {
+  return {
+    id: String(raw.id || makeSafeId('clim')),
+    name: String(raw.name || 'Cultural Limit Pack').trim().slice(0, 80) || 'Cultural Limit Pack',
+    folder: sanitizeRuleFolder(raw.folder),
+    description: String(raw.description || '').slice(0, 300),
+    rules: Array.isArray(raw.rules) ? (raw.rules as CulturalSkillLimitRule[]) : [],
+    storage: raw.storage || fallbackStorage,
+    ownerId: raw.ownerId ? String(raw.ownerId) : undefined,
+    ownerName: raw.ownerName ? String(raw.ownerName) : undefined,
+    partyId: raw.partyId ? String(raw.partyId) : undefined,
+    updatedAtMs: Number(raw.updatedAtMs) || Date.now(),
+  };
+}
+
+export function loadLocalCulturalLimits(): StoredCulturalLimitPack[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CULTURAL_LIMITS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((p) => normalizeCulturalPack(p, 'local'))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalCulturalLimits(packs: StoredCulturalLimitPack[]): void {
+  try {
+    localStorage.setItem(LOCAL_CULTURAL_LIMITS_KEY, JSON.stringify(packs));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function sanitizeDocId(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .slice(0, 80);
+  return cleaned || makeSafeId('doc');
+}
+
+export function upsertLocalCulturalLimit(pack: CulturalLimitPack): StoredCulturalLimitPack[] {
+  const existing = loadLocalCulturalLimits();
+  const safeId = sanitizeDocId(pack.id || makeSafeId('clim'));
+  const nextItem: StoredCulturalLimitPack = normalizeCulturalPack(
+    { ...pack, id: safeId, storage: 'local', updatedAtMs: Date.now() },
+    'local'
+  );
+  const next = [nextItem, ...existing.filter((p) => p.id !== safeId)];
+  saveLocalCulturalLimits(next);
+  return next;
+}
+
+export function deleteLocalCulturalLimit(packId: string): StoredCulturalLimitPack[] {
+  const next = loadLocalCulturalLimits().filter((p) => p.id !== packId);
+  saveLocalCulturalLimits(next);
+  return next;
+}
+
+export async function listCloudCulturalLimits(uid: string): Promise<StoredCulturalLimitPack[]> {
+  const path = `users/${uid}/cultural_limits`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'cultural_limits'),
+      where('ownerId', '==', uid),
+      limit(60)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 12_000, 'List cultural limits');
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        let rules: CulturalSkillLimitRule[] = [];
+        try {
+          const parsed = JSON.parse(String(data.rulesJson || '[]'));
+          if (Array.isArray(parsed)) rules = parsed as CulturalSkillLimitRule[];
+        } catch {
+          rules = [];
+        }
+        return normalizeCulturalPack(
+          {
+            id: String(data.id || d.id),
+            name: String(data.name || 'Cultural Limit Pack'),
+            folder: sanitizeRuleFolder(data.folder),
+            description: String(data.description || ''),
+            rules,
+            ownerId: String(data.ownerId || uid),
+            storage: 'cloud',
+            updatedAtMs: tsToMs(data.updatedAt),
+          },
+          'cloud'
+        );
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudCulturalLimit(
+  uid: string,
+  pack: CulturalLimitPack,
+  isExistingDoc = false
+): Promise<StoredCulturalLimitPack> {
+  const safeId = sanitizeDocId(pack.id || makeSafeId('clim'));
+  const path = `users/${uid}/cultural_limits/${safeId}`;
+  const cleanName = (pack.name || 'Cultural Limit Pack').trim().slice(0, 80) || 'Cultural Limit Pack';
+  const cleanFolder = sanitizeRuleFolder(pack.folder);
+  const cleanDesc = (pack.description || '').slice(0, 300);
+  const rulesJson = JSON.stringify(pack.rules || []);
+  if (rulesJson.length > 160000) {
+    throw new Error('Cultural limit pack is too large for cloud storage (max 160 KB).');
+  }
+  const ref = doc(db, 'users', uid, 'cultural_limits', safeId);
+  let exists = isExistingDoc;
+  if (!exists) {
+    try {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+    } catch {
+      exists = false;
+    }
+  }
+  try {
+    if (exists) {
+      await updateDoc(ref, {
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        rulesJson,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        ownerId: uid,
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        rulesJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return normalizeCulturalPack(
+      {
+        ...pack,
+        id: safeId,
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        ownerId: uid,
+        storage: 'cloud',
+        updatedAtMs: Date.now(),
+      },
+      'cloud'
+    );
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudCulturalLimit(uid: string, packId: string): Promise<void> {
+  const path = `users/${uid}/cultural_limits/${packId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'cultural_limits', packId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertPartyCulturalLimit(
+  partyCode: string,
+  uid: string,
+  ownerName: string,
+  pack: CulturalLimitPack
+): Promise<StoredCulturalLimitPack> {
+  const code = normalizePartyCode(partyCode);
+  const safeId = sanitizeDocId(pack.id || makeSafeId('clim'));
+  const path = `parties/${code}/cultural_limits/${safeId}`;
+  const cleanOwner = (ownerName || 'GM').trim().slice(0, 64) || 'GM';
+  const cleanName = (pack.name || 'Cultural Limit Pack').trim().slice(0, 80) || 'Cultural Limit Pack';
+  const cleanFolder = sanitizeRuleFolder(pack.folder);
+  const cleanDesc = (pack.description || '').slice(0, 300);
+  const rulesJson = JSON.stringify(pack.rules || []);
+  if (rulesJson.length > 160000) {
+    throw new Error('Cultural limit pack is too large to apply to a party (max 160 KB).');
+  }
+  const ref = doc(db, 'parties', code, 'cultural_limits', safeId);
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch {
+    exists = false;
+  }
+  try {
+    if (exists) {
+      await updateDoc(ref, {
+        ownerName: cleanOwner,
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        rulesJson,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        partyId: code,
+        ownerId: uid,
+        ownerName: cleanOwner,
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        rulesJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return normalizeCulturalPack(
+      {
+        ...pack,
+        id: safeId,
+        name: cleanName,
+        folder: cleanFolder,
+        description: cleanDesc,
+        ownerId: uid,
+        ownerName: cleanOwner,
+        partyId: code,
+        storage: 'party',
+        updatedAtMs: Date.now(),
+      },
+      'party'
+    );
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deletePartyCulturalLimit(partyCode: string, packId: string): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const path = `parties/${code}/cultural_limits/${packId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', code, 'cultural_limits', packId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyCulturalLimits(
+  rawCode: string,
+  onPacks: (packs: StoredCulturalLimitPack[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onPacks([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'cultural_limits'),
+    where('partyId', '==', partyCode),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          let rules: CulturalSkillLimitRule[] = [];
+          try {
+            const parsed = JSON.parse(String(data.rulesJson || '[]'));
+            if (Array.isArray(parsed)) rules = parsed as CulturalSkillLimitRule[];
+          } catch {
+            rules = [];
+          }
+          return normalizeCulturalPack(
+            {
+              id: String(data.id || d.id),
+              name: String(data.name || 'Party Cultural Limits'),
+              folder: sanitizeRuleFolder(data.folder),
+              description: String(data.description || ''),
+              rules,
+              ownerId: String(data.ownerId || ''),
+              ownerName: String(data.ownerName || 'GM'),
+              partyId: String(data.partyId || partyCode),
+              storage: 'party',
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'party'
+          );
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onPacks(list);
+    },
+    (err) => {
+      console.warn('Party cultural limits snapshot error:', err);
+      onPacks([]);
+    }
+  );
+}
+
+// ── DUTY PACKAGES (LOCAL + CLOUD + PARTY) ───────────────────────────────────
+
+const LOCAL_DUTY_PACKAGES_KEY = 'corps_duty_packages_v1';
+
+export interface StoredDutyPackage extends DutyPackage {
+  storage: 'local' | 'cloud' | 'party';
+  updatedAtMs: number;
+}
+
+function normalizeDutyPackage(raw: Partial<StoredDutyPackage>, fallbackStorage: 'local' | 'cloud' | 'party'): StoredDutyPackage {
+  return {
+    id: String(raw.id || makeSafeId('duty')),
+    name: String(raw.name || 'Duty Package').trim().slice(0, 80) || 'Duty Package',
+    organization: String(raw.organization || '').slice(0, 80),
+    folder: sanitizeRuleFolder(raw.folder),
+    description: String(raw.description || '').slice(0, 300),
+    apCost: Math.max(-50, Math.min(50, Math.round(Number(raw.apCost) || 0))),
+    spCost: Math.max(-50, Math.min(50, Math.round(Number(raw.spCost) || 0))),
+    entries: Array.isArray(raw.entries) ? (raw.entries as DutyPackageEntry[]) : [],
+    extraNotes: String(raw.extraNotes || '').slice(0, 500),
+    storage: raw.storage || fallbackStorage,
+    ownerId: raw.ownerId ? String(raw.ownerId) : undefined,
+    ownerName: raw.ownerName ? String(raw.ownerName) : undefined,
+    partyId: raw.partyId ? String(raw.partyId) : undefined,
+    updatedAtMs: Number(raw.updatedAtMs) || Date.now(),
+  };
+}
+
+export function loadLocalDutyPackages(): StoredDutyPackage[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_DUTY_PACKAGES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((p) => normalizeDutyPackage(p, 'local'))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalDutyPackages(pkgs: StoredDutyPackage[]): void {
+  try {
+    localStorage.setItem(LOCAL_DUTY_PACKAGES_KEY, JSON.stringify(pkgs));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function upsertLocalDutyPackage(pkg: DutyPackage): StoredDutyPackage[] {
+  const existing = loadLocalDutyPackages();
+  const safeId = sanitizeDocId(pkg.id || makeSafeId('duty'));
+  const nextItem: StoredDutyPackage = normalizeDutyPackage(
+    { ...pkg, id: safeId, storage: 'local', updatedAtMs: Date.now() },
+    'local'
+  );
+  const next = [nextItem, ...existing.filter((p) => p.id !== safeId)];
+  saveLocalDutyPackages(next);
+  return next;
+}
+
+export function deleteLocalDutyPackage(pkgId: string): StoredDutyPackage[] {
+  const next = loadLocalDutyPackages().filter((p) => p.id !== pkgId);
+  saveLocalDutyPackages(next);
+  return next;
+}
+
+export async function listCloudDutyPackages(uid: string): Promise<StoredDutyPackage[]> {
+  const path = `users/${uid}/duty_packages`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'duty_packages'),
+      where('ownerId', '==', uid),
+      limit(60)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 12_000, 'List duty packages');
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        let entries: DutyPackageEntry[] = [];
+        try {
+          const parsed = JSON.parse(String(data.entriesJson || '[]'));
+          if (Array.isArray(parsed)) entries = parsed as DutyPackageEntry[];
+        } catch {
+          entries = [];
+        }
+        return normalizeDutyPackage(
+          {
+            id: String(data.id || d.id),
+            name: String(data.name || 'Duty Package'),
+            organization: String(data.organization || ''),
+            folder: sanitizeRuleFolder(data.folder),
+            description: String(data.description || ''),
+            apCost: Number(data.apCost) || 0,
+            spCost: Number(data.spCost) || 0,
+            entries,
+            extraNotes: String(data.extraNotes || ''),
+            ownerId: String(data.ownerId || uid),
+            storage: 'cloud',
+            updatedAtMs: tsToMs(data.updatedAt),
+          },
+          'cloud'
+        );
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudDutyPackage(
+  uid: string,
+  pkg: DutyPackage,
+  isExistingDoc = false
+): Promise<StoredDutyPackage> {
+  const safeId = sanitizeDocId(pkg.id || makeSafeId('duty'));
+  const path = `users/${uid}/duty_packages/${safeId}`;
+  const cleanName = (pkg.name || 'Duty Package').trim().slice(0, 80) || 'Duty Package';
+  const cleanOrg = (pkg.organization || '').slice(0, 80);
+  const cleanFolder = sanitizeRuleFolder(pkg.folder);
+  const cleanDesc = (pkg.description || '').slice(0, 300);
+  const apCost = Math.max(-50, Math.min(50, Math.round(Number(pkg.apCost) || 0)));
+  const spCost = Math.max(-50, Math.min(50, Math.round(Number(pkg.spCost) || 0)));
+  const extraNotes = (pkg.extraNotes || '').slice(0, 500);
+  const entriesJson = JSON.stringify(pkg.entries || []);
+  if (entriesJson.length > 120000) {
+    throw new Error('Duty package is too large for cloud storage (max 120 KB).');
+  }
+  const ref = doc(db, 'users', uid, 'duty_packages', safeId);
+  let exists = isExistingDoc;
+  if (!exists) {
+    try {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+    } catch {
+      exists = false;
+    }
+  }
+  try {
+    if (exists) {
+      await updateDoc(ref, {
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        entriesJson,
+        extraNotes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        ownerId: uid,
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        entriesJson,
+        extraNotes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return normalizeDutyPackage(
+      {
+        ...pkg,
+        id: safeId,
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        extraNotes,
+        ownerId: uid,
+        storage: 'cloud',
+        updatedAtMs: Date.now(),
+      },
+      'cloud'
+    );
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudDutyPackage(uid: string, pkgId: string): Promise<void> {
+  const path = `users/${uid}/duty_packages/${pkgId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'duty_packages', pkgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertPartyDutyPackage(
+  partyCode: string,
+  uid: string,
+  ownerName: string,
+  pkg: DutyPackage
+): Promise<StoredDutyPackage> {
+  const code = normalizePartyCode(partyCode);
+  const safeId = sanitizeDocId(pkg.id || makeSafeId('duty'));
+  const path = `parties/${code}/duty_packages/${safeId}`;
+  const cleanOwner = (ownerName || 'GM').trim().slice(0, 64) || 'GM';
+  const cleanName = (pkg.name || 'Duty Package').trim().slice(0, 80) || 'Duty Package';
+  const cleanOrg = (pkg.organization || '').slice(0, 80);
+  const cleanFolder = sanitizeRuleFolder(pkg.folder);
+  const cleanDesc = (pkg.description || '').slice(0, 300);
+  const apCost = Math.max(-50, Math.min(50, Math.round(Number(pkg.apCost) || 0)));
+  const spCost = Math.max(-50, Math.min(50, Math.round(Number(pkg.spCost) || 0)));
+  const extraNotes = (pkg.extraNotes || '').slice(0, 500);
+  const entriesJson = JSON.stringify(pkg.entries || []);
+  if (entriesJson.length > 120000) {
+    throw new Error('Duty package is too large to publish to a party (max 120 KB).');
+  }
+  const ref = doc(db, 'parties', code, 'duty_packages', safeId);
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch {
+    exists = false;
+  }
+  try {
+    if (exists) {
+      await updateDoc(ref, {
+        ownerName: cleanOwner,
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        entriesJson,
+        extraNotes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        partyId: code,
+        ownerId: uid,
+        ownerName: cleanOwner,
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        entriesJson,
+        extraNotes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return normalizeDutyPackage(
+      {
+        ...pkg,
+        id: safeId,
+        name: cleanName,
+        organization: cleanOrg,
+        folder: cleanFolder,
+        description: cleanDesc,
+        apCost,
+        spCost,
+        extraNotes,
+        ownerId: uid,
+        ownerName: cleanOwner,
+        partyId: code,
+        storage: 'party',
+        updatedAtMs: Date.now(),
+      },
+      'party'
+    );
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deletePartyDutyPackage(partyCode: string, pkgId: string): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const path = `parties/${code}/duty_packages/${pkgId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', code, 'duty_packages', pkgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyDutyPackages(
+  rawCode: string,
+  onPackages: (pkgs: StoredDutyPackage[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onPackages([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'duty_packages'),
+    where('partyId', '==', partyCode),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          let entries: DutyPackageEntry[] = [];
+          try {
+            const parsed = JSON.parse(String(data.entriesJson || '[]'));
+            if (Array.isArray(parsed)) entries = parsed as DutyPackageEntry[];
+          } catch {
+            entries = [];
+          }
+          return normalizeDutyPackage(
+            {
+              id: String(data.id || d.id),
+              name: String(data.name || 'Party Duty Package'),
+              organization: String(data.organization || ''),
+              folder: sanitizeRuleFolder(data.folder),
+              description: String(data.description || ''),
+              apCost: Number(data.apCost) || 0,
+              spCost: Number(data.spCost) || 0,
+              entries,
+              extraNotes: String(data.extraNotes || ''),
+              ownerId: String(data.ownerId || ''),
+              ownerName: String(data.ownerName || 'GM'),
+              partyId: String(data.partyId || partyCode),
+              storage: 'party',
+              updatedAtMs: tsToMs(data.updatedAt),
+            },
+            'party'
+          );
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onPackages(list);
+    },
+    (err) => {
+      console.warn('Party duty packages snapshot error:', err);
+      onPackages([]);
+    }
+  );
+}
+

@@ -685,8 +685,10 @@ export interface CharAgingConfig {
   /** When false, Age contributes 0 AP and 0 SP (still tracks mechanical vs physical age). */
   countAgeForPoints: boolean;
   maturityAge: number;
-  /** CORPS v1.0 p. 16: Cap age for positive age point bonuses (default 30; 0/null = uncapped). */
+  /** Optional house-rule cap age for positive age point bonuses (CORPS v1.0 p. 16 has NO cap: null = uncapped). */
   maxBonusAge: number | null;
+  /** Set true when a user/preset intentionally configures a numeric cap (distinguishes intentional 30 from legacy auto-default 30). */
+  maxBonusAgeExplicit?: boolean;
   apPerYearOver: number;
   spPerYearOver: number;
   apLossPerYearUnder: number;
@@ -700,7 +702,7 @@ export interface CharAgingConfig {
 export const DEFAULT_AGING_CONFIG: CharAgingConfig = {
   countAgeForPoints: true,
   maturityAge: 16,
-  maxBonusAge: 30,
+  maxBonusAge: null,
   apPerYearOver: 2,
   spPerYearOver: 4,
   apLossPerYearUnder: 4,
@@ -714,14 +716,24 @@ export const DEFAULT_AGING_CONFIG: CharAgingConfig = {
 export const AGING_PRESETS: { id: string; label: string; desc: string; config: CharAgingConfig }[] = [
   {
     id: 'human_raw',
-    label: 'Human RAW (Mat 16, +2/+4, cap 30)',
-    desc: 'CORPS v1.0 p. 16 baseline: Mature at 16, +2 AP / +4 SP per yr over (up to 30), −4 AP / −8 SP under.',
+    label: 'Human RAW (Mat 16, +2/+4)',
+    desc: 'CORPS v1.0 p. 16 baseline: Mature at 16, +2 AP / +4 SP per yr over (uncapped; aging rolls > 30), −4 AP / −8 SP under.',
     config: { ...DEFAULT_AGING_CONFIG },
+  },
+  {
+    id: 'human_cap_30',
+    label: 'Human (House Cap 30)',
+    desc: 'Optional house rule: Mature at 16, +2 AP / +4 SP per yr over up to age 30 max (+28/+56), −4 AP / −8 SP under.',
+    config: {
+      ...DEFAULT_AGING_CONFIG,
+      maxBonusAge: 30,
+      maxBonusAgeExplicit: true,
+    },
   },
   {
     id: 'human_2_3_past_16',
     label: 'Human 2/3 Physical Past 16',
-    desc: 'Long-lived / slow-aging human: full mechanical AP/SP for inputted age (up to 30), while physical/apparent age advances at 2/3 rate past 16.',
+    desc: 'Long-lived / slow-aging human: full mechanical AP/SP for inputted age (uncapped), while physical/apparent age advances at 2/3 rate past 16.',
     config: {
       ...DEFAULT_AGING_CONFIG,
       ageScaleStart: 16,
@@ -772,18 +784,26 @@ export function resolveAgingConfig(raw?: Partial<CharAgingConfig> | null): CharA
       ? raw.ageScaleRounding
       : 'round';
   const rawCap = raw.maxBonusAge;
-  const maxBonusAge =
-    rawCap === null || rawCap === 0
-      ? null
-      : rawCap === undefined
-        ? DEFAULT_AGING_CONFIG.maxBonusAge
-        : Number.isFinite(Number(rawCap)) && Number(rawCap) > 0
-          ? Math.round(Number(rawCap))
-          : null;
+  const maxBonusAgeExplicit = raw.maxBonusAgeExplicit === true;
+  let maxBonusAge: number | null;
+  if (rawCap === null || rawCap === 0 || rawCap === undefined) {
+    maxBonusAge = null;
+  } else {
+    const parsedCap = Number(rawCap);
+    // Migrate legacy auto-saved default cap (30 without explicit flag) to uncapped per CORPS v1.0 p. 16
+    if (!Number.isFinite(parsedCap) || parsedCap <= 0) {
+      maxBonusAge = null;
+    } else if (Math.round(parsedCap) === 30 && !maxBonusAgeExplicit) {
+      maxBonusAge = null;
+    } else {
+      maxBonusAge = Math.round(parsedCap);
+    }
+  }
   return {
     countAgeForPoints: raw.countAgeForPoints !== false,
     maturityAge: num(raw.maturityAge, DEFAULT_AGING_CONFIG.maturityAge, 0),
     maxBonusAge,
+    ...(maxBonusAge !== null && maxBonusAgeExplicit ? { maxBonusAgeExplicit: true } : {}),
     apPerYearOver: num(raw.apPerYearOver, DEFAULT_AGING_CONFIG.apPerYearOver, 0),
     spPerYearOver: num(raw.spPerYearOver, DEFAULT_AGING_CONFIG.spPerYearOver, 0),
     apLossPerYearUnder: num(raw.apLossPerYearUnder, DEFAULT_AGING_CONFIG.apLossPerYearUnder, 0),
@@ -2427,6 +2447,9 @@ export interface CharDerived {
   resolvedAgingConfig: CharAgingConfig;
   ageBonusAp: number;
   ageBonusSp: number;
+  agingRollApLoss: number;
+  agingRollSpLoss: number;
+  agingRollsCount: number;
   advApSum: number;
   advSpSum: number;
   powerApSum: number;
@@ -2712,6 +2735,19 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       ? Math.round(ageDiff * resolvedAgingConfig.spPerYearOver)
       : Math.round(ageDiff * resolvedAgingConfig.spLossPerYearUnder);
 
+  // CORPS p. 16 & p. 22: Failed aging rolls automatically deduct AP and SP.
+  // Taking Frailness (−5 AP/lvl, max ×1.3) offsets AP loss only; SP loss always applies.
+  const agingRolls = Array.isArray(ch.agingRolls) ? ch.agingRolls : [];
+  const agingRollApLoss = agingRolls.reduce(
+    (s, entry) => s + (entry.passed || entry.offsetWithFrailness ? 0 : Math.max(0, Math.round(Number(entry.apSpLost) || 0))),
+    0
+  );
+  const agingRollSpLoss = agingRolls.reduce(
+    (s, entry) => s + (entry.passed ? 0 : Math.max(0, Math.round(Number(entry.apSpLost) || 0))),
+    0
+  );
+  const agingRollsCount = agingRolls.length;
+
   const journal = Array.isArray(ch.journal) ? ch.journal : [];
   const journalApDelta = journal.reduce((s, e) => s + (Number(e.apDelta) || 0), 0);
   const journalSpDelta = journal.reduce((s, e) => s + (Number(e.spDelta) || 0), 0);
@@ -2754,8 +2790,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const baseAp = Number.isFinite(Number(ch.baseAp)) ? Number(ch.baseAp) : 150;
   const baseSp = Number.isFinite(Number(ch.baseSp)) ? Number(ch.baseSp) : 100;
 
-  // Positive AP trait / power / ASP-from-AP costs AP, negative AP trait grants AP
-  const totalApBudget = baseAp + ageBonusAp + journalApDelta + Math.round(getMod('apBudget'));
+  // Positive AP trait / power / ASP-from-AP costs AP, negative AP trait grants AP; failed aging rolls deduct AP automatically
+  const totalApBudget = baseAp + ageBonusAp - agingRollApLoss + journalApDelta + Math.round(getMod('apBudget'));
   const remainingAp = totalApBudget - attrApSpent - advApSum - powerApSum - aspApSpent;
 
   const skillWarnings: string[] = [];
@@ -2917,7 +2953,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const loanSpBonus = Math.round(
     (ch.loans || []).reduce((s, l) => s + (l.loanType === 'starting_debt' ? Math.max(0, Number(l.spGained) || 0) : 0), 0)
   );
-  const totalSpBudget = baseSp + ageBonusSp + journalSpDelta + loanSpBonus + Math.round(getMod('spBudget'));
+  const totalSpBudget = baseSp + ageBonusSp - agingRollSpLoss + journalSpDelta + loanSpBonus + Math.round(getMod('spBudget'));
   const remainingSp = totalSpBudget - advSpSum - powerSpSum - aspSpSpent - skillCostSum - skillMiscSum;
   const aspTotal = aspBaseTotal + journalAspDelta + Math.round(getMod('asp'));
 
@@ -3503,6 +3539,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     resolvedAgingConfig,
     ageBonusAp,
     ageBonusSp,
+    agingRollApLoss,
+    agingRollSpLoss,
+    agingRollsCount,
     advApSum,
     advSpSum,
     powerApSum,
@@ -6545,6 +6584,125 @@ export function calcAgingRollParams(inp: {
     note: needsRoll
       ? `HLT (${hlt}) vs Diff ${diff} (ceil(${effectiveAgeForTable}/5)): Failure loses ${apSpLossOnFail} AP & ${apSpLossOnFail} SP${inp.blockYears === 5 ? ' (5-yr block)' : ''}. May take Frailness (−5 AP/lvl, max ×1.3) to offset AP loss.`
       : `Age ${age} ≤ ${agingStartAge} — no aging rolls required yet.`,
+  };
+}
+
+export function getCoveredAgingYears(rolls: AgingRollEntry[]): Set<number> {
+  const covered = new Set<number>();
+  for (const entry of rolls) {
+    const endYr = Math.floor(Number(entry.ageRolled) || 0);
+    if (endYr <= 0) continue;
+    const span = entry.blockYears === 5 ? 5 : 1;
+    for (let y = Math.max(1, endYr - span + 1); y <= endYr; y++) {
+      covered.add(y);
+    }
+  }
+  return covered;
+}
+
+export function buildAgingRollPlan(inp: {
+  age: number;
+  agingStartAge: number;
+  mode: 1 | 5;
+  existingRolls: AgingRollEntry[];
+}): Array<{ ageRolled: number; blockYears: 1 | 5 }> {
+  const targetAge = Math.floor(Number(inp.age) || 0);
+  if (!Number.isFinite(inp.agingStartAge) || targetAge <= inp.agingStartAge) return [];
+  const startYr = Math.floor(inp.agingStartAge) + 1;
+  const covered = getCoveredAgingYears(inp.existingRolls);
+  const plan: Array<{ ageRolled: number; blockYears: 1 | 5 }> = [];
+
+  if (inp.mode === 1) {
+    for (let y = startYr; y <= targetAge; y++) {
+      if (!covered.has(y)) plan.push({ ageRolled: y, blockYears: 1 });
+    }
+    return plan;
+  }
+
+  // Streamlined 5-year blocks starting right after agingStartAge (e.g., 31–35 @ 35, 36–40 @ 40)
+  // Partial trailing or partially-covered spans fall back to individual 1-year rolls so every year is covered cleanly.
+  let y = startYr;
+  while (y <= targetAge) {
+    const bracketEnd = y + 4;
+    if (bracketEnd <= targetAge) {
+      let anyCovered = false;
+      for (let k = y; k <= bracketEnd; k++) {
+        if (covered.has(k)) {
+          anyCovered = true;
+          break;
+        }
+      }
+      if (!anyCovered) {
+        plan.push({ ageRolled: bracketEnd, blockYears: 5 });
+        y = bracketEnd + 1;
+        continue;
+      }
+    }
+    const endLoop = Math.min(targetAge, bracketEnd);
+    for (let k = y; k <= endLoop; k++) {
+      if (!covered.has(k)) plan.push({ ageRolled: k, blockYears: 1 });
+    }
+    y = endLoop + 1;
+  }
+  return plan;
+}
+
+export function executeAgingRoll(inp: {
+  ageRolled: number;
+  blockYears: 1 | 5;
+  hlt: number;
+  hasLongevity: boolean;
+  shortLifespanLvls: number;
+  isImmortal: boolean;
+}): AgingRollEntry {
+  const params = calcAgingRollParams({
+    age: inp.ageRolled,
+    hlt: inp.hlt,
+    blockYears: inp.blockYears,
+    hasLongevity: inp.hasLongevity,
+    shortLifespanLvls: inp.shortLifespanLvls,
+    isImmortal: inp.isImmortal,
+  });
+
+  let d1 = 0;
+  let passed = false;
+  let rollNote = '';
+
+  if (params.roll.diffDelta <= 0) {
+    passed = true;
+    d1 = 0;
+    rollNote = 'Auto-Pass (Diff ≤ HLT)';
+  } else if (params.roll.diffDelta > 10) {
+    d1 = Math.floor(Math.random() * 10) + 1;
+    passed = false;
+    rollNote = 'Impossible (Diff − HLT > 10)';
+  } else if (params.roll.diffDelta >= 6) {
+    d1 = Math.floor(Math.random() * 10) + 1;
+    const target2 = 11 - 2 * (params.roll.diffDelta - 5);
+    if (d1 === 1) {
+      const d2 = Math.floor(Math.random() * 10) + 1;
+      passed = d2 <= target2;
+      rollNote = `Long Shot 1 → 2nd d10=${d2} vs ${target2}-`;
+    } else {
+      passed = false;
+      rollNote = `Long Shot (needed 1, then ${target2}-)`;
+    }
+  } else {
+    d1 = Math.floor(Math.random() * 10) + 1;
+    passed = d1 <= (params.roll.target ?? 1);
+  }
+
+  return {
+    id: `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    ageRolled: Math.round(inp.ageRolled),
+    blockYears: inp.blockYears,
+    hltUsed: Math.max(1, Math.round(Number(inp.hlt) || 4)),
+    diff: params.diff,
+    roll: d1,
+    passed,
+    apSpLost: passed ? 0 : params.apSpLossOnFail,
+    offsetWithFrailness: false,
+    note: rollNote || undefined,
   };
 }
 

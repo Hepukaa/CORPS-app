@@ -1590,6 +1590,82 @@
       },
       "required": ["id", "partyId", "ownerId", "ownerName", "name", "description", "skillsJson", "createdAt", "updatedAt"]
     },
+    "CulturalLimitPack": {
+      "title": "CulturalLimitPack",
+      "description": "A user-authored folder-organized pack of CORPS v1.0 Cultural Skill Limitations stored privately in the user's cloud account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "folder": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 300 },
+        "rulesJson": { "type": "string", "minLength": 2, "maxLength": 160000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "folder", "description", "rulesJson", "createdAt", "updatedAt"]
+    },
+    "PartyCulturalLimitPack": {
+      "title": "PartyCulturalLimitPack",
+      "description": "A Cultural Skill Limitation pack applied to a live Party/Campaign so all players receive automatic sheet warnings when requirements are not met.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "folder": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 300 },
+        "rulesJson": { "type": "string", "minLength": 2, "maxLength": 160000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "ownerId", "ownerName", "name", "folder", "description", "rulesJson", "createdAt", "updatedAt"]
+    },
+    "DutyPackageRecord": {
+      "title": "DutyPackageRecord",
+      "description": "A user-authored folder-organized CORPS v1.0 Duty Package stored privately in the user's cloud account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "organization": { "type": "string", "maxLength": 80 },
+        "folder": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 300 },
+        "apCost": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "spCost": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "entriesJson": { "type": "string", "minLength": 2, "maxLength": 120000 },
+        "extraNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "organization", "folder", "description", "apCost", "spCost", "entriesJson", "extraNotes", "createdAt", "updatedAt"]
+    },
+    "PartyDutyPackageRecord": {
+      "title": "PartyDutyPackageRecord",
+      "description": "A CORPS v1.0 Duty Package published to a live Party/Campaign so players can add it to their character sheets as a normal trait with full benefits and detriments in its notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "organization": { "type": "string", "maxLength": 80 },
+        "folder": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 300 },
+        "apCost": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "spCost": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "entriesJson": { "type": "string", "minLength": 2, "maxLength": 120000 },
+        "extraNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "partyId", "ownerId", "ownerName", "name", "organization", "folder", "description", "apCost", "spCost", "entriesJson", "extraNotes", "createdAt", "updatedAt"]
+    },
     "PartyActivityLog": {
       "title": "PartyActivityLog",
       "description": "A live campaign session event (dice roll, equip/stow, stash, purchase, carry, medical) recorded only while the Party campaign session is active.",
@@ -2076,6 +2152,14 @@
       "schema": { "$ref": "#/entities/CustomSkillTree" },
       "description": "Private user library of custom CORPS skill trees."
     },
+    "/users/{userId}/cultural_limits/{packId}": {
+      "schema": { "$ref": "#/entities/CulturalLimitPack" },
+      "description": "Private user library of folder-organized CORPS Cultural Skill Limit packs."
+    },
+    "/users/{userId}/duty_packages/{pkgId}": {
+      "schema": { "$ref": "#/entities/DutyPackageRecord" },
+      "description": "Private user library of folder-organized CORPS Duty Packages."
+    },
     "/shares/{shareCode}": {
       "schema": { "$ref": "#/entities/SharedCollection" },
       "description": "Live campaign share links/codes pointing to a GM's folder or full cloud library."
@@ -2155,6 +2239,14 @@
     "/parties/{partyCode}/skill_trees/{treeId}": {
       "schema": { "$ref": "#/entities/PartySkillTree" },
       "description": "Custom CORPS skill trees shared inside a collaborative Party."
+    },
+    "/parties/{partyCode}/cultural_limits/{packId}": {
+      "schema": { "$ref": "#/entities/PartyCulturalLimitPack" },
+      "description": "CORPS Cultural Skill Limit packs applied to a live Party/Campaign."
+    },
+    "/parties/{partyCode}/duty_packages/{pkgId}": {
+      "schema": { "$ref": "#/entities/PartyDutyPackageRecord" },
+      "description": "CORPS Duty Packages published to a live Party/Campaign."
     },
     "/parties/{partyCode}/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/PartyActivityLog" },
