@@ -126,6 +126,10 @@ export interface CulturalLimitViolation {
   bestOption: CulturalOptionEval | null;
   earnedDetails: string[];
   missingDetails: string[];
+  /** True when the rule is Aptitude-only (totally banned / 0-cap) and no exemptions have unlocked training yet */
+  familiarityDisallowed?: boolean;
+  /** True when the violation was triggered specifically by buying Familiarity or SP training at/below Aptitude */
+  isFamiliarityViolation?: boolean;
   note?: string;
 }
 
@@ -141,6 +145,7 @@ export interface CulturalRuleStatus {
   effectiveCap: number;
   requiredExemptions: number;
   allOrNothing: boolean;
+  familiarityDisallowed?: boolean;
   bestOption: CulturalOptionEval | null;
   earnedDetails: string[];
   missingDetails: string[];
@@ -154,7 +159,7 @@ export const CULTURAL_LEGAL_OPTIONS: {
   baseMax: number | null;
   short: string;
 }[] = [
-  { value: 'totally_banned', label: 'Totally Banned (Aptitude max)', baseMax: null, short: 'Banned (Apt)' },
+  { value: 'totally_banned', label: 'Totally Banned (Aptitude-only, no Familiarity)', baseMax: null, short: 'Apt-Only' },
   { value: 'heavily_restricted', label: 'Heavily Restricted (Max 4)', baseMax: 4, short: 'Heavy (4)' },
   { value: 'somewhat_restricted', label: 'Somewhat Restricted (Max 6)', baseMax: 6, short: 'Somewhat (6)' },
   { value: 'slightly_restricted', label: 'Slightly Restricted (Max 8)', baseMax: 8, short: 'Slightly (8)' },
@@ -657,6 +662,13 @@ export function evaluateCharacterCulturalLimits(
       }
     }
     const effectiveCap = bestOption ? bestOption.effectiveCap : baseLimit;
+    const isAptitudeOnlyBase =
+      (rule.legalRestriction === 'totally_banned' && baseLimit <= aptFloor) ||
+      (rule.legalRestriction === 'custom' && Math.round(Number(rule.customBaseLimit ?? 6)) === 0);
+    const hasUnlockedTraining = Boolean(
+      bestOption && (bestOption.fullyUnlocked || bestOption.unlockedBonus > 0)
+    );
+    const familiarityDisallowed = isAptitudeOnlyBase && !hasUnlockedTraining;
     const earnedDetails: string[] = [];
     const missingDetails: string[] = [];
     if (bestOption) {
@@ -676,7 +688,17 @@ export function evaluateCharacterCulturalLimits(
           : 'Culturally restricted skill'
       );
     }
-    return { govAttr, aptFloor, baseLimit, requiredExemptions, bestOption, effectiveCap, earnedDetails, missingDetails };
+    return {
+      govAttr,
+      aptFloor,
+      baseLimit,
+      requiredExemptions,
+      bestOption,
+      effectiveCap,
+      familiarityDisallowed,
+      earnedDetails,
+      missingDetails,
+    };
   };
 
   const checkTarget = (
@@ -690,16 +712,25 @@ export function evaluateCharacterCulturalLimits(
       label: string;
       currentLevel: number;
       hasSkillEntry?: boolean;
+      familiarity?: boolean;
+      spCost?: number;
       attr: AttrKey;
     },
     matchedAccumulator: Array<{ label: string; currentLevel: number; violating: boolean }>
   ) => {
     const res = evaluateRuleBase(rule, target.attr);
-    // If effectiveCap === 0 (cannot have skill at all without exemptions), ANY skill entry (even Familiarity Lv 0) violates!
+    const exceedsCap = target.currentLevel > res.effectiveCap;
+    const trainedOnAptOnly =
+      res.familiarityDisallowed &&
+      Boolean(target.familiarity || (target.spCost !== undefined && target.spCost > 0));
+    // If effectiveCap === 0 (cannot have skill at all without exemptions), ANY skill entry violates.
+    // If familiarityDisallowed (Aptitude-only rule with no unlocked exemptions), buying Familiarity or spending any SP violates.
+    // Otherwise (non-Aptitude-only rules, even if modifiers pushed the limit below Aptitude), Familiarity at Aptitude is allowed.
     const isViolating =
       res.effectiveCap === 0
-        ? Boolean(target.hasSkillEntry || target.currentLevel > 0)
-        : target.currentLevel > res.effectiveCap;
+        ? Boolean(target.hasSkillEntry || target.currentLevel > 0 || target.familiarity)
+        : exceedsCap || trainedOnAptOnly;
+    const isFamiliarityViolation = Boolean(!exceedsCap && res.effectiveCap > 0 && trainedOnAptOnly);
 
     matchedAccumulator.push({
       label: target.label,
@@ -727,6 +758,8 @@ export function evaluateCharacterCulturalLimits(
       bestOption: res.bestOption,
       earnedDetails: res.earnedDetails,
       missingDetails: res.missingDetails,
+      familiarityDisallowed: res.familiarityDisallowed,
+      isFamiliarityViolation,
       note: rule.note,
     });
   };
@@ -754,6 +787,8 @@ export function evaluateCharacterCulturalLimits(
               label: sk.name,
               currentLevel: sk.effectiveLevel,
               hasSkillEntry: true,
+              familiarity: Boolean(sk.familiarity),
+              spCost: sk.cost,
               attr: sk.attr,
             },
             matchedSkills
@@ -773,6 +808,7 @@ export function evaluateCharacterCulturalLimits(
                   label: `${sk.name} → ${sec.name}`,
                   currentLevel: sec.totalLevel,
                   hasSkillEntry: true,
+                  spCost: sec.cost,
                   attr: sk.attr,
                 },
                 matchedSkills
@@ -791,6 +827,7 @@ export function evaluateCharacterCulturalLimits(
                   label: `${sk.name} → ${sec.name} → ${ter.name}`,
                   currentLevel: ter.totalLevel,
                   hasSkillEntry: true,
+                  spCost: ter.cost,
                   attr: sk.attr,
                 },
                 matchedSkills
@@ -815,6 +852,7 @@ export function evaluateCharacterCulturalLimits(
                   label: `${sk.name} → ${sec.name}`,
                   currentLevel: sec.totalLevel,
                   hasSkillEntry: true,
+                  spCost: sec.cost,
                   attr: sk.attr,
                 },
                 matchedSkills
@@ -833,6 +871,7 @@ export function evaluateCharacterCulturalLimits(
                     label: `${sk.name} → ${sec.name} → ${ter.name}`,
                     currentLevel: ter.totalLevel,
                     hasSkillEntry: true,
+                    spCost: ter.cost,
                     attr: sk.attr,
                   },
                   matchedSkills
@@ -853,6 +892,7 @@ export function evaluateCharacterCulturalLimits(
                     label: `${sk.name} → ${sec.name} → ${ter.name}`,
                     currentLevel: ter.totalLevel,
                     hasSkillEntry: true,
+                    spCost: ter.cost,
                     attr: sk.attr,
                   },
                   matchedSkills
@@ -876,6 +916,7 @@ export function evaluateCharacterCulturalLimits(
         effectiveCap: summaryEval.effectiveCap,
         requiredExemptions: summaryEval.requiredExemptions,
         allOrNothing: rule.allOrNothing,
+        familiarityDisallowed: summaryEval.familiarityDisallowed,
         bestOption: summaryEval.bestOption,
         earnedDetails: summaryEval.earnedDetails,
         missingDetails: summaryEval.missingDetails,

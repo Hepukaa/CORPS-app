@@ -9207,7 +9207,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             ? 'Unlocked (Normal Max)'
                             : st.effectiveCap === 0
                               ? '0 — Blocked until exempt'
-                              : `Max Lv ${st.effectiveCap}`;
+                              : st.familiarityDisallowed
+                                ? `Aptitude-only (Lv ${st.effectiveCap}, no Fam/training)`
+                                : `Max Lv ${st.effectiveCap}`;
                         return (
                           <div
                             key={`${st.packId}:${st.ruleId}:${idx}`}
@@ -9266,6 +9268,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           {v.effectiveCap === 0 ? (
                             <>
                               Cannot be taken without exemptions (allowed max <strong className="font-mono-num">0</strong>; currently Lv {v.currentLevel})
+                            </>
+                          ) : v.isFamiliarityViolation ? (
+                            <>
+                              Aptitude-only — Familiarity &amp; SP training disallowed without exemptions (Aptitude <strong className="font-mono-num">{v.effectiveCap}</strong>)
                             </>
                           ) : (
                             <>
@@ -9507,10 +9513,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     return (
                                       <span
                                         className="shrink-0 inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] font-mono-num font-bold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                                        title={`Cultural Limit (${v.packName}): Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`}
+                                        title={
+                                          v.isFamiliarityViolation
+                                            ? `Cultural Limit (${v.packName}): Aptitude-only — Familiarity & SP training disallowed without exemptions (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`
+                                            : `Cultural Limit (${v.packName}): Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`
+                                        }
                                       >
                                         <AlertTriangle className="w-2.5 h-2.5" />
-                                        ≤{v.effectiveCap}
+                                        {v.isFamiliarityViolation ? 'No Fam' : `≤${v.effectiveCap}`}
                                       </span>
                                     );
                                   })() : null}
