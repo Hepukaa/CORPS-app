@@ -27,12 +27,16 @@ import {
 } from '../lib/storage';
 import {
   PresenceStatusBadge,
-  getCharacterPortraitSrc,
   parseSharedCharacterPayload,
 } from './LiveCharacterViewerModal';
+import { CharacterPortrait } from './CharacterPortrait';
+import {
+  UserAvatarBadge,
+  UserProfilePopoverModal,
+  UserProfileTarget,
+} from './UserProfilePopoverModal';
 import { computeMemberDamageSummary } from './PartyCollaborationPanels';
 import { CommsTab, DirectMessagesModal, DmPeerContact } from './DirectMessagesModal';
-import { useScrollLock } from '../utils/scrollLock';
 
 export type SidebarPanelId = 'party' | 'dm' | 'party_chat' | 'requests';
 
@@ -132,19 +136,6 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
     onStickyChange?.(next);
   };
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 640 : false
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const shouldLockBackground = open && (!sticky || isMobileViewport);
-  useScrollLock(shouldLockBackground);
 
   useEffect(() => {
     if (!open || sticky) return;
@@ -167,12 +158,13 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   const effectivePanel: SidebarPanelId =
     !showPartyTab && activePanel === 'party' ? 'dm' : activePanel;
 
+  const [profileTarget, setProfileTarget] = useState<UserProfileTarget | null>(null);
+
   const parsedMembers = useMemo(() => {
     return partyMembers.map((snap) => {
       const ch = parseSharedCharacterPayload(snap);
-      const portrait = ch ? getCharacterPortraitSrc(ch) : '';
       const dmg = ch ? computeMemberDamageSummary(ch) : null;
-      return { snap, ch, portrait, dmg };
+      return { snap, ch, dmg };
     });
   }, [partyMembers]);
 
@@ -304,7 +296,6 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       {/* Collapsible Drawer Body */}
       {open && (
         <aside
-          data-scroll-lock-overlay={shouldLockBackground ? 'true' : undefined}
           data-prevent-scroll-chain="true"
           className={`${
             wideDrawer
@@ -419,7 +410,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        {parsedMembers.map(({ snap, portrait, dmg }) => {
+                        {parsedMembers.map(({ snap, ch, dmg }) => {
                           const isMe = user?.uid === snap.ownerId;
                           return (
                             <div
@@ -427,17 +418,33 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                               className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2 space-y-1.5"
                             >
                               <div className="flex items-start gap-2">
-                                {portrait ? (
-                                  <img
-                                    src={portrait}
-                                    alt={snap.name}
-                                    className="w-11 h-11 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
+                                <div className="w-11 h-11 bg-[var(--bg-well)] border border-[var(--border-line)] flex items-center justify-center overflow-hidden shrink-0">
+                                  <CharacterPortrait
+                                    character={ch}
+                                    cloudScope={
+                                      activePartyCode
+                                        ? {
+                                            kind: 'party_member',
+                                            partyCode: activePartyCode,
+                                            uid: snap.ownerId,
+                                            charId: snap.id,
+                                          }
+                                        : undefined
+                                    }
+                                    fallbackScope={
+                                      isMe && user?.uid
+                                        ? { kind: 'user', uid: user.uid, charId: snap.id }
+                                        : undefined
+                                    }
+                                    alt={snap.name || 'Operative'}
+                                    className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                    fallback={
+                                      <span className="font-mono-num text-xs font-bold text-[var(--ink-muted)]">
+                                        {(snap.name || 'OP').slice(0, 2).toUpperCase()}
+                                      </span>
+                                    }
                                   />
-                                ) : (
-                                  <div className="w-11 h-11 bg-[var(--bg-well)] border border-[var(--border-line)] flex items-center justify-center font-mono-num text-xs font-bold text-[var(--ink-muted)] shrink-0">
-                                    {(snap.name || 'OP').slice(0, 2).toUpperCase()}
-                                  </div>
-                                )}
+                                </div>
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="font-bold text-[var(--ink-main)] truncate">
@@ -450,9 +457,28 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                                       presence={partyPresence}
                                     />
                                   </div>
-                                  <div className="text-[10.5px] text-[var(--ink-muted)] truncate">
-                                    {snap.ownerName}
-                                    {snap.occupation ? ` · ${snap.occupation}` : ''}
+                                  <div className="flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] min-w-0 mt-0.5">
+                                    <UserAvatarBadge
+                                      uid={snap.ownerId}
+                                      displayName={snap.ownerName}
+                                      size="xs"
+                                      onClick={() =>
+                                        setProfileTarget({ uid: snap.ownerId, displayName: snap.ownerName })
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setProfileTarget({ uid: snap.ownerId, displayName: snap.ownerName })
+                                      }
+                                      title="View player profile & add friend"
+                                      className="truncate hover:text-[var(--accent)] hover:underline cursor-pointer"
+                                    >
+                                      {snap.ownerName}
+                                    </button>
+                                    {snap.occupation && (
+                                      <span className="truncate">· {snap.occupation}</span>
+                                    )}
                                   </div>
                                   {dmg && (
                                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono-num">
@@ -532,6 +558,8 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                 incomingPartyInvites={partyInvites}
                 onAcceptPartyInvite={onAcceptPartyInvite}
                 partyChatMessages={partyChatMessages}
+                partyMembers={partyMembers}
+                onOpenMemberSheet={onOpenMemberSheet}
                 actionRequests={actionRequests}
                 onApproveActionRequest={onApproveActionRequest}
                 onDeclineActionRequest={onDeclineActionRequest}
@@ -557,6 +585,18 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
           )}
         </aside>
       )}
+      <UserProfilePopoverModal
+        target={profileTarget}
+        currentUid={user?.uid || null}
+        currentDisplayName={user?.displayName || user?.email?.split('@')[0] || 'Player'}
+        friendRequests={friendRequests}
+        partyCode={activePartyCode}
+        partyMembers={partyMembers}
+        onClose={() => setProfileTarget(null)}
+        onOpenDm={onOpenDmWithMember}
+        onOpenMemberSheet={onOpenMemberSheet}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

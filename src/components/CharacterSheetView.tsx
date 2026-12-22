@@ -719,13 +719,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               photos.find((p) => typeof p?.imageData === 'string' && p.imageData.trim().length > 0)?.imageData || ''
             ).trim();
           if (candidate.startsWith(CLOUD_MEDIA_PREFIX)) {
-            if (rec.storage === 'cloud' && rec.ownerId) {
+            const ownerUidForRec = rec.ownerId || user?.uid || '';
+            if (rec.storage === 'cloud' && ownerUidForRec) {
               const mediaId = candidate.slice(CLOUD_MEDIA_PREFIX.length);
               const recKey = `${key}:${mediaId}`;
               if (resolvedRosterThumbs[recKey]) {
                 map[key] = resolvedRosterThumbs[recKey];
               } else if (mediaId) {
-                pendingCloud.push({ recKey, uid: rec.ownerId, charId: rec.id, mediaId });
+                pendingCloud.push({ recKey, uid: ownerUidForRec, charId: rec.id, mediaId });
               }
             }
           } else if (candidate.startsWith(IDB_MEDIA_PREFIX)) {
@@ -745,7 +746,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       }
     }
     return { rosterThumbByKey: map, pendingCloudThumbs: pendingCloud, pendingIdbThumbs: pendingIdb };
-  }, [savedCharacters, resolvedRosterThumbs]);
+  }, [savedCharacters, resolvedRosterThumbs, user?.uid]);
+
+  useEffect(() => {
+    setResolvedRosterThumbs({});
+  }, [user?.uid]);
 
   useEffect(() => {
     if (subTab !== 'roster' || (pendingCloudThumbs.length === 0 && pendingIdbThumbs.length === 0)) return;
@@ -1405,6 +1410,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     () => evaluateCharacterCulturalLimits(character, derived, activeCulturalLimitPacks),
     [character, derived, activeCulturalLimitPacks]
   );
+  const [showCulturalLimitsDrawer, setShowCulturalLimitsDrawer] = useState(false);
 
   const mergedDutyPickerPackages = useMemo(() => {
     const seen = new Set<string>();
@@ -8939,8 +8945,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               {/* Skills (Primary + Nested Secondary + Tertiary + Official CORPS Skill Catalog) */}
               <div className="border border-[var(--border-strong)] text-xs">
                 <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold italic">Skills (1° / 2° / 3°)</span>
+                    {culturalEval.statuses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCulturalLimitsDrawer((o) => !o)}
+                        title="Inspect active party Cultural Skill Limits and gathered exemption points"
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                          culturalEval.violations.length > 0
+                            ? 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <ShieldAlert className="w-3 h-3 shrink-0" />
+                        <span>
+                          {culturalEval.violations.length > 0
+                            ? `${culturalEval.violations.length} Cultural Limit Warning${culturalEval.violations.length === 1 ? '' : 's'}`
+                            : `Cultural Limits (${culturalEval.statuses.length})`}
+                        </span>
+                      </button>
+                    )}
                     {derived.skillsComputed.some((sk) => sk.secondaryComputed.length > 0) && (() => {
                       const anyExpanded = derived.skillsComputed.some(
                         (sk) => sk.secondaryComputed.length > 0 && !collapsedPrimaries[sk.id]
@@ -9159,27 +9184,111 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 )}
 
+                {showCulturalLimitsDrawer && culturalEval.statuses.length > 0 && (
+                  <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2.5 py-2 text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 font-bold text-[var(--ink-main)]">
+                      <span className="inline-flex items-center gap-1">
+                        <ShieldAlert className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Active Party Cultural Skill Limits ({culturalEval.statuses.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCulturalLimitsDrawer(false)}
+                        className="text-[10px] font-normal text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      {culturalEval.statuses.map((st, idx) => {
+                        const hasViolation = st.matchedSkills.some((m) => m.violating);
+                        const capLabel =
+                          st.effectiveCap >= 99
+                            ? 'Unlocked (Normal Max)'
+                            : st.effectiveCap === 0
+                              ? '0 — Blocked until exempt'
+                              : `Max Lv ${st.effectiveCap}`;
+                        return (
+                          <div
+                            key={`${st.packId}:${st.ruleId}:${idx}`}
+                            className={`px-2 py-1 border text-[10.5px] leading-snug ${
+                              hasViolation
+                                ? 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span>
+                                <strong>{st.skillName}</strong>
+                                {st.scope === 'subskill' && st.parentSkillName ? ` (${st.parentSkillName})` : ''}:{' '}
+                                <span className="font-mono-num font-bold">{capLabel}</span>{' '}
+                                <span className="text-[var(--ink-muted)]">
+                                  (Base {st.baseLimit} · {st.allOrNothing ? 'All-or-Nothing' : 'Gradual +1/pt'}
+                                  {st.bestOption
+                                    ? ` · ${st.bestOption.earnedPoints}/${st.bestOption.totalMaxPoints} exemption pts`
+                                    : ''}
+                                  )
+                                </span>
+                              </span>
+                              <span className="text-[10px] text-[var(--ink-muted)]">[{st.packName}]</span>
+                            </div>
+                            {st.earnedDetails.length > 0 && (
+                              <div className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                                ✓ Exemptions gathered: {st.earnedDetails.join(' · ')}
+                              </div>
+                            )}
+                            {st.missingDetails.length > 0 && st.effectiveCap < 99 && (
+                              <div className="text-[10px] text-[var(--ink-muted)] mt-0.5">
+                                Needed to unlock further: {st.missingDetails.join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {culturalEval.violations.length > 0 && (
                   <div className="bg-[var(--warn-soft)] border-b border-[var(--warn)] px-2 py-1.5 text-[11px] text-[var(--warn)] space-y-1">
-                    <div className="font-bold flex items-center gap-1">
-                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        Cultural Skill Limit Warning ({culturalEval.violations.length} skill{culturalEval.violations.length === 1 ? '' : 's'} exceed active campaign limits)
+                    <div className="font-bold flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Cultural Skill Limit Warning ({culturalEval.violations.length} skill{culturalEval.violations.length === 1 ? '' : 's'} exceed active campaign limits)
+                        </span>
                       </span>
                     </div>
                     {culturalEval.violations.map((v, idx) => (
-                      <div key={`${v.ruleId}:${v.skillId}:${v.subSkillId || ''}:${v.tertiaryId || ''}:${idx}`} className="leading-snug pl-1 border-l-2 border-[var(--warn)]">
-                        <strong>{v.skillLabel}</strong>: Lv {v.currentLevel} exceeds allowed max{' '}
-                        <strong className="font-mono-num">{v.effectiveCap}</strong> (Base {v.baseLimit}
-                        {v.allOrNothing ? ' · All-or-Nothing' : ' · Gradual +1/pt'}
-                        {v.bestOption
-                          ? ` · ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} req pts`
-                          : ''}
-                        ).{' '}
+                      <div key={`${v.ruleId}:${v.skillId}:${v.subSkillId || ''}:${v.tertiaryId || ''}:${idx}`} className="leading-snug pl-1.5 border-l-2 border-[var(--warn)] space-y-0.5">
+                        <div>
+                          <strong>{v.skillLabel}</strong>:{' '}
+                          {v.effectiveCap === 0 ? (
+                            <>
+                              Cannot be taken without exemptions (allowed max <strong className="font-mono-num">0</strong>; currently Lv {v.currentLevel})
+                            </>
+                          ) : (
+                            <>
+                              Lv {v.currentLevel} exceeds allowed max <strong className="font-mono-num">{v.effectiveCap}</strong>
+                            </>
+                          )}{' '}
+                          (Base {v.baseLimit}
+                          {v.allOrNothing ? ' · All-or-Nothing' : ' · Gradual +1/pt'}
+                          {v.bestOption
+                            ? ` · ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} exemption pts`
+                            : ''}
+                          ). <span className="opacity-80">[{v.packName}]</span>
+                        </div>
+                        {v.earnedDetails.length > 0 && (
+                          <div className="text-[10.5px] opacity-90">
+                            ✓ Gathered: {v.earnedDetails.join('; ')}
+                          </div>
+                        )}
                         {v.missingDetails.length > 0 && (
-                          <span>Missing: {v.missingDetails.join('; ')}.</span>
-                        )}{' '}
-                        <span className="opacity-80">[{v.packName}]</span>
+                          <div className="text-[10.5px]">
+                            ✗ Missing: {v.missingDetails.join('; ')}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

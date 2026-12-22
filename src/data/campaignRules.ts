@@ -124,7 +124,27 @@ export interface CulturalLimitViolation {
   requiredExemptions: number;
   allOrNothing: boolean;
   bestOption: CulturalOptionEval | null;
+  earnedDetails: string[];
   missingDetails: string[];
+  note?: string;
+}
+
+export interface CulturalRuleStatus {
+  packId: string;
+  packName: string;
+  ruleId: string;
+  skillName: string;
+  scope: 'primary' | 'subskill';
+  parentSkillName?: string;
+  governingAttr: AttrKey;
+  baseLimit: number;
+  effectiveCap: number;
+  requiredExemptions: number;
+  allOrNothing: boolean;
+  bestOption: CulturalOptionEval | null;
+  earnedDetails: string[];
+  missingDetails: string[];
+  matchedSkills: Array<{ label: string; currentLevel: number; violating: boolean }>;
   note?: string;
 }
 
@@ -184,19 +204,75 @@ function normName(s?: string | null): string {
     .replace(/\s+/g, ' ');
 }
 
+function stripParensAndPunct(s: string): string {
+  return normName(s)
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/[-_/]+/g, ' ')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function singularizeWord(w: string): string {
+  if (w.length > 4 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
+  if (w.length > 4 && (w.endsWith('ses') || w.endsWith('xes') || w.endsWith('ches') || w.endsWith('shes'))) {
+    return w.slice(0, -2);
+  }
+  if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) {
+    return w.slice(0, -1);
+  }
+  return w;
+}
+
+function normalizeSkillCanonical(s?: string | null): string {
+  const cleaned = stripParensAndPunct(String(s || ''));
+  if (!cleaned) return '';
+  return cleaned
+    .split(' ')
+    .filter(Boolean)
+    .map(singularizeWord)
+    .join(' ');
+}
+
 function skillNamesMatch(a?: string | null, b?: string | null): boolean {
   const na = normName(a);
   const nb = normName(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  // Also match base name before parentheses, e.g. "Projectile (AGL)" vs "Projectile"
-  const sa = na.replace(/\s*\([^)]*\)\s*/g, '').trim();
-  const sb = nb.replace(/\s*\([^)]*\)\s*/g, '').trim();
-  return Boolean(sa && sb && sa === sb);
+
+  const ca = normalizeSkillCanonical(na);
+  const cb = normalizeSkillCanonical(nb);
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+
+  // Compact match without spaces (e.g. "Auto Weapons" vs "Autoweapons", "Lock Picking" vs "Lockpicking")
+  const compactA = ca.replace(/\s+/g, '');
+  const compactB = cb.replace(/\s+/g, '');
+  if (compactA === compactB) return true;
+
+  // Common CORPS shorthand aliases (e.g. "Projectile" vs "Projectile Weapons", "Melee" vs "Melee Weapons", "Martial" vs "Martial Arts")
+  const stripGenericSuffix = (s: string) =>
+    s.replace(/\b(weapon|skill|system|art|combat|craft|knowledge|tech|technology|vehicle|operation|use)\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const ga = stripGenericSuffix(ca);
+  const gb = stripGenericSuffix(cb);
+  if (ga && gb && ga.length >= 4 && ga === gb) return true;
+
+  // Whole-word prefix match when one is a multi-word form of the other (min 4 chars)
+  const shorter = ca.length <= cb.length ? ca : cb;
+  const longer = ca.length <= cb.length ? cb : ca;
+  if (shorter.length >= 4 && (longer.startsWith(`${shorter} `) || longer.endsWith(` ${shorter}`))) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
- * CORPS v1.0 p. 13: Base culturally limited skill cap (never below governing attribute's Aptitude).
+ * CORPS v1.0 p. 13: Base culturally limited skill cap.
+ * Normally cannot drop below governing attribute's Aptitude, EXCEPT when a GM sets
+ * Custom Legal Max = 0 ("cannot have this skill at all without exemptions").
  */
 export function calcCulturalBaseLimit(
   rule: Pick<
@@ -218,6 +294,11 @@ export function calcCulturalBaseLimit(
       : rule.riskRestriction === 'personal_risk'
         ? -1
         : 0;
+
+  if (rule.legalRestriction === 'custom' && Math.round(Number(rule.customBaseLimit ?? 6)) === 0) {
+    // Explicit 0 = cannot have the skill at all until exemptions raise the cap
+    return 0;
+  }
 
   let legalBase: number;
   if (rule.legalRestriction === 'totally_banned') {
@@ -310,25 +391,67 @@ function getCharacterHighestSkillLevel(derived: DerivedCharacter, targetSkillNam
   return best;
 }
 
+function splitKeywordAlternatives(raw?: string | null): string[] {
+  const txt = String(raw || '').trim();
+  if (!txt) return [];
+  return txt
+    .split(/\s*(?:\/|,|\||;|\bor\b)\s*/i)
+    .map((part) => normName(part))
+    .filter((part) => part.length >= 2);
+}
+
+function haystackMatchesKeywordAlts(haystack: string, rawKeyword?: string | null): boolean {
+  const alts = splitKeywordAlternatives(rawKeyword);
+  if (alts.length === 0) return true;
+  return alts.some((alt) => {
+    if (haystack.includes(alt)) return true;
+    const singularAlt = normalizeSkillCanonical(alt);
+    return Boolean(singularAlt && normalizeSkillCanonical(haystack).includes(singularAlt));
+  });
+}
+
 function extractTraitLevelFromRow(row: CharAdvDisad, kind: CulturalTraitKind): number {
-  const combined = `${row.name || ''} ${row.note || ''}`;
-  // Explicit level patterns: "Level 2", "Lvl 3", "Lv. 2", "L2", "(2)"
+  const nameStr = String(row.name || '');
+  const noteStr = String(row.note || '');
+  const combined = `${nameStr} ${noteStr}`;
+
+  // Explicit level patterns: "Level 2", "Lvl 3", "Lv. 2", "L2", "(2)", or trailing "-3" / "+2" on trait name
   const explicitMatch =
     combined.match(/\b(?:level|lvl\.?|lv\.?)\s*(\d+)/i) ||
     combined.match(/\bL(\d+)\b/) ||
-    (row.name || '').match(/\((\d+)\)/);
+    nameStr.match(/\((\d+)\)/) ||
+    nameStr.match(/[-+]\s*(\d+)\s*$/);
   if (explicitMatch) {
     const n = Number(explicitMatch[1]);
     if (Number.isFinite(n) && n >= 1) return Math.min(10, Math.round(n));
   }
+
+  // Balanced Duty Package note: e.g. "Detriments (+16)" -> infer Duty levels (4 pts ≈ 1 level)
+  if (kind === 'duty') {
+    const detMatch = noteStr.match(/detriments?\s*\(\s*\+?(\d+)\s*\)/i);
+    if (detMatch) {
+      const detPts = Number(detMatch[1]);
+      if (Number.isFinite(detPts) && detPts >= 1) {
+        return Math.max(1, Math.min(10, Math.round(detPts / 4)));
+      }
+    }
+  }
+
   // Infer from standard CORPS SP/AP rates if present
   const absSp = Math.abs(Number(row.sp) || 0);
   const absAp = Math.abs(Number(row.ap) || 0);
-  if ((kind === 'contact' || kind === 'enemy') && absSp >= 5) {
-    return Math.max(1, Math.round(absSp / 5));
+  if (kind === 'contact' || kind === 'enemy') {
+    if (absSp >= 5) return Math.max(1, Math.min(10, Math.round(absSp / 5)));
+    if (absAp >= 1) return Math.max(1, Math.min(10, Math.round(absAp)));
   }
-  if (kind === 'psych_lim' && absAp >= 2) {
-    return Math.max(1, Math.round(absAp / 2));
+  if (kind === 'psych_lim') {
+    if (absAp >= 2) return Math.max(1, Math.min(10, Math.round(absAp / 2)));
+    if (absAp === 1) return 1;
+    if (absSp >= 2) return Math.max(1, Math.min(10, Math.round(absSp / 2)));
+  }
+  if (kind === 'duty') {
+    if (absAp >= 2) return Math.max(1, Math.min(10, Math.round(absAp / 2)));
+    if (absSp >= 4) return Math.max(1, Math.min(10, Math.round(absSp / 4)));
   }
   return 1;
 }
@@ -338,25 +461,26 @@ function countCharacterTraitLevels(
   kind: CulturalTraitKind,
   keyword?: string
 ): number {
-  const kw = normName(keyword);
+  const alts = splitKeywordAlternatives(keyword);
+  const hasExplicitKeyword = alts.length > 0;
   const kindKeywords: Record<CulturalTraitKind, string[]> = {
-    contact: ['contact', 'contacts'],
-    enemy: ['enemy', 'enemies'],
-    psych_lim: ['psych', 'psychological', 'phobia', 'code', 'compulsion', 'obsession', 'lim'],
-    duty: ['duty', 'service', 'military', 'police', 'federal', 'guild', 'agent'],
+    contact: ['contact', 'contacts', 'ally', 'allies', 'mentor', 'master', 'patron', 'club', 'member', 'guild', 'syndicate', 'connection'],
+    enemy: ['enemy', 'enemies', 'hunted', 'rival', 'wanted', 'bounty', 'outlaw', 'criminal', 'watched'],
+    psych_lim: ['psych', 'psychological', 'phobia', 'code', 'compulsion', 'obsession', 'lim', 'vow', 'honor', 'discipline', 'fanatic', 'oath', 'pacifist', 'addiction'],
+    duty: ['duty', 'service', 'military', 'police', 'federal', 'guild', 'agent', 'officer', 'soldier', 'enlisted', 'reserve', 'agency', 'corps', 'clearance'],
   };
   let total = 0;
   for (const row of ch.advDisads || []) {
     const hay = normName(`${row.name || ''} ${row.note || ''}`);
     if (!hay) continue;
     const matchesKind = kindKeywords[kind].some((k) => hay.includes(k));
-    const matchesKw = !kw || hay.includes(kw);
-    if (kind === 'duty') {
-      // Duty rows either mention 'duty' or match the explicit duty keyword
-      if ((hay.includes('duty') && matchesKw) || (kw && hay.includes(kw))) {
+    const matchesKw = haystackMatchesKeywordAlts(hay, keyword);
+    if (hasExplicitKeyword) {
+      // Match when either (kind + keyword) matches, OR the explicit keyword appears directly on the trait row
+      if (matchesKw && (matchesKind || haystackMatchesKeywordAlts(normName(row.name || ''), keyword) || kind === 'duty')) {
         total += extractTraitLevelFromRow(row, kind);
       }
-    } else if (matchesKind && matchesKw) {
+    } else if (matchesKind) {
       total += extractTraitLevelFromRow(row, kind);
     }
   }
@@ -419,17 +543,18 @@ function evaluateExemptionItem(
     };
   }
 
-  // Custom / Background rationale
-  const kw = normName(item.label);
+  // Custom / Background / Equipment rationale
   const haystack = normName(
     [
       ch.background,
       ch.occupation,
       ch.notes,
-      ...(ch.advDisads || []).map((a) => `${a.name} ${a.note}`),
+      ...(ch.advDisads || []).map((a) => `${a.name} ${a.note || ''}`),
+      ...(ch.equipment || []).map((eq) => `${eq.name} ${eq.notes || ''}`),
     ].join(' ')
   );
-  const met = Boolean(kw && haystack.includes(kw));
+  const hasKw = splitKeywordAlternatives(item.label).length > 0;
+  const met = Boolean(hasKw && haystackMatchesKeywordAlts(haystack, item.label));
   const earnedPoints = met ? maxPoints : 0;
   return {
     item,
@@ -464,9 +589,11 @@ export function evaluateOptionPackage(
   }
 
   // If the earned/unlocked bonus meets or exceeds requiredExemptions (or raises cap to 10+),
+  // or all requirements in an All-or-Nothing package are satisfied,
   // the cultural restriction is fully lifted (subject only to normal CORPS skill/attribute caps).
   const fullyUnlocked =
     requiredExemptions === 0 ||
+    (rule.allOrNothing && allMet) ||
     unlockedBonus >= requiredExemptions ||
     baseLimit + unlockedBonus >= 10;
 
@@ -495,12 +622,14 @@ export function evaluateCharacterCulturalLimits(
 ): {
   violations: CulturalLimitViolation[];
   byKey: Record<string, CulturalLimitViolation[]>;
+  statuses: CulturalRuleStatus[];
 } {
   const violations: CulturalLimitViolation[] = [];
   const byKey: Record<string, CulturalLimitViolation[]> = {};
+  const statuses: CulturalRuleStatus[] = [];
 
   if (!activePacks || activePacks.length === 0) {
-    return { violations, byKey };
+    return { violations, byKey, statuses };
   }
 
   const addViolation = (key: string, v: CulturalLimitViolation) => {
@@ -509,32 +638,14 @@ export function evaluateCharacterCulturalLimits(
     byKey[key].push(v);
   };
 
-  const checkTarget = (
-    pack: CulturalLimitPack,
-    rule: CulturalSkillLimitRule,
-    target: {
-      key: string;
-      skillId: string;
-      subSkillId?: string;
-      tertiaryId?: string;
-      label: string;
-      currentLevel: number;
-      attr: AttrKey;
-    }
-  ) => {
-    const govAttr: AttrKey = rule.governingAttr || target.attr || 'AGL';
+  const evaluateRuleBase = (rule: CulturalSkillLimitRule, fallbackAttr?: AttrKey) => {
+    const govAttr: AttrKey = rule.governingAttr || fallbackAttr || 'AGL';
     const aptFloor = derived.attrApt[govAttr] ?? 0;
     const baseLimit = calcCulturalBaseLimit(rule, aptFloor);
     const requiredExemptions = calcCulturalRequiredExemptions(rule, baseLimit);
-
-    // If current skill total is already within baseLimit, no violation
-    if (target.currentLevel <= baseLimit) return;
-
     const optionEvals = (rule.options || []).map((opt) =>
       evaluateOptionPackage(opt, rule, baseLimit, requiredExemptions, ch, derived)
     );
-
-    // Pick the option granting the highest effective cap (tie-break by highest earnedPoints)
     let bestOption: CulturalOptionEval | null = null;
     for (const ev of optionEvals) {
       if (
@@ -545,13 +656,12 @@ export function evaluateCharacterCulturalLimits(
         bestOption = ev;
       }
     }
-
     const effectiveCap = bestOption ? bestOption.effectiveCap : baseLimit;
-    if (target.currentLevel <= effectiveCap) return;
-
+    const earnedDetails: string[] = [];
     const missingDetails: string[] = [];
     if (bestOption) {
       for (const ie of bestOption.itemEvals) {
+        if (ie.earnedPoints > 0) earnedDetails.push(ie.summary);
         if (!ie.met && ie.missingText) missingDetails.push(ie.missingText);
       }
       if (missingDetails.length === 0 && !bestOption.fullyUnlocked) {
@@ -566,6 +676,38 @@ export function evaluateCharacterCulturalLimits(
           : 'Culturally restricted skill'
       );
     }
+    return { govAttr, aptFloor, baseLimit, requiredExemptions, bestOption, effectiveCap, earnedDetails, missingDetails };
+  };
+
+  const checkTarget = (
+    pack: CulturalLimitPack,
+    rule: CulturalSkillLimitRule,
+    target: {
+      key: string;
+      skillId: string;
+      subSkillId?: string;
+      tertiaryId?: string;
+      label: string;
+      currentLevel: number;
+      hasSkillEntry?: boolean;
+      attr: AttrKey;
+    },
+    matchedAccumulator: Array<{ label: string; currentLevel: number; violating: boolean }>
+  ) => {
+    const res = evaluateRuleBase(rule, target.attr);
+    // If effectiveCap === 0 (cannot have skill at all without exemptions), ANY skill entry (even Familiarity Lv 0) violates!
+    const isViolating =
+      res.effectiveCap === 0
+        ? Boolean(target.hasSkillEntry || target.currentLevel > 0)
+        : target.currentLevel > res.effectiveCap;
+
+    matchedAccumulator.push({
+      label: target.label,
+      currentLevel: target.currentLevel,
+      violating: isViolating,
+    });
+
+    if (!isViolating) return;
 
     addViolation(target.key, {
       packId: pack.id,
@@ -576,14 +718,15 @@ export function evaluateCharacterCulturalLimits(
       tertiaryId: target.tertiaryId,
       skillLabel: target.label,
       currentLevel: target.currentLevel,
-      governingAttr: govAttr,
-      aptitudeFloor: aptFloor,
-      baseLimit,
-      effectiveCap,
-      requiredExemptions,
+      governingAttr: res.govAttr,
+      aptitudeFloor: res.aptFloor,
+      baseLimit: res.baseLimit,
+      effectiveCap: res.effectiveCap,
+      requiredExemptions: res.requiredExemptions,
       allOrNothing: rule.allOrNothing,
-      bestOption,
-      missingDetails,
+      bestOption: res.bestOption,
+      earnedDetails: res.earnedDetails,
+      missingDetails: res.missingDetails,
       note: rule.note,
     });
   };
@@ -593,44 +736,65 @@ export function evaluateCharacterCulturalLimits(
       if (!rule.skillName?.trim()) continue;
       const excluded = (rule.excludedSubSkills || []).filter((s) => s.trim().length > 0);
       const isExcludedName = (name: string) => excluded.some((ex) => skillNamesMatch(ex, name));
+      const matchedSkills: Array<{ label: string; currentLevel: number; violating: boolean }> = [];
+      let firstMatchedAttr: AttrKey | undefined;
 
       for (const sk of derived.skillsComputed) {
         if (rule.scope === 'primary') {
           if (!skillNamesMatch(sk.name, rule.skillName)) continue;
+          if (!firstMatchedAttr) firstMatchedAttr = sk.attr;
 
           // Check Primary total
-          checkTarget(pack, rule, {
-            key: `p:${sk.id}`,
-            skillId: sk.id,
-            label: sk.name,
-            currentLevel: sk.effectiveLevel,
-            attr: sk.attr,
-          });
+          checkTarget(
+            pack,
+            rule,
+            {
+              key: `p:${sk.id}`,
+              skillId: sk.id,
+              label: sk.name,
+              currentLevel: sk.effectiveLevel,
+              hasSkillEntry: true,
+              attr: sk.attr,
+            },
+            matchedSkills
+          );
 
           // Check all Secondary & Tertiary totals under this Primary (skipping excluded sub-skills!)
           for (const sec of sk.secondaryComputed) {
             const secExcluded = isExcludedName(sec.name);
             if (!secExcluded) {
-              checkTarget(pack, rule, {
-                key: `s:${sk.id}:${sec.id}`,
-                skillId: sk.id,
-                subSkillId: sec.id,
-                label: `${sk.name} → ${sec.name}`,
-                currentLevel: sec.totalLevel,
-                attr: sk.attr,
-              });
+              checkTarget(
+                pack,
+                rule,
+                {
+                  key: `s:${sk.id}:${sec.id}`,
+                  skillId: sk.id,
+                  subSkillId: sec.id,
+                  label: `${sk.name} → ${sec.name}`,
+                  currentLevel: sec.totalLevel,
+                  hasSkillEntry: true,
+                  attr: sk.attr,
+                },
+                matchedSkills
+              );
             }
             for (const ter of sec.tertiaryComputed) {
               if (secExcluded || isExcludedName(ter.name)) continue;
-              checkTarget(pack, rule, {
-                key: `t:${sk.id}:${sec.id}:${ter.id}`,
-                skillId: sk.id,
-                subSkillId: sec.id,
-                tertiaryId: ter.id,
-                label: `${sk.name} → ${sec.name} → ${ter.name}`,
-                currentLevel: ter.totalLevel,
-                attr: sk.attr,
-              });
+              checkTarget(
+                pack,
+                rule,
+                {
+                  key: `t:${sk.id}:${sec.id}:${ter.id}`,
+                  skillId: sk.id,
+                  subSkillId: sec.id,
+                  tertiaryId: ter.id,
+                  label: `${sk.name} → ${sec.name} → ${ter.name}`,
+                  currentLevel: ter.totalLevel,
+                  hasSkillEntry: true,
+                  attr: sk.attr,
+                },
+                matchedSkills
+              );
             }
           }
         } else {
@@ -640,48 +804,88 @@ export function evaluateCharacterCulturalLimits(
           }
           for (const sec of sk.secondaryComputed) {
             if (skillNamesMatch(sec.name, rule.skillName)) {
-              checkTarget(pack, rule, {
-                key: `s:${sk.id}:${sec.id}`,
-                skillId: sk.id,
-                subSkillId: sec.id,
-                label: `${sk.name} → ${sec.name}`,
-                currentLevel: sec.totalLevel,
-                attr: sk.attr,
-              });
+              if (!firstMatchedAttr) firstMatchedAttr = sk.attr;
+              checkTarget(
+                pack,
+                rule,
+                {
+                  key: `s:${sk.id}:${sec.id}`,
+                  skillId: sk.id,
+                  subSkillId: sec.id,
+                  label: `${sk.name} → ${sec.name}`,
+                  currentLevel: sec.totalLevel,
+                  hasSkillEntry: true,
+                  attr: sk.attr,
+                },
+                matchedSkills
+              );
               // Also check its tertiaries unless excluded
               for (const ter of sec.tertiaryComputed) {
                 if (isExcludedName(ter.name)) continue;
-                checkTarget(pack, rule, {
-                  key: `t:${sk.id}:${sec.id}:${ter.id}`,
-                  skillId: sk.id,
-                  subSkillId: sec.id,
-                  tertiaryId: ter.id,
-                  label: `${sk.name} → ${sec.name} → ${ter.name}`,
-                  currentLevel: ter.totalLevel,
-                  attr: sk.attr,
-                });
+                checkTarget(
+                  pack,
+                  rule,
+                  {
+                    key: `t:${sk.id}:${sec.id}:${ter.id}`,
+                    skillId: sk.id,
+                    subSkillId: sec.id,
+                    tertiaryId: ter.id,
+                    label: `${sk.name} → ${sec.name} → ${ter.name}`,
+                    currentLevel: ter.totalLevel,
+                    hasSkillEntry: true,
+                    attr: sk.attr,
+                  },
+                  matchedSkills
+                );
               }
             } else {
               for (const ter of sec.tertiaryComputed) {
                 if (!skillNamesMatch(ter.name, rule.skillName)) continue;
-                checkTarget(pack, rule, {
-                  key: `t:${sk.id}:${sec.id}:${ter.id}`,
-                  skillId: sk.id,
-                  subSkillId: sec.id,
-                  tertiaryId: ter.id,
-                  label: `${sk.name} → ${sec.name} → ${ter.name}`,
-                  currentLevel: ter.totalLevel,
-                  attr: sk.attr,
-                });
+                if (!firstMatchedAttr) firstMatchedAttr = sk.attr;
+                checkTarget(
+                  pack,
+                  rule,
+                  {
+                    key: `t:${sk.id}:${sec.id}:${ter.id}`,
+                    skillId: sk.id,
+                    subSkillId: sec.id,
+                    tertiaryId: ter.id,
+                    label: `${sk.name} → ${sec.name} → ${ter.name}`,
+                    currentLevel: ter.totalLevel,
+                    hasSkillEntry: true,
+                    attr: sk.attr,
+                  },
+                  matchedSkills
+                );
               }
             }
           }
         }
       }
+
+      const summaryEval = evaluateRuleBase(rule, firstMatchedAttr);
+      statuses.push({
+        packId: pack.id,
+        packName: pack.name,
+        ruleId: rule.id,
+        skillName: rule.skillName,
+        scope: rule.scope,
+        parentSkillName: rule.parentSkillName,
+        governingAttr: summaryEval.govAttr,
+        baseLimit: summaryEval.baseLimit,
+        effectiveCap: summaryEval.effectiveCap,
+        requiredExemptions: summaryEval.requiredExemptions,
+        allOrNothing: rule.allOrNothing,
+        bestOption: summaryEval.bestOption,
+        earnedDetails: summaryEval.earnedDetails,
+        missingDetails: summaryEval.missingDetails,
+        matchedSkills,
+        note: rule.note,
+      });
     }
   }
 
-  return { violations, byKey };
+  return { violations, byKey, statuses };
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

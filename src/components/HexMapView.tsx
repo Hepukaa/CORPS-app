@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import {
+  CLOUD_MEDIA_PREFIX,
+  IDB_MEDIA_PREFIX,
+  getLocalMediaBlobs,
+  isRenderableMediaUrl,
+} from '../lib/localMediaStore';
 import {
   Box,
   ChevronDown,
@@ -49,6 +54,7 @@ import {
   compressCharImage,
   deletePartyLiveMap,
   makeSafeId,
+  resolveCloudMediaThumbnail,
   subscribeToPartyLiveMaps,
   subscribeToPartyMapCursors,
   upsertPartyLiveMap,
@@ -59,6 +65,7 @@ import { corpsRangeCheck } from '../engine/weaponMath';
 import { User } from '../lib/firebase';
 import { HexTileCropModal } from './HexTileCropModal';
 import { HexMapIsoCanvas } from './HexMapIsoCanvas';
+import { extractRawPortraitSrc } from './CharacterPortrait';
 
 const MAX_MAP_TOKENS = 120;
 const MAX_MAP_TERRAIN = 2400;
@@ -821,6 +828,112 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     [tokens, selectedTokenId]
   );
 
+  // Async resolution for cloudmedia:// and idbmedia:// character portraits
+  const [resolvedCharThumbs, setResolvedCharThumbs] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      const next: Record<string, string> = {};
+      const idbRefs: Array<{ key: string; idbKey: string }> = [];
+      const cloudJobs: Array<{
+        key: string;
+        mediaId: string;
+        primary: Parameters<typeof resolveCloudMediaThumbnail>[0];
+        fallback?: Parameters<typeof resolveCloudMediaThumbnail>[0];
+      }> = [];
+
+      const enqueue = (
+        key: string,
+        raw: string,
+        primary?: Parameters<typeof resolveCloudMediaThumbnail>[0],
+        fallback?: Parameters<typeof resolveCloudMediaThumbnail>[0]
+      ) => {
+        if (!raw) return;
+        if (raw.startsWith(IDB_MEDIA_PREFIX)) {
+          const idbKey = raw.slice(IDB_MEDIA_PREFIX.length);
+          if (idbKey) idbRefs.push({ key, idbKey });
+        } else if (raw.startsWith(CLOUD_MEDIA_PREFIX) && primary) {
+          const mediaId = raw.slice(CLOUD_MEDIA_PREFIX.length);
+          if (mediaId) cloudJobs.push({ key, mediaId, primary, fallback });
+        } else if (isRenderableMediaUrl(raw)) {
+          next[key] = raw;
+        }
+      };
+
+      if (activeCharacter) {
+        const raw = extractRawPortraitSrc(activeCharacter);
+        enqueue(
+          'char:active',
+          raw,
+          user?.uid && activeCharacter.id
+            ? { kind: 'user', uid: user.uid, charId: activeCharacter.id }
+            : undefined
+        );
+      }
+
+      for (const rec of savedCharacters) {
+        try {
+          const parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+          const raw = extractRawPortraitSrc(parsed);
+          const ownerUid = rec.ownerId || user?.uid || '';
+          enqueue(
+            `char:${rec.id}`,
+            raw,
+            ownerUid ? { kind: 'user', uid: ownerUid, charId: rec.id } : undefined
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      for (const pm of activePartyMembers) {
+        try {
+          const parsed = JSON.parse(pm.payloadJson || '{}') as Partial<CorpsCharacter>;
+          const raw = extractRawPortraitSrc(parsed);
+          enqueue(
+            `party:${pm.id}`,
+            raw,
+            activePartyCode
+              ? { kind: 'party_member', partyCode: activePartyCode, uid: pm.ownerId, charId: pm.id }
+              : undefined,
+            user?.uid && pm.ownerId === user.uid
+              ? { kind: 'user', uid: user.uid, charId: pm.id }
+              : undefined
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      if (idbRefs.length > 0) {
+        const blobs = await getLocalMediaBlobs(idbRefs.map((r) => r.idbKey));
+        for (const r of idbRefs) {
+          if (blobs[r.idbKey]) next[r.key] = blobs[r.idbKey];
+        }
+      }
+
+      await Promise.all(
+        cloudJobs.map(async (job) => {
+          let url = await resolveCloudMediaThumbnail(job.primary, job.mediaId);
+          if (!url && job.fallback) {
+            url = await resolveCloudMediaThumbnail(job.fallback, job.mediaId);
+          }
+          if (url) next[job.key] = url;
+        })
+      );
+
+      if (!cancelled) {
+        setResolvedCharThumbs(next);
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [savedCharacters, activeCharacter, activePartyMembers, activePartyCode, user?.uid]);
+
   // Resolve image thumbnails from savedBuilds, savedCharacters, and activePartyMembers
   const tokenImages = useMemo(() => {
     const m = new Map<string, string>();
@@ -830,27 +943,27 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
     for (const rec of savedCharacters) {
       try {
         const parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
-        const photo = pickCharPhoto(parsed);
+        const photo = pickCharPhoto(parsed) || resolvedCharThumbs[`char:${rec.id}`];
         if (photo) m.set(`char:${rec.id}`, photo);
       } catch {
         // ignore
       }
     }
-    const activePhoto = pickCharPhoto(activeCharacter);
+    const activePhoto = pickCharPhoto(activeCharacter) || resolvedCharThumbs['char:active'];
     if (activePhoto) {
       m.set('char:active', activePhoto);
     }
     for (const pm of activePartyMembers) {
       try {
         const parsed = JSON.parse(pm.payloadJson || '{}') as Partial<CorpsCharacter>;
-        const photo = pickCharPhoto(parsed);
+        const photo = pickCharPhoto(parsed) || resolvedCharThumbs[`party:${pm.id}`];
         if (photo) m.set(`party:${pm.id}`, photo);
       } catch {
         // ignore
       }
     }
     return m;
-  }, [savedBuilds, savedCharacters, activeCharacter, activePartyMembers]);
+  }, [savedBuilds, savedCharacters, activeCharacter, activePartyMembers, resolvedCharThumbs]);
 
   const baseHexSize = 26;
   const hexSize = baseHexSize * zoom;
@@ -1778,13 +1891,23 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     type="button"
                     onClick={() => {
                       const tok = characterToHexToken('active', activeCharacter, '#2563eb');
-                      setPlacingToken(tok);
+                      const resolvedImg = tokenImages.get('char:active') || tok.imageData;
+                      setPlacingToken({ ...tok, imageData: resolvedImg });
                       setStatusMsg(`Click any hex to place "${tok.name}".`);
                     }}
                     className="w-full px-2.5 py-1.5 text-left border border-[var(--accent)] bg-[var(--bg-well)] hover:bg-[var(--bg-hover)] cursor-pointer flex items-center justify-between gap-2"
                   >
-                    <span className="font-semibold text-[var(--ink-main)] truncate">
-                      + Active: {activeCharacter.name || 'Operative'}
+                    <span className="flex items-center gap-2 min-w-0">
+                      {tokenImages.get('char:active') && (
+                        <img
+                          src={tokenImages.get('char:active')}
+                          alt={activeCharacter.name || 'Operative'}
+                          className="w-6 h-6 object-contain bg-[var(--bg-surface)] border border-[var(--border-line)] shrink-0"
+                        />
+                      )}
+                      <span className="font-semibold text-[var(--ink-main)] truncate">
+                        + Active: {activeCharacter.name || 'Operative'}
+                      </span>
                     </span>
                     <span className="text-[10px] text-[var(--ink-muted)] shrink-0">Sheet</span>
                   </button>
@@ -1804,6 +1927,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                       }
                       const attrs = parsed.attrs || { STR: 5, AGL: 5, AWR: 5 };
                       const color = TOKEN_COLORS[idx % TOKEN_COLORS.length];
+                      const thumb = tokenImages.get(`party:${pm.id}`) || pickCharPhoto(parsed);
                       return (
                         <button
                           key={pm.id}
@@ -1814,7 +1938,7 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                               name: pm.name || 'Party Member',
                               category: 'character',
                               color,
-                              imageData: pickCharPhoto(parsed),
+                              imageData: thumb,
                               rangeM: 0,
                               blastM: 0,
                               lengthM: 0.6,
@@ -1829,7 +1953,16 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                           }}
                           className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
                         >
-                          <span className="truncate font-medium">{pm.name}</span>
+                          <span className="flex items-center gap-2 min-w-0">
+                            {thumb && (
+                              <img
+                                src={thumb}
+                                alt={pm.name}
+                                className="w-5 h-5 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
+                              />
+                            )}
+                            <span className="truncate font-medium">{pm.name}</span>
+                          </span>
                           <span className="text-[10px] text-[var(--ink-muted)] truncate max-w-[90px]">
                             {pm.ownerName}
                           </span>
@@ -1844,42 +1977,54 @@ export const HexMapView: React.FC<HexMapViewProps> = ({
                     <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
                       Saved Roster ({savedCharacters.length})
                     </div>
-                    {savedCharacters.map((rec) => (
-                      <button
-                        key={`${rec.storage}:${rec.id}`}
-                        type="button"
-                        onClick={() => {
-                          let parsed: Partial<CorpsCharacter> = {};
-                          try {
-                            parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
-                          } catch {
-                            // ignore
-                          }
-                          const attrs = parsed.attrs || { STR: 5, AGL: 5, AWR: 5, WIL: 5, HLT: 5, PWR: 0 };
-                          const tok: Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> = {
-                            buildId: `char:${rec.id}`,
-                            name: rec.name || 'Operative',
-                            category: 'character',
-                            color: '#0891b2',
-                            imageData: pickCharPhoto(parsed),
-                            rangeM: 0,
-                            blastM: 0,
-                            lengthM: 0.6,
-                            widthM: 0.6,
-                            speedMs: Math.max(4, Math.round((Number(attrs.AGL) || 5) * 1.1 + 1)),
-                            dvSummary: `STR ${attrs.STR ?? 0} · AGL ${attrs.AGL ?? 0} · AWR ${attrs.AWR ?? 0}`,
-                            avSummary: `Size ${parsed.sizeLevel || 0}`,
-                            notes: rec.occupation || 'Saved Character',
-                          };
-                          setPlacingToken(tok);
-                          setStatusMsg(`Click any hex to place "${tok.name}".`);
-                        }}
-                        className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <span className="truncate">{rec.name}</span>
-                        <span className="text-[10px] text-[var(--ink-muted)]">{rec.folder}</span>
-                      </button>
-                    ))}
+                    {savedCharacters.map((rec) => {
+                      const thumb = tokenImages.get(`char:${rec.id}`);
+                      return (
+                        <button
+                          key={`${rec.storage}:${rec.id}`}
+                          type="button"
+                          onClick={() => {
+                            let parsed: Partial<CorpsCharacter> = {};
+                            try {
+                              parsed = JSON.parse(rec.payloadJson || '{}') as Partial<CorpsCharacter>;
+                            } catch {
+                              // ignore
+                            }
+                            const attrs = parsed.attrs || { STR: 5, AGL: 5, AWR: 5, WIL: 5, HLT: 5, PWR: 0 };
+                            const tok: Omit<HexToken, 'id' | 'q' | 'r' | 'facing'> = {
+                              buildId: `char:${rec.id}`,
+                              name: rec.name || 'Operative',
+                              category: 'character',
+                              color: '#0891b2',
+                              imageData: thumb || pickCharPhoto(parsed),
+                              rangeM: 0,
+                              blastM: 0,
+                              lengthM: 0.6,
+                              widthM: 0.6,
+                              speedMs: Math.max(4, Math.round((Number(attrs.AGL) || 5) * 1.1 + 1)),
+                              dvSummary: `STR ${attrs.STR ?? 0} · AGL ${attrs.AGL ?? 0} · AWR ${attrs.AWR ?? 0}`,
+                              avSummary: `Size ${parsed.sizeLevel || 0}`,
+                              notes: rec.occupation || 'Saved Character',
+                            };
+                            setPlacingToken(tok);
+                            setStatusMsg(`Click any hex to place "${tok.name}".`);
+                          }}
+                          className="w-full px-2 py-1 text-left border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            {thumb && (
+                              <img
+                                src={thumb}
+                                alt={rec.name}
+                                className="w-5 h-5 object-contain bg-[var(--bg-well)] border border-[var(--border-line)] shrink-0"
+                              />
+                            )}
+                            <span className="truncate">{rec.name}</span>
+                          </span>
+                          <span className="text-[10px] text-[var(--ink-muted)]">{rec.folder}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>

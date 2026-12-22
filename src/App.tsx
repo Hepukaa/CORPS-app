@@ -274,6 +274,7 @@ import {
   deletePartyDutyPackage,
   deletePartySkillTree,
   deleteSharedCollection,
+  findPartiesContainingCharacter,
   getPayloadSystem,
   listCloudBuilds,
   listCloudCharacters,
@@ -896,7 +897,15 @@ function WorkbenchApp() {
   const [shareModalFolder, setShareModalFolder] = useState<string | undefined>(undefined);
   const [activeShareCode, setActiveShareCode] = useState<string | null>(initialShareCode);
   const [activeCharShareCode, setActiveCharShareCode] = useState<string | null>(initialCharShareCode);
-  const [activePartyCode, setActivePartyCode] = useState<string | null>(initialPartyCode);
+  const [activePartyCode, setActivePartyCode] = useState<string | null>(() => {
+    if (initialPartyCode) return initialPartyCode;
+    try {
+      const saved = localStorage.getItem('corps_active_party_code_v1');
+      return saved ? normalizePartyCode(saved) || null : null;
+    } catch {
+      return null;
+    }
+  });
   const [shareCharModalOpen, setShareCharModalOpen] = useState(false);
   const [shareCharModalScope, setShareCharModalScope] = useState<CharShareScope | undefined>(undefined);
   const [shareCharModalFolder, setShareCharModalFolder] = useState<string | undefined>(undefined);
@@ -1289,19 +1298,37 @@ function WorkbenchApp() {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [localSkillTrees, cloudSkillTrees, partySkillTrees]);
 
-  // Cultural Skill Limits (Local + Cloud + Active Party)
+  // Cultural Skill Limits (Local + Cloud + Active Party + Active Character's Linked Parties)
   const [localCulturalLimits, setLocalCulturalLimits] = useState<StoredCulturalLimitPack[]>(() =>
     loadLocalCulturalLimits()
   );
   const [cloudCulturalLimits, setCloudCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
   const [partyCulturalLimits, setPartyCulturalLimits] = useState<StoredCulturalLimitPack[]>([]);
+  const [charLinkedPartyCodes, setCharLinkedPartyCodes] = useState<string[]>([]);
+  const [sheetCulturalLimitsByParty, setSheetCulturalLimitsByParty] = useState<
+    Record<string, StoredCulturalLimitPack[]>
+  >({});
 
-  // Duty Packages (Local + Cloud + Active Party)
+  // Duty Packages (Local + Cloud + Active Party + Active Character's Linked Parties)
   const [localDutyPackages, setLocalDutyPackages] = useState<StoredDutyPackage[]>(() =>
     loadLocalDutyPackages()
   );
   const [cloudDutyPackages, setCloudDutyPackages] = useState<StoredDutyPackage[]>([]);
   const [partyDutyPackages, setPartyDutyPackages] = useState<StoredDutyPackage[]>([]);
+  const [sheetDutyPackagesByParty, setSheetDutyPackagesByParty] = useState<
+    Record<string, StoredDutyPackage[]>
+  >({});
+
+  const sheetCulturalLimits = useMemo<StoredCulturalLimitPack[]>(() => {
+    const map = new Map<string, StoredCulturalLimitPack>();
+    for (const list of Object.values(sheetCulturalLimitsByParty)) {
+      for (const pack of list) map.set(pack.id, pack);
+    }
+    if (map.size === 0) {
+      for (const pack of partyCulturalLimits) map.set(pack.id, pack);
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [sheetCulturalLimitsByParty, partyCulturalLimits]);
 
   const availableDutyPackages = useMemo<DutyPackage[]>(() => {
     const map = new Map<string, DutyPackage>();
@@ -1309,8 +1336,11 @@ function WorkbenchApp() {
     for (const p of localDutyPackages) map.set(p.id, p);
     for (const p of cloudDutyPackages) map.set(p.id, p);
     for (const p of partyDutyPackages) map.set(p.id, p);
+    for (const list of Object.values(sheetDutyPackagesByParty)) {
+      for (const p of list) map.set(p.id, p);
+    }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [localDutyPackages, cloudDutyPackages, partyDutyPackages]);
+  }, [localDutyPackages, cloudDutyPackages, partyDutyPackages, sheetDutyPackagesByParty]);
 
   // Standalone CORPS Bestiary target sheet picker (defaults to active CORPS sheet tab)
   const [bestiaryTargetTabId, setBestiaryTargetTabId] = useState<string>(() => activeCharTabId);
@@ -1679,6 +1709,23 @@ function WorkbenchApp() {
     try {
       await deleteCloudSpaceTimeChar(user.uid, id);
       setCloudSpaceTimeChars((prev) => prev.filter((x) => x.id !== id));
+      if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+        void removeCharacterFromMySharesAndParties(
+          user.uid,
+          id,
+          myCharShares,
+          joinedPartyCodes
+        )
+          .then(({ deletedShareIds }) => {
+            if (deletedShareIds.length > 0) {
+              setMyCharShares((prev) => prev.filter((s) => !deletedShareIds.includes(s.id)));
+              setActiveCharShareCode((prev) =>
+                prev && deletedShareIds.includes(prev) ? null : prev
+              );
+            }
+          })
+          .catch((err) => console.error('SpaceTime share/party delete sync error:', err));
+      }
       const stillInLocalSt = loadLocalSpaceTimeChars().some((c) => c.id === id);
       if (!stillInLocalSt) {
         void deleteDiscordSyncedCharacter(user.uid, id).catch(() => {});
@@ -1725,6 +1772,23 @@ function WorkbenchApp() {
       try {
         await deleteCloudCharacter(user.uid, id);
         setCloudEabaChars((prev) => prev.filter((c) => c.id !== id));
+        if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
+          void removeCharacterFromMySharesAndParties(
+            user.uid,
+            id,
+            myCharShares,
+            joinedPartyCodes
+          )
+            .then(({ deletedShareIds }) => {
+              if (deletedShareIds.length > 0) {
+                setMyCharShares((prev) => prev.filter((s) => !deletedShareIds.includes(s.id)));
+                setActiveCharShareCode((prev) =>
+                  prev && deletedShareIds.includes(prev) ? null : prev
+                );
+              }
+            })
+            .catch((err) => console.error('EABA share/party delete sync error:', err));
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Could not delete Cloud EABA character.');
       }
@@ -2652,6 +2716,180 @@ function WorkbenchApp() {
     };
   }, [activePartyCode, user?.uid, sidebarOpen, sidebarPanel]);
 
+  // Persist activePartyCode and auto-select the first joined party on startup so Party rules apply immediately
+  useEffect(() => {
+    try {
+      if (activePartyCode) {
+        localStorage.setItem('corps_active_party_code_v1', activePartyCode);
+      } else {
+        localStorage.removeItem('corps_active_party_code_v1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activePartyCode]);
+
+  useEffect(() => {
+    if (!activePartyCode && joinedPartyCodes.length > 0) {
+      setActivePartyCode(joinedPartyCodes[0]);
+    }
+  }, [activePartyCode, joinedPartyCodes]);
+
+  // Discover which joined party(s) the active character belongs to
+  useEffect(() => {
+    if (activeCharTab.kind === 'shared' && activeCharTab.shareSource?.sourceType === 'party') {
+      setCharLinkedPartyCodes([activeCharTab.shareSource.code]);
+      return;
+    }
+    const targetCharId = activeCharRecordId || character.id;
+    if (!targetCharId || joinedPartyCodes.length === 0) {
+      setCharLinkedPartyCodes([]);
+      return;
+    }
+    let cancelled = false;
+    const immediate: string[] = [];
+    if (activePartyCode && activePartyMembers.some((m) => m.id === targetCharId)) {
+      immediate.push(activePartyCode);
+    }
+    if (immediate.length > 0) {
+      setCharLinkedPartyCodes((prev) =>
+        prev.includes(immediate[0]) ? prev : [...immediate, ...prev]
+      );
+    }
+    void findPartiesContainingCharacter(joinedPartyCodes, targetCharId).then((codes) => {
+      if (!cancelled) {
+        setCharLinkedPartyCodes(codes);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCharTab.kind,
+    activeCharTab.shareSource?.sourceType,
+    activeCharTab.shareSource?.code,
+    activeCharRecordId,
+    character.id,
+    joinedPartyCodes,
+    activePartyCode,
+    activePartyMembers,
+  ]);
+
+  // Subscribe to Cultural Limits & Duty Packages for the active character's linked party(s) (or activePartyCode fallback)
+  const effectiveSheetPartyCodes = useMemo(() => {
+    if (charLinkedPartyCodes.length > 0) return charLinkedPartyCodes;
+    return activePartyCode ? [activePartyCode] : [];
+  }, [charLinkedPartyCodes, activePartyCode]);
+
+  const effectiveSheetPartyCodesKey = effectiveSheetPartyCodes.join('|');
+
+  useEffect(() => {
+    if (effectiveSheetPartyCodes.length === 0) {
+      setSheetCulturalLimitsByParty({});
+      setSheetDutyPackagesByParty({});
+      return;
+    }
+    const activeSet = new Set(effectiveSheetPartyCodes);
+    setSheetCulturalLimitsByParty((prev) => {
+      const next: Record<string, StoredCulturalLimitPack[]> = {};
+      for (const [code, list] of Object.entries(prev)) {
+        if (activeSet.has(code)) next[code] = list;
+      }
+      return next;
+    });
+    setSheetDutyPackagesByParty((prev) => {
+      const next: Record<string, StoredDutyPackage[]> = {};
+      for (const [code, list] of Object.entries(prev)) {
+        if (activeSet.has(code)) next[code] = list;
+      }
+      return next;
+    });
+    const unsubs: Array<() => void> = [];
+    for (const code of effectiveSheetPartyCodes) {
+      unsubs.push(
+        subscribeToPartyCulturalLimits(code, (packs) => {
+          setSheetCulturalLimitsByParty((prev) => ({ ...prev, [code]: packs }));
+        })
+      );
+      unsubs.push(
+        subscribeToPartyDutyPackages(code, (pkgs) => {
+          setSheetDutyPackagesByParty((prev) => ({ ...prev, [code]: pkgs }));
+        })
+      );
+    }
+    return () => {
+      for (const u of unsubs) u();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveSheetPartyCodesKey]);
+
+  // One-time-per-session reconciliation: remove pre-existing zombie single-char shares whose character was deleted
+  const reconciledSharesUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user?.uid || !cloudRosterReady || myCharShares.length === 0) return;
+    if (reconciledSharesUidRef.current === user.uid) return;
+    reconciledSharesUidRef.current = user.uid;
+
+    const liveOwnedIds = new Set<string>([
+      ...cloudChars.map((c) => c.id),
+      ...cloudSpaceTimeChars.map((c) => c.id),
+      ...cloudEabaChars.map((c) => c.id),
+    ]);
+    const zombieShares = myCharShares.filter(
+      (s) =>
+        s.ownerId === user.uid &&
+        s.scope === 'single' &&
+        Boolean(s.targetCharId) &&
+        !liveOwnedIds.has(s.targetCharId)
+    );
+    if (zombieShares.length === 0) return;
+    const zombieIds = zombieShares.map((s) => s.id);
+    void Promise.all(zombieShares.map((s) => deleteCharShare(user.uid, s.id).catch(() => {}))).then(
+      () => {
+        setMyCharShares((prev) => prev.filter((s) => !zombieIds.includes(s.id)));
+        setActiveCharShareCode((prev) => (prev && zombieIds.includes(prev) ? null : prev));
+      }
+    );
+  }, [user?.uid, cloudRosterReady, myCharShares, cloudChars, cloudSpaceTimeChars, cloudEabaChars]);
+
+  // Auto-prune zombie party members owned by the signed-in user whose cloud character was deleted
+  const prunedPartyMemberKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!user?.uid || !cloudRosterReady || !activePartyCode || activePartyMembers.length === 0) {
+      return;
+    }
+    const liveOwnedIds = new Set<string>([
+      ...cloudChars.map((c) => c.id),
+      ...cloudSpaceTimeChars.map((c) => c.id),
+      ...cloudEabaChars.map((c) => c.id),
+    ]);
+    const zombieMembers = activePartyMembers.filter(
+      (m) =>
+        m.ownerId === user.uid &&
+        !liveOwnedIds.has(m.id) &&
+        !prunedPartyMemberKeysRef.current.has(`${activePartyCode}:${m.id}`)
+    );
+    if (zombieMembers.length === 0) return;
+    for (const m of zombieMembers) {
+      prunedPartyMemberKeysRef.current.add(`${activePartyCode}:${m.id}`);
+      void removeCharacterFromMySharesAndParties(
+        user.uid,
+        m.id,
+        myCharShares,
+        [activePartyCode]
+      ).catch(() => {});
+    }
+  }, [
+    user?.uid,
+    cloudRosterReady,
+    activePartyCode,
+    activePartyMembers,
+    cloudChars,
+    cloudSpaceTimeChars,
+    cloudEabaChars,
+    myCharShares,
+  ]);
+
   const emitCampaignLog = (
     kind: PartyActivityLogKind,
     summary: string,
@@ -2925,17 +3163,28 @@ function WorkbenchApp() {
   }, [friendRequests, activePartyMembers, dmExtraPeers, user?.uid, blockedUidSet]);
 
   const linkedPartiesForActiveChar = useMemo(() => {
-    const inActiveParty =
-      Boolean(activePartyCode && activeCharRecordId) &&
-      activePartyMembers.some((m) => m.id === activeCharRecordId);
-    if (inActiveParty && activePartyCode) {
-      const sorted = [...availableParties].sort((a, b) =>
-        a.code === activePartyCode ? -1 : b.code === activePartyCode ? 1 : 0
-      );
+    const linkedSet = new Set(charLinkedPartyCodes);
+    if (
+      activePartyCode &&
+      activeCharRecordId &&
+      activePartyMembers.some((m) => m.id === activeCharRecordId)
+    ) {
+      linkedSet.add(activePartyCode);
+    }
+    if (linkedSet.size > 0) {
+      const sorted = [...availableParties].sort((a, b) => {
+        const aIn = linkedSet.has(a.code) ? 0 : 1;
+        const bIn = linkedSet.has(b.code) ? 0 : 1;
+        if (aIn !== bIn) return aIn - bIn;
+        if (activePartyCode) {
+          return a.code === activePartyCode ? -1 : b.code === activePartyCode ? 1 : 0;
+        }
+        return 0;
+      });
       return sorted;
     }
     return availableParties;
-  }, [activePartyCode, activeCharRecordId, activePartyMembers, availableParties]);
+  }, [charLinkedPartyCodes, activePartyCode, activeCharRecordId, activePartyMembers, availableParties]);
 
   const selectSidebarPanel = (panel: SidebarPanelId) => {
     setSidebarPanel(panel);
@@ -5376,12 +5625,22 @@ function WorkbenchApp() {
       await deleteCloudCharacter(user.uid, rec.id);
       setCloudChars((prev) => prev.filter((c) => c.id !== rec.id));
       if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
-        void removeCharacterFromMySharesAndParties(
-          user.uid,
-          rec.id,
-          myCharShares,
-          joinedPartyCodes
-        ).catch((err) => console.error('Live char share/party delete sync error:', err));
+        try {
+          const { deletedShareIds } = await removeCharacterFromMySharesAndParties(
+            user.uid,
+            rec.id,
+            myCharShares,
+            joinedPartyCodes
+          );
+          if (deletedShareIds.length > 0) {
+            setMyCharShares((prev) => prev.filter((s) => !deletedShareIds.includes(s.id)));
+            setActiveCharShareCode((prev) =>
+              prev && deletedShareIds.includes(prev) ? null : prev
+            );
+          }
+        } catch (err) {
+          console.error('Live char share/party delete sync error:', err);
+        }
       }
     } else {
       setLocalChars(deleteLocalCharacter(rec.id));
@@ -5389,14 +5648,27 @@ function WorkbenchApp() {
     if (user?.uid && !existsInOtherStorage) {
       void deleteDiscordSyncedCharacter(user.uid, rec.id).catch(() => {});
     }
-    setCharTabs((prev) =>
-      prev.map((t) =>
-        t.kind === 'own' && t.recordId === rec.id && t.storage === rec.storage
-          ? { ...t, recordId: null, storage: null }
-          : t
-      )
-    );
-    showToast(`Deleted "${rec.name}".`);
+    setCharTabs((prev) => {
+      const cleaned = prev
+        .filter((t) => !(t.kind === 'shared' && t.shareSource?.charId === rec.id))
+        .map((t) =>
+          t.kind === 'own' && t.recordId === rec.id && t.storage === rec.storage
+            ? { ...t, recordId: null, storage: null }
+            : t
+        );
+      if (cleaned.length > 0) return cleaned;
+      const freshTab: CharacterTabSession = {
+        tabId: makeSafeId('tab'),
+        kind: 'own',
+        character: makeDefaultCharacter(),
+        recordId: null,
+        storage: null,
+        dirty: false,
+        locked: false,
+      };
+      return [freshTab];
+    });
+    showToast(`Deleted "${rec.name}" and stopped any active shares.`);
   };
 
   const handleReassignCharactersFolder = async (fromFolder: string, toFolder: string) => {
@@ -6569,7 +6841,7 @@ function WorkbenchApp() {
             onSaveNpcEncounter={handleSaveNpcEncounter}
             onDeleteNpcEncounter={handleDeleteNpcEncounter}
             customSkillTrees={allCustomSkillTrees}
-            activeCulturalLimitPacks={partyCulturalLimits}
+            activeCulturalLimitPacks={sheetCulturalLimits}
             availableDutyPackages={availableDutyPackages}
             onOpenBestiaryTab={() => {
               setBestiaryTargetTabId(activeCharTab.tabId);
@@ -6795,6 +7067,7 @@ function WorkbenchApp() {
             myCharShares={myCharShares}
             activePartyCode={activePartyCode}
             activePartyMeta={activePartyMeta}
+            friendRequests={friendRequests}
             partyActivityLogs={activePartyActivityLogs}
             activeCharShareCode={activeCharShareCode}
             npcEncounters={allNpcEncounters}
@@ -7816,6 +8089,7 @@ function WorkbenchApp() {
               myCharShares={myCharShares}
               activePartyCode={activePartyCode}
               activePartyMeta={activePartyMeta}
+              friendRequests={friendRequests}
               partyActivityLogs={activePartyActivityLogs}
               activeCharShareCode={activeCharShareCode}
               npcEncounters={allNpcEncounters}

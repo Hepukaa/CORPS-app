@@ -53,6 +53,7 @@ import {
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CharShareCollection,
+  FriendRequestRecord,
   LivePresenceEntry,
   PartyActionRequest,
   PartyCarryRecord,
@@ -108,9 +109,14 @@ import {
 import {
   LiveCharacterViewerModal,
   PresenceStatusBadge,
-  getCharacterPortraitSrc,
   parseSharedCharacterPayload,
 } from './LiveCharacterViewerModal';
+import { CharacterPortrait } from './CharacterPortrait';
+import {
+  UserAvatarBadge,
+  UserProfilePopoverModal,
+  UserProfileTarget,
+} from './UserProfilePopoverModal';
 import {
   LeavePartySafeguardModal,
   OwnerCarryPolicyPanel,
@@ -131,6 +137,7 @@ interface PartyAndSharesPanelProps {
   compactSidebar?: boolean;
   user: User | null;
   myProfile?: UserProfileRecord | null;
+  friendRequests?: FriendRequestRecord[];
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
   savedCharacters: SavedCharacterRecord[];
@@ -424,6 +431,7 @@ function evaluateCharacterForSkillQuery(
 export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   user,
   myProfile,
+  friendRequests = [],
   activeCharacter,
   activeCharRecordId,
   savedCharacters,
@@ -459,6 +467,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onNotify,
   compactSidebar = false,
 }) => {
+  const [profileTarget, setProfileTarget] = useState<UserProfileTarget | null>(null);
   const displayName =
     myProfile?.displayName?.trim() ||
     user?.displayName?.trim() ||
@@ -1743,7 +1752,12 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                 className="flex items-center justify-between gap-2 p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] min-w-0"
                               >
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <div className="relative w-9 h-9 shrink-0 border border-[var(--border-line)] bg-[var(--bg-well)] flex items-center justify-center overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() => setProfileTarget({ uid: u.uid, displayName: u.displayName })}
+                                    title={`View ${u.displayName}'s profile, copy ID, or send friend request`}
+                                    className="relative w-9 h-9 shrink-0 border border-[var(--border-line)] hover:border-[var(--accent)] bg-[var(--bg-well)] flex items-center justify-center overflow-hidden cursor-pointer transition-colors"
+                                  >
                                     {u.avatarData && !brokenAvatarUids[u.uid] ? (
                                       <img
                                         src={u.avatarData}
@@ -1779,12 +1793,17 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                             : 'bg-emerald-500'
                                       }`}
                                     />
-                                  </div>
+                                  </button>
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1 min-w-0">
-                                      <span className="font-semibold text-xs text-[var(--ink-main)] truncate">
+                                      <button
+                                        type="button"
+                                        onClick={() => setProfileTarget({ uid: u.uid, displayName: u.displayName })}
+                                        title={`View ${u.displayName}'s profile & characters`}
+                                        className="font-semibold text-xs text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline truncate cursor-pointer"
+                                      >
                                         {u.displayName}
-                                      </span>
+                                      </button>
                                       {u.role === 'owner' && (
                                         <span className="text-[9px] font-mono-num uppercase px-1 py-0.25 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--accent)] shrink-0">
                                           Host
@@ -1888,7 +1907,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                           const carryAdj = getMemberCarryAdjustment(snap.id, partyCarries);
                           const d = calcCharacter(ch, carryAdj);
                           const dmg = computeMemberDamageSummary(ch);
-                          const portrait = getCharacterPortraitSrc(ch);
                           const isOwn = Boolean(user && user.uid === snap.ownerId);
                           const canUnlink = Boolean(
                             user && (user.uid === snap.ownerId || user.uid === partyMeta.ownerId)
@@ -1920,15 +1938,23 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               {/* Row 1: Portrait + Name + Owner/Occupation + Presence */}
                               <div className="flex items-start gap-2.5 min-w-0">
                                 <div className="w-11 h-11 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
-                                  {portrait ? (
-                                    <img
-                                      src={portrait}
-                                      alt={snap.name}
-                                      className="w-full h-full object-contain bg-[var(--bg-well)]"
-                                    />
-                                  ) : (
-                                    <Users className="w-4 h-4 text-[var(--ink-muted)]" />
-                                  )}
+                                  <CharacterPortrait
+                                    character={ch}
+                                    cloudScope={{
+                                      kind: 'party_member',
+                                      partyCode: partyMeta.id,
+                                      uid: snap.ownerId,
+                                      charId: snap.id,
+                                    }}
+                                    fallbackScope={
+                                      isOwn && user?.uid
+                                        ? { kind: 'user', uid: user.uid, charId: snap.id }
+                                        : undefined
+                                    }
+                                    alt={snap.name}
+                                    className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                    fallback={<Users className="w-4 h-4 text-[var(--ink-muted)]" />}
+                                  />
                                 </div>
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
@@ -1943,8 +1969,27 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                                       nowMs={nowTick}
                                     />
                                   </div>
-                                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                                    {snap.occupation || 'Operative'} · {snap.ownerName}
+                                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] min-w-0">
+                                    <span className="truncate">{snap.occupation || 'Operative'}</span>
+                                    <span>·</span>
+                                    <UserAvatarBadge
+                                      uid={snap.ownerId}
+                                      displayName={snap.ownerName}
+                                      size="xs"
+                                      onClick={() =>
+                                        setProfileTarget({ uid: snap.ownerId, displayName: snap.ownerName })
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setProfileTarget({ uid: snap.ownerId, displayName: snap.ownerName })
+                                      }
+                                      title="View player profile, add friend, or inspect characters"
+                                      className="truncate hover:text-[var(--accent)] hover:underline cursor-pointer"
+                                    >
+                                      {snap.ownerName}
+                                    </button>
                                   </div>
                                 </div>
                               </div>
@@ -3121,7 +3166,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     {charShareItems.map((snap) => {
                       const ch = parseSharedCharacterPayload(snap);
                       const d = calcCharacter(ch);
-                      const portrait = getCharacterPortraitSrc(ch);
                       return (
                         <div
                           key={snap.id}
@@ -3129,15 +3173,23 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                         >
                           <div className="flex items-start gap-2.5 min-w-0">
                             <div className="w-12 h-12 border border-[var(--border-line)] bg-[var(--bg-well)] shrink-0 overflow-hidden flex items-center justify-center">
-                              {portrait ? (
-                                <img
-                                  src={portrait}
-                                  alt={snap.name}
-                                  className="w-full h-full object-contain bg-[var(--bg-well)]"
-                                />
-                              ) : (
-                                <Users className="w-4 h-4 text-[var(--ink-muted)]" />
-                              )}
+                              <CharacterPortrait
+                                character={ch}
+                                cloudScope={{
+                                  kind: 'char_share',
+                                  shareCode: charShareMeta.id,
+                                  uid: snap.ownerId,
+                                  charId: snap.id,
+                                }}
+                                fallbackScope={
+                                  user?.uid && user.uid === snap.ownerId
+                                    ? { kind: 'user', uid: user.uid, charId: snap.id }
+                                    : undefined
+                                }
+                                alt={snap.name}
+                                className="w-full h-full object-contain bg-[var(--bg-well)]"
+                                fallback={<Users className="w-4 h-4 text-[var(--ink-muted)]" />}
+                              />
                             </div>
                             <div className="min-w-0 space-y-1">
                               <div className="font-bold text-[var(--ink-main)] truncate">{snap.name}</div>
@@ -3233,6 +3285,30 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       <LiveCharacterViewerModal
         snapshot={viewingSnapshot}
         presence={viewingSource === 'party' ? partyPresence : charSharePresence}
+        cloudScope={
+          viewingSnapshot
+            ? viewingSource === 'party' && partyMeta
+              ? {
+                  kind: 'party_member',
+                  partyCode: partyMeta.id,
+                  uid: viewingSnapshot.ownerId,
+                  charId: viewingSnapshot.id,
+                }
+              : viewingSource === 'share' && charShareMeta
+                ? {
+                    kind: 'char_share',
+                    shareCode: charShareMeta.id,
+                    uid: viewingSnapshot.ownerId,
+                    charId: viewingSnapshot.id,
+                  }
+                : null
+            : null
+        }
+        fallbackScope={
+          viewingSnapshot && user?.uid && viewingSnapshot.ownerId === user.uid
+            ? { kind: 'user', uid: user.uid, charId: viewingSnapshot.id }
+            : null
+        }
         onClose={() => setViewingCharId(null)}
       />
 
@@ -3431,6 +3507,30 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
           }}
         />
       )}
+      <UserProfilePopoverModal
+        target={profileTarget}
+        currentUid={user?.uid || null}
+        currentDisplayName={
+          myProfile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Player'
+        }
+        friendRequests={friendRequests}
+        partyCode={partyMeta?.id || activePartyCode}
+        partyMembers={partyMembers}
+        onClose={() => setProfileTarget(null)}
+        onOpenDm={onOpenDmWithUser}
+        onOpenMemberSheet={(snap) => {
+          const ch = parseSharedCharacterPayload(snap);
+          if (user?.uid === snap.ownerId && onOpenOwnCharacter) {
+            onOpenOwnCharacter(snap.id, ch);
+          } else if (onOpenInLiveTab && partyMeta) {
+            onOpenInLiveTab('party', partyMeta.id, snap, partyPresence);
+          } else {
+            setViewingSource('party');
+            setViewingCharId(snap.id);
+          }
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

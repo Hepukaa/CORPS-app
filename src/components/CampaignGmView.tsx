@@ -35,6 +35,7 @@ import {
 } from '../data/corpsSkills';
 import {
   CharShareCollection,
+  FriendRequestRecord,
   LivePresenceEntry,
   NpcEncounterGroup,
   PartyActionRequest,
@@ -92,6 +93,7 @@ interface CampaignGmViewProps {
   myCharShares: CharShareCollection[];
   activePartyCode: string | null;
   activePartyMeta: PartyCollection | null;
+  friendRequests?: FriendRequestRecord[];
   partyActivityLogs?: PartyActivityLog[];
   compactSidebar?: boolean;
   activeCharShareCode: string | null;
@@ -208,6 +210,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   myCharShares,
   activePartyCode,
   activePartyMeta,
+  friendRequests = [],
   partyActivityLogs = [],
   compactSidebar = false,
   activeCharShareCode,
@@ -617,6 +620,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
           compactSidebar={compactSidebar}
           user={user}
           myProfile={myProfile}
+          friendRequests={friendRequests}
           activeCharacter={activeCharacter}
           activeCharRecordId={activeCharRecordId}
           savedCharacters={savedCharacters}

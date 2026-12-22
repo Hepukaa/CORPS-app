@@ -1665,16 +1665,19 @@ async function deleteCharacterMediaSubcollection(scope: CloudMediaScope): Promis
 }
 
 /**
- * Resolves a single offloaded `cloudmedia://` portrait with memory + IndexedDB caching so
- * Roster cards show full images without fetching entire subcollections or re-reading on refresh.
+ * Resolves a single offloaded `cloudmedia://` portrait for ANY scope (`user`, `party_member`, or `char_share`)
+ * with memory + IndexedDB caching so Roster, Party, Share, and Hex Map cards show real portraits
+ * without fetching entire subcollections or re-reading on refresh.
  */
-export async function resolveCloudCharacterThumbnail(
-  uid: string,
-  charId: string,
+export async function resolveCloudMediaThumbnail(
+  scope: CloudMediaScope,
   mediaId: string
 ): Promise<string> {
-  if (!uid || !charId || !mediaId || !ID_REGEX.test(mediaId)) return '';
-  const scope: CloudMediaScope = { kind: 'user', uid, charId };
+  if (!mediaId || !ID_REGEX.test(mediaId)) return '';
+  if (scope.kind === 'user' && (!scope.uid || !scope.charId)) return '';
+  if (scope.kind === 'party_member' && (!SHARE_CODE_REGEX.test(scope.partyCode) || !scope.charId)) return '';
+  if (scope.kind === 'char_share' && (!SHARE_CODE_REGEX.test(scope.shareCode) || !scope.charId)) return '';
+
   const scopeKey = getCloudMediaScopeKey(scope);
   const memKey = `${scopeKey}:${mediaId}`;
   const memHit = hydratedMediaCache.get(memKey);
@@ -1702,6 +1705,18 @@ export async function resolveCloudCharacterThumbnail(
   } catch {
     return '';
   }
+}
+
+/**
+ * Resolves a single offloaded `cloudmedia://` portrait for a user's saved character.
+ */
+export async function resolveCloudCharacterThumbnail(
+  uid: string,
+  charId: string,
+  mediaId: string
+): Promise<string> {
+  if (!uid || !charId || !mediaId) return '';
+  return resolveCloudMediaThumbnail({ kind: 'user', uid, charId }, mediaId);
 }
 
 /**
@@ -3599,35 +3614,108 @@ export async function syncCharacterToMySharesAndParties(
   return { sharesUpdated, partiesUpdated };
 }
 
+export async function findPartiesContainingCharacter(
+  partyCodes: string[],
+  charId: string
+): Promise<string[]> {
+  if (!ID_REGEX.test(charId)) return [];
+  const uniqueCodes = Array.from(
+    new Set(partyCodes.map((c) => normalizePartyCode(c)).filter((c) => SHARE_CODE_REGEX.test(c)))
+  );
+  if (uniqueCodes.length === 0) return [];
+  const checks = await Promise.all(
+    uniqueCodes.map(async (code) => {
+      try {
+        const snap = await getDoc(doc(db, 'parties', code, 'members', charId));
+        return snap.exists() ? code : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return checks.filter((c): c is string => Boolean(c));
+}
+
 export async function removeCharacterFromMySharesAndParties(
   uid: string,
   charId: string,
   myCharShares: CharShareCollection[],
   partyCodes: string[]
-): Promise<void> {
-  if (!ID_REGEX.test(charId)) return;
+): Promise<{ deletedShareIds: string[]; unlinkedParties: string[] }> {
+  const deletedShareIds: string[] = [];
+  const unlinkedParties: string[] = [];
+  if (!ID_REGEX.test(charId)) return { deletedShareIds, unlinkedParties };
+
   for (const share of myCharShares) {
     if (share.ownerId !== uid) continue;
     try {
+      // Single-character shares must stop sharing completely when that character is deleted
+      if (share.scope === 'single' && share.targetCharId === charId) {
+        await deleteCharShare(uid, share.id);
+        deletedShareIds.push(share.id);
+        continue;
+      }
       const ref = doc(db, 'char_shares', share.id, 'items', charId);
       const snap = await getDoc(ref);
-      if (snap.exists()) await deleteDoc(ref);
+      if (snap.exists()) {
+        lastShareItemSigCache.delete(`char_shares/${share.id}/items/${charId}`);
+        await deleteCharacterMediaSubcollection({
+          kind: 'char_share',
+          shareCode: share.id,
+          uid,
+          charId,
+        }).catch(() => {});
+        await deleteDoc(ref);
+      }
+      await deleteDoc(doc(db, 'char_shares', share.id, 'presence', `${uid}_${charId}`)).catch(() => {});
     } catch {
       // ignore
     }
   }
+
   const uniqueParties = Array.from(new Set(partyCodes.filter((c) => SHARE_CODE_REGEX.test(c))));
   for (const pCode of uniqueParties) {
     try {
       const ref = doc(db, 'parties', pCode, 'members', charId);
       const snap = await getDoc(ref);
       if (snap.exists() && snap.data()?.ownerId === uid) {
+        lastPartyMemberSigCache.delete(`parties/${pCode}/members/${charId}`);
+        await deleteCharacterMediaSubcollection({
+          kind: 'party_member',
+          partyCode: pCode,
+          uid,
+          charId,
+        }).catch(() => {});
         await deleteDoc(ref);
+        unlinkedParties.push(pCode);
+      }
+      await deleteDoc(doc(db, 'parties', pCode, 'presence', `${uid}_${charId}`)).catch(() => {});
+      // Also clean up any party carry records referencing the deleted character
+      try {
+        const carriesQ = query(
+          collection(db, 'parties', pCode, 'carries'),
+          where('partyId', '==', pCode),
+          limit(60)
+        );
+        const carriesSnap = await getDocs(carriesQ);
+        for (const cDoc of carriesSnap.docs) {
+          const cd = cDoc.data();
+          if (
+            (cd.carrierCharId === charId && cd.carrierUid === uid) ||
+            (cd.targetCharId === charId && cd.targetUid === uid)
+          ) {
+            await deleteDoc(doc(db, 'parties', pCode, 'carries', cDoc.id)).catch(() => {});
+          }
+        }
+      } catch {
+        // non-fatal carry cleanup
       }
     } catch {
       // ignore
     }
   }
+
+  return { deletedShareIds, unlinkedParties };
 }
 
 /**
@@ -5992,13 +6080,18 @@ export function makeFriendRequestId(uidA: string, uidB: string): string {
   return `fr_${sorted[0].slice(0, 56)}_${sorted[1].slice(0, 56)}`;
 }
 
+const userProfileMemCache = new Map<string, { profile: UserProfileRecord | null; fetchedAt: number }>();
+
 export async function getUserProfile(uid: string): Promise<UserProfileRecord | null> {
   if (!auth.currentUser || !ID_REGEX.test(uid)) return null;
   try {
     const snap = await getDoc(doc(db, 'user_profiles', uid));
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      userProfileMemCache.set(uid, { profile: null, fetchedAt: Date.now() });
+      return null;
+    }
     const d = snap.data();
-    return {
+    const rec: UserProfileRecord = {
       id: String(d.id || snap.id),
       displayName: String(d.displayName || 'Player'),
       about: String(d.about || ''),
@@ -6007,9 +6100,24 @@ export async function getUserProfile(uid: string): Promise<UserProfileRecord | n
       discordUsername: String(d.discordUsername || ''),
       updatedAtMs: tsToMs(d.updatedAt),
     };
+    userProfileMemCache.set(uid, { profile: rec, fetchedAt: Date.now() });
+    return rec;
   } catch {
     return null;
   }
+}
+
+export async function getCachedUserProfile(uid: string, maxAgeMs = 120_000): Promise<UserProfileRecord | null> {
+  if (!uid || !ID_REGEX.test(uid)) return null;
+  const hit = userProfileMemCache.get(uid);
+  if (hit && Date.now() - hit.fetchedAt < maxAgeMs) {
+    return hit.profile;
+  }
+  return getUserProfile(uid);
+}
+
+export function peekCachedUserProfile(uid: string): UserProfileRecord | null | undefined {
+  return userProfileMemCache.get(uid)?.profile;
 }
 
 export async function saveUserProfile(

@@ -34,6 +34,7 @@ import {
   PartyActionRequest,
   PartyChatMessage,
   PartyInviteRecord,
+  SharedCharacterSnapshot,
   UserPublicKeyRecord,
   deleteDmMessage,
   deletePartyChatMessage,
@@ -50,6 +51,11 @@ import {
   subscribeToPartyChat,
 } from '../lib/storage';
 import { isMessagePingMuted, playNotificationPing, setMessagePingMuted } from '../lib/audioNotify';
+import {
+  UserAvatarBadge,
+  UserProfilePopoverModal,
+  UserProfileTarget,
+} from './UserProfilePopoverModal';
 
 export interface DmPeerContact {
   uid: string;
@@ -77,6 +83,8 @@ interface DirectMessagesModalProps {
   incomingPartyInvites?: PartyInviteRecord[];
   onAcceptPartyInvite?: (partyCode: string, partyName: string) => Promise<void>;
   partyChatMessages?: PartyChatMessage[];
+  partyMembers?: SharedCharacterSnapshot[];
+  onOpenMemberSheet?: (snap: SharedCharacterSnapshot) => void;
   actionRequests?: PartyActionRequest[];
   onApproveActionRequest?: (req: PartyActionRequest) => Promise<void>;
   onDeclineActionRequest?: (req: PartyActionRequest) => Promise<void>;
@@ -191,6 +199,8 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   incomingPartyInvites = [],
   onAcceptPartyInvite,
   partyChatMessages,
+  partyMembers = [],
+  onOpenMemberSheet,
   actionRequests = [],
   onApproveActionRequest,
   onDeclineActionRequest,
@@ -200,6 +210,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
   onClose,
   onSignIn,
 }) => {
+  const [profileTarget, setProfileTarget] = useState<UserProfileTarget | null>(null);
   const myUid = user?.uid || '';
   const isPartyOwner = Boolean(myUid && activePartyOwnerId && activePartyOwnerId === myUid);
   const myName = user?.displayName || user?.email?.split('@')[0] || 'Player';
@@ -779,30 +790,37 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                     {contacts.map((c) => {
                       const active = c.uid === selectedPeerUid;
                       return (
-                        <button
+                        <div
                           key={c.uid}
-                          type="button"
-                          onClick={() => setSelectedPeerUid(c.uid)}
-                          className={`text-left border transition-colors cursor-pointer ${
-                            embedded ? 'px-2 py-1 shrink-0 max-w-[150px]' : 'w-full px-2.5 py-2'
+                          className={`flex items-center gap-1.5 border transition-colors ${
+                            embedded ? 'px-2 py-1 shrink-0 max-w-[170px]' : 'w-full px-2 py-1.5'
                           } ${
                             active
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                               : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5">
-                            <UserIcon className="w-3 h-3 text-[var(--accent)] shrink-0" />
-                            <span className="text-xs font-semibold text-[var(--ink-main)] truncate">
+                          <UserAvatarBadge
+                            uid={c.uid}
+                            displayName={c.displayName}
+                            size="xs"
+                            onClick={() => setProfileTarget({ uid: c.uid, displayName: c.displayName })}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPeerUid(c.uid)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="text-xs font-semibold text-[var(--ink-main)] truncate">
                               {c.displayName}
-                            </span>
-                          </div>
-                          {!embedded && c.subtitle && (
-                            <div className="text-[10px] text-[var(--ink-muted)] truncate mt-0.5">
-                              {c.subtitle}
                             </div>
-                          )}
-                        </button>
+                            {!embedded && c.subtitle && (
+                              <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                                {c.subtitle}
+                              </div>
+                            )}
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -819,8 +837,31 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                   <>
                     {/* Peer Encryption Status Bar */}
                     <div className="px-3 py-2 border-b border-[var(--border-line)] bg-[var(--bg-well)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="font-semibold text-[var(--ink-main)]">
-                        {activePeer?.displayName || peerKey?.displayName || 'Teammate'}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <UserAvatarBadge
+                          uid={selectedPeerUid}
+                          displayName={activePeer?.displayName || peerKey?.displayName || 'Teammate'}
+                          size="sm"
+                          onClick={() =>
+                            setProfileTarget({
+                              uid: selectedPeerUid,
+                              displayName: activePeer?.displayName || peerKey?.displayName || 'Teammate',
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProfileTarget({
+                              uid: selectedPeerUid,
+                              displayName: activePeer?.displayName || peerKey?.displayName || 'Teammate',
+                            })
+                          }
+                          title="Click to view player profile, copy ID, or send friend request"
+                          className="font-semibold text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer truncate"
+                        >
+                          {activePeer?.displayName || peerKey?.displayName || 'Teammate'}
+                        </button>
                       </div>
                       {peerKeyLoading ? (
                         <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
@@ -901,8 +942,34 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                 }`}
                               >
                                 <div className="text-[10px] font-mono-num text-[var(--ink-muted)] flex items-center justify-between gap-3">
-                                  <span className="inline-flex items-center gap-1">
-                                    <span>{mine ? 'You' : m.senderName}</span>
+                                  <span className="inline-flex items-center gap-1.5">
+                                    {m.senderId && (
+                                      <UserAvatarBadge
+                                        uid={m.senderId}
+                                        displayName={mine ? myName : m.senderName}
+                                        size="xs"
+                                        onClick={() =>
+                                          setProfileTarget({
+                                            uid: m.senderId,
+                                            displayName: mine ? myName : m.senderName,
+                                          })
+                                        }
+                                      />
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        m.senderId &&
+                                        setProfileTarget({
+                                          uid: m.senderId,
+                                          displayName: mine ? myName : m.senderName,
+                                        })
+                                      }
+                                      title="View player profile & characters"
+                                      className="font-semibold hover:text-[var(--accent)] hover:underline cursor-pointer"
+                                    >
+                                      {mine ? 'You' : m.senderName}
+                                    </button>
                                     {timeLabel && <span>· {timeLabel}</span>}
                                   </span>
                                   {mine && !isDeleted && (
@@ -1117,9 +1184,38 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                             }`}
                           >
                             <div className="flex items-center justify-between gap-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
-                              <span className="inline-flex items-center gap-1">
+                              <span className="inline-flex items-center gap-1.5">
+                                {!isSystem && m.senderId && (
+                                  <UserAvatarBadge
+                                    uid={m.senderId}
+                                    displayName={mine ? myName : m.senderName}
+                                    size="xs"
+                                    onClick={() =>
+                                      setProfileTarget({
+                                        uid: m.senderId,
+                                        displayName: mine ? myName : m.senderName,
+                                      })
+                                    }
+                                  />
+                                )}
                                 {!isDeleted && isRoll && <Dices className="w-3 h-3 text-[var(--accent-sec)]" />}
-                                <strong>{mine ? 'You' : m.senderName}</strong>
+                                {!isSystem && m.senderId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setProfileTarget({
+                                        uid: m.senderId,
+                                        displayName: mine ? myName : m.senderName,
+                                      })
+                                    }
+                                    title="View player profile, add friend, or inspect characters"
+                                    className="font-bold text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                                  >
+                                    {mine ? 'You' : m.senderName}
+                                  </button>
+                                ) : (
+                                  <strong>{mine ? 'You' : m.senderName}</strong>
+                                )}
                                 {timeLabel && <span>· {timeLabel}</span>}
                               </span>
                               {(mine || isPartyOwner) && !isDeleted && (
@@ -1539,11 +1635,31 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
         </div>
       ) : null;
 
+  const profileModal = (
+    <UserProfilePopoverModal
+      target={profileTarget}
+      currentUid={myUid || null}
+      currentDisplayName={myName}
+      friendRequests={incomingFriendReqs}
+      partyCode={activePartyCode}
+      partyMembers={partyMembers}
+      onClose={() => setProfileTarget(null)}
+      onOpenDm={(uid) => {
+        setSelectedPeerUid(uid);
+        setTab('dm');
+        onTabChange?.('dm');
+      }}
+      onOpenMemberSheet={onOpenMemberSheet}
+      onNotify={onNotify}
+    />
+  );
+
   if (embedded) {
     return (
       <>
         {panelBody}
         {lightbox}
+        {profileModal}
       </>
     );
   }
@@ -1558,6 +1674,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     >
       {panelBody}
       {lightbox}
+      {profileModal}
     </div>
   );
 };

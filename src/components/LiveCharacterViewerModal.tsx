@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Backpack,
@@ -59,13 +59,21 @@ import {
   splitDiscordMessages,
 } from '../utils/formatters';
 import {
+  CloudMediaScope,
   LivePresenceEntry,
   PresencePrivacyMode,
   SharedCharacterSnapshot,
   filterFreshPresence,
   getPayloadSystem,
+  resolveCloudMediaThumbnail,
 } from '../lib/storage';
-import { isRenderableMediaUrl } from '../lib/localMediaStore';
+import {
+  CLOUD_MEDIA_PREFIX,
+  IDB_MEDIA_PREFIX,
+  getLocalMediaBlobs,
+  isRenderableMediaUrl,
+} from '../lib/localMediaStore';
+import { extractRawPortraitSrc, useResolvedPortraitUrl } from './CharacterPortrait';
 
 export function parseSharedCharacterPayload(snap: SharedCharacterSnapshot): CorpsCharacter {
   const base = makeDefaultCharacter();
@@ -244,6 +252,8 @@ export interface AdminViewerMeta {
 interface LiveCharacterViewerModalProps {
   snapshot: SharedCharacterSnapshot | null;
   presence: LivePresenceEntry[];
+  cloudScope?: CloudMediaScope | null;
+  fallbackScope?: CloudMediaScope | null;
   onClose: () => void;
   adminView?: AdminViewerMeta;
 }
@@ -251,6 +261,8 @@ interface LiveCharacterViewerModalProps {
 export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> = ({
   snapshot,
   presence,
+  cloudScope,
+  fallbackScope,
   onClose,
   adminView,
 }) => {
@@ -303,14 +315,83 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
     [discordFormatted],
   );
 
+  const activePhotosRaw = useMemo(
+    () => (isSpaceTime ? stChar?.photos || [] : ch?.photos || []),
+    [isSpaceTime, stChar, ch]
+  );
+  const activePhotoIdx = isSpaceTime ? stChar?.activePhotoIdx || 0 : ch?.activePhotoIdx || 0;
+  const rawPortraitSrc = useMemo(
+    () => extractRawPortraitSrc({ photos: activePhotosRaw, activePhotoIdx }),
+    [activePhotosRaw, activePhotoIdx]
+  );
+  const effectiveFallbackScope = useMemo<CloudMediaScope | null>(() => {
+    if (fallbackScope) return fallbackScope;
+    if (snapshot?.ownerId && snapshot?.id) {
+      return { kind: 'user', uid: snapshot.ownerId, charId: snapshot.id };
+    }
+    return null;
+  }, [fallbackScope, snapshot?.ownerId, snapshot?.id]);
+  const portrait = useResolvedPortraitUrl(rawPortraitSrc, cloudScope, effectiveFallbackScope);
+  const [resolvedPhotoMap, setResolvedPhotoMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!snapshot || activePhotosRaw.length === 0) {
+      setResolvedPhotoMap({});
+      return;
+    }
+    let cancelled = false;
+    const run = async () => {
+      const next: Record<string, string> = {};
+      const idbKeys: string[] = [];
+      for (const p of activePhotosRaw) {
+        const s = (p.imageData || '').trim();
+        if (s.startsWith(IDB_MEDIA_PREFIX)) {
+          const k = s.slice(IDB_MEDIA_PREFIX.length);
+          if (k) idbKeys.push(k);
+        }
+      }
+      const idbBlobs = idbKeys.length > 0 ? await getLocalMediaBlobs(idbKeys) : {};
+      for (const p of activePhotosRaw) {
+        const s = (p.imageData || '').trim();
+        if (!s) continue;
+        if (s.startsWith(IDB_MEDIA_PREFIX)) {
+          const k = s.slice(IDB_MEDIA_PREFIX.length);
+          if (idbBlobs[k]) next[p.id] = idbBlobs[k];
+        } else if (s.startsWith(CLOUD_MEDIA_PREFIX)) {
+          const mediaId = s.slice(CLOUD_MEDIA_PREFIX.length);
+          if (!mediaId) continue;
+          let url = '';
+          if (cloudScope) url = await resolveCloudMediaThumbnail(cloudScope, mediaId);
+          if (!url && effectiveFallbackScope) {
+            url = await resolveCloudMediaThumbnail(effectiveFallbackScope, mediaId);
+          }
+          if (url) next[p.id] = url;
+        } else if (isRenderableMediaUrl(s)) {
+          next[p.id] = s;
+        }
+      }
+      if (!cancelled) setResolvedPhotoMap(next);
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot?.id, activePhotosRaw, cloudScope, effectiveFallbackScope]);
+
+  const activePhotos = useMemo(
+    () =>
+      activePhotosRaw.map((p) => ({
+        ...p,
+        imageData: resolvedPhotoMap[p.id] || p.imageData,
+      })),
+    [activePhotosRaw, resolvedPhotoMap]
+  );
+
   if (!snapshot) return null;
   if (!isSpaceTime && (!ch || !derived)) return null;
   if (isSpaceTime && (!stChar || !stDerived)) return null;
 
   const activeName = (isSpaceTime ? stChar?.name : ch?.name) || snapshot.name || 'Unnamed Operative';
-  const activePhotos = isSpaceTime ? stChar?.photos || [] : ch?.photos || [];
-  const activePhotoIdx = isSpaceTime ? stChar?.activePhotoIdx || 0 : ch?.activePhotoIdx || 0;
-  const portrait = getCharacterPortraitSrc({ photos: activePhotos, activePhotoIdx });
 
   const markCopied = (flag: 'debug' | 'json' | 'discord_all' | number, toastMsg: string) => {
     setCopiedFlag(flag);
