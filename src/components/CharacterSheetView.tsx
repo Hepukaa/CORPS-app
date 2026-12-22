@@ -750,6 +750,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [quickHitMode, setQuickHitMode] = useState<'lt' | 'nl' | 'comb'>('lt');
   const [quickHitAmmo, setQuickHitAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
   const [healRestOpen, setHealRestOpen] = useState(false);
+  const [customRestAmount, setCustomRestAmount] = useState<string>('5');
+  const [customRestUnit, setCustomRestUnit] = useState<'min' | 'hr' | 'day'>('day');
   const [dealDmgOpen, setDealDmgOpen] = useState(false);
   const [dealTargetKey, setDealTargetKey] = useState<string>('custom');
   const [dealCustomName, setDealCustomName] = useState<string>('Target NPC');
@@ -1858,11 +1860,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   };
 
   const HLT_RECOVERY_PRESETS: { id: string; label: string; mod: number }[] = [
-    { id: 'hospital', label: 'Hospital / Clinic (+2)', mod: 2 },
-    { id: 'good_rest', label: 'Good Rest (+1)', mod: 1 },
-    { id: 'standard', label: 'Standard (0)', mod: 0 },
-    { id: 'poor', label: 'Poor / High Exertion (-1)', mod: -1 },
-    { id: 'terrible', label: 'Terrible Conditions (-2)', mod: -2 },
+    { id: 'intensive_care', label: 'Intensive Care / Life Support (+6 · 10,000Cr/d)', mod: 6 },
+    { id: 'hospital', label: 'Hospital, Total Rest (+4 · 1,000Cr/d)', mod: 4 },
+    { id: 'outpatient', label: 'Outpatient Care, Rest (+2 · 100Cr/d)', mod: 2 },
+    { id: 'standard', label: 'Basic First Aid, Light Activity (+0)', mod: 0 },
+    { id: 'poor', label: 'Poor Care, Medium Activity (−2)', mod: -2 },
+    { id: 'ext_poor', label: 'Ext. Poor Care, Heavy Activity (−4)', mod: -4 },
   ];
 
   const corpsRecClock = character.recoveryClock || {
@@ -1873,17 +1876,85 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     hltModPreset: 'standard',
   };
   const corpsHltMod = Math.round(Number(corpsRecClock.hltMod) || 0);
-  const corpsEffRecHltRaw = Math.round(derived.currentHlt) + corpsHltMod;
-  const corpsEffRecHlt = Math.max(1, corpsEffRecHltRaw);
+  const largestSingleLethalImp = (Object.keys(character.hitLocs) as HitLocKey[]).reduce((max, k) => {
+    const loc = character.hitLocs[k];
+    if (!loc || (loc.lt || 0) <= 0) return max;
+    const locMod = getHitLocImpMod(k);
+    const impVal =
+      loc.maxLethalImp && loc.maxLethalImp > 0
+        ? Math.min(10, Math.round(loc.maxLethalImp))
+        : Math.max(1, Math.min(10, Math.round((loc.lt || 0) + locMod)));
+    return Math.max(max, impVal);
+  }, 0);
+  // CORPS p. 51: Positive bonus to HLT cannot exceed the largest single lethal impairment.
+  const corpsLtHltModCapped =
+    corpsHltMod > 0 ? Math.min(corpsHltMod, largestSingleLethalImp) : corpsHltMod;
+  const corpsLtBonusIsCapped = corpsHltMod > 0 && corpsHltMod > largestSingleLethalImp;
+  const corpsBaseRecHlt = Math.round(derived.currentHlt);
+  const corpsEffRecHltExRaw = corpsBaseRecHlt + corpsHltMod;
+  const corpsEffRecHltEx = Math.max(1, corpsEffRecHltExRaw);
+  const corpsEffRecHltNlRaw = corpsBaseRecHlt + corpsHltMod;
+  const corpsEffRecHltNl = Math.max(1, corpsEffRecHltNlRaw);
+  const corpsEffRecHltLtRaw = corpsBaseRecHlt + corpsLtHltModCapped;
+  const corpsEffRecHltLt = Math.max(1, corpsEffRecHltLtRaw);
+  const corpsTotalNlDmg = (Object.keys(character.hitLocs) as HitLocKey[]).reduce(
+    (sum, k) => sum + Math.max(0, character.hitLocs[k]?.nl || 0),
+    0
+  );
+  const corpsTotalLtDmg = (Object.keys(character.hitLocs) as HitLocKey[]).reduce(
+    (sum, k) => sum + Math.max(0, character.hitLocs[k]?.lt || 0),
+    0
+  );
+
+  const fmtRecNum = (v: number, maxDec = 2) => {
+    const fixed = Number(v.toFixed(maxDec));
+    return String(fixed);
+  };
+  const roundRecFloat = (v: number) => Math.round(Math.max(0, v) * 1e6) / 1e6;
+
+  const corpsExProgress =
+    corpsRecClock.exHealProgress ?? Math.max(0, (corpsRecClock.carryExHours || 0) * corpsEffRecHltEx);
+  const corpsNlProgress =
+    corpsRecClock.nlHealProgress ?? Math.max(0, (corpsRecClock.carryNlHours || 0) * (corpsEffRecHltNl / 24));
+  const corpsLtProgress =
+    corpsRecClock.ltHealProgress ?? Math.max(0, (corpsRecClock.carryLtDays || 0) * (corpsEffRecHltLt / 30));
+
+  const formatRateMinutes = (min: number) => `${fmtRecNum(min, min >= 10 ? 1 : 2)}m`;
+  const formatRateHours = (hrs: number) =>
+    hrs < 1 ? formatRateMinutes(hrs * 60) : `${fmtRecNum(hrs, 2)}h`;
+  const formatRateDays = (days: number) => `${fmtRecNum(days, 2)}d`;
 
   const formatCorpsElapsed = (hrs: number) => {
-    const h = Math.max(0, Math.round(hrs));
-    const d = Math.floor(h / 24);
-    const rem = h % 24;
-    if (d === 0) return `${h}h`;
-    if (rem === 0) return `${d}d`;
-    return `${d}d ${rem}h`;
+    const safeHrs = Math.max(0, hrs);
+    if (safeHrs === 0) return '0h';
+    if (safeHrs < 1) {
+      return `${fmtRecNum(safeHrs * 60, 1)}m`;
+    }
+    const totalDays = safeHrs / 24;
+    if (totalDays >= 1) {
+      const wholeDays = Math.floor(safeHrs / 24 + 1e-6);
+      const remHrs = safeHrs - wholeDays * 24;
+      if (remHrs < 1e-3) return `${wholeDays}d`;
+      if (Math.abs(remHrs - Math.round(remHrs)) < 1e-2 && Math.round(remHrs) > 0 && Math.round(remHrs) < 24) {
+        return `${wholeDays}d ${Math.round(remHrs)}h`;
+      }
+      return `${fmtRecNum(totalDays, 2)}d`;
+    }
+    const wholeHrs = Math.floor(safeHrs + 1e-6);
+    const remMins = (safeHrs - wholeHrs) * 60;
+    if (remMins < 0.05) return `${wholeHrs}h`;
+    return `${wholeHrs}h ${Math.round(remMins)}m`;
   };
+
+  const customRestNum = Number(customRestAmount);
+  const customRestValid = Number.isFinite(customRestNum) && customRestNum > 0;
+  const customRestHours = customRestValid
+    ? customRestUnit === 'min'
+      ? customRestNum / 60
+      : customRestUnit === 'day'
+        ? customRestNum * 24
+        : customRestNum
+    : 0;
 
   const updateCorpsRecoveryMod = (mod: number, presetId?: string) => {
     setCharacter((prev) => {
@@ -1921,6 +1992,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           elapsedHours: 0,
           carryNlHours: 0,
           carryLtDays: 0,
+          carryExHours: 0,
+          exHealProgress: 0,
+          nlHealProgress: 0,
+          ltHealProgress: 0,
         },
       };
     });
@@ -1972,13 +2047,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
       return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
     };
-    for (const k of Object.keys(nextLocs) as HitLocKey[]) {
-      const cur = nextLocs[k];
-      if (!cur) continue;
-      const ltVal = Math.max(0, Math.round(cur.lt || 0));
-      const modImp = ltVal > 0 ? Math.min(10, Math.max(1, ltVal + getHitLocImpMod(k))) : 0;
-      nextLocs[k] = { ...cur, nl: 0, imp: modImp, exactImp: true };
-    }
     let ltBudget = budget;
     while (ltBudget > 0) {
       let bestKey: HitLocKey | null = null;
@@ -2000,11 +2068,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       if (bestKey && bestLt > 0) {
         const cur = nextLocs[bestKey];
         const nextLt = Math.max(0, (cur.lt || 0) - 1);
+        const curNl = Math.max(0, cur.nl || 0);
         const nextMaxLt = nextLt === 0 ? 0 : Math.min(cur.maxLt ?? nextLt, nextLt);
         const locMod = getHitLocImpMod(bestKey);
         const curImp = Math.max(0, Math.min(10, Math.round(cur.imp ?? (cur.lt > 0 ? Math.max(1, cur.lt + locMod) : 0))));
-        const nextImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1, nextLt + locMod)));
-        const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(cur.maxLethalImp ?? nextImp, nextImp);
+        const nextLtImp = nextLt === 0 ? 0 : Math.max(1, Math.min(10, Math.min(curImp - 1 - curNl, nextLt + locMod)));
+        const nextImp = Math.min(10, Math.max(0, nextLtImp + curNl));
+        const nextMaxLethalImp = nextLt === 0 ? 0 : Math.min(cur.maxLethalImp ?? nextLtImp, nextLtImp);
         nextLocs[bestKey] = {
           ...cur,
           lt: nextLt,
@@ -2037,22 +2107,46 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     return { healedLtPts, bankedBrokenHlt };
   };
 
-  const handleHealRest = (mode: '1hr' | '1day' | '30days') => {
-    const rawEffHlt = Math.round(derived.currentHlt) + corpsHltMod;
-    const curHlt = Math.max(1, rawEffHlt);
-    if (mode === '30days' && rawEffHlt <= 0) {
+  const handleHealRest = (mode: '1ex' | '1hr' | '1nl' | '1day' | '1lt' | '30days' | { customHours: number }) => {
+    const EPS = 1e-6;
+    const effEx = corpsEffRecHltEx;
+    const effNl = corpsEffRecHltNl;
+    const effLt = corpsEffRecHltLt;
+    const rawEffLt = corpsEffRecHltLtRaw;
+
+    if ((mode === '1lt' || mode === '30days') && rawEffLt <= 0) {
       announce(
-        `Effective Recovery HLT is ${rawEffHlt} (≤ 0) — per CORPS p. 51, wounds cannot heal naturally and are worsening until bleeding/exertion/conditions improve.`
+        `Effective Lethal Recovery HLT is ${rawEffLt} (≤ 0) — per CORPS p. 51/52, lethal wounds cannot heal naturally and worsen until bleeding/exertion/care conditions improve.`
       );
       return;
     }
+
+    const addHours =
+      typeof mode === 'object'
+        ? Math.max(0, Number(mode.customHours) || 0)
+        : mode === '1ex'
+          ? 1 / effEx
+          : mode === '1hr'
+            ? 1
+            : mode === '1nl'
+              ? 24 / effNl
+              : mode === '1day'
+                ? 24
+                : mode === '1lt'
+                  ? 720 / effLt
+                  : 720;
+
+    if (addHours <= 0) return;
+
+    let healedExPts = 0;
     let healedNlPts = 0;
     let healedLtPts = 0;
     let bankedBrokenHlt = 0;
-    let triggeredDays = 0;
-    let triggered30d = 0;
     let blockedLtWorsen = false;
     let nextElapsedHrs = 0;
+    let nextExProg = 0;
+    let nextNlProg = 0;
+    let nextLtProg = 0;
 
     setCharacter((prev) => {
       const nextLocs = { ...prev.hitLocs };
@@ -2068,46 +2162,62 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         hltMod: 0,
         hltModPreset: 'standard',
       };
-      const addHours = mode === '1hr' ? 1 : mode === '1day' ? 24 : 720;
-      nextElapsedHrs = (prevClock.elapsedHours || 0) + addHours;
-      let carryNlHours = prevClock.carryNlHours || 0;
-      let carryLtDays = prevClock.carryLtDays || 0;
-      let nextEx = prev.exertionUsed || 0;
+      nextElapsedHrs = roundRecFloat((prevClock.elapsedHours || 0) + addHours);
 
-      if (mode === '1hr') {
-        nextEx = Math.max(0, nextEx - curHlt);
-        carryNlHours += 1;
-        while (carryNlHours >= 24) {
-          carryNlHours -= 24;
-          triggeredDays += 1;
-          nextEx = 0;
-          healedNlPts += applyCorpsNlBudget(nextLocs, curHlt);
-          carryLtDays += 1;
+      let exProg = prevClock.exHealProgress ?? Math.max(0, (prevClock.carryExHours || 0) * effEx);
+      let nlProg = prevClock.nlHealProgress ?? Math.max(0, (prevClock.carryNlHours || 0) * (effNl / 24));
+      let ltProg = prevClock.ltHealProgress ?? Math.max(0, (prevClock.carryLtDays || 0) * (effLt / 30));
+
+      let nextEx = Math.max(0, prev.exertionUsed || 0);
+      if (nextEx > 0) {
+        exProg += addHours * effEx;
+        const pts = Math.min(nextEx, Math.floor(exProg + EPS));
+        if (pts > 0) {
+          nextEx = Math.max(0, nextEx - pts);
+          healedExPts = pts;
+          exProg = nextEx > 0 ? Math.max(0, exProg - pts) : 0;
         }
-      } else if (mode === '1day') {
-        nextEx = 0;
-        triggeredDays += 1;
-        healedNlPts += applyCorpsNlBudget(nextLocs, curHlt);
-        carryLtDays += 1;
       } else {
-        nextEx = 0;
-        triggered30d += 1;
-        const r = applyCorpsLtCycle(prev, nextLocs, curHlt);
-        healedLtPts += r.healedLtPts;
-        bankedBrokenHlt += r.bankedBrokenHlt;
+        exProg = 0;
       }
 
-      while (carryLtDays >= 30) {
-        carryLtDays -= 30;
-        if (rawEffHlt <= 0) {
-          blockedLtWorsen = true;
-          break;
+      const countNl = () =>
+        (Object.keys(nextLocs) as HitLocKey[]).reduce((s, k) => s + Math.max(0, nextLocs[k]?.nl || 0), 0);
+      const countLt = () =>
+        (Object.keys(nextLocs) as HitLocKey[]).reduce((s, k) => s + Math.max(0, nextLocs[k]?.lt || 0), 0);
+
+      if (countNl() > 0) {
+        nlProg += addHours * (effNl / 24);
+        const nlBudget = Math.floor(nlProg + EPS);
+        if (nlBudget > 0) {
+          const healed = applyCorpsNlBudget(nextLocs, nlBudget);
+          healedNlPts = healed;
+          nlProg = countNl() > 0 ? Math.max(0, nlProg - nlBudget) : 0;
         }
-        triggered30d += 1;
-        const r = applyCorpsLtCycle(prev, nextLocs, curHlt);
-        healedLtPts += r.healedLtPts;
-        bankedBrokenHlt += r.bankedBrokenHlt;
+      } else {
+        nlProg = 0;
       }
+
+      if (countLt() > 0) {
+        if (rawEffLt <= 0) {
+          blockedLtWorsen = true;
+        } else {
+          ltProg += addHours * (effLt / 720);
+          const ltBudget = Math.floor(ltProg + EPS);
+          if (ltBudget > 0) {
+            const r = applyCorpsLtCycle(prev, nextLocs, ltBudget);
+            healedLtPts = r.healedLtPts;
+            bankedBrokenHlt = r.bankedBrokenHlt;
+            ltProg = countLt() > 0 ? Math.max(0, ltProg - ltBudget) : 0;
+          }
+        }
+      } else {
+        ltProg = 0;
+      }
+
+      nextExProg = roundRecFloat(exProg);
+      nextNlProg = roundRecFloat(nlProg);
+      nextLtProg = roundRecFloat(ltProg);
 
       const nextWholeLt = Math.max(0, nextLocs.wholeBody?.lt || 0);
       const nextSurvival = prev.survivalState
@@ -2122,30 +2232,34 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         recoveryClock: {
           ...prevClock,
           elapsedHours: nextElapsedHrs,
-          carryNlHours,
-          carryLtDays,
+          carryExHours: 0,
+          carryNlHours: 0,
+          carryLtDays: 0,
+          exHealProgress: nextExProg,
+          nlHealProgress: nextNlProg,
+          ltHealProgress: nextLtProg,
         },
       };
     });
 
-    const extras: string[] = [];
-    if (triggeredDays > 0 && mode === '1hr') extras.push(`hit 24h → healed ${healedNlPts} NL`);
-    if (triggered30d > 0 && mode !== '30days') {
-      extras.push(
-        `hit 30d → healed ${healedLtPts} LT${bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT broken-bone)` : ''}`
-      );
+    const parts: string[] = [];
+    if (healedExPts > 0) parts.push(`−${healedExPts} Ex`);
+    if (healedNlPts > 0) parts.push(`−${healedNlPts} NL`);
+    if (healedLtPts > 0) parts.push(`−${healedLtPts} LT`);
+    if (bankedBrokenHlt > 0) parts.push(`+${bankedBrokenHlt}/4 broken-bone`);
+    if (parts.length === 0) {
+      const progBits: string[] = [];
+      if (nextExProg > 0) progBits.push(`Ex ${Math.round(nextExProg * 100)}%`);
+      if (nextNlProg > 0) progBits.push(`NL ${Math.round(nextNlProg * 100)}%`);
+      if (nextLtProg > 0) progBits.push(`LT ${Math.round(nextLtProg * 100)}%`);
+      parts.push(progBits.length ? `progress: ${progBits.join(', ')}` : 'no injuries to heal');
     }
-    if (blockedLtWorsen) extras.push('30d LT cycle blocked (Eff HLT ≤ 0)');
+    if (blockedLtWorsen) parts.push('LT healing blocked (Eff HLT ≤ 0)');
 
-    const modTag = corpsHltMod !== 0 ? ` (HLT mod ${corpsHltMod > 0 ? `+${corpsHltMod}` : corpsHltMod})` : '';
+    const modTag = corpsHltMod !== 0 ? ` · HLT mod ${corpsHltMod > 0 ? `+${corpsHltMod}` : corpsHltMod}` : '';
+    const capTag = corpsLtBonusIsCapped ? ` (LT capped at +${corpsLtHltModCapped})` : '';
     announce(
-      mode === '1hr'
-        ? `Rested +1h (total ${formatCorpsElapsed(nextElapsedHrs)}): -${curHlt} Ex${modTag}${extras.length ? ` · ${extras.join(' · ')}` : ''}.`
-        : mode === '1day'
-          ? `Rested +1d (total ${formatCorpsElapsed(nextElapsedHrs)}): cleared Ex, healed ${healedNlPts} NL${modTag}${extras.length ? ` · ${extras.join(' · ')}` : ''}.`
-          : `Rested +30d (total ${formatCorpsElapsed(nextElapsedHrs)}, ${curHlt} HLT budget${modTag}): healed ${healedLtPts} LT${
-              bankedBrokenHlt > 0 ? ` (+${bankedBrokenHlt} HLT banked on broken bone)` : ''
-            }.`
+      `Rested +${formatCorpsElapsed(addHours)} (total ${formatCorpsElapsed(nextElapsedHrs)}${modTag}${capTag}): ${parts.join(' · ')}.`
     );
   };
 
@@ -8033,7 +8147,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="text-[var(--ink-muted)] font-semibold">
                           Clock: <strong className="font-mono-num text-[var(--accent)]">{formatCorpsElapsed(corpsRecClock.elapsedHours)}</strong>
-                          {' '}· Bank: <span className="font-mono-num">NL {corpsRecClock.carryNlHours}/24h · LT {corpsRecClock.carryLtDays}/30d</span>
+                          {' '}· Eff HLT:{' '}
+                          <strong className={corpsEffRecHltLtRaw <= 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>
+                            {corpsEffRecHltEx}
+                          </strong>
+                          {corpsLtBonusIsCapped && (
+                            <span className="text-[var(--warn)] font-normal"> (LT: {corpsEffRecHltLtRaw})</span>
+                          )}
                         </span>
                         <div className="flex flex-wrap items-center gap-1">
                           <select
@@ -8042,8 +8162,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               const found = HLT_RECOVERY_PRESETS.find((p) => p.id === e.target.value);
                               if (found) updateCorpsRecoveryMod(found.mod, found.id);
                             }}
-                            title="HLT Recovery Modifier (Hospital, Good Rest, High Exertion, Terrible Conditions)"
-                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                            title="CORPS v1.0 p. 51 care modifiers (positive bonus for LT healing capped at largest single lethal impairment)"
+                            className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)] max-w-[230px]"
                           >
                             {HLT_RECOVERY_PRESETS.map((p) => (
                               <option key={p.id} value={p.id}>{p.label}</option>
@@ -8066,58 +8186,153 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           <button
                             type="button"
                             onClick={handleResetCorpsRecoveryClock}
-                            title="Reset elapsed recovery timer to 0h without reversing any damage"
+                            title="Reset elapsed recovery timer and fractional progress to 0 without reversing any damage"
                             className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--warn)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] font-semibold cursor-pointer"
                           >
                             Reset 0h
                           </button>
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <span className="text-[var(--ink-muted)] font-semibold">
-                          Eff Rec HLT: <strong className={corpsEffRecHltRaw <= 0 ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}>{corpsEffRecHltRaw}</strong> (Broken = 4/LT)
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-[var(--ink-muted)]">
+                        <span>
+                          Ex: <strong className="text-[var(--ink-main)]">1/{formatRateMinutes(60 / corpsEffRecHltEx)}</strong>
+                          {character.exertionUsed > 0 && corpsExProgress > 0 ? ` (${Math.round(corpsExProgress * 100)}%)` : ''}
                         </span>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleHealRest('1hr')}
-                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
-                          >
-                            +1 Hr (−{corpsEffRecHlt} Ex)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleHealRest('1day')}
-                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
-                          >
-                            +1 Day (−{corpsEffRecHlt} NL)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleHealRest('30days')}
-                            title="CORPS p. 51: Heals Eff Recovery HLT pts of Lethal per 30 days (Broken Bones = 4 HLT/pt)."
-                            className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
-                          >
-                            +30 Days ({Math.max(0, corpsEffRecHltRaw)} LT)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleSecondWind}
-                            disabled={Boolean(character.survivalState?.secondWindActive)}
-                            title={
-                              character.survivalState?.secondWindActive
-                                ? 'Second Wind already active — must heal Entire Body LT before using again (CORPS p. 84).'
-                                : 'CORPS p. 84 Second Wind: Resets Exertion to 0 at the cost of +1 Lethal / +1 Imp to Entire Body.'
-                            }
-                            className={`px-1.5 py-0.5 border font-mono-num ${
-                              character.survivalState?.secondWindActive
-                                ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
-                                : 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 font-semibold cursor-pointer'
-                            }`}
-                          >
-                            {character.survivalState?.secondWindActive ? '2nd Wind Used' : 'Second Wind (+1 LT)'}
-                          </button>
+                        <span>
+                          NL: <strong className="text-[var(--ink-main)]">1/{formatRateHours(24 / corpsEffRecHltNl)}</strong>
+                          {corpsTotalNlDmg > 0 && corpsNlProgress > 0 ? ` (${Math.round(corpsNlProgress * 100)}%)` : ''}
+                        </span>
+                        <span>
+                          LT: <strong className="text-[var(--ink-main)]">1/{formatRateDays(30 / corpsEffRecHltLt)}</strong>
+                          {corpsTotalLtDmg > 0 && corpsLtProgress > 0 ? ` (${Math.round(corpsLtProgress * 100)}%)` : ''}
+                          {' '}<span className="font-sans">(Broken = 4/LT)</span>
+                        </span>
+                      </div>
+                      {corpsLtBonusIsCapped && (
+                        <div className="text-[10px] text-[var(--warn)]">
+                          CORPS p. 51: Positive HLT care bonus for LT healing is capped at{' '}
+                          <strong>+{corpsLtHltModCapped}</strong>{' '}
+                          {largestSingleLethalImp > 0
+                            ? `(largest single lethal impairment is +${largestSingleLethalImp}).`
+                            : '(no active lethal impairment).'}
                         </div>
+                      )}
+                      {corpsEffRecHltLtRaw <= 0 && (
+                        <div className="text-[10px] text-[var(--danger)]">
+                          CORPS p. 51/52: Effective LT recovery HLT is {corpsEffRecHltLtRaw} (≤ 0) — lethal wounds cannot heal naturally.
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1ex')}
+                          title={`Recover 1 Exertion point (${formatRateMinutes(60 / corpsEffRecHltEx)} at ${corpsEffRecHltEx} HLT)`}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +1 Ex ({formatRateMinutes(60 / corpsEffRecHltEx)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1hr')}
+                          title={`Advance 1 hour (−${corpsEffRecHltEx} Ex, plus fractional NL & LT progress)`}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +1 Hr (−{corpsEffRecHltEx} Ex)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1nl')}
+                          title={`Recover 1 Non-Lethal point (${formatRateHours(24 / corpsEffRecHltNl)} at ${corpsEffRecHltNl} HLT)`}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +1 NL ({formatRateHours(24 / corpsEffRecHltNl)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1day')}
+                          title={`Advance 1 day (−${corpsEffRecHltNl} NL, plus fractional LT progress)`}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +1 Day (−{corpsEffRecHltNl} NL)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('1lt')}
+                          title={`CORPS p. 51: Recover 1 Lethal point (${formatRateDays(30 / corpsEffRecHltLt)} at ${corpsEffRecHltLt} HLT; broken bone banks 1/4).`}
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +1 LT ({formatRateDays(30 / corpsEffRecHltLt)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHealRest('30days')}
+                          title="CORPS p. 51: Heals Eff Recovery HLT pts of Lethal per 30 days (Broken Bones = 4 HLT/pt)."
+                          className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] font-mono-num cursor-pointer"
+                        >
+                          +30 Days ({Math.max(0, corpsEffRecHltLtRaw)} LT)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSecondWind}
+                          disabled={Boolean(character.survivalState?.secondWindActive)}
+                          title={
+                            character.survivalState?.secondWindActive
+                              ? 'Second Wind already active — must heal Entire Body LT before using again (CORPS p. 84).'
+                              : 'CORPS p. 84 Second Wind: Resets Exertion to 0 at the cost of +1 Lethal / +1 Imp to Entire Body.'
+                          }
+                          className={`px-1.5 py-0.5 border font-mono-num ${
+                            character.survivalState?.secondWindActive
+                              ? 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
+                              : 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 font-semibold cursor-pointer'
+                          }`}
+                        >
+                          {character.survivalState?.secondWindActive ? '2nd Wind Used' : 'Second Wind (+1 LT)'}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5 border-t border-[var(--border-line)]/60">
+                        <span className="text-[var(--ink-muted)] font-semibold">Custom:</span>
+                        <input
+                          type="number"
+                          min={0.1}
+                          step="any"
+                          value={customRestAmount}
+                          onChange={(e) => setCustomRestAmount(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && customRestValid) {
+                              handleHealRest({ customHours: customRestHours });
+                            }
+                          }}
+                          className="w-14 bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] font-mono-num text-center text-[var(--ink-main)]"
+                        />
+                        <select
+                          value={customRestUnit}
+                          onChange={(e) => setCustomRestUnit(e.target.value as 'min' | 'hr' | 'day')}
+                          className="bg-[var(--bg-surface)] border border-[var(--border-line)] px-1 py-0.5 text-[10px] text-[var(--ink-main)]"
+                        >
+                          <option value="min">min</option>
+                          <option value="hr">hr</option>
+                          <option value="day">day</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!customRestValid}
+                          onClick={() => handleHealRest({ customHours: customRestHours })}
+                          className={`px-1.5 py-0.5 border font-semibold ${
+                            customRestValid
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90'
+                              : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] opacity-60 cursor-not-allowed'
+                          }`}
+                        >
+                          Advance
+                        </button>
+                        {customRestValid && (
+                          <span className="font-mono-num text-[var(--ink-muted)]">
+                            → Ex +{fmtRecNum(customRestHours * corpsEffRecHltEx, 2)} · NL +{fmtRecNum((customRestHours * corpsEffRecHltNl) / 24, 2)}
+                            {corpsEffRecHltLtRaw > 0
+                              ? ` · LT +${fmtRecNum((customRestHours * corpsEffRecHltLt) / 720, 2)}`
+                              : ' · LT blocked'}
+                          </span>
+                        )}
                       </div>
                     </div>
                   )}

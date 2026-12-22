@@ -1828,6 +1828,10 @@ export interface CorpsCharacter {
     elapsedHours: number;
     carryNlHours: number;
     carryLtDays: number;
+    carryExHours?: number;
+    exHealProgress?: number;
+    nlHealProgress?: number;
+    ltHealProgress?: number;
     hltMod: number;
     hltModPreset?: string;
   };
