@@ -6587,6 +6587,7 @@ function WorkbenchApp() {
             saveStatusIsError={charSaveError}
             onSaveEabaCharacter={handleSaveEabaCharacter}
             dossierViewers={dossierViewers}
+            wideSidebarPinned={sidebarOpen && sidebarSticky && sidebarWide}
           />
         ) : workspaceMode === 'spacetime' ? (
           <SpaceTimeSheetView

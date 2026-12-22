@@ -302,6 +302,7 @@ interface CharacterSheetViewProps {
   saveStatus: string;
   saveStatusIsError?: boolean;
   onSaveEabaCharacter?: (eabaChar: EabaCharacter, saveToCloud: boolean) => Promise<void>;
+  wideSidebarPinned?: boolean;
   dossierViewers?: {
     accounts: Array<{
       uid: string;
@@ -569,6 +570,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   saveStatus,
   saveStatusIsError = false,
   onSaveEabaCharacter,
+  wideSidebarPinned = false,
   dossierViewers = null,
 }) => {
   const isSharedTab = activeTab.kind === 'shared';
@@ -5027,9 +5029,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             )}
           </div>
 
-          {/* Wide 3-Column Container-Responsive Dossier Grid (automatically reflows when sidebar is pinned) */}
-          <div className="grid grid-cols-1 @[760px]:grid-cols-[minmax(260px,330px)_minmax(0,1fr)] @[1180px]:grid-cols-[minmax(270px,360px)_minmax(0,1.35fr)_minmax(0,1fr)] gap-3 items-start">
-            {/* COLUMN 1: Compact Attributes + Carrying Capacity + Ads & Disads + Catalog */}
+          {/* Main Dossier Grid: Normal 3-column desktop sheet, or balanced 2×2 layout ONLY when wide sidebar is pinned */}
+          <div
+            className={
+              wideSidebarPinned
+                ? 'grid grid-cols-1 @[560px]:grid-cols-[clamp(260px,38%,390px)_minmax(0,1fr)] gap-3 items-start'
+                : 'grid grid-cols-1 lg:grid-cols-[minmax(250px,360px)_minmax(0,1.35fr)_minmax(0,1fr)] gap-3 items-start'
+            }
+          >
+            {/* COLUMN 1: Compact Attributes + Carrying Capacity + Ads & Disads + Finances */}
             <div className="min-w-0 space-y-3">
               {/* Attributes */}
               <div className="border border-[var(--border-strong)] w-full">
@@ -6575,8 +6583,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
             </div>
 
-            {/* COLUMN 3 (Right on wide container, spans full row below Col 1+2 when sidebar is pinned) */}
-            <div className="@container @[760px]:col-span-2 @[1180px]:col-span-1 @[1180px]:order-3 min-w-0 space-y-3">
+            {/* COLUMN 3: Right column in normal 3-col sheet; sits directly beside Attributes (Row 1, Col 2) when wide sidebar is pinned */}
+            <div
+              className={
+                wideSidebarPinned
+                  ? '@container min-w-0 space-y-3'
+                  : '@container lg:order-3 min-w-0 space-y-3'
+              }
+            >
               {/* Appearance Multi-Photo Gallery (Taller + Drag-Drop Files) */}
               <div
                 onDragStartCapture={() => {
@@ -7537,8 +7551,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               )}
             </div>
 
-            {/* COLUMN 2 (Center on wide container, Right column in 2-col pinned mode) */}
-            <div className="@container @[760px]:order-2 min-w-0 space-y-3">
+            {/* COLUMN 2: Center column in normal 3-col sheet; splits into Row 2 Col 1 (Stats+Locations+Trauma) & Row 2 Col 2 (wider Skills) when wide sidebar is pinned */}
+            <div
+              className={
+                wideSidebarPinned
+                  ? 'contents'
+                  : '@container lg:order-2 min-w-0 space-y-3'
+              }
+            >
+              <div className="@container min-w-0 space-y-3">
               {/* Stats + Hit Locations */}
               <div className="grid grid-cols-1 @[560px]:grid-cols-12 gap-2 min-w-0 max-w-full">
                 {/* Stats (Unlimited Custom Attacks / Stats) */}
@@ -8912,7 +8933,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   onUpdateCumulativeLethal={(next) => upd('cumulativeLethalTaken', next)}
                 />
               )}
+              </div>
 
+              <div className="@container min-w-0 space-y-3">
               {/* Skills (Primary + Nested Secondary + Tertiary + Official CORPS Skill Catalog) */}
               <div className="border border-[var(--border-strong)] text-xs">
                 <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
@@ -10123,6 +10146,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     })
                   )}
                 </div>
+              </div>
               </div>
             </div>
           </div>
