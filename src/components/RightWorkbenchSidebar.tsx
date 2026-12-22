@@ -69,6 +69,8 @@ interface RightWorkbenchSidebarProps {
   actionRequests: PartyActionRequest[];
   unreadDmCount: number;
   unreadPartyChatCount: number;
+  unreadMentionCount?: number;
+  isMyCombatTurn?: boolean;
   pendingRequestsCount: number;
   onApproveActionRequest?: (req: PartyActionRequest) => Promise<void>;
   onDeclineActionRequest?: (req: PartyActionRequest) => Promise<void>;
@@ -110,6 +112,8 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
   actionRequests,
   unreadDmCount,
   unreadPartyChatCount,
+  unreadMentionCount = 0,
+  isMyCombatTurn = false,
   pendingRequestsCount,
   onApproveActionRequest,
   onDeclineActionRequest,
@@ -173,13 +177,17 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
     label: string;
     icon: React.ReactNode;
     badge: number;
+    badgeText?: string;
+    badgeAccent?: 'danger' | 'amber' | 'emerald';
     show: boolean;
   }[] = [
     {
       id: 'party',
       label: 'Party',
       icon: <Users className="w-3.5 h-3.5" />,
-      badge: 0,
+      badge: isMyCombatTurn ? 1 : 0,
+      badgeText: isMyCombatTurn ? '!' : undefined,
+      badgeAccent: 'emerald',
       show: showPartyTab,
     },
     {
@@ -187,13 +195,16 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       label: 'DMs',
       icon: <MessageSquare className="w-3.5 h-3.5" />,
       badge: unreadDmCount,
+      badgeAccent: 'danger',
       show: true,
     },
     {
       id: 'party_chat',
       label: 'Chat',
       icon: <Radio className="w-3.5 h-3.5" />,
-      badge: unreadPartyChatCount,
+      badge: unreadMentionCount > 0 ? unreadMentionCount : unreadPartyChatCount,
+      badgeText: unreadMentionCount > 0 ? `@${unreadMentionCount > 9 ? '9+' : unreadMentionCount}` : undefined,
+      badgeAccent: unreadMentionCount > 0 ? 'amber' : 'danger',
       show: true,
     },
     {
@@ -201,6 +212,7 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
       label: 'Req',
       icon: <Bell className="w-3.5 h-3.5" />,
       badge: pendingRequestsCount,
+      badgeAccent: 'danger',
       show: true,
     },
   ];
@@ -284,8 +296,16 @@ export const RightWorkbenchSidebar: React.FC<RightWorkbenchSidebarProps> = ({
                   {tab.label}
                 </span>
                 {tab.badge > 0 && (
-                  <span className="absolute -top-1.5 -left-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-mono-num font-bold flex items-center justify-center shadow">
-                    {tab.badge > 99 ? '99+' : tab.badge}
+                  <span
+                    className={`absolute -top-1.5 -left-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-white text-[9px] font-mono-num font-bold flex items-center justify-center shadow ${
+                      tab.badgeAccent === 'amber'
+                        ? 'bg-amber-600'
+                        : tab.badgeAccent === 'emerald'
+                          ? 'bg-emerald-600 animate-pulse'
+                          : 'bg-[var(--danger)]'
+                    }`}
+                  >
+                    {tab.badgeText || (tab.badge > 99 ? '99+' : tab.badge)}
                   </span>
                 )}
               </button>

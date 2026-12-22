@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Cloud,
+  FileText,
   HardDrive,
   Pencil,
   Play,
@@ -42,6 +43,8 @@ import {
   PartyActivityLog,
   PartyActivityLogKind,
   PartyCollection,
+  PartyCombatTrackerState,
+  PartyHandoutRecord,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
@@ -57,9 +60,11 @@ import type { CulturalLimitPack, DutyPackage } from '../data/campaignRules';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 import { NpcEncounterPanel } from './NpcEncounterPanel';
 import { CampaignRulesManager } from './CampaignRulesManager';
+import { PartyDowntimePanel } from './PartyDowntimePanel';
+import { PartyHandoutsBoard } from './PartyHandoutsBoard';
 import { DiceRollPresetRequest, DiceRollRecord, DiceRollerModal } from './DiceRollerModal';
 
-export type CampaignSubTab = 'party' | 'npcs' | 'skill_trees' | 'rules' | 'activity_log';
+export type CampaignSubTab = 'party' | 'npcs' | 'handouts' | 'skill_trees' | 'rules' | 'activity_log';
 
 const CAMPAIGN_SUBTAB_KEY = 'corps_campaign_subtab_v1';
 
@@ -69,6 +74,7 @@ function loadSavedCampaignSubTab(): CampaignSubTab {
     if (
       raw === 'party' ||
       raw === 'npcs' ||
+      raw === 'handouts' ||
       raw === 'skill_trees' ||
       raw === 'rules' ||
       raw === 'activity_log'
@@ -93,6 +99,10 @@ interface CampaignGmViewProps {
   myCharShares: CharShareCollection[];
   activePartyCode: string | null;
   activePartyMeta: PartyCollection | null;
+  partyMembers?: SharedCharacterSnapshot[];
+  partyCombatState?: PartyCombatTrackerState | null;
+  partyHandouts?: PartyHandoutRecord[];
+  onApplyDowntimeToOwnCharacters?: (addHours: number, label: string, note: string) => Promise<number>;
   friendRequests?: FriendRequestRecord[];
   partyActivityLogs?: PartyActivityLog[];
   compactSidebar?: boolean;
@@ -210,6 +220,10 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   myCharShares,
   activePartyCode,
   activePartyMeta,
+  partyMembers = [],
+  partyCombatState = null,
+  partyHandouts = [],
+  onApplyDowntimeToOwnCharacters,
   friendRequests = [],
   partyActivityLogs = [],
   compactSidebar = false,
@@ -538,7 +552,20 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
           {(
             [
               ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
-              ['npcs', compactSidebar ? `NPCs (${npcEncounters.length})` : `NPCs & Enemies (${npcEncounters.length})`, Skull],
+              [
+                'npcs',
+                compactSidebar
+                  ? `Combat (${npcEncounters.length})`
+                  : `Combat & NPCs (${npcEncounters.length})`,
+                Skull,
+              ],
+              [
+                'handouts',
+                compactSidebar
+                  ? `Notes (${partyHandouts.length})`
+                  : `Handouts (${partyHandouts.length})`,
+                FileText,
+              ],
               ['skill_trees', compactSidebar ? `Skills (${allTreeCards.length})` : `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
               [
                 'rules',
@@ -616,79 +643,95 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
 
       {/* SUB-TAB 1: PARTY & LIVE SHARES */}
       {subTab === 'party' && (
-        <PartyAndSharesPanel
-          compactSidebar={compactSidebar}
-          user={user}
-          myProfile={myProfile}
-          friendRequests={friendRequests}
-          activeCharacter={activeCharacter}
-          activeCharRecordId={activeCharRecordId}
-          savedCharacters={savedCharacters}
-          allBuilds={allBuilds}
-          subscriptions={subscriptions}
-          myParties={myParties}
-          myCharShares={myCharShares}
-          activePartyCode={activePartyCode}
-          activeCharShareCode={activeCharShareCode}
-          onSelectPartyCode={onSelectPartyCode}
-          onSelectCharShareCode={onSelectCharShareCode}
-          onOpenArmoryShare={onOpenArmoryShare}
-          onSaveSubscription={onSaveSubscription}
-          onRemoveSubscription={onRemoveSubscription}
-          onPartyCreated={onPartyCreated}
-          onPartyDeleted={onPartyDeleted}
-          onOpenShareCharacterModal={onOpenShareCharacterModal}
-          onClaimItemToActiveCharacter={(item) => {
-            onClaimItemToActiveCharacter(item);
-            onLogActivity?.(
-              'stash',
-              `${activeCharacter.name || 'Operative'} claimed "${item.name}" to sheet`
-            );
-          }}
-          onAddPowerToActiveCharacter={(entry) => {
-            onAddPowerToActiveCharacter?.(entry);
-            onLogActivity?.(
-              'stash',
-              `${activeCharacter.name || 'Operative'} added shared power "${entry.name}"`
-            );
-          }}
-          onAddBuildToSpaceTime={onAddBuildToSpaceTime}
-          onSaveSharedBuildCopy={onSaveSharedBuildCopy}
-          onShareFolderToParty={onShareFolderToParty}
-          onDepositItemFromActiveCharacter={(equipId, qty) => {
-            const found = activeCharacter.equipment.find((e) => e.id === equipId);
-            onDepositItemFromActiveCharacter(equipId, qty);
-            if (found) {
+        <div className="space-y-3">
+          {activePartyCode && user && onApplyDowntimeToOwnCharacters && (
+            <PartyDowntimePanel
+              user={user}
+              activePartyCode={activePartyCode}
+              activePartyName={activePartyMeta?.name}
+              partyMembers={partyMembers}
+              onApplyDowntimeToOwnCharacters={onApplyDowntimeToOwnCharacters}
+              onLogActivity={(summary, detail) => onLogActivity?.('medical', summary, detail)}
+              onNotify={onNotify}
+            />
+          )}
+          <PartyAndSharesPanel
+            compactSidebar={compactSidebar}
+            user={user}
+            myProfile={myProfile}
+            friendRequests={friendRequests}
+            activeCharacter={activeCharacter}
+            activeCharRecordId={activeCharRecordId}
+            savedCharacters={savedCharacters}
+            allBuilds={allBuilds}
+            subscriptions={subscriptions}
+            myParties={myParties}
+            myCharShares={myCharShares}
+            activePartyCode={activePartyCode}
+            activeCharShareCode={activeCharShareCode}
+            onSelectPartyCode={onSelectPartyCode}
+            onSelectCharShareCode={onSelectCharShareCode}
+            onOpenArmoryShare={onOpenArmoryShare}
+            onSaveSubscription={onSaveSubscription}
+            onRemoveSubscription={onRemoveSubscription}
+            onPartyCreated={onPartyCreated}
+            onPartyDeleted={onPartyDeleted}
+            onOpenShareCharacterModal={onOpenShareCharacterModal}
+            onClaimItemToActiveCharacter={(item) => {
+              onClaimItemToActiveCharacter(item);
               onLogActivity?.(
                 'stash',
-                `${activeCharacter.name || 'Operative'} deposited "${found.name}" into Party Stash`
+                `${activeCharacter.name || 'Operative'} claimed "${item.name}" to sheet`
               );
-            }
-          }}
-          onApplyJournalEntry={(entry) => {
-            onApplyJournalEntry(entry);
-            onLogActivity?.(
-              'purchase',
-              `${activeCharacter.name || 'Operative'} logged "${entry.title}"`,
-              entry.notes || undefined
-            );
-          }}
-          onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}
-          onOpenDmWithUser={onOpenDmWithUser}
-          onOpenPartyChat={onOpenPartyChat}
-          onUndoActionRequest={onUndoActionRequest}
-          onOpenOwnCharacter={onOpenOwnCharacter}
-          onOpenInLiveTab={onOpenInLiveTab}
-          onViewingSnapshotChange={onViewingSnapshotChange}
-          onSignIn={onSignIn}
-          onNotify={onNotify}
-        />
+            }}
+            onAddPowerToActiveCharacter={(entry) => {
+              onAddPowerToActiveCharacter?.(entry);
+              onLogActivity?.(
+                'stash',
+                `${activeCharacter.name || 'Operative'} added shared power "${entry.name}"`
+              );
+            }}
+            onAddBuildToSpaceTime={onAddBuildToSpaceTime}
+            onSaveSharedBuildCopy={onSaveSharedBuildCopy}
+            onShareFolderToParty={onShareFolderToParty}
+            onDepositItemFromActiveCharacter={(equipId, qty) => {
+              const found = activeCharacter.equipment.find((e) => e.id === equipId);
+              onDepositItemFromActiveCharacter(equipId, qty);
+              if (found) {
+                onLogActivity?.(
+                  'stash',
+                  `${activeCharacter.name || 'Operative'} deposited "${found.name}" into Party Stash`
+                );
+              }
+            }}
+            onApplyJournalEntry={(entry) => {
+              onApplyJournalEntry(entry);
+              onLogActivity?.(
+                'purchase',
+                `${activeCharacter.name || 'Operative'} logged "${entry.title}"`,
+                entry.notes || undefined
+              );
+            }}
+            onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}
+            onOpenDmWithUser={onOpenDmWithUser}
+            onOpenPartyChat={onOpenPartyChat}
+            onUndoActionRequest={onUndoActionRequest}
+            onOpenOwnCharacter={onOpenOwnCharacter}
+            onOpenInLiveTab={onOpenInLiveTab}
+            onViewingSnapshotChange={onViewingSnapshotChange}
+            onSignIn={onSignIn}
+            onNotify={onNotify}
+          />
+        </div>
       )}
 
-      {/* SUB-TAB 2: NPCS & ENEMIES */}
+      {/* SUB-TAB 2: COMBAT TRACKER & NPCS */}
       {subTab === 'npcs' && (
         <NpcEncounterPanel
           user={user}
+          activePartyCode={activePartyCode}
+          partyMembers={partyMembers}
+          partyCombatState={partyCombatState}
           encounters={npcEncounters}
           onSaveEncounter={onSaveNpcEncounter}
           onDeleteEncounter={onDeleteNpcEncounter}
@@ -697,6 +740,17 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             setDiceOpen(true);
           }}
           onSendTokenToHexMap={onSendTokenToHexMap}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* SUB-TAB 2.5: SHARED HANDOUTS & NOTES BOARD */}
+      {subTab === 'handouts' && (
+        <PartyHandoutsBoard
+          user={user}
+          activePartyCode={activePartyCode}
+          activePartyOwnerId={activePartyMeta?.ownerId || null}
+          handouts={partyHandouts}
           onNotify={onNotify}
         />
       )}

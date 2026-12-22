@@ -1477,7 +1477,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "actionType": { "type": "string", "enum": ["carry", "bandage", "stitch", "first_aid"] },
+        "actionType": { "type": "string", "enum": ["carry", "bandage", "stitch", "first_aid", "damage", "downtime_rest"] },
         "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "requesterName": { "type": "string", "minLength": 1, "maxLength": 64 },
         "requesterCharId": { "type": "string", "maxLength": 64 },
@@ -2121,6 +2121,63 @@
         "id", "severity", "title", "message", "active",
         "authorUid", "authorName", "authorRole", "createdAt", "updatedAt"
       ]
+    },
+    "PartyCombatState": {
+      "title": "PartyCombatState",
+      "description": "Live initiative and turn-order combat tracker synced across a collaborative Party.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["current"] },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "round": { "type": "number" },
+        "turnIndex": { "type": "number" },
+        "announceInChat": { "type": "boolean" },
+        "combatants": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "partyId", "active", "round", "turnIndex",
+        "announceInChat", "combatants", "updatedByUid", "updatedByName", "updatedAt"
+      ]
+    },
+    "PartyHandout": {
+      "title": "PartyHandout",
+      "description": "Shared campaign handout, clue, map note, or GM-hidden briefing posted to a Party board.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["clue", "map", "rules", "faction", "briefing"] },
+        "body": { "type": "string", "maxLength": 4000 },
+        "imageData": { "type": "string", "maxLength": 120000 },
+        "pinned": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["party", "gm_only"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "partyId", "authorUid", "authorName", "title",
+        "category", "body", "imageData", "pinned", "visibility", "createdAt", "updatedAt"
+      ]
+    },
+    "UserReadMarkers": {
+      "title": "UserReadMarkers",
+      "description": "Private cross-device read watermarks for DM and Party Chat unread badges.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["read_markers"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSeenDmMs": { "type": "number" },
+        "lastSeenPartyChatByParty": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "lastSeenDmMs", "lastSeenPartyChatByParty", "updatedAt"]
     }
   },
   "firestore": {
@@ -2255,6 +2312,18 @@
     "/parties/{partyCode}/shared_items/{itemId}": {
       "schema": { "$ref": "#/entities/PartySharedItem" },
       "description": "Folders of powers and items shared directly into a Party so members can inspect and add them to their character sheets."
+    },
+    "/parties/{partyCode}/combat_state/{docId}": {
+      "schema": { "$ref": "#/entities/PartyCombatState" },
+      "description": "Live initiative order, round counter, and active turn tracker synchronized across a Party."
+    },
+    "/parties/{partyCode}/handouts/{handoutId}": {
+      "schema": { "$ref": "#/entities/PartyHandout" },
+      "description": "Pinned campaign handouts, clues, maps, and GM-only hidden briefings for a Party."
+    },
+    "/users/{userId}/notification_state/{docId}": {
+      "schema": { "$ref": "#/entities/UserReadMarkers" },
+      "description": "Private per-user cross-device read watermarks for DM and Party Chat badges."
     },
     "/e2e_keys/{uid}": {
       "schema": { "$ref": "#/entities/UserPublicKey" },

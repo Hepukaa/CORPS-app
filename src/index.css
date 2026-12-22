@@ -137,5 +137,29 @@
   body.st-printing-dossier .st-no-print {
     display: none !important;
   }
+
+  body.corps-printing-dossier * {
+    visibility: hidden;
+  }
+  body.corps-printing-dossier .corps-print-dossier-sheet,
+  body.corps-printing-dossier .corps-print-dossier-sheet * {
+    visibility: visible;
+  }
+  body.corps-printing-dossier .corps-print-dossier-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: auto;
+    overflow: visible !important;
+    max-height: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    padding: 12px !important;
+    margin: 0 !important;
+  }
+  body.corps-printing-dossier .corps-no-print {
+    display: none !important;
+  }
 }
 

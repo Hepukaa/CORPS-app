@@ -92,6 +92,8 @@ export interface CulturalExemptionEval {
   item: CulturalExemptionItem;
   maxPoints: number;
   earnedPoints: number;
+  /** Normalized progress in [0, 1] used to break ties between equally-scoring options */
+  partialProgress: number;
   met: boolean;
   summary: string;
   missingText: string;
@@ -102,6 +104,8 @@ export interface CulturalOptionEval {
   itemEvals: CulturalExemptionEval[];
   totalMaxPoints: number;
   earnedPoints: number;
+  /** Average normalized item progress in [0, 1] for tie-breaking */
+  partialScore: number;
   allMet: boolean;
   unlockedBonus: number;
   effectiveCap: number;
@@ -124,6 +128,8 @@ export interface CulturalLimitViolation {
   requiredExemptions: number;
   allOrNothing: boolean;
   bestOption: CulturalOptionEval | null;
+  /** All evaluated Option Packages for this rule (only bestOption applies; others shown for clarity) */
+  optionEvals: CulturalOptionEval[];
   earnedDetails: string[];
   missingDetails: string[];
   /** True when the rule is Aptitude-only (totally banned / 0-cap) and no exemptions have unlocked training yet */
@@ -147,6 +153,8 @@ export interface CulturalRuleStatus {
   allOrNothing: boolean;
   familiarityDisallowed?: boolean;
   bestOption: CulturalOptionEval | null;
+  /** All evaluated Option Packages for this rule (only bestOption applies; others shown for clarity) */
+  optionEvals: CulturalOptionEval[];
   earnedDetails: string[];
   missingDetails: string[];
   matchedSkills: Array<{ label: string; currentLevel: number; violating: boolean }>;
@@ -509,6 +517,7 @@ function evaluateExemptionItem(
       item,
       maxPoints,
       earnedPoints,
+      partialProgress: Math.min(1, Math.max(0, curLvl / reqLvl)),
       met,
       summary: `${attr} ${curLvl}/${reqLvl} (${earnedPoints}/${maxPoints} pts)`,
       missingText: met ? '' : `Need ${attr} ${reqLvl}+ (have ${curLvl})`,
@@ -525,6 +534,7 @@ function evaluateExemptionItem(
       item,
       maxPoints,
       earnedPoints,
+      partialProgress: Math.min(1, Math.max(0, curLvl / reqLvl)),
       met,
       summary: `${skName} ${curLvl}/${reqLvl} (${earnedPoints}/${maxPoints} pts)`,
       missingText: met ? '' : `Need ${skName} ${reqLvl}+ (have ${curLvl})`,
@@ -542,6 +552,7 @@ function evaluateExemptionItem(
       item,
       maxPoints,
       earnedPoints,
+      partialProgress: Math.min(1, Math.max(0, curLvls / reqLvls)),
       met,
       summary: `${labelStr} Lvl ${curLvls}/${reqLvls} (${earnedPoints}/${maxPoints} pts)`,
       missingText: met ? '' : `Need ${labelStr} Lvl ${reqLvls}+ (have ${curLvls})`,
@@ -565,10 +576,32 @@ function evaluateExemptionItem(
     item,
     maxPoints,
     earnedPoints,
+    partialProgress: met ? 1 : 0,
     met,
     summary: `${item.label?.trim() || 'Custom'} (${earnedPoints}/${maxPoints} pts)`,
     missingText: met ? '' : `Need "${item.label?.trim() || 'Custom requirement'}" in Traits/Background`,
   };
+}
+
+function isBetterOptionEval(cand: CulturalOptionEval, best: CulturalOptionEval): boolean {
+  // 1. Highest effective skill cap ALWAYS wins (uses ONLY this single option's exemptions)
+  if (cand.effectiveCap !== best.effectiveCap) return cand.effectiveCap > best.effectiveCap;
+  // 2. Highest unlocked bonus wins
+  if (cand.unlockedBonus !== best.unlockedBonus) return cand.unlockedBonus > best.unlockedBonus;
+  // 3. Fully satisfied package beats an incomplete package
+  if (cand.allMet !== best.allMet) return cand.allMet;
+  // 4. Highest earned exemption points within this single option wins
+  if (cand.earnedPoints !== best.earnedPoints) return cand.earnedPoints > best.earnedPoints;
+  // 5. Fewest remaining points needed to complete this option wins (important for All-or-Nothing)
+  const candMissingPts = Math.max(0, cand.totalMaxPoints - cand.earnedPoints);
+  const bestMissingPts = Math.max(0, best.totalMaxPoints - best.earnedPoints);
+  if (candMissingPts !== bestMissingPts) return candMissingPts < bestMissingPts;
+  // 6. Fewest unmet requirement items wins
+  const candUnmet = cand.itemEvals.filter((e) => !e.met).length;
+  const bestUnmet = best.itemEvals.filter((e) => !e.met).length;
+  if (candUnmet !== bestUnmet) return candUnmet < bestUnmet;
+  // 7. Closest partial progress toward unmet items wins (e.g., Climbing 2/3 beats Survival 0/3)
+  return cand.partialScore > best.partialScore;
 }
 
 export function evaluateOptionPackage(
@@ -582,14 +615,18 @@ export function evaluateOptionPackage(
   const itemEvals = (option.items || []).map((it) => evaluateExemptionItem(it, ch, derived));
   const totalMaxPoints = itemEvals.reduce((s, e) => s + e.maxPoints, 0);
   const earnedPoints = itemEvals.reduce((s, e) => s + e.earnedPoints, 0);
+  const partialScore =
+    itemEvals.length > 0
+      ? itemEvals.reduce((s, e) => s + e.partialProgress, 0) / itemEvals.length
+      : 0;
   const allMet = itemEvals.length > 0 && itemEvals.every((e) => e.met);
 
   let unlockedBonus = 0;
   if (rule.allOrNothing) {
-    // All-or-Nothing: ONLY unlocks past baseLimit when ALL items in the package are satisfied
+    // All-or-Nothing: ONLY unlocks past baseLimit when ALL items in THIS option package are satisfied
     unlockedBonus = allMet ? totalMaxPoints : 0;
   } else {
-    // Non-All-or-Nothing (Gradual): raises cap by +1 per earned exemption point
+    // Non-All-or-Nothing (Gradual): raises cap by +1 per earned exemption point in THIS option package ONLY
     unlockedBonus = earnedPoints;
   }
 
@@ -609,6 +646,7 @@ export function evaluateOptionPackage(
     itemEvals,
     totalMaxPoints,
     earnedPoints,
+    partialScore,
     allMet,
     unlockedBonus,
     effectiveCap,
@@ -648,16 +686,13 @@ export function evaluateCharacterCulturalLimits(
     const aptFloor = derived.attrApt[govAttr] ?? 0;
     const baseLimit = calcCulturalBaseLimit(rule, aptFloor);
     const requiredExemptions = calcCulturalRequiredExemptions(rule, baseLimit);
+    // Evaluate each Option Package strictly in isolation (exemptions NEVER stack across options)
     const optionEvals = (rule.options || []).map((opt) =>
       evaluateOptionPackage(opt, rule, baseLimit, requiredExemptions, ch, derived)
     );
     let bestOption: CulturalOptionEval | null = null;
     for (const ev of optionEvals) {
-      if (
-        !bestOption ||
-        ev.effectiveCap > bestOption.effectiveCap ||
-        (ev.effectiveCap === bestOption.effectiveCap && ev.earnedPoints > bestOption.earnedPoints)
-      ) {
+      if (!bestOption || isBetterOptionEval(ev, bestOption)) {
         bestOption = ev;
       }
     }
@@ -694,6 +729,7 @@ export function evaluateCharacterCulturalLimits(
       baseLimit,
       requiredExemptions,
       bestOption,
+      optionEvals,
       effectiveCap,
       familiarityDisallowed,
       earnedDetails,
@@ -756,6 +792,7 @@ export function evaluateCharacterCulturalLimits(
       requiredExemptions: res.requiredExemptions,
       allOrNothing: rule.allOrNothing,
       bestOption: res.bestOption,
+      optionEvals: res.optionEvals,
       earnedDetails: res.earnedDetails,
       missingDetails: res.missingDetails,
       familiarityDisallowed: res.familiarityDisallowed,
@@ -918,6 +955,7 @@ export function evaluateCharacterCulturalLimits(
         allOrNothing: rule.allOrNothing,
         familiarityDisallowed: summaryEval.familiarityDisallowed,
         bestOption: summaryEval.bestOption,
+        optionEvals: summaryEval.optionEvals,
         earnedDetails: summaryEval.earnedDetails,
         missingDetails: summaryEval.missingDetails,
         matchedSkills,

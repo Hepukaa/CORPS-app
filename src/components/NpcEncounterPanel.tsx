@@ -17,12 +17,18 @@ import {
   NpcEncounterEntry,
   NpcEncounterGroup,
   NpcSkillLine,
+  PartyCombatTrackerState,
+  SharedCharacterSnapshot,
   makeSafeId,
 } from '../lib/storage';
 import { CompactNumInput } from './FormFields';
+import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 
 interface NpcEncounterPanelProps {
   user: User | null;
+  activePartyCode?: string | null;
+  partyMembers?: SharedCharacterSnapshot[];
+  partyCombatState?: PartyCombatTrackerState | null;
   encounters: NpcEncounterGroup[];
   onSaveEncounter: (group: NpcEncounterGroup, mode: 'local' | 'cloud') => Promise<void>;
   onDeleteEncounter: (group: NpcEncounterGroup) => Promise<void>;
@@ -259,6 +265,9 @@ function makeBlankEncounter(ownerId: string): NpcEncounterGroup {
 
 export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
   user,
+  activePartyCode = null,
+  partyMembers = [],
+  partyCombatState = null,
   encounters,
   onSaveEncounter,
   onDeleteEncounter,
@@ -484,6 +493,16 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Live Initiative & Combat Turn Tracker */}
+      <PartyCombatTrackerPanel
+        user={user}
+        activePartyCode={activePartyCode}
+        partyMembers={partyMembers}
+        partyCombatState={partyCombatState}
+        encounterNpcs={draft.entries}
+        onNotify={onNotify}
+      />
+
       {/* Header & Encounter Selector Bar */}
       <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

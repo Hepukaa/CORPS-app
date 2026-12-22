@@ -900,6 +900,31 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
     onNotify(summaryOut || `Advanced recovery by ${preset}.`);
   };
 
+  const handleAdvanceExactMinutes = (mins: number, label: string) => {
+    if (!Number.isFinite(mins) || mins <= 0) return;
+    let summaryOut = '';
+    onUpdateInPlay((prev) => {
+      const res = advanceSpaceTimeGlobalTime(
+        prev,
+        derived,
+        mins,
+        {
+          careCondition,
+          trainedCareSkill: trainedSkill,
+          techLevel: recoveryTL,
+          activity: activityLevel,
+        },
+        {
+          advanceSurvival: alsoAdvanceSurvival,
+          label,
+        }
+      );
+      summaryOut = res.summary;
+      return res.next;
+    });
+    onNotify(summaryOut || `Advanced recovery by ${label}.`);
+  };
+
   const timeClock: STTimeClockState = character.timeClock || {
     ...DEFAULT_ST_TIME_CLOCK,
     timeline: [],
@@ -3278,6 +3303,100 @@ export const SpaceTimeDamageRecoveryPanel: React.FC<SpaceTimeDamageRecoveryPanel
                   >
                     1 Step
                   </button>
+                </div>
+                {/* Per-Point Fractional Recovery Quick Buttons + Inline Custom Rest (CORPS Parity) */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAdvanceExactMinutes(
+                        recovery.staminaMinutesPerPoint,
+                        `+1 STA (${recovery.staminaMinutesPerPoint}m)`
+                      )
+                    }
+                    className="px-2 py-1 bg-[var(--bg-surface)] hover:border-[var(--accent)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer"
+                    title={`Advance exact time for 1 Stamina point (${recovery.staminaMinutesPerPoint} min)`}
+                  >
+                    +1 STA ({recovery.staminaMinutesPerPoint}m)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAdvanceExactMinutes(
+                        recovery.bruiseHoursPerPoint * 60,
+                        `+1 Bruise (${recovery.bruiseHoursPerPoint}h)`
+                      )
+                    }
+                    className="px-2 py-1 bg-[var(--bg-surface)] hover:border-[var(--warn)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer"
+                    title={`Advance exact time for 1 Bruise point (${recovery.bruiseHoursPerPoint} hr)`}
+                  >
+                    +1 Bruise ({recovery.bruiseHoursPerPoint}h)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAdvanceExactMinutes(
+                        recovery.lethalDaysPerPoint * 1440,
+                        `+1 Lethal (${recovery.lethalDaysPerPoint}d)`
+                      )
+                    }
+                    className="px-2 py-1 bg-[var(--bg-surface)] hover:border-[var(--ok)] border border-[var(--border-line)] text-[var(--ink-main)] font-mono cursor-pointer"
+                    title={`Advance exact time for 1 Lethal point (${recovery.lethalDaysPerPoint} days)`}
+                  >
+                    +1 Lethal ({recovery.lethalDaysPerPoint}d)
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border-line)]/60 text-[10.5px]">
+                  <span className="text-[var(--ink-muted)] font-semibold">Custom:</span>
+                  <input
+                    type="number"
+                    min={0.1}
+                    step="any"
+                    value={tlStepValue}
+                    onChange={(e) => setTlStepValue(Math.max(0.1, Number(e.target.value) || 0.1))}
+                    className="w-16 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono text-center text-[var(--ink-main)]"
+                  />
+                  <select
+                    value={tlStepUnit}
+                    onChange={(e) => setTlStepUnit(e.target.value as 'sec' | 'min' | 'hr' | 'day')}
+                    className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                  >
+                    <option value="min">min</option>
+                    <option value="hr">hr</option>
+                    <option value="day">day</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const v = Math.max(0.1, Number(tlStepValue) || 1);
+                      const mins =
+                        tlStepUnit === 'sec'
+                          ? v / 60
+                          : tlStepUnit === 'min'
+                            ? v
+                            : tlStepUnit === 'hr'
+                              ? v * 60
+                              : v * 1440;
+                      handleAdvanceExactMinutes(mins, `+${v}${tlStepUnit === 'day' ? 'd' : tlStepUnit === 'hr' ? 'h' : 'm'}`);
+                    }}
+                    className="px-2 py-0.5 bg-[var(--accent)] text-[var(--accent-fg)] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    Advance
+                  </button>
+                  {(() => {
+                    const v = Math.max(0, Number(tlStepValue) || 0);
+                    const mins =
+                      tlStepUnit === 'sec' ? v / 60 : tlStepUnit === 'min' ? v : tlStepUnit === 'hr' ? v * 60 : v * 1440;
+                    const staPts = recovery.staminaMinutesPerPoint > 0 ? mins / recovery.staminaMinutesPerPoint : 0;
+                    const brPts = recovery.bruiseHoursPerPoint > 0 ? mins / (recovery.bruiseHoursPerPoint * 60) : 0;
+                    const ltPts = recovery.lethalDaysPerPoint > 0 ? mins / (recovery.lethalDaysPerPoint * 1440) : 0;
+                    const fmt = (n: number) => String(Number(n.toFixed(2)));
+                    return (
+                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                        → STA +{fmt(staPts)} · BR +{fmt(brPts)} · LT +{fmt(ltPts)}
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 

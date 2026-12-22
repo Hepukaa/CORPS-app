@@ -30,6 +30,7 @@ import {
   Maximize2,
   Pencil,
   Plus,
+  Printer,
   Share2,
   ShieldAlert,
   Sliders,
@@ -44,6 +45,8 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { CorpsPrintDossierModal } from './CorpsPrintDossierModal';
+import { SheetCheckpointsControl, useSheetUndoAndCheckpoints } from './SheetCheckpointsControl';
 import {
   DUTY_PACKAGE_PRESETS,
   dutyPackageToAdvDisad,
@@ -752,6 +755,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [healRestOpen, setHealRestOpen] = useState(false);
   const [customRestAmount, setCustomRestAmount] = useState<string>('5');
   const [customRestUnit, setCustomRestUnit] = useState<'min' | 'hr' | 'day'>('day');
+  const [printDossierOpen, setPrintDossierOpen] = useState(false);
   const [dealDmgOpen, setDealDmgOpen] = useState(false);
   const [dealTargetKey, setDealTargetKey] = useState<string>('custom');
   const [dealCustomName, setDealCustomName] = useState<string>('Target NPC');
@@ -1859,13 +1863,26 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     announce('End of turn: temporary blunt shock impairment cleared.');
   };
 
-  const HLT_RECOVERY_PRESETS: { id: string; label: string; mod: number }[] = [
-    { id: 'intensive_care', label: 'Intensive Care / Life Support (+6 · 10,000Cr/d)', mod: 6 },
-    { id: 'hospital', label: 'Hospital, Total Rest (+4 · 1,000Cr/d)', mod: 4 },
-    { id: 'outpatient', label: 'Outpatient Care, Rest (+2 · 100Cr/d)', mod: 2 },
-    { id: 'standard', label: 'Basic First Aid, Light Activity (+0)', mod: 0 },
-    { id: 'poor', label: 'Poor Care, Medium Activity (−2)', mod: -2 },
-    { id: 'ext_poor', label: 'Ext. Poor Care, Heavy Activity (−4)', mod: -4 },
+  const sheetUndoCheckpoints = useSheetUndoAndCheckpoints<CorpsCharacter>({
+    sheetKey: `corps:${activeTab.recordId || activeTab.tabId}`,
+    currentData: character,
+    onRestoreData: (next) => setCharacter(() => next),
+    summarize: (ch) => {
+      const nl = (Object.keys(ch.hitLocs) as HitLocKey[]).reduce((s, k) => s + (ch.hitLocs[k]?.nl || 0), 0);
+      const lt = (Object.keys(ch.hitLocs) as HitLocKey[]).reduce((s, k) => s + (ch.hitLocs[k]?.lt || 0), 0);
+      return `NL ${nl} · LT ${lt} · Ex ${ch.exertionUsed || 0} · ${ch.skills.length} skills · ${ch.equipment.length} gear`;
+    },
+    onNotify: announce,
+    disabled: isLocked,
+  });
+
+  const HLT_RECOVERY_PRESETS: { id: string; label: string; mod: number; dailyCostCr: number }[] = [
+    { id: 'intensive_care', label: 'Intensive Care / Life Support (+6 · 10,000Cr/d)', mod: 6, dailyCostCr: 10000 },
+    { id: 'hospital', label: 'Hospital, Total Rest (+4 · 1,000Cr/d)', mod: 4, dailyCostCr: 1000 },
+    { id: 'outpatient', label: 'Outpatient Care, Rest (+2 · 100Cr/d)', mod: 2, dailyCostCr: 100 },
+    { id: 'standard', label: 'Basic First Aid, Light Activity (+0)', mod: 0, dailyCostCr: 0 },
+    { id: 'poor', label: 'Poor Care, Medium Activity (−2)', mod: -2, dailyCostCr: 0 },
+    { id: 'ext_poor', label: 'Ext. Poor Care, Heavy Activity (−4)', mod: -4, dailyCostCr: 0 },
   ];
 
   const corpsRecClock = character.recoveryClock || {
@@ -1956,6 +1973,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         : customRestNum
     : 0;
 
+  const activeCarePreset = HLT_RECOVERY_PRESETS.find((p) => p.id === corpsRecClock.hltModPreset);
+  const corpsDailyCareCostCr = activeCarePreset?.dailyCostCr ?? 0;
+  const corpsAccruedCareCostCr = Math.max(0, Math.round(Number(corpsRecClock.careCostAccruedCr) || 0));
+
   const updateCorpsRecoveryMod = (mod: number, presetId?: string) => {
     setCharacter((prev) => {
       const cur = prev.recoveryClock || {
@@ -1996,10 +2017,111 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           exHealProgress: 0,
           nlHealProgress: 0,
           ltHealProgress: 0,
+          careCostAccruedCr: 0,
         },
       };
     });
     announce('Recovery timer reset to 0h (all injuries and HLT recovery modifier kept).');
+  };
+
+  const handleBillCareCostToBank = () => {
+    if (corpsAccruedCareCostCr <= 0) return;
+    const cost = corpsAccruedCareCostCr;
+    const presetLabel = activeCarePreset?.label || 'Medical Care';
+    const entry: CharJournalEntry = {
+      id: makeSafeId('jrn'),
+      date: new Date().toISOString().slice(0, 10),
+      title: `Medical Care (${presetLabel.split(' (')[0]})`,
+      notes: `Recovery clock: ${formatCorpsElapsed(corpsRecClock.elapsedHours)}`,
+      apDelta: 0,
+      spDelta: 0,
+      aspDelta: 0,
+      bankDelta: -cost,
+      incomeDelta: 0,
+      goodsDelta: 0,
+    };
+    setCharacter((prev) => ({
+      ...prev,
+      journal: [entry, ...(prev.journal || [])],
+      recoveryClock: {
+        ...(prev.recoveryClock || {
+          elapsedHours: 0,
+          carryNlHours: 0,
+          carryLtDays: 0,
+          hltMod: 0,
+          hltModPreset: 'standard',
+        }),
+        careCostAccruedCr: 0,
+      },
+    }));
+    announce(`Billed ${cost.toLocaleString()} Cr for medical care to Bank & logged in Journal.`);
+  };
+
+  const handleApplyCorpsWorsening = (mode: '1pt' | '30days') => {
+    if (corpsEffRecHltLtRaw >= 0) return;
+    const lossRate = Math.abs(corpsEffRecHltLtRaw);
+    const addPts = mode === '1pt' ? 1 : lossRate;
+    const addDays = mode === '1pt' ? 30 / lossRate : 30;
+    const addHours = addDays * 24;
+    let worsenedPts = 0;
+    let nextElapsedHrs = 0;
+
+    setCharacter((prev) => {
+      const nextLocs = { ...prev.hitLocs };
+      const prevClock = prev.recoveryClock || {
+        elapsedHours: 0,
+        carryNlHours: 0,
+        carryLtDays: 0,
+        hltMod: 0,
+        hltModPreset: 'standard',
+      };
+      nextElapsedHrs = roundRecFloat((prevClock.elapsedHours || 0) + addHours);
+      // CORPS p. 52: Worsening applies in reverse order of healing (largest lethal injury first)
+      let rem = addPts;
+      while (rem > 0) {
+        let bestKey: HitLocKey | null = null;
+        let bestLt = 0;
+        for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+          const lt = Math.max(0, nextLocs[k]?.lt || 0);
+          if (lt > bestLt && lt < 10) {
+            bestLt = lt;
+            bestKey = k;
+          }
+        }
+        if (!bestKey) break;
+        const cur = nextLocs[bestKey];
+        const nextLt = Math.min(10, (cur.lt || 0) + 1);
+        const curNl = Math.max(0, cur.nl || 0);
+        const locMod = getHitLocImpMod(bestKey);
+        const nextLtImp = Math.min(10, Math.max(1, nextLt + locMod));
+        const nextImp = Math.min(10, nextLtImp + curNl);
+        nextLocs[bestKey] = {
+          ...cur,
+          lt: nextLt,
+          imp: nextImp,
+          exactImp: true,
+          maxLt: Math.max(cur.maxLt ?? 0, nextLt),
+          maxLethalImp: Math.max(cur.maxLethalImp ?? 0, nextLtImp),
+          ltHealProgress: 0,
+        };
+        worsenedPts++;
+        rem--;
+      }
+      return {
+        ...prev,
+        hitLocs: nextLocs,
+        recoveryClock: {
+          ...prevClock,
+          elapsedHours: nextElapsedHrs,
+          ltHealProgress: 0,
+        },
+      };
+    });
+    announce(
+      worsenedPts > 0
+        ? `CORPS p. 52 Worsening (+${formatRateDays(addDays)}, Eff LT HLT ${corpsEffRecHltLtRaw}): +${worsenedPts} LT applied to largest lethal injury.`
+        : `CORPS p. 52 Worsening (+${formatRateDays(addDays)}): no active lethal injuries below max 10 to worsen.`
+    );
   };
 
   const applyCorpsNlBudget = (nextLocs: Record<HitLocKey, HitLocationDamage>, budget: number): number => {
@@ -2224,6 +2346,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         ? { ...prev.survivalState, secondWindActive: nextWholeLt > 0 ? prev.survivalState.secondWindActive : false }
         : prev.survivalState;
 
+      const addedCareCr = corpsDailyCareCostCr > 0 ? Math.round((addHours / 24) * corpsDailyCareCostCr) : 0;
+      const nextCareCostAccruedCr = Math.max(0, Math.round(Number(prevClock.careCostAccruedCr) || 0) + addedCareCr);
+
       return {
         ...prev,
         exertionUsed: nextEx,
@@ -2238,6 +2363,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           exHealProgress: nextExProg,
           nlHealProgress: nextNlProg,
           ltHealProgress: nextLtProg,
+          careCostAccruedCr: nextCareCostAccruedCr,
         },
       };
     });
@@ -4161,6 +4287,30 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             </span>
           )}
 
+          <SheetCheckpointsControl
+            canUndo={sheetUndoCheckpoints.canUndo}
+            canRedo={sheetUndoCheckpoints.canRedo}
+            undoCount={sheetUndoCheckpoints.undoCount}
+            redoCount={sheetUndoCheckpoints.redoCount}
+            checkpoints={sheetUndoCheckpoints.checkpoints}
+            onUndo={sheetUndoCheckpoints.handleUndo}
+            onRedo={sheetUndoCheckpoints.handleRedo}
+            onCreateCheckpoint={sheetUndoCheckpoints.createCheckpoint}
+            onRestoreCheckpoint={sheetUndoCheckpoints.restoreCheckpoint}
+            onDeleteCheckpoint={sheetUndoCheckpoints.deleteCheckpoint}
+            disabled={isLocked}
+          />
+
+          <button
+            type="button"
+            onClick={() => setPrintDossierOpen(true)}
+            title="Open high-contrast Printable / PDF CORPS character dossier"
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] text-xs font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)]"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print / PDF</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -4335,6 +4485,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       })()}
 
       {/* ── SYSTEM CONVERTER MODAL (CORPS -> EABA, Conversions 1 p. 1.1) ── */}
+      <CorpsPrintDossierModal
+        open={printDossierOpen}
+        onClose={() => setPrintDossierOpen(false)}
+        character={character}
+        derived={derived}
+        portraitCloudScope={
+          user?.uid && activeRecordId
+            ? { kind: 'user', uid: user.uid, charId: activeRecordId }
+            : undefined
+        }
+      />
+
       <SystemConverterModal
         open={converterModalOpen}
         onClose={() => setConverterModalOpen(false)}
@@ -8218,8 +8380,49 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                       )}
                       {corpsEffRecHltLtRaw <= 0 && (
-                        <div className="text-[10px] text-[var(--danger)]">
-                          CORPS p. 51/52: Effective LT recovery HLT is {corpsEffRecHltLtRaw} (≤ 0) — lethal wounds cannot heal naturally.
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-1.5 py-1 border border-[var(--danger)]/50 bg-[var(--danger)]/10 text-[10px] text-[var(--danger)]">
+                          <span>
+                            CORPS p. 51/52: Effective LT recovery HLT is <strong>{corpsEffRecHltLtRaw}</strong> (≤ 0) — lethal wounds{' '}
+                            {corpsEffRecHltLtRaw < 0 ? 'worsen (largest injury first).' : 'cannot heal naturally.'}
+                          </span>
+                          {corpsEffRecHltLtRaw < 0 && corpsTotalLtDmg > 0 && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleApplyCorpsWorsening('1pt')}
+                                title={`Apply +1 LT worsening to largest lethal injury (${formatRateDays(30 / Math.abs(corpsEffRecHltLtRaw))})`}
+                                className="px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--danger)] text-white font-mono-num font-bold cursor-pointer hover:opacity-90"
+                              >
+                                Worsen +1 LT ({formatRateDays(30 / Math.abs(corpsEffRecHltLtRaw))})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleApplyCorpsWorsening('30days')}
+                                title={`Apply +${Math.abs(corpsEffRecHltLtRaw)} LT worsening over 30 days (CORPS p. 52)`}
+                                className="px-1.5 py-0.5 border border-[var(--danger)] bg-[var(--bg-surface)] text-[var(--danger)] font-mono-num font-semibold cursor-pointer hover:bg-[var(--danger)] hover:text-white"
+                              >
+                                +30d (+{Math.abs(corpsEffRecHltLtRaw)} LT)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {(corpsDailyCareCostCr > 0 || corpsAccruedCareCostCr > 0) && (
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-1.5 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[10px] font-mono-num">
+                          <span className="text-[var(--ink-muted)]">
+                            Care Rate: <strong className="text-[var(--ink-main)]">{corpsDailyCareCostCr.toLocaleString()} Cr/d</strong>
+                            {' '}· Accrued Bill: <strong className={corpsAccruedCareCostCr > 0 ? 'text-[var(--warn)]' : 'text-[var(--ink-main)]'}>{corpsAccruedCareCostCr.toLocaleString()} Cr</strong>
+                          </span>
+                          {corpsAccruedCareCostCr > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleBillCareCostToBank}
+                              title="Deduct accrued care cost from Bank and record a Journal entry"
+                              className="px-1.5 py-0.5 border border-[var(--warn)] bg-[var(--bg-surface)] text-[var(--warn)] hover:bg-[var(--warn)] hover:text-white font-sans font-semibold cursor-pointer"
+                            >
+                              Bill to Bank (−{corpsAccruedCareCostCr.toLocaleString()} Cr)
+                            </button>
+                          )}
                         </div>
                       )}
                       <div className="flex flex-wrap items-center gap-1">
@@ -9364,6 +9567,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               : st.familiarityDisallowed
                                 ? `Aptitude-only (Lv ${st.effectiveCap}, no Fam/training)`
                                 : `Max Lv ${st.effectiveCap}`;
+                        const otherOpts = st.optionEvals.filter((ev) => ev !== st.bestOption);
                         return (
                           <div
                             key={`${st.packId}:${st.ruleId}:${idx}`}
@@ -9381,7 +9585,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 <span className="text-[var(--ink-muted)]">
                                   (Base {st.baseLimit} · {st.allOrNothing ? 'All-or-Nothing' : 'Gradual +1/pt'}
                                   {st.bestOption
-                                    ? ` · ${st.bestOption.earnedPoints}/${st.bestOption.totalMaxPoints} exemption pts`
+                                    ? ` · Using "${st.bestOption.option.name || 'Option 1'}" (${st.bestOption.earnedPoints}/${st.bestOption.totalMaxPoints} pts)`
+                                    : ''}
+                                  {st.optionEvals.length > 1
+                                    ? ` · Best of ${st.optionEvals.length} options, only 1 applies`
                                     : ''}
                                   )
                                 </span>
@@ -9396,6 +9603,26 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             {st.missingDetails.length > 0 && st.effectiveCap < 99 && (
                               <div className="text-[10px] text-[var(--ink-muted)] mt-0.5">
                                 Needed to unlock further: {st.missingDetails.join(' · ')}
+                              </div>
+                            )}
+                            {otherOpts.length > 0 && (
+                              <div className="mt-1 pt-1 border-t border-[var(--border-line)]/60 space-y-0.5 text-[10px] text-[var(--ink-muted)]">
+                                {otherOpts.map((alt, aIdx) => {
+                                  const altCap = alt.effectiveCap >= 99 ? 'Unlocked' : `Max Lv ${alt.effectiveCap}`;
+                                  const altMissing = alt.itemEvals
+                                    .filter((ie) => !ie.met && ie.missingText)
+                                    .map((ie) => ie.missingText);
+                                  return (
+                                    <div key={alt.option.id || aIdx}>
+                                      <span className="font-semibold">OR &ldquo;{alt.option.name || `Option ${aIdx + 2}`}&rdquo;:</span>{' '}
+                                      <span className="font-mono-num">
+                                        {alt.earnedPoints}/{alt.totalMaxPoints} pts
+                                      </span>{' '}
+                                      ({altCap})
+                                      {altMissing.length > 0 ? ` — ${altMissing.join(' · ')}` : ''}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -9415,42 +9642,65 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </span>
                       </span>
                     </div>
-                    {culturalEval.violations.map((v, idx) => (
-                      <div key={`${v.ruleId}:${v.skillId}:${v.subSkillId || ''}:${v.tertiaryId || ''}:${idx}`} className="leading-snug pl-1.5 border-l-2 border-[var(--warn)] space-y-0.5">
-                        <div>
-                          <strong>{v.skillLabel}</strong>:{' '}
-                          {v.effectiveCap === 0 ? (
-                            <>
-                              Cannot be taken without exemptions (allowed max <strong className="font-mono-num">0</strong>; currently Lv {v.currentLevel})
-                            </>
-                          ) : v.isFamiliarityViolation ? (
-                            <>
-                              Aptitude-only — Familiarity &amp; SP training disallowed without exemptions (Aptitude <strong className="font-mono-num">{v.effectiveCap}</strong>)
-                            </>
-                          ) : (
-                            <>
-                              Lv {v.currentLevel} exceeds allowed max <strong className="font-mono-num">{v.effectiveCap}</strong>
-                            </>
-                          )}{' '}
-                          (Base {v.baseLimit}
-                          {v.allOrNothing ? ' · All-or-Nothing' : ' · Gradual +1/pt'}
-                          {v.bestOption
-                            ? ` · ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} exemption pts`
-                            : ''}
-                          ). <span className="opacity-80">[{v.packName}]</span>
+                    {culturalEval.violations.map((v, idx) => {
+                      const otherOpts = v.optionEvals.filter((ev) => ev !== v.bestOption);
+                      return (
+                        <div key={`${v.ruleId}:${v.skillId}:${v.subSkillId || ''}:${v.tertiaryId || ''}:${idx}`} className="leading-snug pl-1.5 border-l-2 border-[var(--warn)] space-y-0.5">
+                          <div>
+                            <strong>{v.skillLabel}</strong>:{' '}
+                            {v.effectiveCap === 0 ? (
+                              <>
+                                Cannot be taken without exemptions (allowed max <strong className="font-mono-num">0</strong>; currently Lv {v.currentLevel})
+                              </>
+                            ) : v.isFamiliarityViolation ? (
+                              <>
+                                Aptitude-only — Familiarity &amp; SP training disallowed without exemptions (Aptitude <strong className="font-mono-num">{v.effectiveCap}</strong>)
+                              </>
+                            ) : (
+                              <>
+                                Lv {v.currentLevel} exceeds allowed max <strong className="font-mono-num">{v.effectiveCap}</strong>
+                              </>
+                            )}{' '}
+                            (Base {v.baseLimit}
+                            {v.allOrNothing ? ' · All-or-Nothing' : ' · Gradual +1/pt'}
+                            {v.bestOption
+                              ? ` · Using "${v.bestOption.option.name || 'Option 1'}" (${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} pts)`
+                              : ''}
+                            {v.optionEvals.length > 1
+                              ? ` · Best of ${v.optionEvals.length} options, only 1 applies`
+                              : ''}
+                            ). <span className="opacity-80">[{v.packName}]</span>
+                          </div>
+                          {v.earnedDetails.length > 0 && (
+                            <div className="text-[10.5px] opacity-90">
+                              ✓ Gathered: {v.earnedDetails.join('; ')}
+                            </div>
+                          )}
+                          {v.missingDetails.length > 0 && (
+                            <div className="text-[10.5px]">
+                              ✗ Missing: {v.missingDetails.join('; ')}
+                            </div>
+                          )}
+                          {otherOpts.length > 0 && (
+                            <div className="text-[10px] opacity-85 space-y-0.5 pt-0.5">
+                              {otherOpts.map((alt, aIdx) => {
+                                const altCap = alt.effectiveCap >= 99 ? 'Unlocked' : `Max Lv ${alt.effectiveCap}`;
+                                const altMissing = alt.itemEvals
+                                  .filter((ie) => !ie.met && ie.missingText)
+                                  .map((ie) => ie.missingText);
+                                return (
+                                  <div key={alt.option.id || aIdx}>
+                                    <span className="font-semibold">OR &ldquo;{alt.option.name || `Option ${aIdx + 2}`}&rdquo;:</span>{' '}
+                                    {alt.earnedPoints}/{alt.totalMaxPoints} pts ({altCap})
+                                    {altMissing.length > 0 ? ` — ${altMissing.join('; ')}` : ''}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                        {v.earnedDetails.length > 0 && (
-                          <div className="text-[10.5px] opacity-90">
-                            ✓ Gathered: {v.earnedDetails.join('; ')}
-                          </div>
-                        )}
-                        {v.missingDetails.length > 0 && (
-                          <div className="text-[10.5px]">
-                            ✗ Missing: {v.missingDetails.join('; ')}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -9664,13 +9914,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   )}
                                   {culturalEval.byKey[`p:${sk.id}`]?.length ? (() => {
                                     const v = culturalEval.byKey[`p:${sk.id}`][0];
+                                    const optInfo = v.bestOption
+                                      ? ` [Best: "${v.bestOption.option.name || 'Option 1'}" ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} pts]`
+                                      : '';
                                     return (
                                       <span
                                         className="shrink-0 inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] font-mono-num font-bold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
                                         title={
                                           v.isFamiliarityViolation
-                                            ? `Cultural Limit (${v.packName}): Aptitude-only — Familiarity & SP training disallowed without exemptions (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`
-                                            : `Cultural Limit (${v.packName}): Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`
+                                            ? `Cultural Limit (${v.packName}): Aptitude-only — Familiarity & SP training disallowed without exemptions (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
+                                            : `Cultural Limit (${v.packName}): Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
                                         }
                                       >
                                         <AlertTriangle className="w-2.5 h-2.5" />
@@ -10004,13 +10257,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       )}
                                       {culturalEval.byKey[`s:${sk.id}:${sec.id}`]?.length ? (() => {
                                         const v = culturalEval.byKey[`s:${sk.id}:${sec.id}`][0];
+                                        const optInfo = v.bestOption
+                                          ? ` [Best: "${v.bestOption.option.name || 'Option 1'}" ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} pts]`
+                                          : '';
                                         return (
                                           <span
                                             className="shrink-0 inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] font-mono-num font-bold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                                            title={`Cultural Limit (${v.packName}): Total Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`}
+                                            title={
+                                              v.isFamiliarityViolation
+                                                ? `Cultural Limit (${v.packName}): Aptitude-only — SP training disallowed without exemptions (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
+                                                : `Cultural Limit (${v.packName}): Total Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
+                                            }
                                           >
                                             <AlertTriangle className="w-2.5 h-2.5" />
-                                            ≤{v.effectiveCap}
+                                            {v.isFamiliarityViolation ? 'No Fam' : `≤${v.effectiveCap}`}
                                           </span>
                                         );
                                       })() : null}
@@ -10226,13 +10486,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         )}
                                         {culturalEval.byKey[`t:${sk.id}:${sec.id}:${ter.id}`]?.length ? (() => {
                                           const v = culturalEval.byKey[`t:${sk.id}:${sec.id}:${ter.id}`][0];
+                                          const optInfo = v.bestOption
+                                            ? ` [Best: "${v.bestOption.option.name || 'Option 1'}" ${v.bestOption.earnedPoints}/${v.bestOption.totalMaxPoints} pts]`
+                                            : '';
                                           return (
                                             <span
                                               className="shrink-0 inline-flex items-center gap-0.5 px-1 py-0 text-[9.5px] font-mono-num font-bold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                                              title={`Cultural Limit (${v.packName}): Total Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}). ${v.missingDetails.join('; ')}`}
+                                              title={
+                                                v.isFamiliarityViolation
+                                                  ? `Cultural Limit (${v.packName}): Aptitude-only — SP training disallowed without exemptions (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
+                                                  : `Cultural Limit (${v.packName}): Total Lv ${v.currentLevel} > max ${v.effectiveCap} (${v.allOrNothing ? 'All-or-Nothing' : 'Gradual'}).${optInfo} ${v.missingDetails.join('; ')}`
+                                              }
                                             >
                                               <AlertTriangle className="w-2.5 h-2.5" />
-                                              ≤{v.effectiveCap}
+                                              {v.isFamiliarityViolation ? 'No Fam' : `≤${v.effectiveCap}`}
                                             </span>
                                           );
                                         })() : null}

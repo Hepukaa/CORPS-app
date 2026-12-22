@@ -26,6 +26,7 @@ import {
   Maximize2,
   Plus,
   Printer,
+  Redo2,
   RotateCcw,
   Save,
   Settings,
@@ -36,6 +37,7 @@ import {
   Star,
   Swords,
   Trash2,
+  Undo2,
   Unlock,
   Upload,
   Users,
@@ -47,6 +49,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
+import { useSheetUndoAndCheckpoints } from './SheetCheckpointsControl';
 import {
   DEFAULT_ST_ENVIRONMENT,
   ST_ATTR_KEYS,
@@ -759,6 +762,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     }
     onChangeCharacter(updater);
   };
+
+  const stUndo = useSheetUndoAndCheckpoints<SpaceTimeCharacter>({
+    sheetKey: `st:${character.id}`,
+    currentData: character,
+    onRestoreData: (next) => onChangeCharacter(() => next),
+    summarize: (ch) => `STA loss ${ch.staminaLoss || 0} · ${(ch.skills || []).length} skills`,
+    onNotify,
+  });
 
   const showTempCopied = (tag: string, msg: string) => {
     setCopiedBanner(tag);
@@ -2521,6 +2532,28 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <History className="w-3 h-3" />
                 Rolls ({(character.rollHistory || []).length})
               </button>
+
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!stUndo.canUndo}
+                  onClick={stUndo.handleUndo}
+                  title={stUndo.canUndo ? `Undo last sheet change (${stUndo.undoCount})` : 'Nothing to undo yet'}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  disabled={!stUndo.canRedo}
+                  onClick={stUndo.handleRedo}
+                  title={stUndo.canRedo ? `Redo (${stUndo.redoCount})` : 'Nothing to redo'}
+                  className="inline-flex items-center px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                >
+                  <Redo2 className="w-3 h-3" />
+                </button>
+              </div>
 
               <button
                 type="button"

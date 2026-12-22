@@ -174,12 +174,12 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function hasExactKeys(data, fields) {
+      return data.keys().hasOnly(fields) && data.size() == fields.size();
+    }
+
     function isValidBuild(data, userId, buildId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'name', 'category', 'subTab', 'folder',
-        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'name', 'category', 'subTab', 'folder',
         'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
       ]) &&
@@ -234,10 +234,7 @@ service cloud.firestore {
     }
 
     function isValidNpcEncounter(data, userId, encId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'name', 'notes', 'entriesJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'name', 'notes', 'entriesJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -276,10 +273,7 @@ service cloud.firestore {
     }
 
     function isValidCharacterMedia(data, userId, charId, mediaId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -296,10 +290,7 @@ service cloud.firestore {
     }
 
     function isValidSubscription(data, userId, subId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'kind', 'code', 'title', 'ownerName', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'kind', 'code', 'title', 'ownerName', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -316,11 +307,7 @@ service cloud.firestore {
     }
 
     function isValidShare(data, shareCode) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'ownerName', 'title', 'description',
-        'scope', 'folder', 'active', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'ownerName', 'title', 'description',
         'scope', 'folder', 'active', 'createdAt', 'updatedAt'
       ]) &&
@@ -339,11 +326,7 @@ service cloud.firestore {
     }
 
     function isValidSharedItem(data, shareCode, buildId) {
-      return data.keys().hasAll([
-        'id', 'shareId', 'ownerId', 'name', 'category', 'subTab', 'folder',
-        'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'shareId', 'ownerId', 'name', 'category', 'subTab', 'folder',
         'notes', 'tl', 'summary', 'payload', 'imageData', 'createdAt', 'updatedAt'
       ]) &&
@@ -368,11 +351,7 @@ service cloud.firestore {
     }
 
     function isValidCharShare(data, shareCode) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'ownerName', 'title', 'description',
-        'scope', 'folder', 'targetCharId', 'active', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'ownerName', 'title', 'description',
         'scope', 'folder', 'targetCharId', 'active', 'createdAt', 'updatedAt'
       ]) &&
@@ -392,11 +371,7 @@ service cloud.firestore {
     }
 
     function isValidCharShareItem(data, shareCode, charId) {
-      return data.keys().hasAll([
-        'id', 'shareId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
-        'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'shareId', 'ownerId', 'ownerName', 'name', 'occupation', 'age',
         'folder', 'presencePrivacy', 'payloadJson', 'createdAt', 'updatedAt'
       ]) &&
@@ -418,10 +393,7 @@ service cloud.firestore {
     }
 
     function isValidCharShareMedia(data, shareCode, charId, mediaId) {
-      return data.keys().hasAll([
-        'id', 'shareId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'shareId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -439,10 +411,7 @@ service cloud.firestore {
     }
 
     function isValidCharSharePresence(data, shareCode, viewerKey) {
-      return data.keys().hasAll([
-        'id', 'shareId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'shareId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -483,10 +452,7 @@ service cloud.firestore {
     }
 
     function isValidCustomSkillTree(data, userId, treeId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -502,10 +468,7 @@ service cloud.firestore {
     }
 
     function isValidPartySkillTree(data, partyCode, treeId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'description', 'skillsJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -522,10 +485,7 @@ service cloud.firestore {
     }
 
     function isValidCulturalLimitPack(data, userId, packId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -542,10 +502,7 @@ service cloud.firestore {
     }
 
     function isValidPartyCulturalLimitPack(data, partyCode, packId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'folder', 'description', 'rulesJson', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -563,11 +520,7 @@ service cloud.firestore {
     }
 
     function isValidDutyPackage(data, userId, pkgId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'name', 'organization', 'folder', 'description',
-        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'name', 'organization', 'folder', 'description',
         'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
       ]) &&
@@ -589,11 +542,7 @@ service cloud.firestore {
     }
 
     function isValidPartyDutyPackage(data, partyCode, pkgId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'ownerId', 'ownerName', 'name', 'organization', 'folder', 'description',
-        'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'ownerId', 'ownerName', 'name', 'organization', 'folder', 'description',
         'apCost', 'spCost', 'entriesJson', 'extraNotes', 'createdAt', 'updatedAt'
       ]) &&
@@ -637,12 +586,7 @@ service cloud.firestore {
     }
 
     function isValidPartySharedItem(data, partyCode, itemId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'ownerId', 'ownerName', 'folder', 'kind', 'sourceBuildId',
-        'name', 'category', 'subTab', 'tl', 'summaryJson', 'notes', 'payloadJson',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'ownerId', 'ownerName', 'folder', 'kind', 'sourceBuildId',
         'name', 'category', 'subTab', 'tl', 'summaryJson', 'notes', 'payloadJson',
         'createdAt', 'updatedAt'
@@ -710,10 +654,7 @@ service cloud.firestore {
     }
 
     function isValidPartyMemberMedia(data, partyCode, charId, mediaId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'ownerId', 'charId', 'imageData', 'mediaType', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -731,11 +672,7 @@ service cloud.firestore {
     }
 
     function isValidPartyStashItem(data, partyCode, itemId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'addedByUid', 'addedByName', 'name', 'qty',
-        'unitCostCr', 'unitMassKg', 'category', 'notes', 'itemJson', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'addedByUid', 'addedByName', 'name', 'qty',
         'unitCostCr', 'unitMassKg', 'category', 'notes', 'itemJson', 'createdAt', 'updatedAt'
       ]) &&
@@ -757,10 +694,7 @@ service cloud.firestore {
     }
 
     function isValidPartyPresence(data, partyCode, uid) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'uid', 'displayName', 'charId', 'state', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -777,10 +711,7 @@ service cloud.firestore {
     }
 
     function isValidPartyParticipant(data, partyCode, uid) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'uid', 'displayName', 'avatarData', 'role', 'joinedAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'uid', 'displayName', 'avatarData', 'role', 'joinedAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -798,12 +729,7 @@ service cloud.firestore {
     }
 
     function isValidPartyCarry(data, partyCode, carryId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'carrierUid', 'carrierName', 'carrierCharId', 'carrierCharName',
-        'targetUid', 'targetCharId', 'targetCharName', 'carryBody', 'bodyMassKg',
-        'itemIds', 'itemsJson', 'totalCarriedMassKg', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'carrierUid', 'carrierName', 'carrierCharId', 'carrierCharName',
         'targetUid', 'targetCharId', 'targetCharName', 'carryBody', 'bodyMassKg',
         'itemIds', 'itemsJson', 'totalCarriedMassKg', 'createdAt', 'updatedAt'
@@ -856,10 +782,7 @@ service cloud.firestore {
     }
 
     function isValidPartyNote(data, partyCode, noteId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'targetCharId', 'authorUid', 'authorName', 'visibility', 'text', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'targetCharId', 'authorUid', 'authorName', 'visibility', 'text', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -877,13 +800,7 @@ service cloud.firestore {
     }
 
     function isValidPartyActionRequest(data, partyCode, reqId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'actionType', 'requesterUid', 'requesterName',
-        'requesterCharId', 'requesterCharName', 'targetUid', 'targetCharId',
-        'targetCharName', 'skillName', 'skillLevel', 'customMessage',
-        'payloadJson', 'status', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'actionType', 'requesterUid', 'requesterName',
         'requesterCharId', 'requesterCharName', 'targetUid', 'targetCharId',
         'targetCharName', 'skillName', 'skillLevel', 'customMessage',
@@ -893,7 +810,7 @@ service cloud.firestore {
       data.id == reqId &&
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
-      data.actionType is string && data.actionType in ['carry', 'bandage', 'stitch', 'first_aid', 'damage'] &&
+      data.actionType is string && data.actionType in ['carry', 'bandage', 'stitch', 'first_aid', 'damage', 'downtime_rest'] &&
       isValidId(data.requesterUid) &&
       data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 64 &&
       data.requesterCharId is string && data.requesterCharId.size() <= 64 &&
@@ -907,6 +824,61 @@ service cloud.firestore {
       data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 300000 &&
       data.status is string && data.status in ['pending', 'approved', 'declined', 'applied', 'undone'] &&
       data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyCombatState(data, partyCode, docId) {
+      return docId == 'current' &&
+      hasExactKeys(data, [
+        'id', 'partyId', 'active', 'round', 'turnIndex',
+        'announceInChat', 'combatants', 'updatedByUid', 'updatedByName', 'updatedAt'
+      ]) &&
+      data.id == 'current' &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      data.active is bool &&
+      data.round is number && data.round >= 1 && data.round <= 9999 &&
+      data.turnIndex is number && data.turnIndex >= 0 && data.turnIndex <= 60 &&
+      data.announceInChat is bool &&
+      data.combatants is list && data.combatants.size() <= 60 &&
+      (data.combatants.size() == 0 || data.combatants[0] is map) &&
+      isValidId(data.updatedByUid) &&
+      data.updatedByUid == request.auth.uid &&
+      data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 64 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPartyHandout(data, partyCode, handoutId) {
+      return hasExactKeys(data, [
+        'id', 'partyId', 'authorUid', 'authorName', 'title',
+        'category', 'body', 'imageData', 'pinned', 'visibility', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidDocId(data.id) &&
+      data.id == handoutId &&
+      isValidShareCode(data.partyId) &&
+      data.partyId == partyCode &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 64 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.category is string && data.category in ['clue', 'map', 'rules', 'faction', 'briefing'] &&
+      data.body is string && data.body.size() <= 4000 &&
+      data.imageData is string && data.imageData.size() <= 120000 &&
+      data.pinned is bool &&
+      data.visibility is string && data.visibility in ['party', 'gm_only'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserReadMarkers(data, userId, docId) {
+      return docId == 'read_markers' &&
+      hasExactKeys(data, [
+        'id', 'ownerId', 'lastSeenDmMs', 'lastSeenPartyChatByParty', 'updatedAt'
+      ]) &&
+      data.id == 'read_markers' &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.lastSeenDmMs is number && data.lastSeenDmMs >= 0 && data.lastSeenDmMs <= 9999999999999 &&
+      data.lastSeenPartyChatByParty is map && data.lastSeenPartyChatByParty.size() <= 50 &&
       data.updatedAt is timestamp;
     }
 
@@ -940,10 +912,7 @@ service cloud.firestore {
     }
 
     function isValidPartyMapCursor(data, partyCode, mapId, uid) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'mapId', 'uid', 'displayName', 'color', 'x', 'y', 'q', 'r', 'active', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'mapId', 'uid', 'displayName', 'color', 'x', 'y', 'q', 'r', 'active', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -966,13 +935,7 @@ service cloud.firestore {
     }
 
     function isValidPartySplitPurchase(data, partyCode, purchaseId) {
-      return data.keys().hasAll([
-        'id', 'partyId', 'createdByUid', 'createdByName', 'itemName', 'totalCostCr',
-        'unitMassKg', 'category', 'notes', 'itemJson', 'deliveryTarget',
-        'recipientCharId', 'recipientCharName', 'contributionsJson', 'status',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'partyId', 'createdByUid', 'createdByName', 'itemName', 'totalCostCr',
         'unitMassKg', 'category', 'notes', 'itemJson', 'deliveryTarget',
         'recipientCharId', 'recipientCharName', 'contributionsJson', 'status',
@@ -1000,10 +963,7 @@ service cloud.firestore {
     }
 
     function isValidUserPublicKey(data, uid) {
-      return data.keys().hasAll([
-        'id', 'displayName', 'publicKeyJwk', 'fingerprint', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'displayName', 'publicKeyJwk', 'fingerprint', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -1016,10 +976,7 @@ service cloud.firestore {
     }
 
     function isValidDmThread(data, threadId) {
-      return data.keys().hasAll([
-        'id', 'participants', 'p0Uid', 'p1Uid', 'p0Name', 'p1Name', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'participants', 'p0Uid', 'p1Uid', 'p0Name', 'p1Name', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -1076,10 +1033,7 @@ service cloud.firestore {
     }
 
     function isValidUserProfile(data, uid) {
-      return data.keys().hasAll([
-        'id', 'displayName', 'about', 'avatarData', 'discordId', 'discordUsername', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'displayName', 'about', 'avatarData', 'discordId', 'discordUsername', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -1094,10 +1048,7 @@ service cloud.firestore {
     }
 
     function isValidBlockedUser(data, userId, blockedUid) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'blockedUid', 'blockedName', 'createdAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'blockedUid', 'blockedName', 'createdAt'
       ]) &&
       isValidId(data.id) &&
@@ -1113,10 +1064,7 @@ service cloud.firestore {
     }
 
     function isValidFriendRequest(data, reqId) {
-      return data.keys().hasAll([
-        'id', 'participants', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'participants', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -1139,10 +1087,7 @@ service cloud.firestore {
     }
 
     function isValidPartyInvite(data, inviteId) {
-      return data.keys().hasAll([
-        'id', 'participants', 'partyCode', 'partyName', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'participants', 'partyCode', 'partyName', 'fromUid', 'fromName', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -1171,10 +1116,7 @@ service cloud.firestore {
     }
 
     function isValidUserDiscordConfig(data, userId, configId) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'linkKey', 'discordId', 'discordUsername', 'syncedCount', 'createdAt', 'updatedAt'
       ]) &&
       isValidDocId(data.id) &&
@@ -1191,10 +1133,7 @@ service cloud.firestore {
     }
 
     function isValidDiscordBotLink(data, linkKey) {
-      return data.keys().hasAll([
-        'id', 'ownerId', 'discordUsername', 'active', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'ownerId', 'discordUsername', 'active', 'createdAt', 'updatedAt'
       ]) &&
       isValidDiscordLinkKey(data.id) &&
@@ -1237,12 +1176,7 @@ service cloud.firestore {
     }
 
     function isValidDiscordBotBuild(data, linkKey, buildId) {
-      return data.keys().hasAll([
-        'id', 'linkKey', 'ownerId', 'name', 'category', 'subTab', 'tl',
-        'dv', 'init', 'rm', 'av', 'massKg', 'size', 'costCr', 'notes', 'equipJson',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'linkKey', 'ownerId', 'name', 'category', 'subTab', 'tl',
         'dv', 'init', 'rm', 'av', 'massKg', 'size', 'costCr', 'notes', 'equipJson',
         'createdAt', 'updatedAt'
@@ -1271,11 +1205,7 @@ service cloud.firestore {
     }
 
     function isValidDiscordChannelDefault(data, linkKey, channelId) {
-      return data.keys().hasAll([
-        'id', 'linkKey', 'ownerId', 'discordUserId', 'channelId', 'charId', 'selectedAtMs',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'linkKey', 'ownerId', 'discordUserId', 'channelId', 'charId', 'selectedAtMs',
         'createdAt', 'updatedAt'
       ]) &&
@@ -1366,8 +1296,8 @@ service cloud.firestore {
             ('carryPolicy' in getPartyMember(partyCode, targetCharId) && getPartyMember(partyCode, targetCharId).carryPolicy != 'deny') ||
             (!('carryPolicy' in getPartyMember(partyCode, targetCharId)) && (!('allowCarry' in getPartyMember(partyCode, targetCharId)) || getPartyMember(partyCode, targetCharId).allowCarry == true))
           )) ||
-          (actionType == 'damage') ||
-          (actionType != 'carry' && actionType != 'damage' && (
+          (actionType == 'damage' || actionType == 'downtime_rest') ||
+          (actionType != 'carry' && actionType != 'damage' && actionType != 'downtime_rest' && (
             !('medicalPolicy' in getPartyMember(partyCode, targetCharId)) ||
             getPartyMember(partyCode, targetCharId).medicalPolicy != 'deny'
           ))
@@ -1396,13 +1326,7 @@ service cloud.firestore {
     }
 
     function isValidAdminAccount(data, uid) {
-      return data.keys().hasAll([
-        'uid', 'email', 'displayName', 'preset', 'active',
-        'canViewAccounts', 'canWarnUsers', 'canTimeoutMessages',
-        'canBanSocial', 'canBanCloudUploads', 'canInspectFiles', 'canEditFiles',
-        'notes', 'grantedByUid', 'grantedByEmail', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'uid', 'email', 'displayName', 'preset', 'active',
         'canViewAccounts', 'canWarnUsers', 'canTimeoutMessages',
         'canBanSocial', 'canBanCloudUploads', 'canInspectFiles', 'canEditFiles',
@@ -1429,10 +1353,7 @@ service cloud.firestore {
     }
 
     function isValidUserDirectoryEntry(data, uid) {
-      return data.keys().hasAll([
-        'uid', 'email', 'displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'uid', 'email', 'displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
@@ -1489,11 +1410,7 @@ service cloud.firestore {
     }
 
     function isValidCloudLimitsConfig(data) {
-      return data.keys().hasAll([
-        'softLimitKb', 'hardLimitKb', 'enforceHardLock', 'alertMessage', 'resetNote',
-        'updatedByUid', 'updatedByName', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'softLimitKb', 'hardLimitKb', 'enforceHardLock', 'alertMessage', 'resetNote',
         'updatedByUid', 'updatedByName', 'updatedAt'
       ]) &&
@@ -1509,10 +1426,7 @@ service cloud.firestore {
     }
 
     function isValidAnnouncementConfig(data) {
-      return data.keys().hasAll([
-        'enabled', 'severity', 'title', 'message', 'updatedByUid', 'updatedByName', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'enabled', 'severity', 'title', 'message', 'updatedByUid', 'updatedByName', 'updatedAt'
       ]) &&
       data.enabled is bool &&
@@ -1526,11 +1440,7 @@ service cloud.firestore {
     }
 
     function isValidSystemAnnouncement(data, announcementId) {
-      return data.keys().hasAll([
-        'id', 'severity', 'title', 'message', 'active',
-        'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'severity', 'title', 'message', 'active',
         'authorUid', 'authorName', 'authorRole', 'createdAt', 'updatedAt'
       ]) &&
@@ -1548,11 +1458,7 @@ service cloud.firestore {
     }
 
     function isValidUserStorageUsage(data, uid) {
-      return data.keys().hasAll([
-        'uid', 'totalBytes', 'charactersBytes', 'buildsBytes', 'mapsBytes',
-        'docCount', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'uid', 'totalBytes', 'charactersBytes', 'buildsBytes', 'mapsBytes',
         'docCount', 'updatedAt'
       ]) &&
@@ -1567,11 +1473,7 @@ service cloud.firestore {
     }
 
     function isValidAdminAuditLog(data, logId) {
-      return data.keys().hasAll([
-        'id', 'actorUid', 'actorName', 'actorRole', 'action',
-        'targetUid', 'targetName', 'summary', 'createdAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'actorUid', 'actorName', 'actorRole', 'action',
         'targetUid', 'targetName', 'summary', 'createdAt'
       ]) &&
@@ -1588,12 +1490,7 @@ service cloud.firestore {
     }
 
     function isValidUserWarning(data, warningId) {
-      return data.keys().hasAll([
-        'id', 'targetUid', 'targetName', 'targetEmail', 'authorUid', 'authorName',
-        'authorRole', 'severity', 'reason', 'status', 'reviewedByUid', 'reviewedByName',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
+      return hasExactKeys(data, [
         'id', 'targetUid', 'targetName', 'targetEmail', 'authorUid', 'authorName',
         'authorRole', 'severity', 'reason', 'status', 'reviewedByUid', 'reviewedByName',
         'createdAt', 'updatedAt'
@@ -2104,6 +2001,30 @@ service cloud.firestore {
       allow delete: if isValidId(userId)
         && isValidDocId(pkgId)
         && ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || canAdminEditFiles());
+    }
+
+    // Private per-user cross-device notification read watermarks
+    match /users/{userId}/notification_state/{docId} {
+      allow get: if isValidId(userId) && docId == 'read_markers' && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserReadMarkers(incoming(), userId, docId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && existing().ownerId == request.auth.uid
+        && isValidUserReadMarkers(incoming(), userId, docId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Advance user read watermark timestamps
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastSeenDmMs', 'lastSeenPartyChatByParty', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId) && docId == 'read_markers';
     }
 
     // Live-updating shared campaign folders & shared libraries (zero PII)
@@ -2878,7 +2799,7 @@ service cloud.firestore {
           && targetAllowsActionRequest(partyCode, incoming().targetCharId, incoming().actionType)
           && (
             incoming().status == 'pending' ||
-            (incoming().status == 'applied' && incoming().actionType != 'carry' && incoming().actionType != 'damage' && targetAllowsDirectMedical(partyCode, incoming().targetCharId))
+            (incoming().status == 'applied' && incoming().actionType != 'carry' && incoming().actionType != 'damage' && incoming().actionType != 'downtime_rest' && targetAllowsDirectMedical(partyCode, incoming().targetCharId))
           )
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -3203,6 +3124,103 @@ service cloud.firestore {
           && isValidDocId(logId)
           && (
             existing().actorUid == request.auth.uid ||
+            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+          );
+      }
+
+      // Live Initiative & Combat Turn Tracker (/parties/{partyCode}/combat_state/current)
+      match /combat_state/{docId} {
+        allow get: if isValidShareCode(partyCode)
+          && docId == 'current'
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || existing().partyId == partyCode);
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidPartyCombatState(incoming(), partyCode, docId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidPartyCombatState(incoming(), partyCode, docId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Step round/turn, roll initiative, or update combatants list
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'active', 'round', 'turnIndex', 'announceInChat', 'combatants',
+              'updatedByUid', 'updatedByName', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && docId == 'current'
+          && partyExists(partyCode)
+          && getParty(partyCode).ownerId == request.auth.uid;
+      }
+
+      // Party Handouts & Shared Notes Board (/parties/{partyCode}/handouts/{handoutId})
+      match /handouts/{handoutId} {
+        allow get: if isValidShareCode(partyCode)
+          && isValidDocId(handoutId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && (resource == null || (
+            existing().partyId == partyCode &&
+            (existing().visibility == 'party' || (isSignedIn() && existing().authorUid == request.auth.uid))
+          ));
+        allow list: if isValidShareCode(partyCode)
+          && resource.data.partyId == partyCode
+          && (
+            resource.data.visibility == 'party' ||
+            (isSignedIn() && resource.data.authorUid == request.auth.uid)
+          )
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+        allow create: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(handoutId)
+          && isValidPartyHandout(incoming(), partyCode, handoutId)
+          && incoming().authorUid == request.auth.uid
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(handoutId)
+          && isValidPartyHandout(incoming(), partyCode, handoutId)
+          && partyExists(partyCode)
+          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && (
+            existing().authorUid == request.auth.uid ||
+            getParty(partyCode).ownerId == request.auth.uid
+          )
+          && incoming().id == existing().id
+          && incoming().partyId == existing().partyId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Author or Party GM updates handout content, pin, or visibility
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'title', 'category', 'body', 'imageData',
+              'pinned', 'visibility', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(handoutId)
+          && (
+            existing().authorUid == request.auth.uid ||
             (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
           );
       }

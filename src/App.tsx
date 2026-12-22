@@ -118,6 +118,7 @@ import {
   HitLocKey,
   applyCorpsHitToLocation,
   calcCharacter,
+  getHitLocImpMod,
   makeDefaultCharacter,
   normalizeTraitCostMod,
   parseToughnessAndPainTraits,
@@ -232,6 +233,8 @@ import {
   PartyCarryRecord,
   PartyChatMessage,
   PartyCollection,
+  PartyCombatTrackerState,
+  PartyHandoutRecord,
   PartyInviteRecord,
   PresenceActivityState,
   SavedBuild,
@@ -241,6 +244,7 @@ import {
   SharedCharacterSnapshot,
   SharedCollection,
   UserProfileRecord,
+  UserReadMarkers,
   addPartyActivityLog,
   charMatchesCharShare,
   clearCharSharePresence,
@@ -318,6 +322,7 @@ import {
   saveCloudNpcEncounter,
   saveCloudSkillTree,
   saveCloudSpaceTimeChar,
+  saveUserReadMarkers,
   saveUserSubscription,
   sendPartyChatMessage,
   setPartyCampaignActive,
@@ -333,11 +338,14 @@ import {
   subscribeToPartyActivityLogs,
   subscribeToPartyCarries,
   subscribeToPartyChat,
+  subscribeToPartyCombatState,
   subscribeToPartyCulturalLimits,
   subscribeToPartyDutyPackages,
+  subscribeToPartyHandouts,
   subscribeToPartyInvites,
   subscribeToPartySkillTrees,
   subscribeToSingleSharedCharacter,
+  subscribeToUserReadMarkers,
   subscribeUserSubscriptions,
   syncBuildToMyShares,
   syncCharacterToMySharesAndParties,
@@ -398,6 +406,7 @@ import {
   STHitSector,
   STSpecialAmmo,
   STWeaponEffect,
+  advanceSpaceTimeGlobalTime,
   applySpaceTimeHitToCharacter,
   resolveIncomingHit,
   revertSpaceTimeHitEntry,
@@ -1282,6 +1291,8 @@ function WorkbenchApp() {
   const [activePartyChatMessages, setActivePartyChatMessages] = useState<PartyChatMessage[]>([]);
   const [activePartyActionRequests, setActivePartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [activePartyActivityLogs, setActivePartyActivityLogs] = useState<PartyActivityLog[]>([]);
+  const [activePartyCombatState, setActivePartyCombatState] = useState<PartyCombatTrackerState | null>(null);
+  const [activePartyHandouts, setActivePartyHandouts] = useState<PartyHandoutRecord[]>([]);
 
   // Custom Skill Trees (Local + Cloud + Active Party)
   const [localSkillTrees, setLocalSkillTrees] = useState<CustomSkillTree[]>(() =>
@@ -1366,9 +1377,10 @@ function WorkbenchApp() {
     [charTabs]
   );
 
-  // Unread tracking for DMs, Party Chat, and Incoming Requests (with audible pings)
+  // Unread tracking for DMs, Party Chat, @Mentions, and Incoming Requests (with cross-device Firestore sync & audible pings)
   const [dmUnreadCount, setDmUnreadCount] = useState(0);
   const [partyChatUnreadCount, setPartyChatUnreadCount] = useState(0);
+  const [partyMentionUnreadCount, setPartyMentionUnreadCount] = useState(0);
   const lastSeenDmMsRef = useRef<number>((() => {
     try {
       return Number(localStorage.getItem('corps_last_seen_dm_ms_v1') || '0') || Date.now();
@@ -1383,10 +1395,24 @@ function WorkbenchApp() {
       return Date.now();
     }
   })());
+  const lastSeenPartyChatByPartyRef = useRef<Record<string, number>>((() => {
+    try {
+      const raw = localStorage.getItem('corps_last_seen_pchat_map_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, number>;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  })());
+  const readMarkerSyncTimerRef = useRef<number | null>(null);
   const dmThreadsHydratedRef = useRef(false);
   const lastDmPingMsRef = useRef(0);
   const partyChatHydratedRef = useRef(false);
   const lastPartyChatPingMsRef = useRef(0);
+  const lastMentionPingMsRef = useRef(0);
   const actionReqsHydratedRef = useRef(false);
   const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
   const reconciledReqIdsRef = useRef<Set<string>>((() => {
@@ -2574,6 +2600,78 @@ function WorkbenchApp() {
     };
   }, [user?.uid, user?.displayName, user?.email]);
 
+  const persistReadMarkers = (patch: { dmMs?: number; partyCode?: string; partyMs?: number }) => {
+    if (patch.dmMs && patch.dmMs > lastSeenDmMsRef.current) {
+      lastSeenDmMsRef.current = patch.dmMs;
+      try {
+        localStorage.setItem('corps_last_seen_dm_ms_v1', String(patch.dmMs));
+      } catch {
+        // ignore
+      }
+    }
+    if (patch.partyCode && patch.partyMs) {
+      const prev = lastSeenPartyChatByPartyRef.current[patch.partyCode] || 0;
+      if (patch.partyMs > prev) {
+        lastSeenPartyChatByPartyRef.current = {
+          ...lastSeenPartyChatByPartyRef.current,
+          [patch.partyCode]: patch.partyMs,
+        };
+        lastSeenPartyChatMsRef.current = Math.max(lastSeenPartyChatMsRef.current, patch.partyMs);
+        try {
+          localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
+          localStorage.setItem(
+            'corps_last_seen_pchat_map_v1',
+            JSON.stringify(lastSeenPartyChatByPartyRef.current)
+          );
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (!user?.uid) return;
+    if (readMarkerSyncTimerRef.current) window.clearTimeout(readMarkerSyncTimerRef.current);
+    const uid = user.uid;
+    readMarkerSyncTimerRef.current = window.setTimeout(() => {
+      void saveUserReadMarkers(uid, {
+        lastSeenDmMs: lastSeenDmMsRef.current,
+        lastSeenPartyChatByParty: lastSeenPartyChatByPartyRef.current,
+      }).catch(() => {});
+    }, 800);
+  };
+
+  // Cross-device read watermarks sync from Firestore (/users/{uid}/notification_state/read_markers)
+  useEffect(() => {
+    if (!user?.uid) return;
+    const unsub = subscribeToUserReadMarkers(user.uid, (markers) => {
+      if (!markers) return;
+      if (markers.lastSeenDmMs > lastSeenDmMsRef.current) {
+        lastSeenDmMsRef.current = markers.lastSeenDmMs;
+        try {
+          localStorage.setItem('corps_last_seen_dm_ms_v1', String(markers.lastSeenDmMs));
+        } catch {
+          // ignore
+        }
+      }
+      const mergedMap = { ...lastSeenPartyChatByPartyRef.current };
+      let changed = false;
+      for (const [pCode, ts] of Object.entries(markers.lastSeenPartyChatByParty || {})) {
+        if (ts > (mergedMap[pCode] || 0)) {
+          mergedMap[pCode] = ts;
+          changed = true;
+        }
+      }
+      if (changed) {
+        lastSeenPartyChatByPartyRef.current = mergedMap;
+        try {
+          localStorage.setItem('corps_last_seen_pchat_map_v1', JSON.stringify(mergedMap));
+        } catch {
+          // ignore
+        }
+      }
+    });
+    return () => unsub();
+  }, [user?.uid]);
+
   // Global E2E DM threads watcher for header unread count & audible notification ping
   useEffect(() => {
     if (!user?.uid) {
@@ -2584,12 +2682,7 @@ function WorkbenchApp() {
     dmThreadsHydratedRef.current = false;
     const unsub = subscribeMyDmThreads(user.uid, (threads) => {
       if (sidebarOpen && sidebarPanel === 'dm') {
-        lastSeenDmMsRef.current = Date.now();
-        try {
-          localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
-        } catch {
-          // ignore
-        }
+        persistReadMarkers({ dmMs: Date.now() });
         setDmUnreadCount(0);
         dmThreadsHydratedRef.current = true;
         return;
@@ -2608,7 +2701,39 @@ function WorkbenchApp() {
     return () => unsub();
   }, [user?.uid, sidebarOpen, sidebarPanel]);
 
-  // Subscribe to active party's live meta, members, presence, carries, chat, skill trees, activity logs & action requests
+  const myChatMentionTerms = useMemo<string[]>(() => {
+    const terms: string[] = [];
+    const add = (raw?: string | null) => {
+      if (!raw) return;
+      const clean = raw
+        .trim()
+        .replace(/[^A-Za-z0-9_.\s-]/g, '')
+        .replace(/\s+/g, '_')
+        .toLowerCase();
+      if (clean.length >= 2) terms.push(clean);
+      const first = raw.trim().split(/\s+/)[0]?.replace(/[^A-Za-z0-9_.-]/g, '').toLowerCase();
+      if (first && first.length >= 2 && first !== clean) terms.push(first);
+    };
+    add(myProfile?.displayName);
+    add(user?.displayName);
+    add(user?.email?.split('@')[0]);
+    if (user?.uid && activePartyMeta?.ownerId === user.uid) terms.push('gm');
+    for (const m of activePartyMembers) {
+      if (m.ownerId === user?.uid) add(m.name);
+    }
+    return Array.from(new Set(terms));
+  }, [myProfile?.displayName, user?.displayName, user?.email, user?.uid, activePartyMeta?.ownerId, activePartyMembers]);
+
+  const myChatMentionTermsRef = useRef<string[]>([]);
+  myChatMentionTermsRef.current = myChatMentionTerms;
+
+  const isMyCombatTurn = useMemo(() => {
+    if (!user?.uid || !activePartyCombatState?.active) return false;
+    const active = activePartyCombatState.combatants[activePartyCombatState.turnIndex];
+    return Boolean(active && active.ownerUid && active.ownerUid === user.uid);
+  }, [user?.uid, activePartyCombatState]);
+
+  // Subscribe to active party's live meta, members, presence, carries, chat, combat, handouts, skill trees, activity logs & action requests
   useEffect(() => {
     if (!activePartyCode) {
       setActivePartyMeta(null);
@@ -2619,10 +2744,13 @@ function WorkbenchApp() {
       setActivePartyChatMessages([]);
       setActivePartyActionRequests([]);
       setActivePartyActivityLogs([]);
+      setActivePartyCombatState(null);
+      setActivePartyHandouts([]);
       setPartySkillTrees([]);
       setPartyCulturalLimits([]);
       setPartyDutyPackages([]);
       setPartyChatUnreadCount(0);
+      setPartyMentionUnreadCount(0);
       return;
     }
     partyChatHydratedRef.current = false;
@@ -2654,25 +2782,59 @@ function WorkbenchApp() {
     const unsubLogs = subscribeToPartyActivityLogs(activePartyCode, (logs) =>
       setActivePartyActivityLogs(logs)
     );
+    const unsubCombat = subscribeToPartyCombatState(activePartyCode, (state) =>
+      setActivePartyCombatState(state)
+    );
+    const unsubHandouts = subscribeToPartyHandouts(
+      activePartyCode,
+      user?.uid ?? null,
+      (list) => setActivePartyHandouts(list)
+    );
     const unsubChat = subscribeToPartyChat(activePartyCode, (msgs) => {
       setActivePartyChatMessages(msgs);
       if (sidebarOpen && sidebarPanel === 'party_chat') {
-        lastSeenPartyChatMsRef.current = Date.now();
-        try {
-          localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
-        } catch {
-          // ignore
-        }
+        persistReadMarkers({ partyCode: activePartyCode, partyMs: Date.now() });
         setPartyChatUnreadCount(0);
+        setPartyMentionUnreadCount(0);
         partyChatHydratedRef.current = true;
         return;
       }
+      const lastSeenForParty = Math.max(
+        lastSeenPartyChatByPartyRef.current[activePartyCode] || 0,
+        lastSeenPartyChatMsRef.current
+      );
       const othersNew = msgs.filter(
-        (m) => m.senderId !== user?.uid && m.createdAtMs > lastSeenPartyChatMsRef.current
+        (m) => m.senderId !== user?.uid && !m.deleted && m.createdAtMs > lastSeenForParty
       );
       setPartyChatUnreadCount(othersNew.length);
+
+      const terms = myChatMentionTermsRef.current;
+      const mentionsNew = othersNew.filter((m) => {
+        if (!m.text || !m.text.includes('@')) return false;
+        const matches = m.text.match(/(?:^|[\s([{"'])@([A-Za-z0-9_.-]{1,32})/g) || [];
+        return matches.some((raw) => {
+          const handle = raw.replace(/^[\s([{"']*@/, '').toLowerCase();
+          return (
+            handle === 'everyone' ||
+            handle === 'party' ||
+            terms.some((t) => t === handle || handle.startsWith(t) || t.startsWith(handle))
+          );
+        });
+      });
+      setPartyMentionUnreadCount(mentionsNew.length);
+
       const newestOtherMs = othersNew.reduce((mx, m) => Math.max(mx, m.createdAtMs), 0);
+      const newestMention = mentionsNew[mentionsNew.length - 1];
       if (
+        partyChatHydratedRef.current &&
+        newestMention &&
+        newestMention.createdAtMs > lastMentionPingMsRef.current
+      ) {
+        lastMentionPingMsRef.current = newestMention.createdAtMs;
+        lastPartyChatPingMsRef.current = Math.max(lastPartyChatPingMsRef.current, newestOtherMs);
+        playNotificationPing('request');
+        showToast(`${newestMention.senderName} mentioned you in Party Chat!`);
+      } else if (
         partyChatHydratedRef.current &&
         newestOtherMs > lastPartyChatPingMsRef.current &&
         othersNew.length > 0
@@ -2681,6 +2843,7 @@ function WorkbenchApp() {
         playNotificationPing('message');
       } else if (!partyChatHydratedRef.current) {
         lastPartyChatPingMsRef.current = newestOtherMs;
+        if (newestMention) lastMentionPingMsRef.current = newestMention.createdAtMs;
       }
       partyChatHydratedRef.current = true;
     });
@@ -2713,6 +2876,8 @@ function WorkbenchApp() {
       unsubCulturalLimits();
       unsubDutyPackages();
       unsubLogs();
+      unsubCombat();
+      unsubHandouts();
       unsubChat();
       unsubReqs();
     };
@@ -3204,21 +3369,21 @@ function WorkbenchApp() {
   const selectSidebarPanel = (panel: SidebarPanelId) => {
     setSidebarPanel(panel);
     if (panel === 'dm') {
-      lastSeenDmMsRef.current = Date.now();
-      try {
-        localStorage.setItem('corps_last_seen_dm_ms_v1', String(lastSeenDmMsRef.current));
-      } catch {
-        // ignore
-      }
+      persistReadMarkers({ dmMs: Date.now() });
       setDmUnreadCount(0);
     } else if (panel === 'party_chat') {
-      lastSeenPartyChatMsRef.current = Date.now();
-      try {
-        localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
-      } catch {
-        // ignore
+      if (activePartyCode) {
+        persistReadMarkers({ partyCode: activePartyCode, partyMs: Date.now() });
+      } else {
+        lastSeenPartyChatMsRef.current = Date.now();
+        try {
+          localStorage.setItem('corps_last_seen_pchat_ms_v1', String(lastSeenPartyChatMsRef.current));
+        } catch {
+          // ignore
+        }
       }
       setPartyChatUnreadCount(0);
+      setPartyMentionUnreadCount(0);
     }
     setSidebarOpen(true);
   };
@@ -3687,6 +3852,275 @@ function WorkbenchApp() {
     }
   }, [activePartyActionRequests, user?.uid]);
 
+  // Store prior downtime state locally by request ID so Undo restores exact pre-downtime state
+  const downtimeUndoRef = useRef<
+    Map<string, { system: 'corps'; prev: CorpsCharacter } | { system: 'spacetime'; prev: SpaceTimeCharacter }>
+  >(new Map());
+
+  const applyFractionalDowntimeToCorpsCharacter = (
+    ch: CorpsCharacter,
+    addHours: number
+  ): { next: CorpsCharacter; summary: string } => {
+    const hrs = Math.max(0, Number(addHours) || 0);
+    const derived = calcCharacter(ch);
+    const cur: NonNullable<CorpsCharacter['recoveryClock']> = ch.recoveryClock || {
+      elapsedHours: 0,
+      carryNlHours: 0,
+      carryLtDays: 0,
+      hltMod: 0,
+      hltModPreset: 'standard',
+    };
+    const hltMod = Math.max(-10, Math.min(10, Math.round(Number(cur.hltMod) || 0)));
+    const baseHlt = Math.round(derived.currentHlt);
+    const largestSingleLt = (Object.keys(ch.hitLocs) as HitLocKey[]).reduce((max, k) => {
+      const loc = ch.hitLocs[k];
+      if (!loc || (loc.lt || 0) <= 0) return max;
+      const locMod = getHitLocImpMod(k);
+      const impVal =
+        loc.maxLethalImp && loc.maxLethalImp > 0
+          ? Math.min(10, Math.round(loc.maxLethalImp))
+          : Math.max(1, Math.min(10, Math.round((loc.lt || 0) + locMod)));
+      return Math.max(max, impVal);
+    }, 0);
+    const effLtMod = hltMod > 0 ? Math.min(hltMod, largestSingleLt) : hltMod;
+    const effHltLt = baseHlt + effLtMod;
+    const effHltNlEx = baseHlt + hltMod;
+
+    const exRate = Math.max(0, effHltNlEx);
+    const nlRate = Math.max(0, effHltNlEx);
+    const ltRate = Math.max(0, effHltLt);
+
+    const exTotal = (Number(cur.exHealProgress) || 0) + (hrs / 1) * exRate;
+    const exHealedRaw = Math.floor(exTotal + 1e-9);
+    const nextExProg = Number((exTotal - exHealedRaw).toFixed(4));
+
+    const nlTotal = (Number(cur.nlHealProgress) || 0) + (hrs / 24) * nlRate;
+    const nlHealedRaw = Math.floor(nlTotal + 1e-9);
+    const nextNlProg = Number((nlTotal - nlHealedRaw).toFixed(4));
+
+    const ltTotal = (Number(cur.ltHealProgress) || 0) + (hrs / 720) * ltRate;
+    const ltHealedRaw = Math.floor(ltTotal + 1e-9);
+    const nextLtProg = Number((ltTotal - ltHealedRaw).toFixed(4));
+
+    const curEx = Math.max(0, Number(ch.exertionUsed) || 0);
+    const actualEx = Math.min(curEx, exHealedRaw);
+    const nextExertion = Math.max(0, curEx - actualEx);
+
+    const nextHitLocs: CorpsCharacter['hitLocs'] = { ...ch.hitLocs };
+    for (const k of Object.keys(nextHitLocs) as HitLocKey[]) {
+      nextHitLocs[k] = { ...nextHitLocs[k] };
+    }
+
+    let actualNl = 0;
+    let remNl = nlHealedRaw;
+    while (remNl > 0) {
+      let pick: HitLocKey | null = null;
+      let maxV = 0;
+      for (const k of Object.keys(nextHitLocs) as HitLocKey[]) {
+        const v = Math.max(0, Number(nextHitLocs[k].nl) || 0);
+        if (v > maxV) {
+          maxV = v;
+          pick = k;
+        }
+      }
+      if (!pick) break;
+      nextHitLocs[pick].nl = Math.max(0, maxV - 1);
+      actualNl++;
+      remNl--;
+    }
+
+    let actualLt = 0;
+    let remLt = ltHealedRaw;
+    while (remLt > 0) {
+      let pick: HitLocKey | null = null;
+      let maxV = 0;
+      for (const k of Object.keys(nextHitLocs) as HitLocKey[]) {
+        const v = Math.max(0, Number(nextHitLocs[k].lt) || 0);
+        if (v > maxV) {
+          maxV = v;
+          pick = k;
+        }
+      }
+      if (!pick) break;
+      nextHitLocs[pick].lt = Math.max(0, maxV - 1);
+      actualLt++;
+      remLt--;
+    }
+
+    const dailyCostCr =
+      hltMod === 6 ? 10000 : hltMod === 4 ? 1000 : hltMod === 2 ? 100 : 0;
+    const accruedCareCr =
+      dailyCostCr > 0 ? Math.round((hrs / 24) * dailyCostCr) : 0;
+
+    const elapsedHours = Math.round(((Number(cur.elapsedHours) || 0) + hrs) * 100) / 100;
+    const next: CorpsCharacter = {
+      ...ch,
+      exertionUsed: nextExertion,
+      hitLocs: nextHitLocs,
+      recoveryClock: {
+        ...cur,
+        elapsedHours,
+        carryExHours: 0,
+        carryNlHours: Math.round((((Number(cur.carryNlHours) || 0) + hrs) % 24) * 100) / 100,
+        carryLtDays: Math.round((((Number(cur.carryLtDays) || 0) + hrs / 24) % 30) * 1000) / 1000,
+        exHealProgress: nextExertion > 0 ? nextExProg : 0,
+        nlHealProgress: nextNlProg,
+        ltHealProgress: nextLtProg,
+        careCostAccruedCr: (Number(cur.careCostAccruedCr) || 0) + accruedCareCr,
+      },
+    };
+    const parts: string[] = [];
+    if (actualEx > 0) parts.push(`-${actualEx} Exertion`);
+    if (actualNl > 0) parts.push(`-${actualNl} NL`);
+    if (actualLt > 0) parts.push(`-${actualLt} LT`);
+    if (accruedCareCr > 0) parts.push(`+${accruedCareCr.toLocaleString()} Cr care`);
+    return {
+      next,
+      summary: parts.length > 0 ? parts.join(', ') : 'Clock & fractional recovery banks advanced',
+    };
+  };
+
+  const applyDowntimeToSingleOwnedChar = async (
+    targetCharId: string,
+    addHours: number,
+    label: string,
+    undoReqId?: string
+  ): Promise<{ ok: boolean; summary: string }> => {
+    const ownerAlias = user?.displayName || user?.email?.split('@')[0] || 'Player';
+    // 1. Check SpaceTime first (open tab or saved cloud record)
+    const stTab = stCharTabs.find((t) => t.recordId === targetCharId || t.character.id === targetCharId);
+    const stCloudRec = cloudSpaceTimeChars.find((c) => c.id === targetCharId);
+    let stSource: SpaceTimeCharacter | null = stTab?.character || null;
+    if (!stSource && stCloudRec) {
+      try {
+        stSource = normalizeSpaceTimeCharacter(JSON.parse(stCloudRec.payloadJson));
+      } catch {
+        stSource = null;
+      }
+    }
+    if (stSource) {
+      if (undoReqId) {
+        downtimeUndoRef.current.set(undoReqId, { system: 'spacetime', prev: stSource });
+      }
+      const stDerived = calcSpaceTimeCharacter(stSource);
+      const { next, summary } = advanceSpaceTimeGlobalTime(stSource, stDerived, addHours * 60, undefined, {
+        advanceSurvival: false,
+        restingSleep: addHours >= 4,
+        label: `Party Downtime ${label}`,
+      });
+      if (stTab) {
+        setStCharTabs((prev) =>
+          prev.map((t) =>
+            t.recordId === targetCharId || t.character.id === targetCharId
+              ? { ...t, character: next, dirty: true }
+              : t
+          )
+        );
+      }
+      if (stCloudRec && user) {
+        await handleSaveSpaceTimeToCloud(next).catch(() => {});
+      }
+      return { ok: true, summary };
+    }
+
+    // 2. Check CORPS (open tab or saved record)
+    const openTab = charTabs.find(
+      (t) => t.kind === 'own' && (t.recordId === targetCharId || t.character.id === targetCharId)
+    );
+    const savedRec =
+      cloudChars.find((c) => c.id === targetCharId) || localChars.find((c) => c.id === targetCharId);
+    let corpsSource: CorpsCharacter | null = openTab?.character || null;
+    if (!corpsSource && savedRec?.payloadJson) {
+      try {
+        corpsSource = JSON.parse(savedRec.payloadJson) as CorpsCharacter;
+      } catch {
+        corpsSource = null;
+      }
+    }
+    if (!corpsSource) return { ok: false, summary: '' };
+
+    if (undoReqId) {
+      downtimeUndoRef.current.set(undoReqId, { system: 'corps', prev: corpsSource });
+    }
+    const { next, summary } = applyFractionalDowntimeToCorpsCharacter(corpsSource, addHours);
+
+    if (openTab) {
+      setCharTabs((prev) =>
+        prev.map((t) =>
+          t.kind === 'own' && (t.recordId === targetCharId || t.character.id === targetCharId)
+            ? { ...t, character: next }
+            : t
+        )
+      );
+    }
+    if (savedRec) {
+      const updatedRec: SavedCharacterRecord = {
+        ...savedRec,
+        name: next.name || 'Unnamed Operative',
+        occupation: next.occupation || '',
+        age: next.age ?? 20,
+        folder: next.folder || 'General',
+        presencePrivacy: next.presencePrivacy || 'public',
+        payloadJson: JSON.stringify(next),
+        updatedAtMs: Date.now(),
+      };
+      if (savedRec.storage === 'cloud' && user) {
+        const saved = await saveCloudCharacter(user.uid, updatedRec, true);
+        setCloudChars((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
+        if (joinedPartyCodes.length > 0 || myCharShares.length > 0) {
+          void syncCharacterToMySharesAndParties(
+            user.uid,
+            ownerAlias,
+            saved,
+            myCharShares,
+            joinedPartyCodes
+          ).catch(() => {});
+        }
+      } else {
+        const updatedLocal = await upsertLocalCharacterAsync(updatedRec);
+        setLocalChars(updatedLocal);
+      }
+    }
+    return { ok: true, summary };
+  };
+
+  const handleApplyDowntimeToOwnCharacters = async (
+    addHours: number,
+    label: string,
+    _note: string
+  ): Promise<number> => {
+    if (!user) return 0;
+    const ownPartyIds = Array.from(
+      new Set(activePartyMembers.filter((m) => m.ownerId === user.uid).map((m) => m.id))
+    );
+    if (ownPartyIds.length === 0) {
+      // Fall back to active open sheet
+      if (workspaceMode === 'spacetime') {
+        const res = await applyDowntimeToSingleOwnedChar(
+          spaceTimeChar.id,
+          addHours,
+          label
+        );
+        return res.ok ? 1 : 0;
+      }
+      if (activeCharTab.kind === 'own' && !activeCharTab.locked) {
+        const res = await applyDowntimeToSingleOwnedChar(
+          activeCharRecordId || character.id,
+          addHours,
+          label
+        );
+        return res.ok ? 1 : 0;
+      }
+      return 0;
+    }
+    let count = 0;
+    for (const charId of ownPartyIds) {
+      const res = await applyDowntimeToSingleOwnedChar(charId, addHours, label);
+      if (res.ok) count++;
+    }
+    return count;
+  };
+
   const handleApproveActionRequest = async (req: PartyActionRequest) => {
     if (!user) return;
     try {
@@ -3719,6 +4153,23 @@ function WorkbenchApp() {
         });
       } else if (req.actionType === 'damage') {
         await applyDamageRequestToMyCharacter(req, false);
+      } else if (req.actionType === 'downtime_rest') {
+        let p: { addHours?: number; label?: string } = {};
+        try {
+          p = JSON.parse(req.payloadJson || '{}');
+        } catch {
+          p = {};
+        }
+        const addHours = Math.max(0.05, Number(p.addHours) || 1);
+        const label = typeof p.label === 'string' ? p.label : `+${addHours}h`;
+        const res = await applyDowntimeToSingleOwnedChar(req.targetCharId, addHours, label, req.id);
+        await updatePartyActionRequest(req.partyId, req.id, { status: 'approved' });
+        showToast(
+          res.ok
+            ? `Applied Party Downtime (${label}) to ${req.targetCharName}: ${res.summary}`
+            : `Approved Party Downtime (${label}) for ${req.targetCharName}.`
+        );
+        return;
       } else {
         await applyMedicalRequestToMyCharacter(req, false);
       }
@@ -3744,6 +4195,61 @@ function WorkbenchApp() {
         await deletePartyCarry(req.partyId, makePartyCarryId(req.requesterCharId, req.targetCharId));
       } else if (req.actionType === 'damage') {
         await applyDamageRequestToMyCharacter(req, true);
+      } else if (req.actionType === 'downtime_rest') {
+        const snap = downtimeUndoRef.current.get(req.id);
+        if (snap) {
+          const ownerAlias = user?.displayName || user?.email?.split('@')[0] || 'Player';
+          if (snap.system === 'corps') {
+            setCharTabs((prev) =>
+              prev.map((t) =>
+                t.kind === 'own' && (t.recordId === req.targetCharId || t.character.id === req.targetCharId)
+                  ? { ...t, character: snap.prev }
+                  : t
+              )
+            );
+            const savedRec =
+              cloudChars.find((c) => c.id === req.targetCharId) ||
+              localChars.find((c) => c.id === req.targetCharId);
+            if (savedRec) {
+              const restoredRec: SavedCharacterRecord = {
+                ...savedRec,
+                name: snap.prev.name || 'Unnamed Operative',
+                occupation: snap.prev.occupation || '',
+                age: snap.prev.age ?? 20,
+                folder: snap.prev.folder || 'General',
+                presencePrivacy: snap.prev.presencePrivacy || 'public',
+                payloadJson: JSON.stringify(snap.prev),
+                updatedAtMs: Date.now(),
+              };
+              if (savedRec.storage === 'cloud' && user) {
+                const saved = await saveCloudCharacter(user.uid, restoredRec, true);
+                setCloudChars((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
+                void syncCharacterToMySharesAndParties(
+                  user.uid,
+                  ownerAlias,
+                  saved,
+                  myCharShares,
+                  joinedPartyCodes
+                ).catch(() => {});
+              } else {
+                setLocalChars(await upsertLocalCharacterAsync(restoredRec));
+              }
+            }
+          } else {
+            setStCharTabs((prev) =>
+              prev.map((t) =>
+                t.recordId === req.targetCharId || t.character.id === req.targetCharId
+                  ? { ...t, character: snap.prev, dirty: true }
+                  : t
+              )
+            );
+            const stCloudRec = cloudSpaceTimeChars.find((c) => c.id === req.targetCharId);
+            if (stCloudRec && user) {
+              await handleSaveSpaceTimeToCloud(snap.prev).catch(() => {});
+            }
+          }
+          downtimeUndoRef.current.delete(req.id);
+        }
       } else {
         await applyMedicalRequestToMyCharacter(req, true);
       }
@@ -7082,6 +7588,10 @@ function WorkbenchApp() {
             myCharShares={myCharShares}
             activePartyCode={activePartyCode}
             activePartyMeta={activePartyMeta}
+            partyMembers={activePartyMembers}
+            partyCombatState={activePartyCombatState}
+            partyHandouts={activePartyHandouts}
+            onApplyDowntimeToOwnCharacters={handleApplyDowntimeToOwnCharacters}
             friendRequests={friendRequests}
             partyActivityLogs={activePartyActivityLogs}
             activeCharShareCode={activeCharShareCode}
@@ -8104,6 +8614,10 @@ function WorkbenchApp() {
               myCharShares={myCharShares}
               activePartyCode={activePartyCode}
               activePartyMeta={activePartyMeta}
+              partyMembers={activePartyMembers}
+              partyCombatState={activePartyCombatState}
+              partyHandouts={activePartyHandouts}
+              onApplyDowntimeToOwnCharacters={handleApplyDowntimeToOwnCharacters}
               friendRequests={friendRequests}
               partyActivityLogs={activePartyActivityLogs}
               activeCharShareCode={activeCharShareCode}
@@ -8255,6 +8769,8 @@ function WorkbenchApp() {
         actionRequests={activePartyActionRequests}
         unreadDmCount={dmUnreadCount}
         unreadPartyChatCount={partyChatUnreadCount}
+        unreadMentionCount={partyMentionUnreadCount}
+        isMyCombatTurn={isMyCombatTurn}
         pendingRequestsCount={pendingIncomingReqCount}
         onApproveActionRequest={handleApproveActionRequest}
         onDeclineActionRequest={handleDeclineActionRequest}

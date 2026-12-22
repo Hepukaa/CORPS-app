@@ -17,7 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { MarkdownChatComposer, MarkdownMessage } from './MarkdownChat';
+import { ChatMentionSuggestion, MarkdownChatComposer, MarkdownMessage } from './MarkdownChat';
 import type { User } from 'firebase/auth';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
@@ -152,6 +152,11 @@ function summarizeActionRequestPayload(req: PartyActionRequest): string {
       const dv = Number(parsed.rawDamage ?? parsed.rawDv ?? 0);
       return `[${sys}] ${loc} · DV ${dv}`;
     }
+    if (req.actionType === 'downtime_rest') {
+      const label = typeof parsed.label === 'string' ? parsed.label : `${Number(parsed.addHours || 0)}h`;
+      const note = typeof parsed.note === 'string' ? parsed.note : '';
+      return `Party Downtime ${label}${note ? ` · ${note}` : ''} (applies fractional recovery with your Care modifier)`;
+    }
     const loc = typeof parsed.woundLocation === 'string' ? parsed.woundLocation : '';
     const woundId = typeof parsed.woundId === 'string' ? parsed.woundId : '';
     const note = typeof parsed.note === 'string' ? parsed.note : '';
@@ -161,7 +166,13 @@ function summarizeActionRequestPayload(req: PartyActionRequest): string {
     if (note) parts.push(note);
     return parts.join(' · ') || 'Medical / First Aid treatment';
   } catch {
-    return req.actionType === 'carry' ? 'Carry request' : req.actionType === 'damage' ? 'Incoming hit / damage' : 'Medical treatment';
+    return req.actionType === 'carry'
+      ? 'Carry request'
+      : req.actionType === 'damage'
+        ? 'Incoming hit / damage'
+        : req.actionType === 'downtime_rest'
+          ? 'Party Downtime / Rest'
+          : 'Medical treatment';
   }
 }
 
@@ -171,6 +182,8 @@ function actionTypeLabel(t: PartyActionRequest['actionType']): string {
       return 'Carry / Lift';
     case 'damage':
       return 'Incoming Hit';
+    case 'downtime_rest':
+      return 'Party Downtime';
     case 'bandage':
       return 'Bandage Wound';
     case 'stitch':
@@ -262,6 +275,64 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
     const raw = partyChatMessages ?? localPartyMessages;
     return blockedSet.size > 0 ? raw.filter((m) => !blockedSet.has(m.senderId)) : raw;
   }, [partyChatMessages, localPartyMessages, blockedSet]);
+
+  const mentionSuggestions = useMemo<ChatMentionSuggestion[]>(() => {
+    const out: ChatMentionSuggestion[] = [
+      { label: 'Everyone', insert: 'everyone', sublabel: 'All party members' },
+      { label: 'GM', insert: 'GM', sublabel: 'Game Master' },
+    ];
+    const seen = new Set<string>(['everyone', 'gm']);
+    const toHandle = (raw: string) =>
+      raw
+        .trim()
+        .replace(/[^A-Za-z0-9_.\s-]/g, '')
+        .replace(/\s+/g, '_')
+        .slice(0, 24);
+    for (const m of partyMembers) {
+      const charHandle = toHandle(m.name || '');
+      if (charHandle && !seen.has(charHandle.toLowerCase())) {
+        seen.add(charHandle.toLowerCase());
+        out.push({
+          label: m.name || charHandle,
+          insert: charHandle,
+          sublabel: m.ownerName ? `PC · ${m.ownerName}` : 'PC',
+        });
+      }
+      const ownerHandle = toHandle(m.ownerName || '');
+      if (ownerHandle && !seen.has(ownerHandle.toLowerCase())) {
+        seen.add(ownerHandle.toLowerCase());
+        out.push({
+          label: m.ownerName || ownerHandle,
+          insert: ownerHandle,
+          sublabel: 'Player',
+        });
+      }
+    }
+    return out;
+  }, [partyMembers]);
+
+  const myMentionTerms = useMemo<string[]>(() => {
+    const terms: string[] = [];
+    const add = (raw?: string | null) => {
+      if (!raw) return;
+      const clean = raw
+        .trim()
+        .replace(/[^A-Za-z0-9_.\s-]/g, '')
+        .replace(/\s+/g, '_')
+        .toLowerCase();
+      if (clean.length >= 2) terms.push(clean);
+      const first = raw.trim().split(/\s+/)[0]?.replace(/[^A-Za-z0-9_.-]/g, '').toLowerCase();
+      if (first && first.length >= 2 && first !== clean) terms.push(first);
+    };
+    add(myName);
+    add(user?.displayName);
+    add(user?.email?.split('@')[0]);
+    if (isPartyOwner) terms.push('gm');
+    for (const m of partyMembers) {
+      if (m.ownerId === myUid) add(m.name);
+    }
+    return Array.from(new Set(terms));
+  }, [myName, user?.displayName, user?.email, isPartyOwner, partyMembers, myUid]);
 
   const scrollFeedToBottom = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
@@ -1253,6 +1324,7 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                                 {m.text && (
                                   <MarkdownMessage
                                     text={m.text}
+                                    highlightMentionTerms={myMentionTerms}
                                     className={isRoll ? 'font-mono-num text-[11.5px]' : ''}
                                   />
                                 )}
@@ -1304,9 +1376,10 @@ export const DirectMessagesModal: React.FC<DirectMessagesModalProps> = ({
                     onSubmit={() => void sendPartyNow()}
                     onPickImageClick={() => partyFileRef.current?.click()}
                     onDropImageFile={(file) => void attachPartyImageFile(file)}
+                    mentionSuggestions={mentionSuggestions}
                     sending={partySending}
                     hasAttachment={Boolean(partyImageDraft)}
-                    placeholder={`Message ${activePartyName || 'Party'} or drop an image…`}
+                    placeholder={`Message ${activePartyName || 'Party'} (type @ to mention) or drop an image…`}
                   />
                 </form>
               </>

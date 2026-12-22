@@ -1832,6 +1832,7 @@ export interface CorpsCharacter {
     exHealProgress?: number;
     nlHealProgress?: number;
     ltHealProgress?: number;
+    careCostAccruedCr?: number;
     hltMod: number;
     hltModPreset?: string;
   };

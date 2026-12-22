@@ -4738,7 +4738,7 @@ export function subscribeToPartyNotes(
 
 // ── CROSS-PLAYER ACTION REQUESTS (/parties/{partyCode}/action_requests/{id}) ─
 
-export type PartyActionType = 'carry' | 'bandage' | 'stitch' | 'first_aid' | 'damage';
+export type PartyActionType = 'carry' | 'bandage' | 'stitch' | 'first_aid' | 'damage' | 'downtime_rest';
 export type PartyActionStatus = 'pending' | 'approved' | 'declined' | 'applied' | 'undone';
 
 export interface PartyActionRequest {
@@ -4868,7 +4868,9 @@ export function subscribeToPartyActionRequests(
       data.actionType === 'carry' ||
       data.actionType === 'bandage' ||
       data.actionType === 'stitch' ||
-      data.actionType === 'first_aid'
+      data.actionType === 'first_aid' ||
+      data.actionType === 'damage' ||
+      data.actionType === 'downtime_rest'
         ? data.actionType
         : 'first_aid';
     const status: PartyActionStatus =
@@ -7424,4 +7426,414 @@ export function subscribeToPartyDutyPackages(
     }
   );
 }
+
+// ── LIVE PARTY COMBAT & INITIATIVE TRACKER (/parties/{partyCode}/combat_state/current) ─
+
+export interface PartyCombatant {
+  id: string;
+  name: string;
+  role: 'pc' | 'enemy' | 'ally' | 'npc';
+  initiative: number;
+  initMod: number;
+  ownerUid?: string;
+  charId?: string;
+  status: 'active' | 'stunned' | 'down' | 'dead' | 'fled';
+  nl: number;
+  lt: number;
+  imp: number;
+  turnShock: boolean;
+  bleeding: boolean;
+  notes: string;
+}
+
+export interface PartyCombatTrackerState {
+  id: 'current';
+  partyId: string;
+  active: boolean;
+  round: number;
+  turnIndex: number;
+  announceInChat: boolean;
+  combatants: PartyCombatant[];
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAtMs: number;
+}
+
+export async function savePartyCombatState(
+  rawPartyCode: string,
+  state: Omit<PartyCombatTrackerState, 'id' | 'partyId' | 'updatedAtMs'>
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== state.updatedByUid) {
+    throw new Error('Sign in with Google to sync combat state.');
+  }
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) return;
+  const path = `parties/${partyCode}/combat_state/current`;
+  const cleanCombatants = (state.combatants || []).slice(0, 60).map((c) => ({
+    id: clampStr(c.id || makeSafeId('cbt'), 64) || makeSafeId('cbt'),
+    name: clampStr(c.name || 'Combatant', 80) || 'Combatant',
+    role: c.role === 'pc' || c.role === 'enemy' || c.role === 'ally' ? c.role : 'npc',
+    initiative: Math.max(-50, Math.min(200, Math.round(Number(c.initiative) || 0))),
+    initMod: Math.max(-50, Math.min(100, Math.round(Number(c.initMod) || 0))),
+    ownerUid: clampStr(c.ownerUid || '', 128),
+    charId: clampStr(c.charId || '', 64),
+    status:
+      c.status === 'stunned' || c.status === 'down' || c.status === 'dead' || c.status === 'fled'
+        ? c.status
+        : 'active',
+    nl: Math.max(0, Math.min(999, Math.round(Number(c.nl) || 0))),
+    lt: Math.max(0, Math.min(999, Math.round(Number(c.lt) || 0))),
+    imp: Math.max(0, Math.min(20, Math.round(Number(c.imp) || 0))),
+    turnShock: Boolean(c.turnShock),
+    bleeding: Boolean(c.bleeding),
+    notes: clampStr(c.notes || '', 240),
+  }));
+  try {
+    await setDoc(doc(db, 'parties', partyCode, 'combat_state', 'current'), {
+      id: 'current',
+      partyId: partyCode,
+      active: Boolean(state.active),
+      round: Math.max(1, Math.min(9999, Math.round(Number(state.round) || 1))),
+      turnIndex: Math.max(0, Math.min(60, Math.round(Number(state.turnIndex) || 0))),
+      announceInChat: Boolean(state.announceInChat),
+      combatants: cleanCombatants,
+      updatedByUid: state.updatedByUid,
+      updatedByName: clampStr(state.updatedByName || 'GM', 64) || 'GM',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToPartyCombatState(
+  rawPartyCode: string,
+  onState: (state: PartyCombatTrackerState | null) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onState(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'parties', partyCode, 'combat_state', 'current'),
+    (snap) => {
+      if (!snap.exists()) {
+        onState(null);
+        return;
+      }
+      const d = snap.data();
+      const rawList = Array.isArray(d.combatants) ? d.combatants : [];
+      const combatants: PartyCombatant[] = rawList.map((raw) => {
+        const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const role =
+          c.role === 'pc' || c.role === 'enemy' || c.role === 'ally' ? c.role : 'npc';
+        const status =
+          c.status === 'stunned' || c.status === 'down' || c.status === 'dead' || c.status === 'fled'
+            ? c.status
+            : 'active';
+        return {
+          id: String(c.id || makeSafeId('cbt')),
+          name: String(c.name || 'Combatant'),
+          role,
+          initiative: Number(c.initiative) || 0,
+          initMod: Number(c.initMod) || 0,
+          ownerUid: String(c.ownerUid || ''),
+          charId: String(c.charId || ''),
+          status,
+          nl: Number(c.nl) || 0,
+          lt: Number(c.lt) || 0,
+          imp: Number(c.imp) || 0,
+          turnShock: Boolean(c.turnShock),
+          bleeding: Boolean(c.bleeding),
+          notes: String(c.notes || ''),
+        };
+      });
+      onState({
+        id: 'current',
+        partyId: String(d.partyId || partyCode),
+        active: Boolean(d.active),
+        round: Math.max(1, Number(d.round) || 1),
+        turnIndex: Math.max(0, Number(d.turnIndex) || 0),
+        announceInChat: Boolean(d.announceInChat),
+        combatants,
+        updatedByUid: String(d.updatedByUid || ''),
+        updatedByName: String(d.updatedByName || 'GM'),
+        updatedAtMs: tsToMs(d.updatedAt),
+      });
+    },
+    (err) => {
+      console.warn('Party combat_state snapshot error:', err);
+      onState(null);
+    }
+  );
+}
+
+// ── PARTY HANDOUTS & SHARED NOTES BOARD (/parties/{partyCode}/handouts/{id}) ─
+
+export type PartyHandoutCategory = 'clue' | 'map' | 'rules' | 'faction' | 'briefing';
+
+export interface PartyHandoutRecord {
+  id: string;
+  partyId: string;
+  authorUid: string;
+  authorName: string;
+  title: string;
+  category: PartyHandoutCategory;
+  body: string;
+  imageData: string;
+  pinned: boolean;
+  visibility: 'party' | 'gm_only';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function savePartyHandout(
+  rawPartyCode: string,
+  opts: {
+    id?: string;
+    authorUid: string;
+    authorName: string;
+    title: string;
+    category: PartyHandoutCategory;
+    body: string;
+    imageData?: string;
+    pinned: boolean;
+    visibility: 'party' | 'gm_only';
+    isUpdate?: boolean;
+  }
+): Promise<string> {
+  if (!auth.currentUser || (!opts.isUpdate && auth.currentUser.uid !== opts.authorUid)) {
+    throw new Error('Sign in with Google to save party handouts.');
+  }
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) throw new Error('Invalid party code.');
+  const handoutId = opts.id && ID_REGEX.test(opts.id) ? opts.id : makeSafeId('hnd');
+  const path = `parties/${partyCode}/handouts/${handoutId}`;
+  const cleanCategory: PartyHandoutCategory =
+    opts.category === 'clue' ||
+    opts.category === 'map' ||
+    opts.category === 'rules' ||
+    opts.category === 'faction'
+      ? opts.category
+      : 'briefing';
+  const cleanTitle = clampStr(opts.title || 'Untitled Handout', 120) || 'Untitled Handout';
+  const cleanBody = clampStr(opts.body || '', 4000);
+  const cleanImage = clampStr(opts.imageData || '', 120000);
+  const cleanVis: 'party' | 'gm_only' = opts.visibility === 'gm_only' ? 'gm_only' : 'party';
+
+  try {
+    if (opts.isUpdate) {
+      await updateDoc(doc(db, 'parties', partyCode, 'handouts', handoutId), {
+        authorName: clampStr(opts.authorName || 'Player', 64) || 'Player',
+        title: cleanTitle,
+        category: cleanCategory,
+        body: cleanBody,
+        imageData: cleanImage,
+        pinned: Boolean(opts.pinned),
+        visibility: cleanVis,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'parties', partyCode, 'handouts', handoutId), {
+        id: handoutId,
+        partyId: partyCode,
+        authorUid: opts.authorUid,
+        authorName: clampStr(opts.authorName || 'Player', 64) || 'Player',
+        title: cleanTitle,
+        category: cleanCategory,
+        body: cleanBody,
+        imageData: cleanImage,
+        pinned: Boolean(opts.pinned),
+        visibility: cleanVis,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return handoutId;
+  } catch (error) {
+    handleFirestoreError(error, opts.isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function deletePartyHandout(rawPartyCode: string, handoutId: string): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in with Google to delete handouts.');
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode) || !ID_REGEX.test(handoutId)) return;
+  const path = `parties/${partyCode}/handouts/${handoutId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'handouts', handoutId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyHandouts(
+  rawPartyCode: string,
+  myUid: string | null,
+  onHandouts: (list: PartyHandoutRecord[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawPartyCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onHandouts([]);
+    return () => {};
+  }
+  let publicList: PartyHandoutRecord[] = [];
+  let myPrivateList: PartyHandoutRecord[] = [];
+
+  const parseDoc = (d: { id: string; data: () => Record<string, unknown> }): PartyHandoutRecord => {
+    const data = d.data();
+    const rawCat = String(data.category || 'briefing');
+    const category: PartyHandoutCategory =
+      rawCat === 'clue' || rawCat === 'map' || rawCat === 'rules' || rawCat === 'faction'
+        ? rawCat
+        : 'briefing';
+    return {
+      id: String(data.id || d.id),
+      partyId: String(data.partyId || partyCode),
+      authorUid: String(data.authorUid || ''),
+      authorName: String(data.authorName || 'GM'),
+      title: String(data.title || 'Handout'),
+      category,
+      body: String(data.body || ''),
+      imageData: String(data.imageData || ''),
+      pinned: Boolean(data.pinned),
+      visibility: data.visibility === 'gm_only' ? 'gm_only' : 'party',
+      createdAtMs: tsToMs(data.createdAt),
+      updatedAtMs: tsToMs(data.updatedAt),
+    };
+  };
+
+  const emit = () => {
+    const map = new Map<string, PartyHandoutRecord>();
+    for (const h of publicList) map.set(h.id, h);
+    for (const h of myPrivateList) map.set(h.id, h);
+    const merged = Array.from(map.values()).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+    onHandouts(merged);
+  };
+
+  const unsubPub = onSnapshot(
+    query(
+      collection(db, 'parties', partyCode, 'handouts'),
+      where('partyId', '==', partyCode),
+      where('visibility', '==', 'party'),
+      limit(100)
+    ),
+    (snap) => {
+      publicList = snap.docs.map(parseDoc);
+      emit();
+    },
+    (err) => {
+      console.warn('Party handouts (public) snapshot error:', err);
+      publicList = [];
+      emit();
+    }
+  );
+
+  const unsubMine = myUid
+    ? onSnapshot(
+        query(
+          collection(db, 'parties', partyCode, 'handouts'),
+          where('partyId', '==', partyCode),
+          where('authorUid', '==', myUid),
+          limit(100)
+        ),
+        (snap) => {
+          myPrivateList = snap.docs.map(parseDoc);
+          emit();
+        },
+        (err) => {
+          console.warn('Party handouts (mine) snapshot error:', err);
+          myPrivateList = [];
+          emit();
+        }
+      )
+    : () => {};
+
+  return () => {
+    unsubPub();
+    unsubMine();
+  };
+}
+
+// ── CROSS-DEVICE NOTIFICATION READ WATERMARKS (/users/{uid}/notification_state/read_markers) ─
+
+export interface UserReadMarkers {
+  id: 'read_markers';
+  ownerId: string;
+  lastSeenDmMs: number;
+  lastSeenPartyChatByParty: Record<string, number>;
+  updatedAtMs: number;
+}
+
+export async function saveUserReadMarkers(
+  uid: string,
+  markers: { lastSeenDmMs: number; lastSeenPartyChatByParty: Record<string, number> }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const path = `users/${uid}/notification_state/read_markers`;
+  const boundedParties: Record<string, number> = {};
+  for (const [k, v] of Object.entries(markers.lastSeenPartyChatByParty || {}).slice(0, 50)) {
+    const cleanKey = normalizePartyCode(k);
+    if (SHARE_CODE_REGEX.test(cleanKey) && Number.isFinite(v) && v >= 0) {
+      boundedParties[cleanKey] = Math.round(v);
+    }
+  }
+  try {
+    await setDoc(doc(db, 'users', uid, 'notification_state', 'read_markers'), {
+      id: 'read_markers',
+      ownerId: uid,
+      lastSeenDmMs: Math.max(0, Math.round(Number(markers.lastSeenDmMs) || 0)),
+      lastSeenPartyChatByParty: boundedParties,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not sync read markers:', err);
+  }
+}
+
+export function subscribeToUserReadMarkers(
+  uid: string | null,
+  onMarkers: (markers: UserReadMarkers | null) => void
+): () => void {
+  if (!uid) {
+    onMarkers(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'users', uid, 'notification_state', 'read_markers'),
+    (snap) => {
+      if (!snap.exists()) {
+        onMarkers(null);
+        return;
+      }
+      const d = snap.data();
+      const rawMap =
+        d.lastSeenPartyChatByParty && typeof d.lastSeenPartyChatByParty === 'object'
+          ? (d.lastSeenPartyChatByParty as Record<string, unknown>)
+          : {};
+      const cleanMap: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawMap)) {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) cleanMap[k] = n;
+      }
+      onMarkers({
+        id: 'read_markers',
+        ownerId: String(d.ownerId || uid),
+        lastSeenDmMs: Math.max(0, Number(d.lastSeenDmMs) || 0),
+        lastSeenPartyChatByParty: cleanMap,
+        updatedAtMs: tsToMs(d.updatedAt),
+      });
+    },
+    (err) => {
+      console.warn('Read markers snapshot error:', err);
+      onMarkers(null);
+    }
+  );
+}
+
 
