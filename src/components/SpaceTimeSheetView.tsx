@@ -85,6 +85,7 @@ import {
   SpaceTimeCharacter,
   buildSpaceTimeDebugSnapshot,
   calcSpaceTimeCharacter,
+  calcSpaceTimeTlPenalty,
   convertCorpsEquipToSpaceTime,
   convertCorpsToSpaceTime,
   convertSavedBuildToTimeLords,
@@ -482,6 +483,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   // Quick-Roll UMC bar, Roll Log drawer, Checkpoints, Loadout Presets, Journal, Contacts, Hazard Bridge & Print Dossier
   const [quickRollUmcMod, setQuickRollUmcMod] = useState<number>(0);
   const [quickRollNonCombat, setQuickRollNonCombat] = useState<boolean>(false);
+  const [applyNativeTlPenalty, setApplyNativeTlPenalty] = useState<boolean>(true);
   const [rollDrawerOpen, setRollDrawerOpen] = useState<boolean>(false);
   const [checkpointsOpen, setCheckpointsOpen] = useState<boolean>(false);
   const [snapshotNameDraft, setSnapshotNameDraft] = useState<string>('');
@@ -555,6 +557,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   const activeRuleset: 'spacetime' | 'timelords' =
     character.skillCostMode === 'timelords_2e' ? 'timelords' : 'spacetime';
   const isTimeLords = activeRuleset === 'timelords';
+  const nativeTl = character.techLevel ?? (isTimeLords ? 10 : 12);
 
   const getDisadCategoryCap = (cat: STDisadCategory): number | null => {
     if (cat === 'advantage' || cat === 'other') return null;
@@ -1376,9 +1379,15 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     label: string,
     baseVal: number,
     mod = 0,
-    _category?: string
+    _category?: string,
+    itemTl?: number
   ) => {
-    const totalMod = mod + quickRollUmcMod;
+    const tlInfo =
+      applyNativeTlPenalty && typeof itemTl === 'number'
+        ? calcSpaceTimeTlPenalty(nativeTl, itemTl)
+        : null;
+    const tlPenalty = tlInfo?.isHigherTl ? tlInfo.rollPenalty : 0;
+    const totalMod = mod + quickRollUmcMod + tlPenalty;
     const effectiveBase = quickRollNonCombat ? baseVal * 2 : baseVal;
     const target = Math.max(1, stApplyUmc(effectiveBase, totalMod));
     const roll = Math.floor(Math.random() * 20) + 1;
@@ -1394,12 +1403,14 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
           ? `SUCCESS by ${margin}`
           : `FAIL by ${Math.abs(margin)}`;
 
+    const tlTag = tlInfo?.isHigherTl ? ` [TL ${itemTl}>${nativeTl} (${tlPenalty})]` : '';
+    const fullLabel = `${label}${quickRollNonCombat ? ' [2× NC]' : ''}${tlTag}`;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const id = makeStId('rl');
     const entry: RollLogEntry = {
       id,
       time: nowTime,
-      label: quickRollNonCombat ? `${label} [2× NC]` : label,
+      label: fullLabel,
       roll,
       target,
       mod: totalMod,
@@ -1410,7 +1421,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     const persistedEntry: STRollHistoryEntry = {
       id,
       timestamp: nowTime.slice(0, 5),
-      label,
+      label: fullLabel,
       roll,
       target,
       margin,
@@ -1427,7 +1438,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       true
     );
     onNotify(
-      `${label}${quickRollNonCombat ? ' [2× NC]' : ''}: Rolled ${roll} vs ≤${target} — ${detail}`
+      `${fullLabel}: Rolled ${roll} vs ≤${target} — ${detail}`
     );
   };
 
@@ -2518,6 +2529,20 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   />
                   <span className={quickRollNonCombat ? 'text-[var(--accent)] font-bold' : 'text-[var(--ink-muted)]'}>2× NC</span>
                 </label>
+                <label
+                  className="inline-flex items-center gap-1 cursor-pointer pl-1 border-l border-[var(--border-line)]"
+                  title={`Automatically apply -2 per TL penalty when using weapons above your native TL ${nativeTl}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={applyNativeTlPenalty}
+                    onChange={(e) => setApplyNativeTlPenalty(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  <span className={applyNativeTlPenalty ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-[var(--ink-muted)]'}>
+                    TL {nativeTl}
+                  </span>
+                </label>
               </div>
 
               <button
@@ -2839,6 +2864,54 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+              {/* Tech Level (TL) Row */}
+              <div className="grid grid-cols-[84px_1fr] items-center">
+                <label className="px-2 py-1 font-bold text-[var(--ink-main)] border-r border-dashed border-[var(--border-line)]">
+                  Tech Level
+                </label>
+                <div className="px-2 py-1 flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-mono-num font-bold text-[var(--ink-muted)]">TL</span>
+                    {locked ? (
+                      <span className="font-mono-num font-bold text-[var(--ink-main)]">
+                        {character.techLevel ?? (isTimeLords ? 10 : 12)}
+                      </span>
+                    ) : (
+                      <CompactNumInput
+                        ariaLabel="Character Tech Level (TL)"
+                        title="Character / Native Tech Level (0 = Stone Age, 10 = Modern, 12 = SpaceTime, 13+ = Interstellar / Ultra-Tech)"
+                        value={character.techLevel ?? (isTimeLords ? 10 : 12)}
+                        min={0}
+                        max={25}
+                        showZero
+                        fallback={isTimeLords ? 10 : 12}
+                        onChange={(n) =>
+                          updateChar((p) => ({
+                            ...p,
+                            techLevel: Math.max(0, Math.min(25, Math.round(n))),
+                          }))
+                        }
+                        className="w-12 px-1 py-0.5 text-center font-mono-num font-bold bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    )}
+                  </div>
+                  <span className="text-[10px] text-[var(--ink-muted)] truncate">
+                    {(() => {
+                      const tl = character.techLevel ?? (isTimeLords ? 10 : 12);
+                      if (tl <= 1) return 'Stone / Prehistoric';
+                      if (tl <= 3) return 'Bronze / Iron Age';
+                      if (tl <= 5) return 'Medieval / Renaissance';
+                      if (tl <= 7) return 'Age of Sail / Early Industrial';
+                      if (tl <= 9) return 'Industrial / Atomic Era';
+                      if (tl === 10) return 'Modern Era';
+                      if (tl === 11) return 'Information / Late 20th–21st C.';
+                      if (tl === 12) return 'Near Future / SpaceTime';
+                      if (tl <= 14) return 'Interstellar / Cyber Era';
+                      return 'Ultra-Tech';
+                    })()}
+                  </span>
+                </div>
               </div>
               {/* Height Row: Computed cm (read-only), 2d6 Roll, Mod (±1 = 1 AP/SP), Pool */}
               <div className="px-2 py-1 space-y-1">
@@ -5600,7 +5673,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                         `${w.name} Attack`,
                                         st ? st.effectiveAttackSkill : derived.effectiveAttrs.DEX,
                                         0,
-                                        'weapon'
+                                        'weapon',
+                                        w.tl
                                       )
                                     }
                                     title={`Click to roll 1d20 attack with ${w.name}`}
@@ -5609,6 +5683,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     <Dices className="w-3 h-3 text-[var(--accent)] shrink-0" />
                                     <span className="truncate">{w.name}</span>
                                   </button>
+                                  {(() => {
+                                    const tlPen = calcSpaceTimeTlPenalty(nativeTl, w.tl);
+                                    if (!tlPen.isHigherTl) return null;
+                                    return (
+                                      <span
+                                        className="text-[9px] font-mono-num font-bold px-1 border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0"
+                                        title={`Item TL ${w.tl} exceeds Native TL ${nativeTl}: ${tlPen.rollPenalty} unfamiliar-tech penalty`}
+                                      >
+                                        TL {w.tl} ({tlPen.rollPenalty})
+                                      </span>
+                                    );
+                                  })()}
                                   {w.caliber && (
                                     <span className="text-[10px] text-[var(--ink-muted)] truncate">
                                       ({w.caliber})
@@ -5921,7 +6007,8 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                         `${w.name} Melee`,
                                         st ? st.effectiveAttackSkill : derived.effectiveAttrs.DEX,
                                         0,
-                                        'weapon'
+                                        'weapon',
+                                        w.tl
                                       )
                                     }
                                     title={`Click to roll 1d20 melee attack with ${w.name}`}
@@ -5930,6 +6017,18 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                                     <Dices className="w-3 h-3 text-[var(--accent)] shrink-0" />
                                     <span className="truncate">{w.name}</span>
                                   </button>
+                                  {(() => {
+                                    const tlPen = calcSpaceTimeTlPenalty(nativeTl, w.tl);
+                                    if (!tlPen.isHigherTl) return null;
+                                    return (
+                                      <span
+                                        className="text-[9px] font-mono-num font-bold px-1 border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0"
+                                        title={`Item TL ${w.tl} exceeds Native TL ${nativeTl}: ${tlPen.rollPenalty} unfamiliar-tech penalty`}
+                                      >
+                                        TL {w.tl} ({tlPen.rollPenalty})
+                                      </span>
+                                    );
+                                  })()}
                                   {w.modeLabels && (
                                     <span className="text-[9.5px] px-1 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] shrink-0">
                                       {w.modeLabels}
@@ -6084,7 +6183,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1.5">
-                                <span className="font-bold text-[var(--ink-main)] truncate">{a.name}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-[var(--ink-main)] truncate">{a.name}</span>
+                                  {(() => {
+                                    const tlPen = calcSpaceTimeTlPenalty(nativeTl, a.tl);
+                                    if (!tlPen.isHigherTl) return null;
+                                    return (
+                                      <span
+                                        className="text-[9px] font-mono-num font-bold px-1 border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0"
+                                        title={`Armor TL ${a.tl} exceeds Native TL ${nativeTl}: ${tlPen.rollPenalty} unfamiliar-tech penalty`}
+                                      >
+                                        TL {a.tl} ({tlPen.rollPenalty})
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                                 <select
                                   aria-label={`Worn state for ${a.name}`}
                                   value={cs}
@@ -6141,7 +6254,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1.5">
-                                <span className="font-bold text-[var(--ink-main)] truncate">{g.name}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-[var(--ink-main)] truncate">{g.name}</span>
+                                  {(() => {
+                                    const tlPen = calcSpaceTimeTlPenalty(nativeTl, g.tl);
+                                    if (!tlPen.isHigherTl) return null;
+                                    return (
+                                      <span
+                                        className="text-[9px] font-mono-num font-bold px-1 border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0"
+                                        title={`Gear TL ${g.tl} exceeds Native TL ${nativeTl}: ${tlPen.rollPenalty} unfamiliar-tech penalty`}
+                                      >
+                                        TL {g.tl} ({tlPen.rollPenalty})
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                                 <select
                                   aria-label={`Carry state for ${g.name}`}
                                   value={cs}
@@ -9161,7 +9288,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                   {character.name || 'Unnamed Operative'} — {isTimeLords ? 'TimeLords 2E' : 'SpaceTime'} Dossier
                 </h2>
                 <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
-                  Origin: {character.origin} · Sex: {character.sex} · Age: {character.age} · Ht {derived.heightCm}cm / Wt {derived.weightKg}kg · BP {derived.bodyPoints} · BR {derived.bruisePoints} · Run {derived.runningSpeedMs} m/s
+                  Origin: {character.origin} · Sex: {character.sex} · TL {character.techLevel ?? (isTimeLords ? 10 : 12)} · Age: {character.age} · Ht {derived.heightCm}cm / Wt {derived.weightKg}kg · BP {derived.bodyPoints} · BR {derived.bruisePoints} · Run {derived.runningSpeedMs} m/s
                 </div>
               </div>
               <div className="st-no-print flex items-center gap-1.5">

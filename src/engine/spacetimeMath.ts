@@ -1065,6 +1065,8 @@ export interface SpaceTimeCharacter {
   agingRolls?: STAgingRollEntry[];
   sex: STSex;
   origin: STOrigin;
+  /** Character / Campaign Tech Level (BTRC TL scale: 0 Stone Age .. 10 Modern .. 12 SpaceTime .. 20+ Ultra-Tech) */
+  techLevel: number;
   folder?: string;
   locked?: boolean;
   /** Base height roll (2d6 or table row 1..10; 5 = 175cm) */
@@ -2626,6 +2628,7 @@ export function createBlankSpaceTimeCharacter(overrides?: Partial<SpaceTimeChara
     agingRolls: [],
     sex: 'unspecified',
     origin: 'earth',
+    techLevel: overrides?.skillCostMode === 'timelords_2e' ? 10 : 12,
     folder: 'General',
     locked: false,
     heightRoll: 5,
@@ -2938,6 +2941,12 @@ export function normalizeSpaceTimeCharacter(
     agingRolls: migratedRolls,
     sex: validSex,
     origin: validOrigin,
+    techLevel:
+      raw.techLevel !== undefined && raw.techLevel !== null && Number.isFinite(Number(raw.techLevel))
+        ? Math.max(0, Math.min(25, Math.round(Number(raw.techLevel))))
+        : skillCostMode === 'timelords_2e'
+          ? 10
+          : 12,
     folder: typeof raw.folder === 'string' && raw.folder.trim() ? raw.folder : 'General',
     locked: Boolean(raw.locked),
     heightRoll: Math.max(1, Math.min(12, Math.round(Number(raw.heightRoll) || 5))),
@@ -3284,6 +3293,35 @@ export function calcSpaceTimeArmorByLocation(armors: STArmorItem[]): Record<STAr
     }
   }
   return out;
+}
+
+/**
+ * TimeLords / SpaceTime Native Tech Level familiarity penalty:
+ * Operating weapons, armor, or gear above a character's native TL incurs a
+ * difficulty penalty (−2 per TL above native TL by default, capped at −12).
+ */
+export function calcSpaceTimeTlPenalty(
+  charTechLevel: number | undefined,
+  itemTechLevel: number | undefined
+): {
+  isHigherTl: boolean;
+  tlDelta: number;
+  rollPenalty: number;
+  label: string;
+} {
+  const cTl = Number.isFinite(Number(charTechLevel)) ? Math.round(Number(charTechLevel)) : 10;
+  const iTl = Number.isFinite(Number(itemTechLevel)) ? Math.round(Number(itemTechLevel)) : cTl;
+  const delta = iTl - cTl;
+  if (delta <= 0) {
+    return { isHigherTl: false, tlDelta: 0, rollPenalty: 0, label: '' };
+  }
+  const rollPenalty = -Math.min(12, delta * 2);
+  return {
+    isHigherTl: true,
+    tlDelta: delta,
+    rollPenalty,
+    label: `TL ${iTl} > Native TL ${cTl} (${rollPenalty} unfamiliar tech)`,
+  };
 }
 
 /** Full SpaceTime / TimeLords Character Derived Calculation Engine */
@@ -5449,6 +5487,7 @@ export function convertSpaceTimeToCorps(st: SpaceTimeCharacter): {
     name: `${st.name || 'Operative'} (CORPS)`,
     occupation: st.background || 'TimeLords / SpaceTime Convert',
     folder: st.folder || 'General',
+    campaignTl: Math.max(1, Math.min(19, Math.round(Number(st.techLevel ?? 10)))),
     background: st.background || '',
     age: parsedAge,
     heightCm: d.heightCm,
@@ -5615,6 +5654,7 @@ export function convertCorpsToSpaceTime(corps: CorpsCharacter): {
     folder: corps.folder || 'General',
     sex: 'unspecified',
     origin: 'earth',
+    techLevel: Math.max(0, Math.min(25, Math.round(Number(corps.campaignTl ?? 10)))),
     heightRoll: bestRoll,
     customHeightCm,
     customWeightKg,

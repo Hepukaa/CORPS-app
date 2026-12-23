@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Skull,
   Square,
+  Swords,
   Trash2,
   Users,
   X,
@@ -59,12 +60,13 @@ import {
 import type { CulturalLimitPack, DutyPackage } from '../data/campaignRules';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
 import { NpcEncounterPanel } from './NpcEncounterPanel';
+import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 import { CampaignRulesManager } from './CampaignRulesManager';
 import { PartyDowntimePanel } from './PartyDowntimePanel';
 import { PartyHandoutsBoard } from './PartyHandoutsBoard';
 import { DiceRollPresetRequest, DiceRollRecord, DiceRollerModal } from './DiceRollerModal';
 
-export type CampaignSubTab = 'party' | 'npcs' | 'handouts' | 'skill_trees' | 'rules' | 'activity_log';
+export type CampaignSubTab = 'party' | 'combat' | 'npcs' | 'handouts' | 'skill_trees' | 'rules' | 'activity_log';
 
 const CAMPAIGN_SUBTAB_KEY = 'corps_campaign_subtab_v1';
 
@@ -73,6 +75,7 @@ function loadSavedCampaignSubTab(): CampaignSubTab {
     const raw = localStorage.getItem(CAMPAIGN_SUBTAB_KEY);
     if (
       raw === 'party' ||
+      raw === 'combat' ||
       raw === 'npcs' ||
       raw === 'handouts' ||
       raw === 'skill_trees' ||
@@ -101,6 +104,7 @@ interface CampaignGmViewProps {
   activePartyMeta: PartyCollection | null;
   partyMembers?: SharedCharacterSnapshot[];
   partyCombatState?: PartyCombatTrackerState | null;
+  onAdvanceCombatClockSeconds?: (seconds: number, summary?: string) => void;
   partyHandouts?: PartyHandoutRecord[];
   onApplyDowntimeToOwnCharacters?: (addHours: number, label: string, note: string) => Promise<number>;
   friendRequests?: FriendRequestRecord[];
@@ -222,6 +226,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   activePartyMeta,
   partyMembers = [],
   partyCombatState = null,
+  onAdvanceCombatClockSeconds,
   partyHandouts = [],
   onApplyDowntimeToOwnCharacters,
   friendRequests = [],
@@ -553,10 +558,17 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             [
               ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
               [
+                'combat',
+                partyCombatState?.active
+                  ? `Combat (S${partyCombatState.round})`
+                  : 'Combat',
+                Swords,
+              ],
+              [
                 'npcs',
                 compactSidebar
-                  ? `Combat (${npcEncounters.length})`
-                  : `Combat & NPCs (${npcEncounters.length})`,
+                  ? `NPCs (${npcEncounters.length})`
+                  : `NPCs & Encounters (${npcEncounters.length})`,
                 Skull,
               ],
               [
@@ -725,13 +737,30 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
         </div>
       )}
 
+      {/* SUB-TAB 1.5: DEDICATED PARTY COMBAT TRACKER */}
+      {subTab === 'combat' && (
+        <PartyCombatTrackerPanel
+          user={user}
+          activePartyCode={activePartyCode}
+          partyOwnerUid={activePartyMeta?.ownerId || null}
+          partyMembers={partyMembers}
+          partyCombatState={partyCombatState}
+          encounterNpcs={npcEncounters.flatMap((g) => g.entries)}
+          onAdvanceCombatClockSeconds={onAdvanceCombatClockSeconds}
+          onNotify={onNotify}
+          mode="party"
+        />
+      )}
+
       {/* SUB-TAB 2: COMBAT TRACKER & NPCS */}
       {subTab === 'npcs' && (
         <NpcEncounterPanel
           user={user}
           activePartyCode={activePartyCode}
+          partyOwnerUid={activePartyMeta?.ownerId || null}
           partyMembers={partyMembers}
           partyCombatState={partyCombatState}
+          onAdvanceCombatClockSeconds={onAdvanceCombatClockSeconds}
           encounters={npcEncounters}
           onSaveEncounter={onSaveNpcEncounter}
           onDeleteEncounter={onDeleteNpcEncounter}

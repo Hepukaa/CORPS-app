@@ -1,4 +1,5 @@
 import type { SavedBuild } from '../lib/storage';
+import type { CorpsCombatCondition, CorpsCombatSession } from './corpsCombatEngine';
 import {
   ArmorInput,
   DEFAULT_ARMOR,
@@ -1428,6 +1429,13 @@ export interface CharEquipmentItem {
   /** Optional per-item customizable DV formula & cosmetic attack display name in Stats box */
   dvFormula?: AttackFormulaConfig;
   attackDisplayName?: string;
+  /** 1-click Drop Pack toggle: drops item (and any items inside if container) from personal encumbrance without unequipping or losing container links */
+  dropped?: boolean;
+  /** Linked vehicle/mount/drone ID if item is stowed inside a vehicle's cargo bay (excluded from personal encumbrance) */
+  stowedInVehicleId?: string | null;
+  /** Armor Ablation / Damage tracking: reduces this piece's effective Soak and BT until repaired */
+  ablationSoak?: number;
+  ablationBt?: number;
   /** Compact Forge build metadata so teammates who carry & copy this custom item can also copy the Forge design */
   sourceBuildSnapshot?: {
     name: string;
@@ -1438,6 +1446,58 @@ export interface CharEquipmentItem {
     summary: Record<string, unknown>;
     payload: Record<string, unknown>;
   };
+}
+
+export interface CorpsLoadoutPreset {
+  id: string;
+  name: string;
+  /** Snapshot of item states keyed by equipment item ID */
+  items: Record<
+    string,
+    {
+      readiness: EquipReadiness;
+      dropped?: boolean;
+      stowedInVehicleId?: string | null;
+    }
+  >;
+}
+
+export type VehicleHitLocKey =
+  | 'body'
+  | 'controls'
+  | 'engine'
+  | 'window'
+  | 'fuel'
+  | 'cargo'
+  | 'accessory';
+
+export const VEHICLE_HIT_LOC_META: Array<{ key: VehicleHitLocKey; label: string; roll: string; note: string }> = [
+  { key: 'body', label: 'Body / Hull', roll: '1–4', note: 'Structural frame & hull armor' },
+  { key: 'controls', label: 'Controls / Steering', roll: '5', note: 'Steering, avionics & helm controls' },
+  { key: 'engine', label: 'Engine / Drivetrain', roll: '6', note: 'Power plant, propulsion & speed' },
+  { key: 'window', label: 'Window / Canopy', roll: '7', note: 'Windshield, viewport & sensors' },
+  { key: 'fuel', label: 'Fuel / Power Cell', roll: '8', note: 'Fuel tank, batteries or reactor' },
+  { key: 'cargo', label: 'Cargo / Passenger Bay', roll: '9', note: 'Stowed cargo & passenger compartment' },
+  { key: 'accessory', label: 'Accessory / Turret', roll: '10', note: 'Mounted weapon, wheel/track or external pod' },
+];
+
+export interface CharLinkedVehicle {
+  id: string;
+  name: string;
+  kind: 'vehicle' | 'mount' | 'drone';
+  sourceBuildId?: string;
+  tl?: number;
+  armorSummary?: string;
+  speedSummary?: string;
+  cargoCapacityKg: number;
+  fuelMax: number;
+  fuelCurrent: number;
+  fuelUnit: string;
+  passengers: string;
+  mountedWeapons: string;
+  /** CORPS pp. 71–73 component impairment (0–10 per location) */
+  componentDamage: Partial<Record<VehicleHitLocKey, number>>;
+  notes: string;
 }
 
 export function resolveItemReadiness(it: CharEquipmentItem): EquipReadiness {
@@ -1455,6 +1515,8 @@ export function isItemEffectivelyStowed(
   excludedSet?: Set<string> | null
 ): boolean {
   if (excludedSet && excludedSet.has(it.id)) return true;
+  if (it.dropped) return true;
+  if (it.stowedInVehicleId) return true;
   if (resolveItemReadiness(it) === 'stowed') return true;
   let curParentId = it.containerId || null;
   const visited = new Set<string>([it.id]);
@@ -1464,6 +1526,7 @@ export function isItemEffectivelyStowed(
     if (excludedSet && excludedSet.has(curParentId)) return true;
     const parent = allItems.find((x) => x.id === curParentId);
     if (!parent) break;
+    if (parent.dropped || parent.stowedInVehicleId) return true;
     if (resolveItemReadiness(parent) === 'stowed') return true;
     curParentId = parent.containerId || null;
   }
@@ -1856,6 +1919,10 @@ export interface CorpsCharacter {
   bankMultiplier: number;  // Expansion Wealth multiplier (scales Bank ONLY; default 1)
   loans?: CharLoanEntry[]; // CORPS Basic pp. 28–29 loans, financed goods (10x cap) & starting debt
   equipment: CharEquipmentItem[];
+  loadoutPresets?: CorpsLoadoutPreset[];
+  linkedVehicles?: CharLinkedVehicle[];
+  combatConditions?: CorpsCombatCondition[];
+  soloCombat?: CorpsCombatSession;
   bleedingWounds?: BleedingWound[];
   companions?: CharCompanion[];
   photos: CharPhoto[];
@@ -2497,9 +2564,12 @@ export interface CharDerived {
   ownFearRating: number;
   carryRows: CharCarryRow[];
   carriedMassKg: number;
+  droppedMassKg: number;
+  vehicleStowedMassKg: number;
   ownedMassKg: number;
   encumbrancePenalty: number;
   encumbranceLabel: string;
+  armorLayerWarnings: string[];
   baseDefense: number;
   plusDodge: number;
   plusBlock: string;
@@ -3005,6 +3075,31 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
       : null;
   const extraCarryKg = Math.max(0, Number(carryAdjust?.extraMassKg) || 0);
   const carriedItems = equip.filter((it) => !isItemEffectivelyStowed(it, equip, excludedSet));
+  const droppedMassKg = r(
+    equip
+      .filter((it) => {
+        if (it.dropped) return true;
+        let pId = it.containerId || null;
+        const vis = new Set<string>([it.id]);
+        while (pId) {
+          if (vis.has(pId)) break;
+          vis.add(pId);
+          const p = equip.find((x) => x.id === pId);
+          if (!p) break;
+          if (p.dropped) return true;
+          pId = p.containerId || null;
+        }
+        return false;
+      })
+      .reduce((s, it) => s + calcItemTotalMassKg(it), 0),
+    2
+  );
+  const vehicleStowedMassKg = r(
+    equip
+      .filter((it) => Boolean(it.stowedInVehicleId))
+      .reduce((s, it) => s + calcItemTotalMassKg(it), 0),
+    2
+  );
   const carriedMassKg = r(
     carriedItems.reduce((s, it) => s + calcItemTotalMassKg(it), 0) + extraCarryKg + overweightEncumbranceKg,
     2
@@ -3309,13 +3404,16 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const traitAllSoak = Math.round(getMod('soak_all'));
   const traitAllBt = Math.round(getMod('bt_all'));
 
-  // First pass: normalized per-location NL, LT, Imp (min(10, NL+LT)), turnShock, armor
+  const armorLayerWarnings: string[] = [];
+
+  // First pass: normalized per-location NL, LT, Imp (min(10, NL+LT)), turnShock, armor (with Ablation & Layering tracking)
   const baseHitLocs = HIT_LOCATION_META.map((meta) => {
     const raw = (ch.hitLocs && ch.hitLocs[meta.key]) || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
     const locCap = getHitLocPerHitCap(meta.key);
 
     let equipSoak = 0;
     let equipBt = 0;
+    let armorLayersOnLoc = 0;
     for (const it of equip) {
       if (isItemEffectivelyStowed(it, equip, excludedSet) || it.containerId || it.isShield) continue;
       if (Array.isArray(it.coveredLimbs)) {
@@ -3328,30 +3426,40 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
           continue;
         }
       }
+      const ablSk = Math.max(0, Math.round(Number(it.ablationSoak) || 0));
+      const ablBt = Math.max(0, Math.round(Number(it.ablationBt) || 0));
       if (it.locArmor && Object.keys(it.locArmor).length > 0) {
         const z =
           it.locArmor[meta.key] ||
           (meta.key !== 'wholeBody' && !Array.isArray(it.coveredLimbs) ? it.locArmor.wholeBody : undefined);
         if (z) {
-          equipSoak = Math.max(equipSoak, Number(z.soak) || 0);
-          equipBt = Math.max(equipBt, Number(z.bt) || 0);
+          const sVal = Math.max(0, (Number(z.soak) || 0) - ablSk);
+          const bVal = Math.max(0, (Number(z.bt) || 0) - ablBt);
+          if ((Number(z.soak) || 0) > 0 || (Number(z.bt) || 0) > 0) armorLayersOnLoc += 1;
+          equipSoak = Math.max(equipSoak, sVal);
+          equipBt = Math.max(equipBt, bVal);
         } else if (Array.isArray(it.coveredLimbs) && meta.key !== 'wholeBody' && it.coveredLimbs.includes(meta.key)) {
-          const sVal = resolveArmorSoak(it);
-          const bVal = Number(it.bt) || 0;
-          if (sVal > 0 || bVal > 0) {
-            equipSoak = Math.max(equipSoak, sVal);
-            equipBt = Math.max(equipBt, bVal);
+          const rawS = resolveArmorSoak(it);
+          const rawB = Number(it.bt) || 0;
+          if (rawS > 0 || rawB > 0) {
+            armorLayersOnLoc += 1;
+            equipSoak = Math.max(equipSoak, Math.max(0, rawS - ablSk));
+            equipBt = Math.max(equipBt, Math.max(0, rawB - ablBt));
           }
         }
         continue;
       }
       if (!Array.isArray(it.coveredLimbs) && !meta.slots.includes(it.slot)) continue;
-      const sVal = resolveArmorSoak(it);
-      const bVal = Number(it.bt) || 0;
-      if (sVal > 0 || bVal > 0) {
-        equipSoak = Math.max(equipSoak, sVal);
-        equipBt = Math.max(equipBt, bVal);
+      const rawS = resolveArmorSoak(it);
+      const rawB = Number(it.bt) || 0;
+      if (rawS > 0 || rawB > 0) {
+        armorLayersOnLoc += 1;
+        equipSoak = Math.max(equipSoak, Math.max(0, rawS - ablSk));
+        equipBt = Math.max(equipBt, Math.max(0, rawB - ablBt));
       }
+    }
+    if (meta.key !== 'wholeBody' && armorLayersOnLoc >= 2) {
+      armorLayerWarnings.push(`${meta.label.split(' (')[0]} (${armorLayersOnLoc} layers — only highest AV applies; bulk adds −1 AGL/init per extra rigid layer)`);
     }
 
     const ownModSoak = Number.isFinite(Number(raw.modSoak)) ? Number(raw.modSoak) : (Number(raw.manualArmor) || 0);
@@ -3589,9 +3697,12 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     ownFearRating,
     carryRows,
     carriedMassKg,
+    droppedMassKg,
+    vehicleStowedMassKg,
     ownedMassKg,
     encumbrancePenalty,
     encumbranceLabel,
+    armorLayerWarnings,
     baseDefense,
     plusDodge,
     plusBlock,

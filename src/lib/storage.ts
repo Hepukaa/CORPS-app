@@ -23,6 +23,18 @@ import {
   type DutyPackageEntry,
 } from '../data/campaignRules';
 import {
+  createDefaultCombatant,
+  type CorpsCombatArc,
+  type CorpsCombatCondition,
+  type CorpsCombatDefenseMode,
+  type CorpsCombatLogEntry,
+  type CorpsCombatScope,
+  type CorpsCombatStance,
+  type CorpsCombatStatus,
+  type CorpsCombatWeaponDefense,
+  type CorpsCombatantState,
+} from '../engine/corpsCombatEngine';
+import {
   CLOUD_MEDIA_PREFIX,
   IDB_MEDIA_PREFIX,
   dehydrateLocalCharacterPayload,
@@ -7427,146 +7439,418 @@ export function subscribeToPartyDutyPackages(
   );
 }
 
-// ── LIVE PARTY COMBAT & INITIATIVE TRACKER (/parties/{partyCode}/combat_state/current) ─
+// ── LIVE PARTY COMBAT & INITIATIVE TRACKER (/parties/{partyCode}/combat_state/current & gm_private) ─
 
-export interface PartyCombatant {
-  id: string;
-  name: string;
-  role: 'pc' | 'enemy' | 'ally' | 'npc';
-  initiative: number;
-  initMod: number;
-  ownerUid?: string;
-  charId?: string;
-  status: 'active' | 'stunned' | 'down' | 'dead' | 'fled';
-  nl: number;
-  lt: number;
-  imp: number;
-  turnShock: boolean;
-  bleeding: boolean;
-  notes: string;
-}
+export type PartyCombatant = CorpsCombatantState;
 
 export interface PartyCombatTrackerState {
-  id: 'current';
+  id: 'current' | 'gm_private';
   partyId: string;
   active: boolean;
+  phase: 'setup' | 'awaiting_skills' | 'in_progress' | 'paused';
+  scope: CorpsCombatScope;
+  includedCharIds: string[];
+  gmPrivateMode: boolean;
+  hideEntireCombatFromPlayers: boolean;
+  gmUid: string;
   round: number;
+  currentSegment: number;
+  maxSegment: number;
   turnIndex: number;
+  elapsedSeconds: number;
+  syncClock: boolean;
   announceInChat: boolean;
   combatants: PartyCombatant[];
+  log: CorpsCombatLogEntry[];
   updatedByUid: string;
   updatedByName: string;
   updatedAtMs: number;
 }
 
+function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<string, unknown> {
+  const norm = createDefaultCombatant({
+    ...c,
+    id: clampStr(c.id || makeSafeId('cbt'), 64) || makeSafeId('cbt'),
+    name: clampStr(c.name || 'Combatant', 80) || 'Combatant',
+  });
+  const role = norm.role === 'pc' || norm.role === 'enemy' || norm.role === 'ally' ? norm.role : 'npc';
+  const validStatuses: CorpsCombatStatus[] = ['active', 'stunned', 'unconscious', 'down', 'dead', 'fled'];
+  const status: CorpsCombatStatus = validStatuses.includes(norm.status) ? norm.status : 'active';
+  const validStances: CorpsCombatStance[] = ['standing', 'kneeling', 'prone', 'running'];
+  const stance: CorpsCombatStance = validStances.includes(norm.stance) ? norm.stance : 'standing';
+  const validArcs: CorpsCombatArc[] = ['front', 'side', 'side_right_longarm', 'rear'];
+  const arc: CorpsCombatArc = validArcs.includes(norm.arc) ? norm.arc : 'front';
+  const validDefs: CorpsCombatDefenseMode[] = ['none', 'dodge', 'martial_dodge', 'retreat'];
+  const defenseMode: CorpsCombatDefenseMode = validDefs.includes(norm.defenseMode) ? norm.defenseMode : 'none';
+  const validWDefs: CorpsCombatWeaponDefense[] = ['none', 'block', 'parry', 'called_block'];
+  const weaponDefense: CorpsCombatWeaponDefense = validWDefs.includes(norm.weaponDefense) ? norm.weaponDefense : 'none';
+
+  const cleanConditions = (Array.isArray(norm.conditions) ? norm.conditions : []).slice(0, 16).map((cond) => ({
+    id: clampStr(cond.id || makeSafeId('cond'), 48),
+    kind: clampStr(cond.kind || 'stunned', 32),
+    label: clampStr(cond.label || 'Condition', 48),
+    penalty: Math.max(-20, Math.min(20, Math.round(Number(cond.penalty) || 0))),
+    remainingSec:
+      typeof cond.remainingSec === 'number' && Number.isFinite(cond.remainingSec)
+        ? Math.max(0, Math.min(86400, Math.round(cond.remainingSec)))
+        : null,
+    note: clampStr(cond.note || '', 120),
+  }));
+
+  const cleanSkills = (Array.isArray(norm.availableSkills) ? norm.availableSkills : []).slice(0, 24).map((sk) => ({
+    name: clampStr(sk.name || 'Skill', 64),
+    level: Math.max(-10, Math.min(50, Math.round(Number(sk.level) || 0))),
+    attr: clampStr(sk.attr || '', 12),
+    weaponName: clampStr(sk.weaponName || '', 64),
+    weaponInitMod: Math.max(-20, Math.min(20, Math.round(Number(sk.weaponInitMod) || 0))),
+    dvSummary: clampStr(sk.dvSummary || '', 40),
+  }));
+
+  return {
+    id: norm.id,
+    name: norm.name,
+    role,
+    ownerUid: clampStr(norm.ownerUid || '', 128),
+    charId: clampStr(norm.charId || '', 64),
+    hiddenFromPlayers: Boolean(norm.hiddenFromPlayers),
+    openingSkillName: clampStr(norm.openingSkillName || 'Awareness / Ready', 64),
+    openingSkillLevel: Math.max(-10, Math.min(50, Math.round(Number(norm.openingSkillLevel) || 0))),
+    weaponInitMod: Math.max(-20, Math.min(20, Math.round(Number(norm.weaponInitMod) || 0))),
+    skillDeclared: Boolean(norm.skillDeclared),
+    impairmentPenalty: Math.max(0, Math.min(30, Math.round(Number(norm.impairmentPenalty) || 0))),
+    readying: Boolean(norm.readying),
+    heldBonus: Boolean(norm.heldBonus),
+    arc,
+    miscInitMod: Math.max(-20, Math.min(20, Math.round(Number(norm.miscInitMod) || 0))),
+    initiative: Math.max(0, Math.min(200, Math.round(Number(norm.initiative) || 0))),
+    initMod: Math.max(-50, Math.min(100, Math.round(Number(norm.initMod) || 0))),
+    nextActionSegment:
+      norm.nextActionSegment === null
+        ? null
+        : Math.max(0, Math.min(200, Math.round(Number(norm.nextActionSegment) || 0))),
+    actionsTakenThisTurn: Math.max(0, Math.min(20, Math.round(Number(norm.actionsTakenThisTurn) || 0))),
+    holdingAction: Boolean(norm.holdingAction),
+    baseDefense: Math.max(0, Math.min(50, Math.round(Number(norm.baseDefense) || 0))),
+    aglAttr: Math.max(1, Math.min(100, Math.round(Number(norm.aglAttr) || 6))),
+    dodgeSkill: Math.max(0, Math.min(50, Math.round(Number(norm.dodgeSkill) || 0))),
+    blockSkill: Math.max(0, Math.min(50, Math.round(Number(norm.blockSkill) || 0))),
+    defenseMode,
+    weaponDefense,
+    carryoverDefense: Math.max(0, Math.min(50, Math.round(Number(norm.carryoverDefense) || 0))),
+    stance,
+    gatheringKiSegments: Math.max(0, Math.min(30, Math.round(Number(norm.gatheringKiSegments) || 0))),
+    gatheringKiMax: Math.max(0, Math.min(30, Math.round(Number(norm.gatheringKiMax) || 6))),
+    aimSeconds: Math.max(0, Math.min(3600, Math.round(Number(norm.aimSeconds) || 0))),
+    braced: Boolean(norm.braced),
+    combinationActive: Boolean(norm.combinationActive),
+    feintActive: Boolean(norm.feintActive),
+    status,
+    nl: Math.max(0, Math.min(999, Math.round(Number(norm.nl) || 0))),
+    lt: Math.max(0, Math.min(999, Math.round(Number(norm.lt) || 0))),
+    imp: Math.max(0, Math.min(20, Math.round(Number(norm.imp) || 0))),
+    turnShock: Boolean(norm.turnShock),
+    bleeding: Boolean(norm.bleeding),
+    conditions: cleanConditions,
+    notes: clampStr(norm.notes || '', 240),
+    availableSkills: cleanSkills,
+  };
+}
+
+function hydrateCombatStateDoc(
+  docId: 'current' | 'gm_private',
+  partyCode: string,
+  d: Record<string, unknown>
+): PartyCombatTrackerState {
+  const rawList = Array.isArray(d.combatants) ? d.combatants : [];
+  const combatants: PartyCombatant[] = rawList.map((raw) => {
+    const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    return createDefaultCombatant({
+      id: String(c.id || makeSafeId('cbt')),
+      name: String(c.name || 'Combatant'),
+      role: (c.role === 'pc' || c.role === 'enemy' || c.role === 'ally' ? c.role : 'npc') as PartyCombatant['role'],
+      ownerUid: String(c.ownerUid || ''),
+      charId: String(c.charId || ''),
+      hiddenFromPlayers: Boolean(c.hiddenFromPlayers),
+      openingSkillName: String(c.openingSkillName || 'Awareness / Ready'),
+      openingSkillLevel: Number(c.openingSkillLevel ?? c.initMod ?? 5) || 0,
+      weaponInitMod: Number(c.weaponInitMod) || 0,
+      skillDeclared: c.skillDeclared !== undefined ? Boolean(c.skillDeclared) : true,
+      impairmentPenalty: Number(c.impairmentPenalty ?? c.imp) || 0,
+      readying: Boolean(c.readying),
+      heldBonus: Boolean(c.heldBonus),
+      arc: (c.arc as CorpsCombatArc) || 'front',
+      miscInitMod: Number(c.miscInitMod) || 0,
+      initiative: Number(c.initiative) || 0,
+      initMod: Number(c.initMod ?? c.openingSkillLevel ?? 5) || 0,
+      nextActionSegment:
+        c.nextActionSegment === null
+          ? null
+          : c.nextActionSegment !== undefined
+            ? Number(c.nextActionSegment) || 0
+            : Number(c.initiative) || 0,
+      actionsTakenThisTurn: Number(c.actionsTakenThisTurn) || 0,
+      holdingAction: Boolean(c.holdingAction),
+      baseDefense: Number(c.baseDefense ?? 3) || 3,
+      aglAttr: Number(c.aglAttr ?? 6) || 6,
+      dodgeSkill: Number(c.dodgeSkill) || 0,
+      blockSkill: Number(c.blockSkill) || 0,
+      defenseMode: (c.defenseMode as CorpsCombatDefenseMode) || 'none',
+      weaponDefense: (c.weaponDefense as CorpsCombatWeaponDefense) || 'none',
+      carryoverDefense: Number(c.carryoverDefense) || 0,
+      stance: (c.stance as CorpsCombatStance) || 'standing',
+      gatheringKiSegments: Number(c.gatheringKiSegments) || 0,
+      gatheringKiMax: Number(c.gatheringKiMax ?? 6) || 6,
+      aimSeconds: Number(c.aimSeconds) || 0,
+      braced: Boolean(c.braced),
+      combinationActive: Boolean(c.combinationActive),
+      feintActive: Boolean(c.feintActive),
+      status: (c.status as CorpsCombatStatus) || 'active',
+      nl: Number(c.nl) || 0,
+      lt: Number(c.lt) || 0,
+      imp: Number(c.imp) || 0,
+      turnShock: Boolean(c.turnShock),
+      bleeding: Boolean(c.bleeding),
+      conditions: Array.isArray(c.conditions) ? (c.conditions as CorpsCombatCondition[]) : [],
+      notes: String(c.notes || ''),
+      availableSkills: Array.isArray(c.availableSkills) ? (c.availableSkills as PartyCombatant['availableSkills']) : undefined,
+    });
+  });
+
+  const rawLog = Array.isArray(d.log) ? d.log : [];
+  const log: CorpsCombatLogEntry[] = rawLog
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .slice(0, 60)
+    .map((entry) => ({
+      id: String(entry.id || makeSafeId('clog')),
+      round: Number(entry.round) || 1,
+      segment: Number(entry.segment) || 0,
+      timestampMs: Number(entry.timestampMs) || Date.now(),
+      actorName: String(entry.actorName || 'System'),
+      text: String(entry.text || ''),
+      gmOnly: Boolean(entry.gmOnly),
+    }));
+
+  const maxSeg = Number.isFinite(Number(d.maxSegment))
+    ? Math.max(0, Number(d.maxSegment))
+    : combatants.reduce((mx, c) => Math.max(mx, c.initiative), 0);
+  const curSeg = Number.isFinite(Number(d.currentSegment))
+    ? Math.max(0, Number(d.currentSegment))
+    : maxSeg;
+
+  return {
+    id: docId,
+    partyId: String(d.partyId || partyCode),
+    active: Boolean(d.active),
+    phase:
+      d.phase === 'setup' || d.phase === 'awaiting_skills' || d.phase === 'in_progress' || d.phase === 'paused'
+        ? d.phase
+        : d.active
+          ? 'in_progress'
+          : 'setup',
+    scope:
+      d.scope === 'all_party' || d.scope === 'selected_party' || d.scope === 'solo'
+        ? d.scope
+        : 'all_party',
+    includedCharIds: Array.isArray(d.includedCharIds)
+      ? d.includedCharIds.filter((s): s is string => typeof s === 'string').slice(0, 40)
+      : [],
+    gmPrivateMode: Boolean(d.gmPrivateMode),
+    hideEntireCombatFromPlayers: Boolean(d.hideEntireCombatFromPlayers),
+    gmUid: String(d.gmUid || ''),
+    round: Math.max(1, Number(d.round) || 1),
+    currentSegment: curSeg,
+    maxSegment: maxSeg,
+    turnIndex: Math.max(0, Number(d.turnIndex) || 0),
+    elapsedSeconds: Math.max(0, Number(d.elapsedSeconds) || 0),
+    syncClock: d.syncClock !== undefined ? Boolean(d.syncClock) : true,
+    announceInChat: Boolean(d.announceInChat),
+    combatants,
+    log,
+    updatedByUid: String(d.updatedByUid || ''),
+    updatedByName: String(d.updatedByName || 'GM'),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+function buildCombatFirestorePayload(
+  docId: 'current' | 'gm_private',
+  partyCode: string,
+  state: Omit<PartyCombatTrackerState, 'id' | 'partyId' | 'updatedAtMs'>,
+  combatants: PartyCombatant[],
+  log: CorpsCombatLogEntry[]
+): Record<string, unknown> {
+  const cleanCombatants = (combatants || []).slice(0, 60).map(sanitizeCombatantForFirestore);
+  const cleanLog = (log || []).slice(0, 60).map((entry) => ({
+    id: clampStr(entry.id || makeSafeId('clog'), 48),
+    round: Math.max(1, Math.min(9999, Math.round(Number(entry.round) || 1))),
+    segment: Math.max(0, Math.min(200, Math.round(Number(entry.segment) || 0))),
+    timestampMs: Math.max(0, Math.round(Number(entry.timestampMs) || Date.now())),
+    actorName: clampStr(entry.actorName || 'System', 80),
+    text: clampStr(entry.text || '', 240),
+    gmOnly: Boolean(entry.gmOnly),
+  }));
+  const cleanIncluded = (state.includedCharIds || [])
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .slice(0, 40)
+    .map((s) => clampStr(s, 64));
+
+  return {
+    id: docId,
+    partyId: partyCode,
+    active: Boolean(state.active),
+    phase:
+      state.phase === 'setup' || state.phase === 'awaiting_skills' || state.phase === 'in_progress' || state.phase === 'paused'
+        ? state.phase
+        : 'setup',
+    scope:
+      state.scope === 'all_party' || state.scope === 'selected_party' || state.scope === 'solo'
+        ? state.scope
+        : 'all_party',
+    includedCharIds: cleanIncluded,
+    gmPrivateMode: Boolean(state.gmPrivateMode),
+    hideEntireCombatFromPlayers: Boolean(state.hideEntireCombatFromPlayers),
+    gmUid: clampStr(state.gmUid || '', 128),
+    round: Math.max(1, Math.min(9999, Math.round(Number(state.round) || 1))),
+    currentSegment: Math.max(0, Math.min(200, Math.round(Number(state.currentSegment) || 0))),
+    maxSegment: Math.max(0, Math.min(200, Math.round(Number(state.maxSegment) || 0))),
+    turnIndex: Math.max(0, Math.min(60, Math.round(Number(state.turnIndex) || 0))),
+    elapsedSeconds: Math.max(0, Math.min(100_000_000, Math.round(Number(state.elapsedSeconds) || 0))),
+    syncClock: Boolean(state.syncClock),
+    announceInChat: Boolean(state.announceInChat),
+    combatants: cleanCombatants,
+    log: cleanLog,
+    updatedByUid: state.updatedByUid,
+    updatedByName: clampStr(state.updatedByName || 'GM', 64) || 'GM',
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export async function savePartyCombatState(
   rawPartyCode: string,
-  state: Omit<PartyCombatTrackerState, 'id' | 'partyId' | 'updatedAtMs'>
+  state: Omit<PartyCombatTrackerState, 'id' | 'partyId' | 'updatedAtMs'>,
+  options?: { isGmOwner?: boolean }
 ): Promise<void> {
   if (!auth.currentUser || auth.currentUser.uid !== state.updatedByUid) {
     throw new Error('Sign in with Google to sync combat state.');
   }
   const partyCode = normalizePartyCode(rawPartyCode);
   if (!SHARE_CODE_REGEX.test(partyCode)) return;
-  const path = `parties/${partyCode}/combat_state/current`;
-  const cleanCombatants = (state.combatants || []).slice(0, 60).map((c) => ({
-    id: clampStr(c.id || makeSafeId('cbt'), 64) || makeSafeId('cbt'),
-    name: clampStr(c.name || 'Combatant', 80) || 'Combatant',
-    role: c.role === 'pc' || c.role === 'enemy' || c.role === 'ally' ? c.role : 'npc',
-    initiative: Math.max(-50, Math.min(200, Math.round(Number(c.initiative) || 0))),
-    initMod: Math.max(-50, Math.min(100, Math.round(Number(c.initMod) || 0))),
-    ownerUid: clampStr(c.ownerUid || '', 128),
-    charId: clampStr(c.charId || '', 64),
-    status:
-      c.status === 'stunned' || c.status === 'down' || c.status === 'dead' || c.status === 'fled'
-        ? c.status
-        : 'active',
-    nl: Math.max(0, Math.min(999, Math.round(Number(c.nl) || 0))),
-    lt: Math.max(0, Math.min(999, Math.round(Number(c.lt) || 0))),
-    imp: Math.max(0, Math.min(20, Math.round(Number(c.imp) || 0))),
-    turnShock: Boolean(c.turnShock),
-    bleeding: Boolean(c.bleeding),
-    notes: clampStr(c.notes || '', 240),
-  }));
+
+  const isGmOwner = Boolean(options?.isGmOwner);
+  const hasHiddenContent =
+    Boolean(state.hideEntireCombatFromPlayers) ||
+    Boolean(state.gmPrivateMode) ||
+    (state.combatants || []).some((c) => c.hiddenFromPlayers);
+
+  // If the party GM is saving with hidden NPCs or GM-private encounter mode,
+  // isolate the FULL state in /combat_state/gm_private (GM-only in Firestore rules)
+  // and publish ONLY the sanitized player-safe projection to /combat_state/current!
+  const publicCombatants = state.hideEntireCombatFromPlayers
+    ? []
+    : (state.combatants || []).filter((c) => !c.hiddenFromPlayers);
+  const publicLog = state.hideEntireCombatFromPlayers
+    ? []
+    : (state.log || []).filter((entry) => !entry.gmOnly);
+
+  const publicPath = `parties/${partyCode}/combat_state/current`;
   try {
-    await setDoc(doc(db, 'parties', partyCode, 'combat_state', 'current'), {
-      id: 'current',
-      partyId: partyCode,
-      active: Boolean(state.active),
-      round: Math.max(1, Math.min(9999, Math.round(Number(state.round) || 1))),
-      turnIndex: Math.max(0, Math.min(60, Math.round(Number(state.turnIndex) || 0))),
-      announceInChat: Boolean(state.announceInChat),
-      combatants: cleanCombatants,
-      updatedByUid: state.updatedByUid,
-      updatedByName: clampStr(state.updatedByName || 'GM', 64) || 'GM',
-      updatedAt: serverTimestamp(),
-    });
+    if (isGmOwner && hasHiddenContent) {
+      await setDoc(
+        doc(db, 'parties', partyCode, 'combat_state', 'gm_private'),
+        buildCombatFirestorePayload('gm_private', partyCode, state, state.combatants || [], state.log || [])
+      );
+    }
+    await setDoc(
+      doc(db, 'parties', partyCode, 'combat_state', 'current'),
+      buildCombatFirestorePayload('current', partyCode, state, publicCombatants, publicLog)
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, publicPath);
   }
 }
 
 export function subscribeToPartyCombatState(
   rawPartyCode: string,
-  onState: (state: PartyCombatTrackerState | null) => void
+  onState: (state: PartyCombatTrackerState | null) => void,
+  options?: { isGmOwner?: boolean }
 ): () => void {
   const partyCode = normalizePartyCode(rawPartyCode);
   if (!SHARE_CODE_REGEX.test(partyCode)) {
     onState(null);
     return () => {};
   }
-  return onSnapshot(
-    doc(db, 'parties', partyCode, 'combat_state', 'current'),
-    (snap) => {
-      if (!snap.exists()) {
-        onState(null);
+
+  let publicState: PartyCombatTrackerState | null = null;
+  let gmState: PartyCombatTrackerState | null = null;
+
+  const emitMerged = () => {
+    if (options?.isGmOwner && gmState && (gmState.gmPrivateMode || gmState.hideEntireCombatFromPlayers || gmState.combatants.some((c) => c.hiddenFromPlayers))) {
+      // If a player updated their own skill/action in publicState more recently than gmState,
+      // merge player-controlled PC fields into gmState while preserving GM hidden NPCs!
+      if (publicState && publicState.updatedAtMs > gmState.updatedAtMs) {
+        const publicById = new Map(publicState.combatants.map((c) => [c.id, c]));
+        const mergedCombatants = gmState.combatants.map((c) => {
+          if (c.hiddenFromPlayers) return c;
+          const updated = publicById.get(c.id);
+          return updated ? { ...c, ...updated, hiddenFromPlayers: false } : c;
+        });
+        for (const pc of publicState.combatants) {
+          if (!gmState.combatants.some((x) => x.id === pc.id)) {
+            mergedCombatants.push(pc);
+          }
+        }
+        onState({
+          ...gmState,
+          ...publicState,
+          gmPrivateMode: gmState.gmPrivateMode,
+          hideEntireCombatFromPlayers: gmState.hideEntireCombatFromPlayers,
+          combatants: mergedCombatants,
+          log: gmState.log,
+        });
         return;
       }
-      const d = snap.data();
-      const rawList = Array.isArray(d.combatants) ? d.combatants : [];
-      const combatants: PartyCombatant[] = rawList.map((raw) => {
-        const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-        const role =
-          c.role === 'pc' || c.role === 'enemy' || c.role === 'ally' ? c.role : 'npc';
-        const status =
-          c.status === 'stunned' || c.status === 'down' || c.status === 'dead' || c.status === 'fled'
-            ? c.status
-            : 'active';
-        return {
-          id: String(c.id || makeSafeId('cbt')),
-          name: String(c.name || 'Combatant'),
-          role,
-          initiative: Number(c.initiative) || 0,
-          initMod: Number(c.initMod) || 0,
-          ownerUid: String(c.ownerUid || ''),
-          charId: String(c.charId || ''),
-          status,
-          nl: Number(c.nl) || 0,
-          lt: Number(c.lt) || 0,
-          imp: Number(c.imp) || 0,
-          turnShock: Boolean(c.turnShock),
-          bleeding: Boolean(c.bleeding),
-          notes: String(c.notes || ''),
-        };
-      });
-      onState({
-        id: 'current',
-        partyId: String(d.partyId || partyCode),
-        active: Boolean(d.active),
-        round: Math.max(1, Number(d.round) || 1),
-        turnIndex: Math.max(0, Number(d.turnIndex) || 0),
-        announceInChat: Boolean(d.announceInChat),
-        combatants,
-        updatedByUid: String(d.updatedByUid || ''),
-        updatedByName: String(d.updatedByName || 'GM'),
-        updatedAtMs: tsToMs(d.updatedAt),
-      });
+      onState(gmState);
+      return;
+    }
+    onState(publicState);
+  };
+
+  const unsubPublic = onSnapshot(
+    doc(db, 'parties', partyCode, 'combat_state', 'current'),
+    (snap) => {
+      publicState = snap.exists()
+        ? hydrateCombatStateDoc('current', partyCode, snap.data() as Record<string, unknown>)
+        : null;
+      emitMerged();
     },
     (err) => {
       console.warn('Party combat_state snapshot error:', err);
-      onState(null);
+      publicState = null;
+      emitMerged();
     }
   );
+
+  let unsubGm: (() => void) | null = null;
+  if (options?.isGmOwner) {
+    unsubGm = onSnapshot(
+      doc(db, 'parties', partyCode, 'combat_state', 'gm_private'),
+      (snap) => {
+        gmState = snap.exists()
+          ? hydrateCombatStateDoc('gm_private', partyCode, snap.data() as Record<string, unknown>)
+          : null;
+        emitMerged();
+      },
+      () => {
+        gmState = null;
+        emitMerged();
+      }
+    );
+  }
+
+  return () => {
+    unsubPublic();
+    unsubGm?.();
+  };
 }
 
 // ── PARTY HANDOUTS & SHARED NOTES BOARD (/parties/{partyCode}/handouts/{id}) ─

@@ -828,20 +828,35 @@ service cloud.firestore {
     }
 
     function isValidPartyCombatState(data, partyCode, docId) {
-      return docId == 'current' &&
+      return (docId == 'current' || docId == 'gm_private') &&
       hasExactKeys(data, [
-        'id', 'partyId', 'active', 'round', 'turnIndex',
-        'announceInChat', 'combatants', 'updatedByUid', 'updatedByName', 'updatedAt'
+        'id', 'partyId', 'active', 'phase', 'scope', 'includedCharIds',
+        'gmPrivateMode', 'hideEntireCombatFromPlayers', 'gmUid',
+        'round', 'currentSegment', 'maxSegment', 'turnIndex',
+        'elapsedSeconds', 'syncClock', 'announceInChat', 'combatants', 'log',
+        'updatedByUid', 'updatedByName', 'updatedAt'
       ]) &&
-      data.id == 'current' &&
+      data.id == docId &&
       isValidShareCode(data.partyId) &&
       data.partyId == partyCode &&
       data.active is bool &&
+      data.phase is string && data.phase in ['setup', 'awaiting_skills', 'in_progress', 'paused'] &&
+      data.scope is string && data.scope in ['all_party', 'selected_party', 'solo'] &&
+      data.includedCharIds is list && data.includedCharIds.size() <= 40 &&
+      data.gmPrivateMode is bool &&
+      data.hideEntireCombatFromPlayers is bool &&
+      data.gmUid is string && data.gmUid.size() <= 128 &&
       data.round is number && data.round >= 1 && data.round <= 9999 &&
+      data.currentSegment is number && data.currentSegment >= 0 && data.currentSegment <= 200 &&
+      data.maxSegment is number && data.maxSegment >= 0 && data.maxSegment <= 200 &&
       data.turnIndex is number && data.turnIndex >= 0 && data.turnIndex <= 60 &&
+      data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 100000000 &&
+      data.syncClock is bool &&
       data.announceInChat is bool &&
       data.combatants is list && data.combatants.size() <= 60 &&
       (data.combatants.size() == 0 || data.combatants[0] is map) &&
+      data.log is list && data.log.size() <= 60 &&
+      (data.log.size() == 0 || data.log[0] is map) &&
       isValidId(data.updatedByUid) &&
       data.updatedByUid == request.auth.uid &&
       data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 64 &&
@@ -1262,6 +1277,21 @@ service cloud.firestore {
 
     function partyExists(partyCode) {
       return exists(/databases/$(database)/documents/parties/$(partyCode));
+    }
+
+    function isPartyOwner(partyCode) {
+      return isSignedIn() && getParty(partyCode).ownerId == request.auth.uid;
+    }
+
+    function isPartyActiveOrOwner(partyCode) {
+      return partyExists(partyCode) && (getParty(partyCode).active == true || isPartyOwner(partyCode));
+    }
+
+    function canAccessPartyCombatDoc(partyCode, docId) {
+      return partyExists(partyCode) && (
+        (docId == 'current' && (getParty(partyCode).active == true || isPartyOwner(partyCode))) ||
+        (docId == 'gm_private' && isPartyOwner(partyCode))
+      );
     }
 
     function partyMemberExists(partyCode, charId) {
@@ -2984,29 +3014,25 @@ service cloud.firestore {
       match /cultural_limits/{packId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(packId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && isPartyActiveOrOwner(partyCode)
           && (resource == null || existing().partyId == partyCode);
         allow list: if isValidShareCode(partyCode)
           && resource.data.partyId == partyCode
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && isPartyActiveOrOwner(partyCode);
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(packId)
           && isValidPartyCulturalLimitPack(incoming(), partyCode, packId)
           && incoming().ownerId == request.auth.uid
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(packId)
-          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && isPartyOwner(partyCode)))
           && isValidPartyCulturalLimitPack(incoming(), partyCode, packId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().ownerId == existing().ownerId
@@ -3023,7 +3049,7 @@ service cloud.firestore {
           && isValidDocId(packId)
           && (
             existing().ownerId == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            (partyExists(partyCode) && isPartyOwner(partyCode))
           );
       }
 
@@ -3031,29 +3057,25 @@ service cloud.firestore {
       match /duty_packages/{pkgId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(pkgId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && isPartyActiveOrOwner(partyCode)
           && (resource == null || existing().partyId == partyCode);
         allow list: if isValidShareCode(partyCode)
           && resource.data.partyId == partyCode
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && isPartyActiveOrOwner(partyCode);
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(pkgId)
           && isValidPartyDutyPackage(incoming(), partyCode, pkgId)
           && incoming().ownerId == request.auth.uid
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(pkgId)
-          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && isPartyOwner(partyCode)))
           && isValidPartyDutyPackage(incoming(), partyCode, pkgId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().ownerId == existing().ownerId
@@ -3071,7 +3093,7 @@ service cloud.firestore {
           && isValidDocId(pkgId)
           && (
             existing().ownerId == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            (partyExists(partyCode) && isPartyOwner(partyCode))
           );
       }
 
@@ -3128,51 +3150,48 @@ service cloud.firestore {
           );
       }
 
-      // Live Initiative & Combat Turn Tracker (/parties/{partyCode}/combat_state/current)
+      // Live Initiative & Combat Turn Tracker (/parties/{partyCode}/combat_state/current & gm_private)
       match /combat_state/{docId} {
         allow get: if isValidShareCode(partyCode)
-          && docId == 'current'
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && canAccessPartyCombatDoc(partyCode, docId)
           && (resource == null || existing().partyId == partyCode);
         allow list: if isValidShareCode(partyCode)
           && resource.data.partyId == partyCode
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && canAccessPartyCombatDoc(partyCode, resource.data.id);
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidPartyCombatState(incoming(), partyCode, docId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && canAccessPartyCombatDoc(partyCode, docId)
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidPartyCombatState(incoming(), partyCode, docId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && canAccessPartyCombatDoc(partyCode, docId)
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().updatedAt == request.time
           && (
-            // Action: Step round/turn, roll initiative, or update combatants list
+            // Action: Step round/segment, declare skills, update tactics, clock, GM private flags, or combatants
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'active', 'round', 'turnIndex', 'announceInChat', 'combatants',
+              'active', 'phase', 'scope', 'includedCharIds',
+              'gmPrivateMode', 'hideEntireCombatFromPlayers', 'gmUid',
+              'round', 'currentSegment', 'maxSegment', 'turnIndex',
+              'elapsedSeconds', 'syncClock', 'announceInChat', 'combatants', 'log',
               'updatedByUid', 'updatedByName', 'updatedAt'
             ])
           );
         allow delete: if isVerified()
           && isValidShareCode(partyCode)
-          && docId == 'current'
+          && (docId == 'current' || docId == 'gm_private')
           && partyExists(partyCode)
-          && getParty(partyCode).ownerId == request.auth.uid;
+          && isPartyOwner(partyCode);
       }
 
       // Party Handouts & Shared Notes Board (/parties/{partyCode}/handouts/{handoutId})
       match /handouts/{handoutId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(handoutId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && isPartyActiveOrOwner(partyCode)
           && (resource == null || (
             existing().partyId == partyCode &&
             (existing().visibility == 'party' || (isSignedIn() && existing().authorUid == request.auth.uid))
@@ -3183,27 +3202,21 @@ service cloud.firestore {
             resource.data.visibility == 'party' ||
             (isSignedIn() && resource.data.authorUid == request.auth.uid)
           )
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && isPartyActiveOrOwner(partyCode);
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(handoutId)
           && isValidPartyHandout(incoming(), partyCode, handoutId)
           && incoming().authorUid == request.auth.uid
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(handoutId)
           && isValidPartyHandout(incoming(), partyCode, handoutId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
-          && (
-            existing().authorUid == request.auth.uid ||
-            getParty(partyCode).ownerId == request.auth.uid
-          )
+          && isPartyActiveOrOwner(partyCode)
+          && (existing().authorUid == request.auth.uid || isPartyOwner(partyCode))
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().authorUid == existing().authorUid
@@ -3221,7 +3234,7 @@ service cloud.firestore {
           && isValidDocId(handoutId)
           && (
             existing().authorUid == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            (partyExists(partyCode) && isPartyOwner(partyCode))
           );
       }
 
@@ -3229,29 +3242,25 @@ service cloud.firestore {
       match /shared_items/{itemId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(itemId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId))
+          && isPartyActiveOrOwner(partyCode)
           && (resource == null || existing().partyId == partyCode);
         allow list: if isValidShareCode(partyCode)
           && resource.data.partyId == partyCode
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || isOwner(getParty(partyCode).ownerId));
+          && isPartyActiveOrOwner(partyCode);
         allow create: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(itemId)
           && isValidPartySharedItem(incoming(), partyCode, itemId)
           && incoming().ownerId == request.auth.uid
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(itemId)
-          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid))
+          && (existing().ownerId == request.auth.uid || (partyExists(partyCode) && isPartyOwner(partyCode)))
           && isValidPartySharedItem(incoming(), partyCode, itemId)
-          && partyExists(partyCode)
-          && (getParty(partyCode).active == true || getParty(partyCode).ownerId == request.auth.uid)
+          && isPartyActiveOrOwner(partyCode)
           && incoming().id == existing().id
           && incoming().partyId == existing().partyId
           && incoming().ownerId == existing().ownerId
@@ -3270,7 +3279,7 @@ service cloud.firestore {
           && isValidDocId(itemId)
           && (
             existing().ownerId == request.auth.uid ||
-            (partyExists(partyCode) && getParty(partyCode).ownerId == request.auth.uid)
+            (partyExists(partyCode) && isPartyOwner(partyCode))
           );
       }
     }

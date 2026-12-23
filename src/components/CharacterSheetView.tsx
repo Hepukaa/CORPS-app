@@ -18,6 +18,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Crosshair,
   Dices,
   Download,
   Eye,
@@ -72,6 +73,7 @@ import {
   CharCompanion,
   CharEquipmentItem,
   CharJournalEntry,
+  CharLinkedVehicle,
   CharLoanEntry,
   CharPowerEntry,
   CharSkill,
@@ -153,6 +155,7 @@ import {
   PartyActivityLogKind,
   PartyCarryRecord,
   PartyCollection,
+  PartyCombatTrackerState,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
@@ -205,6 +208,9 @@ import { ItemSizeCalcModal } from './ItemSizeCalcModal';
 import { PowerBuilderPanel } from './PowerBuilderPanel';
 import { AttackFormulaModal } from './AttackFormulaModal';
 import { TraitModifierModal } from './TraitModifierModal';
+import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
+import { CorpsQuickCheckBar, QuickCheckRequest } from './CorpsQuickCheckBar';
+import { CorpsEquipmentExtras } from './CorpsEquipmentExtras';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
@@ -259,6 +265,9 @@ interface CharacterSheetViewProps {
   onSavePowerBuild?: (build: SavedBuild, target: 'local' | 'cloud', isUpdate: boolean) => Promise<void>;
   activePartyMembers?: SharedCharacterSnapshot[];
   activePartyCarries?: PartyCarryRecord[];
+  partyCombatState?: PartyCombatTrackerState | null;
+  partyOwnerUid?: string | null;
+  onAdvanceCombatClockSeconds?: (seconds: number, summary?: string) => void;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
   onOpenPartyChat?: () => void;
   onUndoActionRequest?: (req: PartyActionRequest) => Promise<void>;
@@ -322,6 +331,7 @@ interface CharacterSheetViewProps {
 
 type CharSubTab =
   | 'sheet'
+  | 'combat'
   | 'equipment'
   | 'powers'
   | 'journal'
@@ -332,6 +342,7 @@ type CharSubTab =
 const CHAR_SUBTAB_STORAGE_KEY = 'corps_char_subtab_v1';
 const VALID_CHAR_SUBTABS: CharSubTab[] = [
   'sheet',
+  'combat',
   'equipment',
   'powers',
   'journal',
@@ -553,6 +564,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   onSavePowerBuild,
   activePartyMembers,
   activePartyCarries,
+  partyCombatState = null,
+  partyOwnerUid = null,
+  onAdvanceCombatClockSeconds,
   onOpenDmWithUser,
   onOpenPartyChat,
   onUndoActionRequest,
@@ -601,6 +615,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [rosterFolderFilter, setRosterFolderFilter] = useState<string>('all');
   const [debugCopied, setDebugCopied] = useState(false);
   const [liveNotice, setLiveNotice] = useState('');
+  const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
+  const activeSheetNotice = liveNotice || saveStatus || '';
+  useEffect(() => {
+    if (!activeSheetNotice) setDismissedNotice(null);
+  }, [activeSheetNotice]);
   const [showMediaUploader, setShowMediaUploader] = useState(false);
   const [photoFitMode, setPhotoFitMode] = useStickyPortraitFitMode();
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -1061,9 +1080,29 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [discordMode, setDiscordMode] = useState<CharacterDiscordMode>('full_pretty');
   const [discordCopiedKey, setDiscordCopiedKey] = useState<string | null>(null);
 
-  // Dice & CORPS Test Roller modal state
+  // Dice & CORPS Test Roller modal state + 1-Click Auto-Penalty Quick Check Bar
   const [diceModalOpen, setDiceModalOpen] = useState(false);
   const [dicePreset, setDicePreset] = useState<DiceRollPresetRequest | null>(null);
+  const [quickCheckReq, setQuickCheckReq] = useState<QuickCheckRequest | null>(null);
+
+  const activeSheetCombatant = useMemo(() => {
+    const solo = character.soloCombat;
+    if (solo?.active) {
+      const hit = solo.combatants.find(
+        (c) => c.charId === character.id || c.name === character.name
+      );
+      if (hit) return hit;
+    }
+    if (partyCombatState?.active) {
+      const hit = partyCombatState.combatants.find(
+        (c) =>
+          c.charId === (activeRecordId || character.id) ||
+          c.charId === character.id
+      );
+      if (hit) return hit;
+    }
+    return null;
+  }, [character.soloCombat, character.id, character.name, partyCombatState, activeRecordId]);
 
   const openQuickRoll = (
     preset: Partial<DiceRollPresetRequest> & {
@@ -1073,6 +1112,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       autoRoll?: boolean;
     }
   ) => {
+    if (preset.mode === 'corps_test') {
+      const skKey = preset.skillKey || '';
+      const isPhysical =
+        skKey === 'attr:STR' ||
+        skKey === 'attr:AGL' ||
+        skKey === 'attr:HLT' ||
+        !skKey.startsWith('attr:');
+      setQuickCheckReq({
+        label: preset.label,
+        baseLevel: preset.level ?? preset.statValue ?? 5,
+        kind: skKey.startsWith('attr:') ? 'attribute' : 'skill',
+        isPhysical,
+      });
+      return;
+    }
     setDicePreset({
       label: preset.label,
       mode: preset.mode,
@@ -3938,6 +3992,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           {(
             [
               ['sheet', 'Dossier Sheet'],
+              [
+                'combat',
+                character.soloCombat?.active
+                  ? `Combat (Solo S${character.soloCombat.round})`
+                  : partyCombatState?.active
+                    ? `Combat (S${partyCombatState.round})`
+                    : 'Combat',
+              ],
               ['equipment', `Equipment (${character.equipment.length})`],
               ['powers', `Powers (${(character.powers || []).length})`],
               ['journal', `Journal (${(character.journal || []).length})`],
@@ -4203,17 +4265,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
               </ViewportPopover>
             </div>
-          )}
-
-          {(saveStatus || liveNotice) && (
-            <span
-              aria-live="polite"
-              className={`text-[11px] font-mono-num mr-1 ${
-                !liveNotice && saveStatusIsError ? 'text-[var(--danger)] font-semibold' : 'text-[var(--ok)]'
-              }`}
-            >
-              {liveNotice || saveStatus}
-            </span>
           )}
 
           {!isSharedTab ? (
@@ -7524,15 +7575,49 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 })()}
                                 <span
                                   className={`text-[9.5px] font-mono-num px-1 border shrink-0 ${
-                                    effStowed
-                                      ? 'border-[var(--border-line)] text-[var(--ink-muted)]'
-                                      : readiness === 'drawn'
-                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
-                                        : 'border-[var(--accent-sec)]/50 text-[var(--accent-sec)]'
+                                    it.dropped
+                                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold'
+                                      : it.stowedInVehicleId
+                                        ? 'border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                        : effStowed
+                                          ? 'border-[var(--border-line)] text-[var(--ink-muted)]'
+                                          : readiness === 'drawn'
+                                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
+                                            : 'border-[var(--accent-sec)]/50 text-[var(--accent-sec)]'
                                   }`}
                                 >
-                                  {readinessLabel}
+                                  {it.dropped
+                                    ? 'DROPPED'
+                                    : it.stowedInVehicleId
+                                      ? 'IN VEHICLE'
+                                      : readinessLabel}
                                 </span>
+                                {it.dvSummary && !effStowed && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const bestCombatSkill = character.skills.reduce(
+                                        (best, sk) =>
+                                          sk.level > best ? sk.level : best,
+                                        derived.effectiveAttrs.AGL
+                                      );
+                                      setQuickCheckReq({
+                                        label: `${it.name} Attack`,
+                                        baseLevel: bestCombatSkill + (it.meleeSkillMod || 0),
+                                        kind: 'weapon',
+                                        isPhysical: true,
+                                        weaponItem: it,
+                                        weaponDv: formatWeaponDvStat(it.dvSummary) || it.dvSummary,
+                                      });
+                                    }}
+                                    title="1-Click CORPS Attack Check (auto-pulls wounds, encumbrance, combat mods & optional -1 Ammo)"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[9.5px] font-bold border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
+                                  >
+                                    <Crosshair className="w-2.5 h-2.5" />
+                                    <span>Attack</span>
+                                  </button>
+                                )}
                               </div>
                               {parentContainer && (
                                 <div className="text-[10px] text-[var(--ink-muted)]">
@@ -8664,14 +8749,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                   )}
                   <div className="w-full overflow-x-auto">
-                    <div className="min-w-[440px]">
-                  <div className="bg-[var(--bg-well)]/70 border-b border-[var(--border-line)] px-1.5 py-0.5 grid grid-cols-12 font-bold items-center text-[10.5px]">
-                    <span className="col-span-4 italic">Location</span>
-                    <span className="col-span-1 text-center" title="Non-Lethal damage (max 10 − LT)">NL</span>
-                    <span className="col-span-1 text-center" title="Lethal damage (replaces NL at +10 Imp cap)">LT</span>
-                    <span className="col-span-2 text-center" title="Auto Impairment (NL+LT with Head -1 / Limbs +1) + turn shock. Hover for spillover & global skill penalty.">Imp / Pen</span>
-                    <span className="col-span-2 text-center" title="Custom +/- Soak & B.T. modifiers (Whole Body row applies to ALL 7 locations)">±Sk/BT</span>
-                    <span className="col-span-2 text-right">Sk/BT</span>
+                    <div className="min-w-[310px]">
+                  <div className="bg-[var(--bg-well)]/70 border-b border-[var(--border-line)] px-1 py-0.5 grid grid-cols-[minmax(112px,1fr)_28px_28px_46px_54px_54px] gap-0.5 font-bold items-center text-[10px]">
+                    <span className="italic truncate">Location</span>
+                    <span className="text-center" title="Non-Lethal damage (max 10 − LT)">NL</span>
+                    <span className="text-center" title="Lethal damage (replaces NL at +10 Imp cap)">LT</span>
+                    <span className="text-center whitespace-nowrap" title="Auto Impairment (NL+LT with Head -1 / Limbs +1) + turn shock. Hover for spillover & global skill penalty.">Imp/Pen</span>
+                    <span className="text-center whitespace-nowrap" title="Custom +/- Soak & B.T. modifiers (Whole Body row applies to ALL 7 locations)">±Sk/BT</span>
+                    <span className="text-right whitespace-nowrap">Sk/BT</span>
                   </div>
                   <div className="divide-y divide-[var(--border-line)]">
                     {derived.hitLocRows.map((loc) => {
@@ -8687,7 +8772,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       return (
                         <div key={loc.key}>
                           <div
-                            className={`grid grid-cols-12 items-center px-1.5 py-0.5 gap-0.5 ${
+                            className={`grid grid-cols-[minmax(112px,1fr)_28px_28px_46px_54px_54px] items-center px-1 py-0.5 gap-0.5 ${
                               isWhole ? 'bg-[var(--accent-soft)]/35 font-semibold' : ''
                             }`}
                             title={
@@ -8696,16 +8781,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 : [loc.skillPenaltyBreakdown, soakMod?.title, btMod?.title].filter(Boolean).join(' · ') || undefined
                             }
                           >
-                            <div className="col-span-4 flex items-center gap-1 min-w-0">
+                            <div className="flex items-center gap-0.5 min-w-0">
                               <span
-                                className="truncate"
+                                className="truncate text-[11px]"
                                 title={isWhole ? 'Entire Body (Global)' : `${loc.label} (Max single LT: ${loc.maxLt})`}
                               >
                                 {isWhole ? 'Entire Body (All)' : loc.label}
                               </span>
                               {loc.ampFatal && (
                                 <span
-                                  className="px-1 text-[9px] font-bold bg-[var(--danger)] text-white shrink-0"
+                                  className="px-0.5 text-[8.5px] font-bold bg-[var(--danger)] text-white shrink-0"
                                   title={loc.key === 'head' ? 'Fatal / Destroyed (LT ≥ 10)' : 'Amputated / Crippled (LT ≥ 10)'}
                                 >
                                   {loc.key === 'head' ? 'Fatal' : 'Amp'}
@@ -8714,23 +8799,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               {!loc.ampFatal && loc.brokenBone && (
                                 isLocked ? (
                                   <span
-                                    className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
+                                    className="px-0.5 text-[8.5px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] shrink-0"
                                     title={`Broken Bone (CORPS p. 48) — requires 4 HLT per 1 pt of lethal impairment healed${
                                       brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
                                     }`}
                                   >
-                                    Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
+                                    Brk{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
                                   </span>
                                 ) : (
                                   <button
                                     type="button"
                                     onClick={() => toggleHitLocBroken(loc.key)}
-                                    className="px-1 text-[9px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] cursor-pointer shrink-0 hover:bg-[var(--danger)] hover:text-white"
+                                    className="px-0.5 text-[8.5px] font-bold bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] cursor-pointer shrink-0 hover:bg-[var(--danger)] hover:text-white"
                                     title={`Broken Bone (click to remove tag) — requires 4 HLT per 1 pt of lethal impairment healed${
                                       brokenProg > 0 ? ` (${brokenProg}/4 HLT banked toward next LT healed)` : ''
                                     }`}
                                   >
-                                    Broken{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
+                                    Brk{brokenProg > 0 ? ` ${brokenProg}/4` : ''}
                                   </button>
                                 )
                               )}
@@ -8741,7 +8826,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       type="button"
                                       onClick={() => toggleHitLocBroken(loc.key)}
                                       title={`Mark ${loc.label} as Broken Bone (can happen from any lethal hit; 4 HLT/LT to heal)`}
-                                      className="px-1 text-[9px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer"
+                                      className="px-0.5 text-[8.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer leading-tight"
                                     >
                                       Brk
                                     </button>
@@ -8757,7 +8842,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       }
                                     }}
                                     title={`Quick apply incoming hit to ${isWhole ? 'Entire Body (All)' : loc.label} (CORPS pp. 47–48 stacking)`}
-                                    className={`px-1 text-[9.5px] font-semibold border cursor-pointer shrink-0 ${
+                                    className={`px-0.5 text-[8.5px] font-semibold border cursor-pointer shrink-0 leading-tight ${
                                       isQuickHitOpen
                                         ? 'border-[var(--danger)] bg-[var(--danger)] text-white'
                                         : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
@@ -8774,9 +8859,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               max={10}
                               fallback={0}
                               locked={isLocked}
-                              lockedClassName="col-span-1 text-center font-mono-num"
+                              lockedClassName="w-full text-center font-mono-num text-[11px]"
                               onChange={(v) => updHitLoc(loc.key, 'nl', v)}
-                              className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                              className="w-full px-0 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
                             />
                             <BufferedNumInput
                               value={loc.lt}
@@ -8784,12 +8869,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               max={10}
                               fallback={0}
                               locked={isLocked}
-                              lockedClassName="col-span-1 text-center font-mono-num"
+                              lockedClassName="w-full text-center font-mono-num text-[11px]"
                               onChange={(v) => updHitLoc(loc.key, 'lt', v)}
-                              className="col-span-1 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num"
+                              className="w-full px-0 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
                             />
                             <div
-                              className="col-span-2 text-center font-mono-num flex items-center justify-center gap-0.5"
+                              className="text-center font-mono-num text-[10.5px] leading-tight flex flex-wrap items-center justify-center gap-x-0.5"
                               title={loc.skillPenaltyBreakdown}
                             >
                               <span
@@ -8805,7 +8890,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               </span>
                               {loc.turnShock > 0 && (
                                 <span
-                                  className="text-[9.5px] font-bold text-[var(--danger)]"
+                                  className="text-[9px] font-bold text-[var(--danger)]"
                                   title={`Shock ${loc.turnShock} for 1 turn (effective NL DV before ÷10; replaces lasting NL ${loc.nl} until End Turn)`}
                                 >
                                   S{loc.turnShock}
@@ -8813,16 +8898,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                               )}
                               {!isWhole && loc.totalSkillPenalty > 0 && (
                                 <span
-                                  className="text-[9.5px] text-[var(--ink-muted)]"
+                                  className="text-[9px] text-[var(--ink-muted)]"
                                   title={loc.skillPenaltyBreakdown}
                                 >
                                   (−{loc.totalSkillPenalty})
                                 </span>
                               )}
                             </div>
-                            <div className="col-span-2 flex flex-col items-center justify-center gap-0.5">
+                            <div className="flex flex-col items-center justify-center gap-0.5">
                               {isLocked ? (
-                                <span className="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                                <span className="font-mono-num text-[10px] text-[var(--ink-muted)] whitespace-nowrap">
                                   {loc.modSoak === 0 && loc.modBt === 0 ? '—' : `${signed(loc.modSoak)}/${signed(loc.modBt)}`}
                                 </span>
                               ) : (
@@ -8837,7 +8922,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           : `Manual Soak +/- for ${loc.label}${loc.traitModSoak !== 0 ? ` (Powers/Traits/Whole Body add ${signed(loc.traitModSoak)} automatically)` : ''}`
                                       }
                                       onChange={(v) => updHitLoc(loc.key, 'modSoak', v)}
-                                      className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                      className="w-1/2 px-0 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[10.5px]"
                                     />
                                     <BufferedNumInput
                                       value={loc.ownModBt}
@@ -8848,28 +8933,28 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                           : `Manual Blunt Trauma +/- for ${loc.label}${loc.traitModBt !== 0 ? ` (Powers/Traits/Whole Body add ${signed(loc.traitModBt)} automatically)` : ''}`
                                       }
                                       onChange={(v) => updHitLoc(loc.key, 'modBt', v)}
-                                      className="w-1/2 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                      className="w-1/2 px-0 text-center bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[10.5px]"
                                     />
                                   </div>
                                   {(loc.traitModSoak !== 0 || loc.traitModBt !== 0) && (
                                     <span
-                                      className="text-[9px] font-mono-num leading-none text-[var(--accent)]"
+                                      className="text-[8.5px] font-mono-num leading-none text-[var(--accent)] whitespace-nowrap"
                                       title="Automatic bonus from Powers, Traits, and Whole Body modifier (not overwritten by manual boxes above)"
                                     >
-                                      auto {signed(loc.traitModSoak)}/{signed(loc.traitModBt)}
+                                      {signed(loc.traitModSoak)}/{signed(loc.traitModBt)}
                                     </span>
                                   )}
                                 </>
                               )}
                             </div>
-                            <span className="col-span-2 text-right font-mono-num font-bold">
+                            <span className="text-right font-mono-num font-bold text-[10.5px] whitespace-nowrap">
                               <span
                                 className="text-[var(--accent)]"
                                 style={soakMod ? { color: soakMod.color } : undefined}
                               >
                                 {loc.soak}
                               </span>
-                              <span className="text-[var(--ink-muted)] mx-0.5">/</span>
+                              <span className="text-[var(--ink-muted)]">/</span>
                               <span style={btMod ? { color: btMod.color } : undefined}>
                                 {loc.bt}
                               </span>
@@ -9016,10 +9101,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         .join(' · ');
                       return (
                         <div
-                          className="grid grid-cols-12 items-center px-1.5 py-1 bg-[var(--bg-well)] font-semibold"
+                          className="flex items-center justify-between gap-1.5 px-1.5 py-1 bg-[var(--bg-well)] font-semibold text-[11px]"
                           title={exTitle}
                         >
-                          <span className="col-span-3">
+                          <span className="whitespace-nowrap">
                             Exertion
                             {derived.survivalExertion > 0 && (
                               <span
@@ -9035,23 +9120,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             min={0}
                             fallback={0}
                             locked={isLocked}
-                            lockedClassName="col-span-2 text-center font-mono-num"
+                            lockedClassName="w-11 text-center font-mono-num"
                             title={
                               derived.survivalExertion > 0
                                 ? `Manual Exertion Spent (+${derived.survivalExertion} unrecoverable from Food/Water = ${derived.totalExertionUsed} total)`
                                 : 'Exertion Points Spent'
                             }
                             onChange={(v) => upd('exertionUsed', v)}
-                            className="col-span-2 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
+                            className="w-11 text-center bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
                           />
                           <span
-                            className="col-span-3 text-center font-mono-num text-[11px]"
+                            className="text-center font-mono-num text-[10.5px] whitespace-nowrap"
                             style={exMod ? { color: exMod.color } : undefined}
                           >
                             Rem {derived.exertionRemaining}/{derived.exertionMax}
                           </span>
                           <span
-                            className="col-span-4 text-right font-mono-num font-bold"
+                            className="text-right font-mono-num font-bold text-[10.5px] whitespace-nowrap"
                             title={`Current effective HLT remaining (CORPS p. 82)${
                               derived.exertionBaseHlt !== derived.effectiveAttrs.HLT
                                 ? ` · Exertion HLT ${derived.exertionBaseHlt}`
@@ -10720,9 +10805,61 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
+      {/* ── SUB-TAB 1.5: CORPS COMBAT & INITIATIVE TRACKER (SOLO OR PARTY) ── */}
+      {subTab === 'combat' && (
+        <PartyCombatTrackerPanel
+          user={user}
+          mode="sheet"
+          activePartyCode={activePartyCode}
+          partyOwnerUid={partyOwnerUid}
+          partyMembers={activePartyMembers || []}
+          encounterNpcs={[]}
+          partyCombatState={partyCombatState}
+          sheetCharacter={character}
+          sheetCharacterId={activeRecordId || character.id}
+          onUpdateSheetCharacter={(updater) => {
+            if (isLocked) return;
+            setCharacter(updater);
+          }}
+          onAdvanceCombatClockSeconds={(secs, summary) => {
+            if (onAdvanceCombatClockSeconds) {
+              onAdvanceCombatClockSeconds(secs, summary);
+            } else if (!isLocked && secs > 0) {
+              const addHours = secs / 3600;
+              setCharacter((prev) => {
+                const rc = prev.recoveryClock ?? {
+                  elapsedHours: 0,
+                  carryNlHours: 0,
+                  carryLtDays: 0,
+                  hltMod: 0,
+                };
+                return {
+                  ...prev,
+                  recoveryClock: {
+                    ...rc,
+                    elapsedHours: Math.round(((rc.elapsedHours || 0) + addHours) * 10000) / 10000,
+                    carryNlHours: Math.round(((rc.carryNlHours || 0) + addHours) * 10000) / 10000,
+                    carryLtDays: Math.round(((rc.carryLtDays || 0) + addHours / 24) * 100000) / 100000,
+                  },
+                };
+              });
+            }
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* ── SUB-TAB 2: EQUIPMENT & FUNDING TRACKER (DRAG-AND-DROP) ── */}
       {subTab === 'equipment' && (
         <div className="space-y-4">
+          <CorpsEquipmentExtras
+            character={character}
+            derived={derived}
+            allBuilds={allBuilds}
+            isLocked={isLocked}
+            onUpdateCharacter={setCharacter}
+            onNotify={onNotify}
+          />
           {isLocked && (
             <div className="border border-[var(--border-strong)] bg-[var(--bg-well)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[var(--ink-muted)]">
@@ -11400,6 +11537,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         item={it}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
+                        linkedVehicles={character.linkedVehicles || []}
                         locked={isLocked}
                         readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
@@ -11464,6 +11602,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         item={it}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
+                        linkedVehicles={character.linkedVehicles || []}
                         locked={isLocked}
                         readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
@@ -12753,6 +12892,89 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         onDownloadPhoto={(ph, idx) => handleDownloadPhoto(ph, idx)}
         onSharePhoto={(ph, idx) => handleSharePhoto(ph, idx)}
       />
+
+      {/* ── FLOATING SHEET UPDATE TOAST (Bottom-Left, Zero Layout Shift) ── */}
+      {activeSheetNotice && dismissedNotice !== activeSheetNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-4 left-4 z-50 max-w-[min(92vw,420px)] print:hidden flex items-start gap-2 px-3 py-2 border-2 shadow-lg bg-[var(--bg-surface)] text-xs font-mono-num ${
+            !liveNotice && saveStatusIsError
+              ? 'border-[var(--danger)] text-[var(--danger)]'
+              : 'border-[var(--ok)] text-[var(--ink-main)]'
+          }`}
+        >
+          {!liveNotice && saveStatusIsError ? (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--danger)]" />
+          ) : (
+            <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--ok)]" />
+          )}
+          <span
+            className={
+              !liveNotice && saveStatusIsError
+                ? 'font-semibold leading-snug'
+                : 'text-[var(--ok)] font-medium leading-snug'
+            }
+          >
+            {activeSheetNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (liveNotice) setLiveNotice('');
+              else setDismissedNotice(activeSheetNotice);
+            }}
+            aria-label="Dismiss notification"
+            className="ml-1 p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {quickCheckReq && (
+        <CorpsQuickCheckBar
+          request={quickCheckReq}
+          character={character}
+          derived={derived}
+          activeCombatant={activeSheetCombatant}
+          onClose={() => setQuickCheckReq(null)}
+          onConsumeWeaponAmmo={(itemId) => {
+            if (isLocked) return;
+            setCharacter((prev) => ({
+              ...prev,
+              equipment: prev.equipment.map((it) => {
+                if (it.id !== itemId || !it.ammo?.enabled) return it;
+                return {
+                  ...it,
+                  ammo: {
+                    ...it.ammo,
+                    loaded: Math.max(0, (it.ammo.loaded || 0) - 1),
+                  },
+                };
+              }),
+            }));
+          }}
+          onShareRollToParty={
+            onShareRollToParty
+              ? async (summaryText) => {
+                  await onShareRollToParty(summaryText, {
+                    id: `qc_${Date.now()}`,
+                    timestampMs: Date.now(),
+                    characterName: character.name || 'Character',
+                    label: quickCheckReq.label,
+                    formula: '1d10 CORPS',
+                    rolls: [],
+                    modifier: 0,
+                    total: 0,
+                    outcome: 'flat',
+                    detail: summaryText,
+                  });
+                }
+              : undefined
+          }
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };
@@ -12761,6 +12983,7 @@ const EquipmentItemCard: React.FC<{
   item: CharEquipmentItem;
   allItems: CharEquipmentItem[];
   allBuilds: SavedBuild[];
+  linkedVehicles?: CharLinkedVehicle[];
   locked?: boolean;
   readOnly?: boolean;
   onDragStart: () => void;
@@ -12772,6 +12995,7 @@ const EquipmentItemCard: React.FC<{
   item,
   allItems,
   allBuilds,
+  linkedVehicles = [],
   locked = false,
   readOnly = false,
   onDragStart,
@@ -12784,6 +13008,10 @@ const EquipmentItemCard: React.FC<{
   const [sizeCalcOpen, setSizeCalcOpen] = useState(false);
   const soakVal = resolveArmorSoak(item);
   const btVal = item.bt ?? 0;
+  const abSk = Math.max(0, item.ablationSoak || 0);
+  const abBt = Math.max(0, item.ablationBt || 0);
+  const effSoakVal = Math.max(0, soakVal - abSk);
+  const effBtVal = Math.max(0, btVal - abBt);
   const resolvedImage =
     item.imageData || (item.sourceBuildId ? allBuilds.find((b) => b.id === item.sourceBuildId)?.imageData || '' : '');
 
@@ -12949,10 +13177,27 @@ const EquipmentItemCard: React.FC<{
             )}
             {(soakVal > 0 || btVal > 0) && (
               <span
-                className="text-[10px] font-mono-num px-1 border border-[var(--accent-sec)] text-[var(--accent-sec)] font-semibold"
+                className={`text-[10px] font-mono-num px-1 border font-semibold ${
+                  abSk > 0 || abBt > 0
+                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-[var(--accent-sec)] text-[var(--accent-sec)]'
+                }`}
                 title={locZoneSummary || 'Body Armor Soak / Blunt Trauma'}
               >
-                AV {soakVal}/{btVal}{item.hardened ? 'H' : ''}{coveredLimbsLabel ? ` · ${coveredLimbsLabel}` : ''}
+                AV {effSoakVal}/{effBtVal}
+                {(abSk > 0 || abBt > 0) && ` (base ${soakVal}/${btVal})`}
+                {item.hardened ? 'H' : ''}
+                {coveredLimbsLabel ? ` · ${coveredLimbsLabel}` : ''}
+              </span>
+            )}
+            {item.dropped && (
+              <span className="text-[10px] font-mono-num px-1 border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold">
+                DROPPED
+              </span>
+            )}
+            {item.stowedInVehicleId && (
+              <span className="text-[10px] font-mono-num px-1 border border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-semibold">
+                In {linkedVehicles.find((v) => v.id === item.stowedInVehicleId)?.name || 'Vehicle'}
               </span>
             )}
             {item.winterClothing && (
@@ -13017,6 +13262,90 @@ const EquipmentItemCard: React.FC<{
               </button>
             ))}
           </div>
+          {/* 1-Click Drop / Pick Up Toggle */}
+          {!readOnly && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onUpdate({ dropped: !item.dropped, stowedInVehicleId: null });
+              }}
+              title={item.dropped ? 'Pick up dropped item' : 'Drop item on ground (immediately removes carried mass)'}
+              className={`px-1.5 py-1 text-[10px] font-semibold border cursor-pointer ${
+                item.dropped
+                  ? 'border-amber-500 bg-amber-500 text-white'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              {item.dropped ? 'Pick Up' : 'Drop'}
+            </button>
+          )}
+          {/* Armor Ablation Controls (-Sk / -BT / Repair) */}
+          {!locked && (soakVal > 0 || btVal > 0) && (
+            <div className="inline-flex items-center border border-[var(--border-line)] text-[10px] font-mono-num">
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate({ ablationSoak: abSk + 1 });
+                }}
+                title="Ablate 1 point of armor Soak from incoming hits"
+                className="px-1.5 py-1 border-r border-[var(--border-line)] bg-[var(--bg-surface)] text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 cursor-pointer font-semibold"
+              >
+                -Sk
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate({ ablationBt: abBt + 1 });
+                }}
+                title="Ablate 1 point of armor Blunt Trauma (BT)"
+                className="px-1.5 py-1 border-r border-[var(--border-line)] bg-[var(--bg-surface)] text-red-600 dark:text-red-400 hover:bg-red-500/15 cursor-pointer font-semibold"
+              >
+                -BT
+              </button>
+              {(abSk > 0 || abBt > 0) && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUpdate({ ablationSoak: 0, ablationBt: 0 });
+                  }}
+                  title="Repair all armor ablation"
+                  className="px-1.5 py-1 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer font-semibold"
+                >
+                  Fix
+                </button>
+              )}
+            </div>
+          )}
+          {/* Vehicle Cargo Selector */}
+          {!locked && linkedVehicles.length > 0 && (
+            <select
+              value={item.stowedInVehicleId || ''}
+              onMouseDown={(e) => e.stopPropagation()}
+              onChange={(e) =>
+                onUpdate({
+                  stowedInVehicleId: e.target.value || null,
+                  dropped: false,
+                })
+              }
+              title="Stow this item inside a linked Vehicle / Mount / Drone (removes from personal encumbrance)"
+              className="px-1.5 py-1 text-[10px] bg-[var(--bg-surface)] border border-[var(--border-line)] max-w-[120px]"
+            >
+              <option value="">On Person</option>
+              {linkedVehicles.map((v) => (
+                <option key={v.id} value={v.id}>
+                  In: {v.name}
+                </option>
+              ))}
+            </select>
+          )}
           {!locked && (
             <>
               <select

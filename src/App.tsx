@@ -2729,6 +2729,17 @@ function WorkbenchApp() {
 
   const isMyCombatTurn = useMemo(() => {
     if (!user?.uid || !activePartyCombatState?.active) return false;
+    const curSeg = activePartyCombatState.currentSegment;
+    if (typeof curSeg === 'number') {
+      const segHit = activePartyCombatState.combatants.some(
+        (c) =>
+          c.ownerUid === user.uid &&
+          !c.holdingAction &&
+          c.status === 'active' &&
+          (c.nextActionSegment ?? c.initiative) === curSeg
+      );
+      if (segHit) return true;
+    }
     const active = activePartyCombatState.combatants[activePartyCombatState.turnIndex];
     return Boolean(active && active.ownerUid && active.ownerUid === user.uid);
   }, [user?.uid, activePartyCombatState]);
@@ -2781,9 +2792,6 @@ function WorkbenchApp() {
     );
     const unsubLogs = subscribeToPartyActivityLogs(activePartyCode, (logs) =>
       setActivePartyActivityLogs(logs)
-    );
-    const unsubCombat = subscribeToPartyCombatState(activePartyCode, (state) =>
-      setActivePartyCombatState(state)
     );
     const unsubHandouts = subscribeToPartyHandouts(
       activePartyCode,
@@ -2876,12 +2884,26 @@ function WorkbenchApp() {
       unsubCulturalLimits();
       unsubDutyPackages();
       unsubLogs();
-      unsubCombat();
       unsubHandouts();
       unsubChat();
       unsubReqs();
     };
   }, [activePartyCode, user?.uid, sidebarOpen, sidebarPanel]);
+
+  // Dedicated Party Combat subscription so GM owners seamlessly receive private gm_private state
+  const isActivePartyGmOwner = Boolean(user?.uid && activePartyMeta?.ownerId === user.uid);
+  useEffect(() => {
+    if (!activePartyCode) {
+      setActivePartyCombatState(null);
+      return;
+    }
+    const unsubCombat = subscribeToPartyCombatState(
+      activePartyCode,
+      (state) => setActivePartyCombatState(state),
+      { isGmOwner: isActivePartyGmOwner }
+    );
+    return () => unsubCombat();
+  }, [activePartyCode, isActivePartyGmOwner]);
 
   // Persist activePartyCode and auto-select the first joined party on startup so Party rules apply immediately
   useEffect(() => {
@@ -4119,6 +4141,38 @@ function WorkbenchApp() {
       if (res.ok) count++;
     }
     return count;
+  };
+
+  const handleAdvanceCombatClockSeconds = (seconds: number, _summary?: string) => {
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    const addHours = seconds / 3600;
+    setCharTabs((prev) =>
+      prev.map((t) => {
+        if (t.kind !== 'own' || t.locked) return t;
+        const rc = t.character.recoveryClock ?? {
+          elapsedHours: 0,
+          carryNlHours: 0,
+          carryLtDays: 0,
+          hltMod: 0,
+        };
+        const nextElapsed = Math.round(((rc.elapsedHours || 0) + addHours) * 10000) / 10000;
+        const nextCarryNl = Math.round(((rc.carryNlHours || 0) + addHours) * 10000) / 10000;
+        const nextCarryLt = Math.round(((rc.carryLtDays || 0) + addHours / 24) * 100000) / 100000;
+        return {
+          ...t,
+          character: {
+            ...t.character,
+            recoveryClock: {
+              ...rc,
+              elapsedHours: nextElapsed,
+              carryNlHours: nextCarryNl,
+              carryLtDays: nextCarryLt,
+            },
+          },
+          dirty: true,
+        };
+      })
+    );
   };
 
   const handleApproveActionRequest = async (req: PartyActionRequest) => {
@@ -7289,6 +7343,9 @@ function WorkbenchApp() {
             onSavePowerBuild={handleSaveBuild}
             activePartyMembers={activePartyMembers}
             activePartyCarries={activePartyCarries}
+            partyCombatState={activePartyCombatState}
+            partyOwnerUid={activePartyMeta?.ownerId || null}
+            onAdvanceCombatClockSeconds={handleAdvanceCombatClockSeconds}
             onOpenDmWithUser={handleOpenDmWithUser}
             onOpenPartyChat={() => openCommsModal('party', null)}
             onUndoActionRequest={handleUndoActionRequest}
@@ -7590,6 +7647,7 @@ function WorkbenchApp() {
             activePartyMeta={activePartyMeta}
             partyMembers={activePartyMembers}
             partyCombatState={activePartyCombatState}
+            onAdvanceCombatClockSeconds={handleAdvanceCombatClockSeconds}
             partyHandouts={activePartyHandouts}
             onApplyDowntimeToOwnCharacters={handleApplyDowntimeToOwnCharacters}
             friendRequests={friendRequests}
@@ -8616,6 +8674,7 @@ function WorkbenchApp() {
               activePartyMeta={activePartyMeta}
               partyMembers={activePartyMembers}
               partyCombatState={activePartyCombatState}
+              onAdvanceCombatClockSeconds={handleAdvanceCombatClockSeconds}
               partyHandouts={activePartyHandouts}
               onApplyDowntimeToOwnCharacters={handleApplyDowntimeToOwnCharacters}
               friendRequests={friendRequests}

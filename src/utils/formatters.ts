@@ -2551,7 +2551,7 @@ export function formatSpaceTimeCharacterExport(
   if (isMd) {
     lines.push(`## ${ch.name || 'Unnamed Operative'} — *SpaceTime / TimeLords*`);
     lines.push(
-      `> **Background:** ${ch.background || '—'} · **Sex/Origin:** ${ch.sex || 'male'}/${ch.origin || 'earth'} · **Age:** ${ch.age || '—'} · **Height:** ${d.heightCm} cm · **Weight:** ${d.weightKg} kg${ch.illiterate ? ' · **Illiterate**' : ''}`
+      `> **Background:** ${ch.background || '—'} · **Sex/Origin:** ${ch.sex || 'male'}/${ch.origin || 'earth'} · **TL:** ${ch.techLevel ?? (ch.skillCostMode === 'timelords_2e' ? 10 : 12)} · **Age:** ${ch.age || '—'} · **Height:** ${d.heightCm} cm · **Weight:** ${d.weightKg} kg${ch.illiterate ? ' · **Illiterate**' : ''}`
     );
     lines.push(
       `> **Physical Speed:** ${d.physicalSpeedEff} (Unimpaired ${d.physicalSpeedUnimpaired}) · **Mental Speed:** ${d.mentalSpeed} · **BP (static):** ${d.bodyPoints} · **BR (static):** ${d.bruisePoints}${ch.staminaLoss > 0 ? ` · **Stamina Loss:** ${ch.staminaLoss}` : ''}`
@@ -2564,7 +2564,7 @@ export function formatSpaceTimeCharacterExport(
     );
   } else {
     lines.push(`SPACETIME / TIMELORDS CHARACTER SHEET — ${ch.name || 'Unnamed Operative'}`);
-    lines.push(`Background: ${ch.background || '—'} | Sex/Origin: ${ch.sex || 'male'}/${ch.origin || 'earth'} | Age: ${ch.age || '—'} | Height: ${d.heightCm}cm | Weight: ${d.weightKg}kg${ch.illiterate ? ' | Illiterate' : ''}`);
+    lines.push(`Background: ${ch.background || '—'} | Sex/Origin: ${ch.sex || 'male'}/${ch.origin || 'earth'} | TL: ${ch.techLevel ?? (ch.skillCostMode === 'timelords_2e' ? 10 : 12)} | Age: ${ch.age || '—'} | Height: ${d.heightCm}cm | Weight: ${d.weightKg}kg${ch.illiterate ? ' | Illiterate' : ''}`);
     lines.push(`Physical Speed: ${d.physicalSpeedEff} | Mental Speed: ${d.mentalSpeed} | BP (static): ${d.bodyPoints} | BR (static): ${d.bruisePoints}${ch.staminaLoss > 0 ? ` | Stamina Loss: ${ch.staminaLoss}` : ''}`);
     lines.push(`HTH: ${d.punchDv}${d.punchClass} | Kick: ${d.kickDv}${d.kickClass} (Eff STR ${d.effStrForHth}) | Lift: ${d.maxLiftKg}kg | Free: ${d.freeCarryKg}kg | Run: ${d.runningSpeedMs}m/s | Init: ${d.quickInitValue} ${d.quickInitLabel}`);
     lines.push(`Actions (1-10): [${phasesStr}] Off-phase: ${d.offPhaseMod}`);

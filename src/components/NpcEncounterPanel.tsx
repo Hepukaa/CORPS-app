@@ -27,8 +27,10 @@ import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 interface NpcEncounterPanelProps {
   user: User | null;
   activePartyCode?: string | null;
+  partyOwnerUid?: string | null;
   partyMembers?: SharedCharacterSnapshot[];
   partyCombatState?: PartyCombatTrackerState | null;
+  onAdvanceCombatClockSeconds?: (seconds: number, summary?: string) => void;
   encounters: NpcEncounterGroup[];
   onSaveEncounter: (group: NpcEncounterGroup, mode: 'local' | 'cloud') => Promise<void>;
   onDeleteEncounter: (group: NpcEncounterGroup) => Promise<void>;
@@ -266,8 +268,10 @@ function makeBlankEncounter(ownerId: string): NpcEncounterGroup {
 export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
   user,
   activePartyCode = null,
+  partyOwnerUid = null,
   partyMembers = [],
   partyCombatState = null,
+  onAdvanceCombatClockSeconds,
   encounters,
   onSaveEncounter,
   onDeleteEncounter,
@@ -497,9 +501,11 @@ export const NpcEncounterPanel: React.FC<NpcEncounterPanelProps> = ({
       <PartyCombatTrackerPanel
         user={user}
         activePartyCode={activePartyCode}
+        partyOwnerUid={partyOwnerUid}
         partyMembers={partyMembers}
         partyCombatState={partyCombatState}
         encounterNpcs={draft.entries}
+        onAdvanceCombatClockSeconds={onAdvanceCombatClockSeconds}
         onNotify={onNotify}
       />
 

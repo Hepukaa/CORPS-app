@@ -2124,23 +2124,37 @@
     },
     "PartyCombatState": {
       "title": "PartyCombatState",
-      "description": "Live initiative and turn-order combat tracker synced across a collaborative Party.",
+      "description": "Live CORPS initiative, segment countdown, combat tactics, clock, and GM-private combat tracker synced across a collaborative Party.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "enum": ["current"] },
+        "id": { "type": "string", "enum": ["current", "gm_private"] },
         "partyId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "active": { "type": "boolean" },
+        "phase": { "type": "string", "enum": ["setup", "awaiting_skills", "in_progress", "paused"] },
+        "scope": { "type": "string", "enum": ["all_party", "selected_party", "solo"] },
+        "includedCharIds": { "type": "array" },
+        "gmPrivateMode": { "type": "boolean" },
+        "hideEntireCombatFromPlayers": { "type": "boolean" },
+        "gmUid": { "type": "string", "maxLength": 128 },
         "round": { "type": "number" },
+        "currentSegment": { "type": "number" },
+        "maxSegment": { "type": "number" },
         "turnIndex": { "type": "number" },
+        "elapsedSeconds": { "type": "number" },
+        "syncClock": { "type": "boolean" },
         "announceInChat": { "type": "boolean" },
         "combatants": { "type": "array" },
+        "log": { "type": "array" },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedByName": { "type": "string", "minLength": 1, "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "id", "partyId", "active", "round", "turnIndex",
-        "announceInChat", "combatants", "updatedByUid", "updatedByName", "updatedAt"
+        "id", "partyId", "active", "phase", "scope", "includedCharIds",
+        "gmPrivateMode", "hideEntireCombatFromPlayers", "gmUid",
+        "round", "currentSegment", "maxSegment", "turnIndex",
+        "elapsedSeconds", "syncClock", "announceInChat", "combatants", "log",
+        "updatedByUid", "updatedByName", "updatedAt"
       ]
     },
     "PartyHandout": {

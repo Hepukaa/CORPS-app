@@ -90,6 +90,30 @@ export const DISCORD_SLASH_COMMANDS: DiscordSlashCommandDef[] = [
       { name: 'character', description: 'Character name', type: 'string', required: false },
     ],
   },
+  {
+    name: 'stats',
+    description: 'Inspect character attributes, combat defenses, vitals, wounds, top skills & drawn weapons.',
+    options: [
+      { name: 'character', description: 'Character name', type: 'string', required: false },
+    ],
+  },
+  {
+    name: 'init',
+    description: 'Choose your opening skill and compute CORPS Initiative segment (flags who acts first).',
+    options: [
+      { name: 'skill', description: 'Skill name or level', type: 'string', required: false },
+      { name: 'weapon_mod', description: 'Weapon Init modifier', type: 'integer', required: false },
+      { name: 'held', description: 'Apply +2 Held bonus from prior second', type: 'boolean', required: false },
+    ],
+  },
+  {
+    name: 'combat',
+    description: 'Manage CORPS combat: start, go, next, act, ki, dodge, block, parry, hold, aim, cond, private, end.',
+    options: [
+      { name: 'action', description: 'start | go | status | next | act | ki | dodge | block | hold | aim | cond | add | private | end', type: 'string', required: true },
+      { name: 'detail', description: 'Optional action detail or NPC spec', type: 'string', required: false },
+    ],
+  },
 ];
 
 export interface DiscordEmbedField {
