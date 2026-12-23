@@ -4511,7 +4511,10 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const lamePenalty = (ch.advDisads || [])
     .filter((a) => /lame/i.test(a.name))
     .reduce((s, a) => s + Math.max(1, Math.round(Math.abs(a.ap) / 2)), 0);
-  const encSpeedDrop = Math.min(8, Math.floor(Math.abs(derived.encumbrancePenalty) / 2));
+  // CORPS v1.0 p. 5: Full encumbrance penalty subtracts directly from maximum move (9 m/s base);
+  // nothing can be moved past the +10 level (5x STR^2).
+  const isOverMaxLift = derived.encumbrancePenalty < -10;
+  const encSpeedDrop = Math.abs(derived.encumbrancePenalty);
   const sizeMoveMod = derived.sizeMoveMod ?? calcSizeEffects(derived.sizeLevel ?? ch.sizeLevel ?? 0).moveMod;
   const customMoveBonus = r(Number(ch.moveBonus) || 0, 2);
   const traitMoveBonus = r(Number(derived.traitMods?.movement?.total ?? 0), 2);
@@ -4536,7 +4539,7 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const injuryMovePenalty = legInjuryMovePenalty + wholeBodyMovePenalty;
 
   // Max movement (base 9 m/s adjusted for Size, custom bonus, trait/power Movement Speed mods,
-  // Exertion, Encumbrance, Lame, Leg average impairment, and Full-Body impairment)
+  // Exertion, full Encumbrance penalty, Lame, Leg average impairment, and Full-Body impairment)
   const rawMaxRunMs = r(
     9 +
       sizeMoveMod +
@@ -4548,7 +4551,7 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
       injuryMovePenalty,
     2
   );
-  const maxRunMs = Math.max(injuryMovePenalty > 0 ? 0 : 1, rawMaxRunMs);
+  const maxRunMs = isOverMaxLift ? 0 : Math.max(0, rawMaxRunMs);
   const jogMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.5, 1);
   const walkMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.25, 2);
 
