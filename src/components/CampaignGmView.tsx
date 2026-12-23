@@ -1219,6 +1219,46 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             </div>
           ) : (
             <>
+              {/* Dedicated Combat Tracker Log feed (kept out of Party Chat) */}
+              {partyCombatState && (() => {
+                const isGm = Boolean(user?.uid && activePartyMeta.ownerId === user.uid);
+                const visibleCombatLogs = partyCombatState.hideEntireCombatFromPlayers && !isGm
+                  ? []
+                  : (partyCombatState.log || []).filter((l) => isGm || !l.gmOnly);
+                if (visibleCombatLogs.length === 0) return null;
+                return (
+                  <div className="border border-[var(--accent)]/50 bg-[var(--bg-canvas)] p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+                      <span className="text-xs font-bold text-[var(--accent)] inline-flex items-center gap-1.5">
+                        <Swords className="w-3.5 h-3.5" />
+                        Combat Tracker Log ({visibleCombatLogs.length})
+                      </span>
+                      <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                        Sec {partyCombatState.round} · Seg {partyCombatState.currentSegment}
+                      </span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-1 pr-1 text-[11px] font-mono-num">
+                      {visibleCombatLogs.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={`flex items-baseline gap-1.5 px-1.5 py-0.5 border-l-2 ${
+                            entry.gmOnly
+                              ? 'border-purple-500 bg-purple-500/5 text-purple-800 dark:text-purple-200'
+                              : 'border-[var(--accent)]/60 bg-[var(--bg-well)]/60 text-[var(--ink-main)]'
+                          }`}
+                        >
+                          <span className="text-[10px] text-[var(--ink-muted)] shrink-0">
+                            [S{entry.round}·#{entry.segment}]
+                          </span>
+                          <strong className="shrink-0">{entry.actorName}:</strong>
+                          <span className="min-w-0 break-words">{entry.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-1 min-w-[180px]">
                   <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />

@@ -43,6 +43,8 @@ export interface CorpsCombatSkillOption {
   name: string;
   level: number;
   attr?: string;
+  tier?: 'weapon' | 'primary' | 'secondary' | 'tertiary' | 'default';
+  parentSkill?: string;
   weaponName?: string;
   weaponInitMod?: number;
   dvSummary?: string;
@@ -86,6 +88,10 @@ export interface CorpsCombatantState {
   actionsTakenThisTurn: number;
   /** True if holding an action to pre-empt or carry +2 Init into next second */
   holdingAction: boolean;
+  /** Last action taken in the current round (hold/block/gather_ki/aim/dodge carry over as held into next round) */
+  lastActionKind?: 'act' | 'hold' | 'block' | 'gather_ki' | 'aim' | 'dodge' | null;
+  /** True when the combatant ended the prior round with a Block/Parry, granting 1 free penalty-free Block next turn */
+  freeCarryOverBlock?: boolean;
 
   // ── CORPS Maneuvers & Defenses (CORPS pp. 53–66) ──
   /** Base AGL Aptitude (Base Defense) */
@@ -106,7 +112,7 @@ export interface CorpsCombatantState {
   stance: CorpsCombatStance;
   /** Gathering Ki (p. 60): segments spent preparing (+1 STR dmg/seg, -1 Base Def/seg) */
   gatheringKiSegments: number;
-  /** Max Ki segments allowed (typically Martial Arts skill, +2 if held) */
+  /** Base skill level used for Gathering Ki (theoretical max = skill + 2, no arbitrary cap) */
   gatheringKiMax: number;
   /** Consecutive seconds spent Aiming / Setting & Bracing (bonus = floor(sqrt(sec)) or round, p. 65) */
   aimSeconds: number;
@@ -241,6 +247,21 @@ export function computeCorpsInitiative(c: Pick<
   const arcMod = CORPS_ARC_MODS[c.arc]?.initMod ?? 0;
   const misc = Math.round(Number(c.miscInitMod) || 0);
   return Math.max(0, skill + wMod - imp + readyMod + heldMod + arcMod + misc);
+}
+
+/**
+ * Compute theoretical maximum Gathering Ki segments for a combatant:
+ * Skill + 2 (no arbitrary abstract cap — CORPS p. 60).
+ */
+export function computeGatheringKiCap(
+  c: Pick<CorpsCombatantState, 'openingSkillLevel' | 'gatheringKiMax'>
+): number {
+  const baseSkill = Math.max(
+    0,
+    Math.round(Number(c.openingSkillLevel) || 0),
+    Math.round(Number(c.gatheringKiMax) || 0)
+  );
+  return baseSkill + 2;
 }
 
 /**
@@ -447,7 +468,9 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     nextActionSegment: partial.nextActionSegment !== undefined ? partial.nextActionSegment : init,
     actionsTakenThisTurn: Math.max(0, Math.round(Number(partial.actionsTakenThisTurn) || 0)),
     holdingAction: Boolean(partial.holdingAction),
-    baseDefense: Math.max(0, Math.round(Number(partial.baseDefense) || 3)),
+    lastActionKind: partial.lastActionKind ?? null,
+    freeCarryOverBlock: Boolean(partial.freeCarryOverBlock),
+    baseDefense: Math.max(0, Math.round(Number(partial.baseDefense) || 0)),
     aglAttr: Math.max(1, Math.round(Number(partial.aglAttr) || 6)),
     dodgeSkill: Math.max(0, Math.round(Number(partial.dodgeSkill) || 0)),
     blockSkill: Math.max(0, Math.round(Number(partial.blockSkill) || 0)),
@@ -456,7 +479,7 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     carryoverDefense: Math.max(0, Math.round(Number(partial.carryoverDefense) || 0)),
     stance: partial.stance || 'standing',
     gatheringKiSegments: Math.max(0, Math.round(Number(partial.gatheringKiSegments) || 0)),
-    gatheringKiMax: Math.max(0, Math.round(Number(partial.gatheringKiMax) || 6)),
+    gatheringKiMax: Math.max(0, Math.round(Number(partial.gatheringKiMax ?? openingSkillLevel) || 0)),
     aimSeconds: Math.max(0, Math.round(Number(partial.aimSeconds) || 0)),
     braced: Boolean(partial.braced),
     combinationActive: Boolean(partial.combinationActive),
@@ -531,6 +554,8 @@ export function recordCombatantAction(
   options?: {
     hold?: boolean;
     gatherKi?: boolean;
+    block?: boolean;
+    blockMode?: CorpsCombatWeaponDefense;
     aim?: boolean;
     releaseKi?: boolean;
     doneForSecond?: boolean;
@@ -544,21 +569,47 @@ export function recordCombatantAction(
       return {
         ...c,
         holdingAction: true,
+        lastActionKind: 'hold' as const,
         nextActionSegment: seg > 0 ? seg - 1 : null,
       };
     }
     if (options?.gatherKi) {
-      const cap = Math.max(1, c.gatheringKiMax + (c.heldBonus ? 2 : 0));
+      const cap = computeGatheringKiCap(c);
       return {
         ...c,
         gatheringKiSegments: Math.min(cap, c.gatheringKiSegments + 1),
+        holdingAction: true,
+        lastActionKind: 'gather_ki' as const,
         nextActionSegment: seg > 0 ? seg - 1 : null,
+      };
+    }
+    if (options?.block) {
+      const mode: CorpsCombatWeaponDefense = options.blockMode && options.blockMode !== 'none' ? options.blockMode : 'block';
+      // If a carried-over free block is available from ending last round on a Block, use it at 0 penalty & 0 multi-action cost!
+      const usedFreeCarryOver = Boolean(c.freeCarryOverBlock);
+      const nextActions = usedFreeCarryOver ? c.actionsTakenThisTurn : c.actionsTakenThisTurn + 1;
+      const nextSeg = usedFreeCarryOver
+        ? c.nextActionSegment
+        : seg - 2 < 0
+          ? null
+          : seg - 2;
+      return {
+        ...c,
+        weaponDefense: mode,
+        actionsTakenThisTurn: nextActions,
+        nextActionSegment: nextSeg,
+        freeCarryOverBlock: false,
+        holdingAction: true,
+        lastActionKind: 'block' as const,
+        turnShock: false,
       };
     }
     if (options?.aim) {
       return {
         ...c,
         aimSeconds: c.aimSeconds + 1,
+        holdingAction: true,
+        lastActionKind: 'aim' as const,
         nextActionSegment: null,
       };
     }
@@ -570,6 +621,8 @@ export function recordCombatantAction(
       nextActionSegment: nextSeg,
       turnShock: false,
       holdingAction: false,
+      lastActionKind: options?.doneForSecond ? c.lastActionKind : ('act' as const),
+      freeCarryOverBlock: false,
       gatheringKiSegments: options?.releaseKi ? 0 : c.gatheringKiSegments,
       carryoverDefense: 0,
     };
@@ -684,10 +737,24 @@ export function advanceCorpsSegmentOrRound(
       nextStatus = 'active';
     }
 
+    const endedWithBlock =
+      c.status === 'active' && (c.lastActionKind === 'block' || c.weaponDefense !== 'none');
+    const endedWithHoldableAction =
+      c.status === 'active' &&
+      (c.holdingAction ||
+        endedWithBlock ||
+        c.lastActionKind === 'hold' ||
+        c.lastActionKind === 'gather_ki' ||
+        c.lastActionKind === 'aim' ||
+        c.lastActionKind === 'dodge' ||
+        c.gatheringKiSegments > 0);
+
     const updated: CorpsCombatantState = {
       ...c,
-      heldBonus: c.holdingAction,
+      heldBonus: endedWithHoldableAction,
+      freeCarryOverBlock: endedWithBlock,
       holdingAction: false,
+      lastActionKind: null,
       readying: false,
       turnShock: false,
       actionsTakenThisTurn: 0,

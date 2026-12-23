@@ -6,8 +6,10 @@ import {
   CORPS_CONDITION_PRESETS,
   CORPS_STANCE_META,
   advanceCorpsSegmentOrRound,
+  computeAimBonus,
   computeCombatantDefenses,
   computeCorpsInitiative,
+  computeGatheringKiCap,
   computeMultiActionDiffPenalty,
   createDefaultCombatant,
   filterCombatSessionForViewer,
@@ -434,9 +436,10 @@ function formatCombatBoardEmbed(
     if (idx === 0 && visibleSession.phase === 'awaiting_skills') flags.push('🥇 FIRST');
     if (isNow) flags.push('▶ ACTS NOW');
     if (c.hiddenFromPlayers && isGm) flags.push('👁️‍🗨️ HIDDEN');
+    if (c.freeCarryOverBlock) flags.push('🛡️ FREE BLOCK');
     if (c.holdingAction) flags.push('✋ HELD');
-    if (c.gatheringKiSegments > 0) flags.push(`🔥 Ki+${c.gatheringKiSegments}`);
-    if (c.aimSeconds > 0) flags.push(`🎯 Aim ${c.aimSeconds}s`);
+    if (c.gatheringKiSegments > 0) flags.push(`🔥 Ki+${c.gatheringKiSegments}/${computeGatheringKiCap(c)}`);
+    if (c.aimSeconds > 0) flags.push(`🎯 Aim ${c.aimSeconds}s (−${computeAimBonus(c.aimSeconds)})`);
     if (c.defenseMode !== 'none') flags.push(`🛡️ ${c.defenseMode.toUpperCase()}`);
     if (c.weaponDefense !== 'none') flags.push(`⚔️ ${c.weaponDefense.toUpperCase()}`);
     if (c.actionsTakenThisTurn > 0) {
@@ -946,10 +949,11 @@ export function executeDiscordCombatCommand(opts: {
     saveChannelCombatSession(channelId, nextSession);
     const updated = nextSession.combatants.find((c) => c.id === target.id);
     const ki = updated?.gatheringKiSegments || 1;
+    const cap = updated ? computeGatheringKiCap(updated) : computeGatheringKiCap(target);
     return formatCombatBoardEmbed(
       nextSession,
       discordUserId,
-      `🔥 **${target.name}** gathers Ki (**${ki}** seg: **+${ki} STR**, **−${ki} Base Def**).`
+      `🔥 **${target.name}** gathers Ki (**${ki}/${cap}** seg: **+${ki} STR**, **−${ki} Base Def**; counts as held if last action).`
     );
   }
 
@@ -963,7 +967,13 @@ export function executeDiscordCombatCommand(opts: {
     const nextSession: CorpsCombatSession = {
       ...session,
       combatants: session.combatants.map((c) =>
-        c.id === target.id ? { ...c, defenseMode: mode } : c
+        c.id === target.id
+          ? {
+              ...c,
+              defenseMode: mode,
+              ...(mode !== 'none' ? { lastActionKind: 'dodge' as const, holdingAction: true } : {}),
+            }
+          : c
       ),
       log: [makeLogEntry(session, target.name, `Set Dodge → ${mode}`), ...(session.log || [])].slice(0, 40),
     };
@@ -982,18 +992,33 @@ export function executeDiscordCombatCommand(opts: {
     else if (r.includes('called')) mode = 'called_block';
     else if (r.includes('parry')) mode = 'parry';
     else if (r === 'block') mode = 'block';
-    const nextSession: CorpsCombatSession = {
-      ...session,
-      combatants: session.combatants.map((c) =>
-        c.id === target.id ? { ...c, weaponDefense: mode } : c
-      ),
-      log: [makeLogEntry(session, target.name, `Set Block/Parry → ${mode}`), ...(session.log || [])].slice(0, 40),
-    };
+    if (mode === 'none') {
+      const nextSession: CorpsCombatSession = {
+        ...session,
+        combatants: session.combatants.map((c) =>
+          c.id === target.id ? { ...c, weaponDefense: 'none' } : c
+        ),
+        log: [makeLogEntry(session, target.name, 'Cleared Block/Parry.'), ...(session.log || [])].slice(0, 40),
+      };
+      saveChannelCombatSession(channelId, nextSession);
+      return formatCombatBoardEmbed(nextSession, discordUserId, `⚔️ **${target.name}** cleared Block/Parry.`);
+    }
+    const usedFree = Boolean(target.freeCarryOverBlock);
+    const nextSession = recordCombatantAction(
+      session,
+      target.id,
+      usedFree
+        ? `Used FREE carry-over ${mode.toUpperCase()} (0 penalty, no multi-action penalty)`
+        : `Set Block/Parry → ${mode.toUpperCase()} (carries over +2 Init & Free Block if last action)`,
+      { block: true, blockMode: mode }
+    );
     saveChannelCombatSession(channelId, nextSession);
     return formatCombatBoardEmbed(
       nextSession,
       discordUserId,
-      `⚔️ **${target.name}** set Block/Parry → **${mode.toUpperCase()}**.`
+      usedFree
+        ? `🛡️ **${target.name}** used their **FREE carry-over ${mode.toUpperCase()}** (0 penalty, no multi-action penalty)!`
+        : `⚔️ **${target.name}** set Block/Parry → **${mode.toUpperCase()}** (carries over +2 Init & Free Block next round if last action).`
     );
   }
 

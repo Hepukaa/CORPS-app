@@ -2081,7 +2081,15 @@ export function evaluatePowerBlock(
     {
       id: 'ranged',
       label: 'Range',
-      choice: effectiveCategories.ranged ? 'Ranged (LOS)' : 'Non-Ranged (Touch/Same Hex)',
+      choice: effectiveCategories.ranged
+        ? mods.combatRollEnabled
+          ? mods.combatRollType === 'ranged'
+            ? `Ranged (RM ${Math.max(0, Math.round(Number(mods.combatRollExtraRm) || 0))})`
+            : 'Melee (Combat Roll)'
+          : 'Ranged (LOS)'
+        : mods.combatRollEnabled && mods.combatRollType === 'melee'
+          ? 'Melee / Touch (Combat Roll)'
+          : 'Non-Ranged (Touch/Same Hex)',
       sp: effectiveCategories.ranged ? 5 : 2,
     },
     {
@@ -2440,7 +2448,14 @@ export interface PowerBuilderResult {
 
 function describeCategoryDiffs(base: SixCategories, sub: SixCategories, mods: PowerModifierBlock, baseMods: PowerModifierBlock): string[] {
   const diffs: string[] = [];
-  if (sub.ranged !== base.ranged) diffs.push(sub.ranged ? 'Ranged (LOS)' : 'Touch / Same Hex');
+  if (sub.ranged !== base.ranged) {
+    const rangedTxt = mods.combatRollEnabled
+      ? mods.combatRollType === 'ranged'
+        ? `Ranged (RM ${Math.max(0, Math.round(Number(mods.combatRollExtraRm) || 0))})`
+        : 'Melee (Combat Roll)'
+      : 'Ranged (LOS)';
+    diffs.push(sub.ranged ? rangedTxt : 'Touch / Same Hex');
+  }
   if (sub.others !== base.others) diffs.push(sub.others ? 'Usable on Others' : 'Self Only');
   if (sub.invisible !== base.invisible) diffs.push(sub.invisible ? 'Invisible' : 'Visible');
   if (sub.constant !== base.constant) diffs.push(sub.constant ? 'No Drain' : 'Drains POW/HLT');
@@ -2709,12 +2724,23 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     rechargeHoursPerCharge: input.modifiers.rechargeable ? finalSpCost : null,
   };
 
+  const formatStateRange = (ranged: boolean, others: boolean, mods: PowerModifierBlock): string => {
+    if (mods.combatRollEnabled) {
+      if (mods.combatRollType === 'ranged') {
+        const rm = Math.max(0, Math.round(Number(mods.combatRollExtraRm) || 0));
+        return ranged ? `Ranged (RM ${rm})` : `Touch / Same Hex (RM ${rm})`;
+      }
+      return ranged ? 'Melee (Combat Roll)' : others ? 'Melee / Touch' : 'Self Only';
+    }
+    return ranged ? 'Ranged (LOS)' : others ? 'Touch / Same Hex' : 'Self Only';
+  };
+
   // Build Live Conditional States Summary Table
-  const baseRangeLabel = baseEval.effectiveCategories.ranged
-    ? 'Ranged (LOS)'
-    : baseEval.effectiveCategories.others
-      ? 'Touch / Same Hex'
-      : 'Self Only';
+  const baseRangeLabel = formatStateRange(
+    baseEval.effectiveCategories.ranged,
+    baseEval.effectiveCategories.others,
+    input.modifiers
+  );
 
   const makeState = (label: string, activeMults: EvaluatedMultipleResult[], contextDiffs: string): CharPowerConditionalState => {
     const powerFactor = activeMults
@@ -2743,11 +2769,17 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     const anyNonRanged =
       !baseEval.effectiveCategories.ranged ||
       activeMults.some((m) => !m.effectiveCategories.ranged);
-    const stateRange = anyNonRanged
-      ? baseEval.effectiveCategories.others
-        ? 'Touch / Same Hex'
-        : 'Self Only'
-      : 'Ranged (LOS)';
+    const combatRollMult = activeMults.find((m) => m.effectiveModifiers.combatRollEnabled);
+    const effectiveModsForState = input.modifiers.combatRollEnabled
+      ? input.modifiers
+      : combatRollMult
+        ? combatRollMult.effectiveModifiers
+        : input.modifiers;
+    const stateRange = formatStateRange(
+      !anyNonRanged,
+      baseEval.effectiveCategories.others,
+      effectiveModsForState
+    );
 
     const parts = [effText];
     if (areaFactor > 1.0001) parts.push(arLabel);
@@ -2760,9 +2792,9 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
     );
     const rollHint = stateCastDiff > 0
       ? `Cast Diff ${stateCastDiff}`
-      : input.modifiers.combatRollEnabled
-        ? input.modifiers.combatRollType === 'ranged'
-          ? `Ranged Combat (RM ${input.modifiers.combatRollExtraRm})`
+      : effectiveModsForState.combatRollEnabled
+        ? effectiveModsForState.combatRollType === 'ranged'
+          ? `Ranged Combat (RM ${Math.max(0, Math.round(Number(effectiveModsForState.combatRollExtraRm) || 0))})`
           : 'Melee Combat Roll'
         : stateRange === 'Ranged (LOS)'
           ? 'AWR vs Range Diff'

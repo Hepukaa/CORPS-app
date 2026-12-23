@@ -211,6 +211,7 @@ import { TraitModifierModal } from './TraitModifierModal';
 import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 import { CorpsQuickCheckBar, QuickCheckRequest } from './CorpsQuickCheckBar';
 import { CorpsEquipmentExtras } from './CorpsEquipmentExtras';
+import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
 
 interface CharacterSheetViewProps {
   character: CorpsCharacter;
@@ -610,7 +611,6 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       // ignore
     }
   };
-  const [quickEquipSearch, setQuickEquipSearch] = useState('');
   const [quickEquipKey, setQuickEquipKey] = useState('');
   const [rosterFolderFilter, setRosterFolderFilter] = useState<string>('all');
   const [debugCopied, setDebugCopied] = useState(false);
@@ -618,8 +618,18 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const activeSheetNotice = liveNotice || saveStatus || '';
   useEffect(() => {
-    if (!activeSheetNotice) setDismissedNotice(null);
-  }, [activeSheetNotice]);
+    setDismissedNotice(null);
+    if (!activeSheetNotice) return;
+    const delayMs = !liveNotice && saveStatusIsError ? 6000 : 3800;
+    const timer = window.setTimeout(() => {
+      if (liveNotice) {
+        setLiveNotice((cur) => (cur === activeSheetNotice ? '' : cur));
+      } else {
+        setDismissedNotice((cur) => (cur === null ? activeSheetNotice : cur));
+      }
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [activeSheetNotice, liveNotice, saveStatusIsError]);
   const [showMediaUploader, setShowMediaUploader] = useState(false);
   const [photoFitMode, setPhotoFitMode] = useStickyPortraitFitMode();
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -1289,6 +1299,32 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     return adj;
   }, [activeCarryCharId, activePartyCarries]);
 
+  const bodyCarrierNames = useMemo(() => {
+    if (!activeCarryInfo) return [] as string[];
+    return Array.from(
+      new Set(
+        activeCarryInfo.carriedByRecords
+          .filter((r) => r.carryBody)
+          .map((r) => (r.carrierCharName || r.carrierName || 'Teammate').trim())
+          .filter(Boolean)
+      )
+    );
+  }, [activeCarryInfo]);
+
+  const itemCarriersById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!activeCarryInfo) return map;
+    for (const rec of activeCarryInfo.carriedByRecords) {
+      const carrier = (rec.carrierCharName || rec.carrierName || 'Teammate').trim() || 'Teammate';
+      for (const itemId of rec.itemIds || []) {
+        const list = map.get(itemId) || [];
+        if (!list.includes(carrier)) list.push(carrier);
+        map.set(itemId, list);
+      }
+    }
+    return map;
+  }, [activeCarryInfo]);
+
   const parsedPartyTeammates = useMemo(() => {
     if (!activePartyMembers || activePartyMembers.length === 0) return [];
     return activePartyMembers
@@ -1766,34 +1802,20 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       },
     }));
 
-  const quickEquipBuildMatches = useMemo(() => {
-    const q = quickEquipSearch.trim().toLowerCase();
-    return nonPowerBuilds.filter(
-      (b) => !q || b.name.toLowerCase().includes(q) || b.category.toLowerCase().includes(q)
-    );
-  }, [nonPowerBuilds, quickEquipSearch]);
-
-  const quickEquipCoreMatches = useMemo(() => {
-    const q = quickEquipSearch.trim().toLowerCase();
-    return CORPS_CORE_ITEMS.filter(
-      (c) => !q || c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q)
-    );
-  }, [quickEquipSearch]);
-
   const resolvedQuickEquipKey = useMemo(() => {
     if (quickEquipKey) {
       if (quickEquipKey.startsWith('build:')) {
         const id = quickEquipKey.slice(6);
-        if (quickEquipBuildMatches.some((b) => b.id === id)) return quickEquipKey;
+        if (nonPowerBuilds.some((b) => b.id === id)) return quickEquipKey;
       } else if (quickEquipKey.startsWith('core:')) {
         const id = quickEquipKey.slice(5);
-        if (quickEquipCoreMatches.some((c) => c.id === id)) return quickEquipKey;
+        if (CORPS_CORE_ITEMS.some((c) => c.id === id)) return quickEquipKey;
       }
     }
-    if (quickEquipBuildMatches.length > 0) return `build:${quickEquipBuildMatches[0].id}`;
-    if (quickEquipCoreMatches.length > 0) return `core:${quickEquipCoreMatches[0].id}`;
+    if (nonPowerBuilds.length > 0) return `build:${nonPowerBuilds[0].id}`;
+    if (CORPS_CORE_ITEMS.length > 0) return `core:${CORPS_CORE_ITEMS[0].id}`;
     return '';
-  }, [quickEquipKey, quickEquipBuildMatches, quickEquipCoreMatches]);
+  }, [quickEquipKey, nonPowerBuilds]);
 
   const handleQuickAddEquipment = (equipNow: boolean) => {
     if (isLocked || !resolvedQuickEquipKey) return;
@@ -1820,6 +1842,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const normalized = normalizeManualHitLocEdit(cur, field, val, loc);
       if (field === 'lt' && normalized.lt <= 0) {
         normalized.ltHealProgress = 0;
+        normalized.brokenBone = false;
       }
       return {
         ...prev,
@@ -1835,8 +1858,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const label = locMeta ? locMeta.label : loc;
     const curRow = derived.hitLocRows.find((r) => r.key === loc);
     const nextVal = !(curRow?.brokenBone ?? false);
+    if (nextVal && (curRow?.lt ?? 0) <= 0) {
+      announce(`${label}: cannot mark as Broken Bone with 0 Lethal damage.`);
+      return;
+    }
     setCharacter((prev) => {
       const cur = prev.hitLocs[loc] || { nl: 0, lt: 0, imp: 0, manualArmor: 0, modSoak: 0, modBt: 0 };
+      if (nextVal && (cur.lt || 0) <= 0) return prev;
       return {
         ...prev,
         hitLocs: {
@@ -2223,6 +2251,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       const metaLbl = (HIT_LOCATION_META.find((m) => m.key === k)?.label || k).toLowerCase().split(' (')[0];
       return bleedBrokenLocs.some((bl) => bl.includes(metaLbl));
     };
+    // First clear any stale brokenBone flag on locations that already have 0 LT
+    for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+      const cur = nextLocs[k];
+      if (cur && Math.max(0, cur.lt || 0) <= 0 && (cur.brokenBone || cur.ltHealProgress)) {
+        nextLocs[k] = { ...cur, brokenBone: false, ltHealProgress: 0 };
+      }
+    }
     let ltBudget = budget;
     while (ltBudget > 0) {
       let bestKey: HitLocKey | null = null;
@@ -2259,6 +2294,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           maxLt: nextMaxLt,
           maxLethalImp: nextMaxLethalImp,
           ltHealProgress: 0,
+          ...(nextLt === 0 ? { brokenBone: false } : {}),
         };
         ltBudget -= bestCost;
         healedLtPts++;
@@ -2395,6 +2431,25 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       nextNlProg = roundRecFloat(nlProg);
       nextLtProg = roundRecFloat(ltProg);
 
+      // Ensure any location at 0 LT has brokenBone & ltHealProgress cleared upon rest
+      for (const k of Object.keys(nextLocs) as HitLocKey[]) {
+        const cur = nextLocs[k];
+        if (cur && Math.max(0, cur.lt || 0) <= 0 && (cur.brokenBone || cur.ltHealProgress)) {
+          nextLocs[k] = { ...cur, brokenBone: false, ltHealProgress: 0 };
+        }
+      }
+      const nextBleedingWounds = (prev.bleedingWounds || []).map((w) => {
+        if (!w.brokenBone) return w;
+        const wLocLower = (w.location || '').toLowerCase();
+        const matchingMeta = HIT_LOCATION_META.find((m) =>
+          wLocLower.includes(m.label.toLowerCase().split(' (')[0])
+        );
+        if (matchingMeta && Math.max(0, nextLocs[matchingMeta.key]?.lt || 0) <= 0) {
+          return { ...w, brokenBone: false };
+        }
+        return w;
+      });
+
       const nextWholeLt = Math.max(0, nextLocs.wholeBody?.lt || 0);
       const nextSurvival = prev.survivalState
         ? { ...prev.survivalState, secondWindActive: nextWholeLt > 0 ? prev.survivalState.secondWindActive : false }
@@ -2407,6 +2462,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         ...prev,
         exertionUsed: nextEx,
         hitLocs: nextLocs,
+        bleedingWounds: nextBleedingWounds,
         survivalState: nextSurvival,
         recoveryClock: {
           ...prevClock,
@@ -6947,6 +7003,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   </div>
                 </div>
 
+                <div className="relative">
                 {character.photos.length === 0 ? (
                   <div className={`${isLocked ? 'h-40' : 'h-72 sm:h-80'} border border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-4 text-center`}>
                     <div className="text-xs font-semibold text-[var(--ink-main)]">
@@ -7338,6 +7395,24 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     </div>
                   </div>
                 )}
+                {bodyCarrierNames.length > 0 && (
+                  <div
+                    className="group absolute top-2.5 left-2.5 z-20"
+                    title={`This character is being carried by ${bodyCarrierNames.join(', ')}.`}
+                  >
+                    <div
+                      role="img"
+                      aria-label={`This character is being carried by ${bodyCarrierNames.join(', ')}.`}
+                      className="w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center bg-[var(--bg-surface)]/80 backdrop-blur-xs border-2 border-[var(--accent)] text-[var(--accent)] shadow-lg cursor-help transition-transform group-hover:scale-105"
+                    >
+                      <Hand className="w-9 h-9 sm:w-10 sm:h-10 stroke-[2]" />
+                    </div>
+                    <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-full left-0 mt-1.5 z-30 w-max max-w-[230px] px-2.5 py-1.5 bg-[var(--ink-main)] text-[var(--bg-surface)] text-[11px] font-medium leading-snug shadow-lg border border-[var(--border-strong)]">
+                      This character is being carried by {bodyCarrierNames.join(', ')}.
+                    </div>
+                  </div>
+                )}
+                </div>
 
                 {photoUploadProgress && (
                   <div className="mt-1.5 text-[11px] text-[var(--accent)] font-semibold">
@@ -7424,67 +7499,76 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   )}
                 </div>
 
-                {/* Quick-Add Equipment Bar (Forge Builds + CORPS Core Book Items) */}
+                {/* Quick-Add Equipment Bar (Searchable Categorized Picker for Forge Builds + CORPS Core Book Items) */}
                 {!isLocked && (
-                  <div className="px-2 py-1.5 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1 min-w-0">
-                      <input
-                        type="text"
-                        placeholder="Filter Forge builds / Core items..."
-                        value={quickEquipSearch}
-                        onChange={(e) => setQuickEquipSearch(e.target.value)}
-                        className="w-full @[260px]:w-28 @[340px]:w-32 shrink-0 px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <select
-                        value={resolvedQuickEquipKey}
-                        onChange={(e) => setQuickEquipKey(e.target.value)}
-                        aria-label="Quick add Forge build or Core Book item"
-                        className="flex-1 min-w-[120px] max-w-full px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px] text-[var(--ink-main)]"
-                      >
-                        {quickEquipBuildMatches.length === 0 && quickEquipCoreMatches.length === 0 ? (
-                          <option value="">No matching items...</option>
-                        ) : (
-                          <>
-                            {quickEquipBuildMatches.length > 0 && (
-                              <optgroup label={`Saved Forge Builds (${quickEquipBuildMatches.length})`}>
-                                {quickEquipBuildMatches.map((b) => (
-                                  <option key={b.id} value={`build:${b.id}`}>
-                                    [{b.category.toUpperCase()}] {b.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            {quickEquipCoreMatches.length > 0 && (
-                              <optgroup label={`CORPS Core Book Items (${quickEquipCoreMatches.length})`}>
-                                {quickEquipCoreMatches.map((ci) => (
-                                  <option key={ci.id} value={`core:${ci.id}`}>
-                                    {ci.name} ({ci.massKg}kg · {ci.costCr}Cr)
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                          </>
-                        )}
-                      </select>
-                    </div>
-                    <div className="flex items-center gap-1 justify-end">
-                      <button
-                        type="button"
-                        disabled={!resolvedQuickEquipKey}
-                        onClick={() => handleQuickAddEquipment(true)}
-                        className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90 disabled:opacity-40"
-                      >
-                        + Equip
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!resolvedQuickEquipKey}
-                        onClick={() => handleQuickAddEquipment(false)}
-                        className="px-2 py-0.5 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40"
-                      >
-                        + Own (Locker)
-                      </button>
-                    </div>
+                  <div className="px-2 py-1.5 border-b border-[var(--border-line)] bg-[var(--bg-canvas)] space-y-1.5 min-w-0">
+                    {(() => {
+                      const equipOpts: SearchableSelectOption[] = [
+                        ...nonPowerBuilds.map((b) => ({
+                          value: `build:${b.id}`,
+                          label: b.name,
+                          group: `Saved Forge Builds (${nonPowerBuilds.length})`,
+                          badge: `${b.category.toUpperCase()} · TL ${b.tl}`,
+                          sublabel: [
+                            b.summary?.primaryStat || '',
+                            b.summary?.massKg !== undefined ? `${b.summary.massKg}kg` : '',
+                            b.summary?.costCr !== undefined ? `${b.summary.costCr.toLocaleString()}Cr` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || undefined,
+                          keywords: `${b.category} ${b.folder || ''} ${b.summary?.secondaryStat || ''}`,
+                        })),
+                        ...CORPS_CORE_ITEMS.map((ci) => ({
+                          value: `core:${ci.id}`,
+                          label: ci.name,
+                          group: `CORPS Core Book — ${ci.category}`,
+                          badge: `${ci.massKg}kg · ${ci.costCr.toLocaleString()}Cr`,
+                          sublabel: [
+                            ci.tl ? `TL ${ci.tl}` : '',
+                            ci.dv ? `DV ${ci.dv}` : '',
+                            ci.rm !== undefined ? `RM ${ci.rm}` : '',
+                            ci.soak || ci.bt ? `AV ${ci.soak ?? 0}/${ci.bt ?? 0}` : '',
+                            ci.notes || '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || undefined,
+                          keywords: `${ci.category} ${ci.slot || ''}`,
+                        })),
+                      ];
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <SearchableSelect
+                            value={resolvedQuickEquipKey}
+                            options={equipOpts}
+                            placeholder="Pick Forge build or CORPS Core item…"
+                            searchPlaceholder="Search weapons, armor, gear, Forge builds…"
+                            emptyText="No matching items found"
+                            menuMinWidth={320}
+                            className="flex-1 min-w-[160px]"
+                            ariaLabel="Quick add Forge build or Core Book item"
+                            onChange={(val) => setQuickEquipKey(val)}
+                          />
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={!resolvedQuickEquipKey}
+                              onClick={() => handleQuickAddEquipment(true)}
+                              className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90 disabled:opacity-40"
+                            >
+                              + Equip
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!resolvedQuickEquipKey}
+                              onClick={() => handleQuickAddEquipment(false)}
+                              className="px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer hover:border-[var(--accent)] disabled:opacity-40"
+                            >
+                              + Own
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -7558,6 +7642,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 >
                                   {it.name}
                                 </span>
+                                {(() => {
+                                  const carriers = itemCarriersById.get(it.id);
+                                  if (!carriers || carriers.length === 0) return null;
+                                  const tip = `This item is being carried by ${carriers.join(', ')}.`;
+                                  return (
+                                    <span
+                                      title={tip}
+                                      aria-label={tip}
+                                      className="group relative inline-flex items-center justify-center p-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] shrink-0 cursor-help"
+                                    >
+                                      <Hand className="w-3 h-3" />
+                                      <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full left-1/2 -translate-x-1/2 mb-1 z-40 whitespace-nowrap px-2 py-1 text-[10.5px] font-medium bg-[var(--ink-main)] text-[var(--bg-surface)] border border-[var(--border-strong)] shadow-lg">
+                                        {tip}
+                                      </span>
+                                    </span>
+                                  );
+                                })()}
                                 {(() => {
                                   const resolvedTl =
                                     it.tl ??
@@ -8824,9 +8925,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   {!isWhole && !loc.ampFatal && !loc.brokenBone && (
                                     <button
                                       type="button"
+                                      disabled={loc.lt <= 0}
                                       onClick={() => toggleHitLocBroken(loc.key)}
-                                      title={`Mark ${loc.label} as Broken Bone (can happen from any lethal hit; 4 HLT/LT to heal)`}
-                                      className="px-0.5 text-[8.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer leading-tight"
+                                      title={
+                                        loc.lt <= 0
+                                          ? `Requires Lethal damage (> 0 LT) on ${loc.label} before marking as Broken Bone`
+                                          : `Mark ${loc.label} as Broken Bone (can happen from any lethal hit; 4 HLT/LT to heal)`
+                                      }
+                                      className="px-0.5 text-[8.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:border-[var(--border-line)] disabled:hover:text-[var(--ink-muted)] leading-tight"
                                     >
                                       Brk
                                     </button>
@@ -11538,6 +11644,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         allItems={character.equipment}
                         allBuilds={allBuilds}
                         linkedVehicles={character.linkedVehicles || []}
+                        carriedByNames={itemCarriersById.get(it.id)}
                         locked={isLocked}
                         readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
@@ -11603,6 +11710,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         allItems={character.equipment}
                         allBuilds={allBuilds}
                         linkedVehicles={character.linkedVehicles || []}
+                        carriedByNames={itemCarriersById.get(it.id)}
                         locked={isLocked}
                         readOnly={isSharedTab}
                         onDragStart={() => setDragEquipId(it.id)}
@@ -12984,6 +13092,7 @@ const EquipmentItemCard: React.FC<{
   allItems: CharEquipmentItem[];
   allBuilds: SavedBuild[];
   linkedVehicles?: CharLinkedVehicle[];
+  carriedByNames?: string[];
   locked?: boolean;
   readOnly?: boolean;
   onDragStart: () => void;
@@ -12996,6 +13105,7 @@ const EquipmentItemCard: React.FC<{
   allItems,
   allBuilds,
   linkedVehicles = [],
+  carriedByNames,
   locked = false,
   readOnly = false,
   onDragStart,
@@ -13141,6 +13251,21 @@ const EquipmentItemCard: React.FC<{
         <div className="flex-1 min-w-[140px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-bold text-[var(--ink-main)] truncate">{item.name}</span>
+            {carriedByNames && carriedByNames.length > 0 && (() => {
+              const tip = `This item is being carried by ${carriedByNames.join(', ')}.`;
+              return (
+                <span
+                  title={tip}
+                  aria-label={tip}
+                  className="group relative inline-flex items-center justify-center px-1 py-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] shrink-0 cursor-help"
+                >
+                  <Hand className="w-3.5 h-3.5" />
+                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-full left-1/2 -translate-x-1/2 mb-1 z-40 whitespace-nowrap px-2 py-1 text-[10.5px] font-medium bg-[var(--ink-main)] text-[var(--bg-surface)] border border-[var(--border-strong)] shadow-lg">
+                    {tip}
+                  </span>
+                </span>
+              );
+            })()}
             {(() => {
               const resolvedTl =
                 item.tl ??

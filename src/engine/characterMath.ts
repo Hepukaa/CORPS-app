@@ -3494,7 +3494,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     const turnShock = Math.max(0, Math.min(10, Math.round(Number(raw.turnShock) || 0)));
     const autoBroken = meta.key !== 'head' && meta.key !== 'wholeBody' && lt > 5;
     const manualBrokenBone = raw.brokenBone !== undefined ? Boolean(raw.brokenBone) : undefined;
-    const brokenBone = manualBrokenBone !== undefined ? manualBrokenBone : autoBroken;
+    const brokenBone = lt > 0 && (manualBrokenBone !== undefined ? manualBrokenBone : autoBroken);
 
     return {
       key: meta.key,

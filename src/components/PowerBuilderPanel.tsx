@@ -119,8 +119,9 @@ const SixCategoryEditor: React.FC<{
   categories: SixCategories;
   lockedByOmni?: boolean;
   compareToBase?: SixCategories;
+  combatRollOverride?: { type: 'ranged' | 'melee'; extraRm: number } | null;
   onChange: (next: SixCategories) => void;
-}> = ({ categories, lockedByOmni = false, compareToBase, onChange }) => {
+}> = ({ categories, lockedByOmni = false, compareToBase, combatRollOverride, onChange }) => {
   const effective = lockedByOmni
     ? { ranged: true, others: true, invisible: true, constant: true, conscious: true, inherent: true }
     : categories;
@@ -130,6 +131,18 @@ const SixCategoryEditor: React.FC<{
       {CORPS_POWER_CATEGORIES.map((cat) => {
         const isHigh = effective[cat.id];
         const differs = Boolean(compareToBase && compareToBase[cat.id] !== isHigh);
+        const highLabel =
+          cat.id === 'ranged' && combatRollOverride
+            ? combatRollOverride.type === 'ranged'
+              ? `Ranged (RM ${Math.max(0, Math.round(combatRollOverride.extraRm || 0))})`
+              : 'Melee (Combat Roll)'
+            : cat.highLabel;
+        const highDesc =
+          cat.id === 'ranged' && combatRollOverride
+            ? combatRollOverride.type === 'ranged'
+              ? `Uses Ranged Combat Skill Roll with Range Mod ${Math.max(0, Math.round(combatRollOverride.extraRm || 0))} (not Line of Sight)`
+              : 'Uses Melee Combat Skill Roll (not Line of Sight)'
+            : cat.highDesc;
         return (
           <div
             key={cat.id}
@@ -161,11 +174,11 @@ const SixCategoryEditor: React.FC<{
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                  <span className="truncate">{cat.highLabel}</span>
+                  <span className="truncate">{highLabel}</span>
                   <span className="font-mono-num shrink-0">+5</span>
                 </div>
                 <div className={`text-[9.5px] mt-0.5 leading-tight ${isHigh ? 'opacity-90' : 'text-[var(--ink-muted)]'}`}>
-                  {cat.highDesc}
+                  {highDesc}
                 </div>
               </button>
               <button
@@ -1816,6 +1829,11 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             <SixCategoryEditor
               categories={input.categories}
               lockedByOmni={input.modifiers.omniPower}
+              combatRollOverride={
+                input.modifiers.combatRollEnabled
+                  ? { type: input.modifiers.combatRollType, extraRm: input.modifiers.combatRollExtraRm }
+                  : null
+              }
               onChange={(cats) => setField('categories', cats)}
             />
           </div>
@@ -2156,6 +2174,13 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                               <SixCategoryEditor
                                 categories={m.categories}
                                 compareToBase={result.baseEval.effectiveCategories}
+                                combatRollOverride={
+                                  m.modifiers.combatRollEnabled
+                                    ? { type: m.modifiers.combatRollType, extraRm: m.modifiers.combatRollExtraRm }
+                                    : input.modifiers.combatRollEnabled
+                                      ? { type: input.modifiers.combatRollType, extraRm: input.modifiers.combatRollExtraRm }
+                                      : null
+                                }
                                 onChange={(cats) => updateMultiple(m.id, { categories: cats })}
                               />
                             </div>

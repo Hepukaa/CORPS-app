@@ -9044,12 +9044,18 @@ function WorkbenchApp() {
         );
       })()}
 
-      {/* Toast Feedback Banner */}
+      {/* Toast Feedback Banner (offset left of the right-hand sidebar & rail so it never blocks sidebar content) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 lg:bottom-4 right-4 z-50 px-3.5 py-2 text-xs font-medium bg-[var(--ink-main)] text-[var(--bg-surface)] shadow-lg border border-[var(--border-strong)] max-w-sm"
+          className={`fixed bottom-16 lg:bottom-4 z-50 px-3.5 py-2 text-xs font-medium bg-[var(--ink-main)] text-[var(--bg-surface)] shadow-lg border border-[var(--border-strong)] max-w-sm transition-[right] duration-150 ${
+            sidebarOpen
+              ? sidebarWide
+                ? 'right-4 sm:right-[calc(min(700px,58vw)+3rem)] lg:right-[calc(min(780px,58vw)+3rem)]'
+                : 'right-4 sm:right-[calc(min(400px,52vw)+3rem)]'
+              : 'right-4 sm:right-12'
+          }`}
         >
           {toast}
         </div>

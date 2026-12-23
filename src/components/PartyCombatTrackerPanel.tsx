@@ -29,9 +29,9 @@ import {
   PartyCombatTrackerState,
   PartyCombatant,
   SharedCharacterSnapshot,
+  addPartyActivityLog,
   makeSafeId,
   savePartyCombatState,
-  sendPartyChatMessage,
 } from '../lib/storage';
 import {
   CORPS_ARC_MODS,
@@ -50,6 +50,7 @@ import {
   computeAimBonus,
   computeCombatantDefenses,
   computeCorpsInitiative,
+  computeGatheringKiCap,
   computeMultiActionDiffPenalty,
   createDefaultCombatant,
   evaluateCorpsCheck,
@@ -63,6 +64,7 @@ import {
 import { CorpsCharacter, calcCharacter, resolveItemReadiness } from '../engine/characterMath';
 import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
 import { computeMemberDamageSummary } from './PartyCollaborationPanels';
+import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
 
 export interface PartyCombatTrackerPanelProps {
   user: User | null;
@@ -169,7 +171,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
     (it) => resolveItemReadiness(it) === 'drawn' && !it.dropped && !it.stowedInVehicleId && (it.dvSummary || it.slot === 'weapon_hand')
   );
 
-  // Add all primary + secondary skills
+  // Add all primary + secondary + tertiary skills
   for (const sk of derived.skillsComputed) {
     const name = (sk.name || '').trim();
     if (!name) continue;
@@ -177,6 +179,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
       name,
       level: sk.effectiveLevel,
       attr: sk.attr,
+      tier: 'primary',
     });
     for (const sec of sk.secondaryComputed || []) {
       const sName = (sec.name || '').trim();
@@ -185,7 +188,20 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
         name: `${name}: ${sName}`,
         level: sec.totalLevel,
         attr: sk.attr,
+        tier: 'secondary',
+        parentSkill: name,
       });
+      for (const ter of sec.tertiaryComputed || []) {
+        const tName = (ter.name || '').trim();
+        if (!tName) continue;
+        skills.push({
+          name: `${name}: ${sName} › ${tName}`,
+          level: ter.totalLevel,
+          attr: sk.attr,
+          tier: 'tertiary',
+          parentSkill: `${name}: ${sName}`,
+        });
+      }
     }
   }
 
@@ -193,8 +209,8 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   const awrEff = derived.effectiveAttrs.AWR ?? ch.attrs.AWR ?? 5;
   const aglEff = derived.effectiveAttrs.AGL ?? ch.attrs.AGL ?? 5;
   const aglApt = derived.attrApt.AGL ?? Math.round(aglEff / 2);
-  skills.push({ name: 'Agility Aptitude (Move / Default)', level: aglApt, attr: 'AGL' });
-  skills.push({ name: 'Awareness (Alert / Paranormal)', level: awrEff, attr: 'AWR' });
+  skills.push({ name: 'Agility Aptitude (Move / Default)', level: aglApt, attr: 'AGL', tier: 'default' });
+  skills.push({ name: 'Awareness (Alert / Paranormal)', level: awrEff, attr: 'AWR', tier: 'default' });
 
   // Deduplicate & sort descending by level
   const dedup = new Map<string, CorpsCombatSkillOption>();
@@ -219,6 +235,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
         name: `${bestCombat.name} (${primaryWeapon.name})`,
         level: bestCombat.level,
         attr: bestCombat.attr,
+        tier: 'weapon',
         weaponName: primaryWeapon.name,
         weaponInitMod: Number(primaryWeapon.initMod) || 0,
         dvSummary: primaryWeapon.dvSummary || '',
@@ -232,18 +249,18 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   const turnShock = derived.hitLocRows.some((r) => (r.turnShock || 0) > 0);
   const bleeding = (ch.bleedingWounds || []).some((w) => w.status === 'bleeding');
 
-  const maMax = derived.skillsComputed
+  const maMax = sortedSkills
     .filter((sk) => /martial|karate|kung\s*fu|judo|taekwondo|aikido|boxing|muay|ki/i.test(sk.name))
-    .reduce((mx, sk) => Math.max(mx, sk.effectiveLevel), 0);
+    .reduce((mx, sk) => Math.max(mx, sk.level), 0);
 
   return {
-    skills: sortedSkills.slice(0, 24),
-    defaultSkill: sortedSkills[0] || { name: 'Awareness', level: awrEff, attr: 'AWR' },
+    skills: sortedSkills,
+    defaultSkill: sortedSkills[0] || { name: 'Awareness', level: awrEff, attr: 'AWR', tier: 'default' },
     baseDefense: derived.baseDefense,
     aglAttr: aglEff,
     dodgeSkill: Math.max(0, Number(ch.dodgeLvl) || 0),
     blockSkill: Math.max(0, Number(ch.blockLvl) || 0),
-    kiMax: Math.max(maMax, 4),
+    kiMax: maMax > 0 ? maMax : (sortedSkills[0]?.level ?? 0),
     impairmentPenalty: maxLocImp,
     nl: totalNl,
     lt: totalLt,
@@ -425,13 +442,16 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
           },
           { isGmOwner }
         );
-        // Never leak GM-private encounters into public party chat!
+        // Route combat updates into Campaign Activity Logs (never spam Party Chat!)
         if (chatAnnouncement && next.announceInChat && !next.hideEntireCombatFromPlayers) {
-          await sendPartyChatMessage(activePartyCode, {
-            senderUid: user.uid,
-            senderName: user.displayName || user.email?.split('@')[0] || 'GM',
-            text: chatAnnouncement,
+          const cleanSummary = chatAnnouncement.replace(/\*\*/g, '').slice(0, 280);
+          await addPartyActivityLog(activePartyCode, {
+            actorUid: user.uid,
+            actorName: user.displayName || user.email?.split('@')[0] || 'GM',
+            charName: 'Combat Tracker',
             kind: 'system',
+            summary: `[Combat · Sec ${next.round} Seg ${next.currentSegment}] ${cleanSummary}`,
+            detail: `Elapsed ${formatCombatClock(next.elapsedSeconds)}`,
           }).catch(() => {});
         }
       } catch (err) {
@@ -689,25 +709,34 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
 
   const handleCombatantAction = (
     c: PartyCombatant,
-    kind: 'act' | 'hold' | 'ki' | 'aim' | 'done'
+    kind: 'act' | 'hold' | 'block' | 'ki' | 'aim' | 'done'
   ) => {
     const multiPen = computeMultiActionDiffPenalty(c.actionsTakenThisTurn);
+    const kiCap = computeGatheringKiCap(c);
     let summary = '';
     if (kind === 'act') {
       summary = `Acted on Seg ${rawState.currentSegment} (${c.openingSkillName}${multiPen > 0 ? `, +${multiPen} Diff` : ''}${c.gatheringKiSegments > 0 ? `, released +${c.gatheringKiSegments} Ki STR` : ''})`;
     } else if (kind === 'hold') {
       summary = `Held action on Seg ${rawState.currentSegment} (pre-empt or +2 Init next sec)`;
+    } else if (kind === 'block') {
+      const mode: CorpsCombatWeaponDefense = c.weaponDefense !== 'none' ? c.weaponDefense : 'block';
+      summary = c.freeCarryOverBlock
+        ? `Used FREE carry-over ${mode.replace('_', ' ')} on Seg ${rawState.currentSegment} (0 penalty, no multi-action penalty)`
+        : `Blocked (${mode.replace('_', ' ')}) on Seg ${rawState.currentSegment}${multiPen > 0 ? ` (+${multiPen} Diff)` : ''} — carries over +2 Init & free Block if last action`;
     } else if (kind === 'ki') {
-      summary = `Gathered Ki (+${c.gatheringKiSegments + 1} STR dmg / −${c.gatheringKiSegments + 1} Base Def)`;
+      const nextKi = Math.min(kiCap, c.gatheringKiSegments + 1);
+      summary = `Gathered Ki (${nextKi}/${kiCap}: +${nextKi} STR dmg / −${nextKi} Base Def) — counts as held if last action`;
     } else if (kind === 'aim') {
       const nextAim = c.aimSeconds + 1;
-      summary = `Aimed (${nextAim}s total → −${computeAimBonus(nextAim)} Diff)`;
+      summary = `Aimed (${nextAim}s total → −${computeAimBonus(nextAim)} Diff) — counts as held if last action`;
     } else {
       summary = `Ended actions for Second ${rawState.round}`;
     }
 
     const next = recordCombatantAction(rawState, c.id, summary, {
       hold: kind === 'hold',
+      block: kind === 'block',
+      blockMode: c.weaponDefense !== 'none' ? c.weaponDefense : 'block',
       gatherKi: kind === 'ki',
       aim: kind === 'aim',
       releaseKi: kind === 'act' && c.gatheringKiSegments > 0,
@@ -717,7 +746,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
 
     void commitState(
       (prev) => ({ ...next, id: prev.id }),
-      !c.hiddenFromPlayers ? `⚡ **${c.name}**: ${summary}` : undefined
+      !c.hiddenFromPlayers ? `${c.name}: ${summary}` : undefined
     );
   };
 
@@ -926,14 +955,17 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
             Count in Clock
           </label>
           {effectiveSource === 'party' && activePartyCode && (
-            <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer">
+            <label
+              className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer"
+              title="Write combat turn & action summaries to Campaign Activity Logs (never spams Party Chat)"
+            >
               <input
                 type="checkbox"
                 checked={rawState.announceInChat}
                 onChange={(e) => void commitState((prev) => ({ ...prev, announceInChat: e.target.checked }))}
                 className="accent-[var(--accent)]"
               />
-              Chat Alerts
+              Campaign Logs
             </label>
           )}
           {isGmOwner && effectiveSource === 'party' && (
@@ -1325,7 +1357,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                           Def <strong>{def.effectiveBaseDef}/{def.modifiedDef}</strong>
                           {c.gatheringKiSegments > 0 && (
                             <span className="ml-1 text-orange-600 dark:text-orange-400 font-bold">
-                              · Ki +{c.gatheringKiSegments} STR
+                              · Ki +{c.gatheringKiSegments}/{computeGatheringKiCap(c)} STR
                             </span>
                           )}
                           {aimB > 0 && (
@@ -1338,8 +1370,19 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                               · +{multiPen} Multi
                             </span>
                           )}
+                          {c.freeCarryOverBlock && (
+                            <span
+                              title="Carried over from ending last round on a Block: next Block has 0 penalty & 0 multi-action penalty!"
+                              className="ml-1 px-1 py-0 text-[9.5px] border border-sky-500/60 bg-sky-500/15 text-sky-700 dark:text-sky-300 font-bold"
+                            >
+                              FREE BLOCK
+                            </span>
+                          )}
                           {c.holdingAction && (
-                            <span className="ml-1 text-emerald-700 dark:text-emerald-300 font-bold">
+                            <span
+                              title="Holding action (or holdable maneuver like Block / Gather Ki / Aim) — grants +2 Init next round if last action"
+                              className="ml-1 text-emerald-700 dark:text-emerald-300 font-bold"
+                            >
                               · HELD
                             </span>
                           )}
@@ -1365,11 +1408,29 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                             </button>
                             <button
                               type="button"
+                              onClick={() => handleCombatantAction(c, 'block')}
+                              title={
+                                c.freeCarryOverBlock
+                                  ? 'Use your FREE carry-over Block (0 penalty & no multi-action penalty from ending last round blocking!)'
+                                  : 'Block / Parry now (if your last action of the round, carries over +2 Init & 1 free penalty-free Block next turn)'
+                              }
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] font-semibold border cursor-pointer ${
+                                c.freeCarryOverBlock
+                                  ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                                  : c.weaponDefense !== 'none'
+                                    ? 'border-sky-500 bg-sky-500/20 text-sky-700 dark:text-sky-200'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-sky-500'
+                              }`}
+                            >
+                              <Shield className="w-3 h-3" /> {c.freeCarryOverBlock ? 'Free Block' : 'Block'}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleCombatantAction(c, 'ki')}
-                              title="Gather Ki for 1 segment (+1 STR damage, −1 Base Defense, CORPS p. 60)"
+                              title={`Gather Ki for 1 segment (+1 STR dmg, −1 Base Def; max Skill+2 = ${computeGatheringKiCap(c)}). Counts as held if last action of round.`}
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] font-semibold border border-orange-500/60 bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20 cursor-pointer"
                             >
-                              <Flame className="w-3 h-3" /> Ki{c.gatheringKiSegments > 0 ? ` (${c.gatheringKiSegments})` : ''}
+                              <Flame className="w-3 h-3" /> Ki{c.gatheringKiSegments > 0 ? ` (${c.gatheringKiSegments}/${computeGatheringKiCap(c)})` : ''}
                             </button>
                             <button
                               type="button"
@@ -1386,7 +1447,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                             <button
                               type="button"
                               onClick={() => handleCombatantAction(c, 'aim')}
-                              title="Spend 1 second aiming (+sqrt(sec) accuracy bonus, CORPS p. 65)"
+                              title="Spend 1 second aiming (+sqrt(sec) accuracy bonus, CORPS p. 65). Counts as held if last action."
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
                             >
                               <Crosshair className="w-3 h-3" /> Aim{c.aimSeconds > 0 ? ` (${c.aimSeconds}s)` : ''}
@@ -1441,33 +1502,64 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                         <div className="flex flex-wrap items-center gap-1">
                           <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Skill:</span>
                           {c.availableSkills && c.availableSkills.length > 0 ? (
-                            <select
-                              value={c.openingSkillName}
-                              onChange={(e) => {
-                                const picked = c.availableSkills?.find((s) => s.name === e.target.value);
-                                if (picked) {
-                                  updateCombatant(c.id, {
-                                    openingSkillName: picked.name,
-                                    openingSkillLevel: picked.level,
-                                    weaponInitMod: picked.weaponInitMod ?? c.weaponInitMod,
-                                    skillDeclared: true,
-                                  });
-                                }
-                              }}
-                              className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] max-w-[200px]"
-                            >
-                              {!c.availableSkills.some((s) => s.name === c.openingSkillName) && (
-                                <option value={c.openingSkillName}>
-                                  {c.openingSkillName} ({c.openingSkillLevel})
-                                </option>
-                              )}
-                              {c.availableSkills.map((sk) => (
-                                <option key={sk.name} value={sk.name}>
-                                  {sk.name} (Lv {sk.level}
-                                  {sk.weaponInitMod ? `, Init ${sk.weaponInitMod > 0 ? `+${sk.weaponInitMod}` : sk.weaponInitMod}` : ''})
-                                </option>
-                              ))}
-                            </select>
+                            (() => {
+                              const skillOpts: SearchableSelectOption[] = [];
+                              if (!c.availableSkills.some((s) => s.name === c.openingSkillName)) {
+                                skillOpts.push({
+                                  value: c.openingSkillName,
+                                  label: c.openingSkillName,
+                                  group: 'Selected Skill',
+                                  badge: `Lv ${c.openingSkillLevel}`,
+                                });
+                              }
+                              const tierGroupLabel = (t?: CorpsCombatSkillOption['tier']) => {
+                                if (t === 'weapon') return 'Drawn Weapon + Skill';
+                                if (t === 'primary') return 'Primary Skills';
+                                if (t === 'secondary') return 'Secondary Skills';
+                                if (t === 'tertiary') return 'Tertiary Skills';
+                                return 'Defaults & Attributes';
+                              };
+                              for (const sk of c.availableSkills) {
+                                const initBadge = sk.weaponInitMod
+                                  ? ` · Init ${sk.weaponInitMod > 0 ? `+${sk.weaponInitMod}` : sk.weaponInitMod}`
+                                  : '';
+                                skillOpts.push({
+                                  value: sk.name,
+                                  label: sk.name,
+                                  group: tierGroupLabel(sk.tier),
+                                  badge: `Lv ${sk.level}${initBadge}`,
+                                  sublabel: [
+                                    sk.attr ? `${sk.attr}` : '',
+                                    sk.dvSummary ? `DV ${sk.dvSummary}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || undefined,
+                                  keywords: `${sk.tier || ''} ${sk.parentSkill || ''} ${sk.weaponName || ''}`,
+                                });
+                              }
+                              return (
+                                <SearchableSelect
+                                  compact
+                                  value={c.openingSkillName}
+                                  options={skillOpts}
+                                  searchPlaceholder="Search primary, secondary, tertiary skills…"
+                                  menuMinWidth={300}
+                                  className="w-[210px] sm:w-[240px]"
+                                  ariaLabel={`Opening skill for ${c.name}`}
+                                  onChange={(val) => {
+                                    const picked = c.availableSkills?.find((s) => s.name === val);
+                                    if (picked) {
+                                      updateCombatant(c.id, {
+                                        openingSkillName: picked.name,
+                                        openingSkillLevel: picked.level,
+                                        weaponInitMod: picked.weaponInitMod ?? c.weaponInitMod,
+                                        skillDeclared: true,
+                                      });
+                                    }
+                                  }}
+                                />
+                              );
+                            })()
                           ) : (
                             <input
                               type="text"
@@ -1562,59 +1654,78 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                           <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
                             <Shield className="w-3 h-3 text-[var(--accent)]" /> Defenses &amp; Maneuvers (pp. 53–60)
                           </div>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <select
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <SearchableSelect
+                              compact
+                              showSearch={false}
                               disabled={!editable}
                               value={c.defenseMode}
-                              onChange={(e) =>
-                                updateCombatant(c.id, { defenseMode: e.target.value as CorpsCombatDefenseMode })
+                              menuMinWidth={240}
+                              ariaLabel="Evasive defense mode"
+                              options={[
+                                { value: 'none', label: 'No Evasive Def', sublabel: 'Normal Base Defense (AGL Apt)' },
+                                { value: 'dodge', label: 'Dodge', badge: '+AGL Apt', sublabel: 'Adds AGL Apt to Def; −AGL Apt to own attacks' },
+                                { value: 'martial_dodge', label: 'Martial Dodge', badge: '+Skill', sublabel: 'Adds Dodge Skill to Def; −Skill to own attacks' },
+                                { value: 'retreat', label: 'Retreat', badge: 'Full AGL', sublabel: 'Uses full AGL as Base Def; −AGL Apt to attacks' },
+                              ]}
+                              onChange={(val) =>
+                                updateCombatant(c.id, {
+                                  defenseMode: val as CorpsCombatDefenseMode,
+                                  ...(val !== 'none' ? { lastActionKind: 'dodge', holdingAction: true } : {}),
+                                })
                               }
-                              className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            >
-                              <option value="none">No Evasive Def</option>
-                              <option value="dodge">Dodge (+AGL Apt Def / −Atk)</option>
-                              <option value="martial_dodge">Martial Dodge (+Skill Def / −Atk)</option>
-                              <option value="retreat">Retreat (Full AGL Def / −Apt Atk)</option>
-                            </select>
-                            <select
+                            />
+                            <SearchableSelect
+                              compact
+                              showSearch={false}
                               disabled={!editable}
                               value={c.weaponDefense}
-                              onChange={(e) =>
-                                updateCombatant(c.id, { weaponDefense: e.target.value as CorpsCombatWeaponDefense })
+                              menuMinWidth={240}
+                              ariaLabel="Block or parry mode"
+                              options={[
+                                { value: 'none', label: 'No Block/Parry', sublabel: 'Not blocking or parrying' },
+                                { value: 'block', label: 'Block', badge: '+Skill', sublabel: 'Carries over +2 Init & Free Block if last action' },
+                                { value: 'parry', label: 'Parry', badge: '+Skill−Wpn', sublabel: 'Weapon parry; carries over if last action' },
+                                { value: 'called_block', label: 'Called Block', badge: '+Skill−2', sublabel: 'Targeted block; carries over if last action' },
+                              ]}
+                              onChange={(val) =>
+                                updateCombatant(c.id, {
+                                  weaponDefense: val as CorpsCombatWeaponDefense,
+                                  ...(val !== 'none' ? { lastActionKind: 'block', holdingAction: true } : {}),
+                                })
                               }
-                              className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            >
-                              <option value="none">No Block/Parry</option>
-                              <option value="block">Block (+Skill)</option>
-                              <option value="parry">Parry (+Skill−WpnInit)</option>
-                              <option value="called_block">Called Block (+Skill−2)</option>
-                            </select>
+                            />
                           </div>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <select
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <SearchableSelect
+                              compact
+                              showSearch={false}
                               disabled={!editable}
                               value={c.stance}
-                              onChange={(e) => updateCombatant(c.id, { stance: e.target.value as CorpsCombatStance })}
-                              className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            >
-                              {(Object.keys(CORPS_STANCE_META) as CorpsCombatStance[]).map((st) => (
-                                <option key={st} value={st}>
-                                  Stance: {CORPS_STANCE_META[st].label}
-                                </option>
-                              ))}
-                            </select>
-                            <select
+                              menuMinWidth={240}
+                              ariaLabel="Combat stance"
+                              options={(Object.keys(CORPS_STANCE_META) as CorpsCombatStance[]).map((st) => ({
+                                value: st,
+                                label: `Stance: ${CORPS_STANCE_META[st].label}`,
+                                badge: CORPS_STANCE_META[st].toHitTargetMod ? `+${CORPS_STANCE_META[st].toHitTargetMod} Diff` : undefined,
+                                sublabel: CORPS_STANCE_META[st].moveNote,
+                              }))}
+                              onChange={(val) => updateCombatant(c.id, { stance: val as CorpsCombatStance })}
+                            />
+                            <SearchableSelect
+                              compact
+                              showSearch={false}
                               disabled={!editable}
                               value={c.arc}
-                              onChange={(e) => updateCombatant(c.id, { arc: e.target.value as CorpsCombatArc })}
-                              className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            >
-                              {(Object.keys(CORPS_ARC_MODS) as CorpsCombatArc[]).map((ak) => (
-                                <option key={ak} value={ak}>
-                                  {CORPS_ARC_MODS[ak].label}
-                                </option>
-                              ))}
-                            </select>
+                              menuMinWidth={240}
+                              ariaLabel="Firing or attack arc"
+                              options={(Object.keys(CORPS_ARC_MODS) as CorpsCombatArc[]).map((ak) => ({
+                                value: ak,
+                                label: CORPS_ARC_MODS[ak].label,
+                                badge: CORPS_ARC_MODS[ak].initMod ? `${CORPS_ARC_MODS[ak].initMod} Init` : '+0 Init',
+                              }))}
+                              onChange={(val) => updateCombatant(c.id, { arc: val as CorpsCombatArc })}
+                            />
                           </div>
                           <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
                             {def.summary}
@@ -1627,38 +1738,45 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                             Ki, Aim, Status &amp; Trauma
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <label className="inline-flex items-center gap-1 font-mono-num">
+                            <div className="inline-flex items-center gap-1 font-mono-num">
                               <span>Status</span>
-                              <select
+                              <SearchableSelect
+                                compact
+                                showSearch={false}
                                 disabled={!editable}
                                 value={c.status}
-                                onChange={(e) =>
-                                  updateCombatant(c.id, { status: e.target.value as CorpsCombatStatus })
+                                menuMinWidth={160}
+                                className="w-[115px]"
+                                ariaLabel="Combatant status"
+                                options={STATUS_OPTIONS.map((st) => ({
+                                  value: st,
+                                  label: st.toUpperCase(),
+                                }))}
+                                onChange={(val) =>
+                                  updateCombatant(c.id, { status: val as CorpsCombatStatus })
                                 }
-                                className="px-1 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                              >
-                                {STATUS_OPTIONS.map((st) => (
-                                  <option key={st} value={st}>
-                                    {st.toUpperCase()}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="inline-flex items-center gap-0.5 font-mono-num" title="Gathering Ki segments">
+                              />
+                            </div>
+                            <label
+                              className="inline-flex items-center gap-0.5 font-mono-num"
+                              title={`Gathering Ki segments (theoretical max = Skill + 2 = ${computeGatheringKiCap(c)})`}
+                            >
                               <span>Ki</span>
                               <input
                                 type="number"
                                 min={0}
-                                max={20}
+                                max={computeGatheringKiCap(c)}
                                 disabled={!editable}
                                 value={c.gatheringKiSegments}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const cap = computeGatheringKiCap(c);
                                   updateCombatant(c.id, {
-                                    gatheringKiSegments: Math.max(0, Number(e.target.value) || 0),
-                                  })
-                                }
-                                className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                    gatheringKiSegments: Math.min(cap, Math.max(0, Number(e.target.value) || 0)),
+                                  });
+                                }}
+                                className="w-11 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
                               />
+                              <span className="text-[10px] text-[var(--ink-muted)]">/{computeGatheringKiCap(c)}</span>
                             </label>
                             <label className="inline-flex items-center gap-0.5 font-mono-num" title="Aim seconds">
                               <span>Aim(s)</span>
