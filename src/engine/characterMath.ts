@@ -1647,7 +1647,7 @@ export function resolveItemTechLevel(it: CharEquipmentItem, fallbackTl = 10): nu
   return campaignTl;
 }
 
-/** CORPS v1.0 p. 83 thermal coverage multiplier tier: Torso=x1, Torso+Head or Arms/Legs=x2, Whole Body=x3 */
+/** CORPS v1.0 p. 83 thermal coverage multiplier tier: Torso=x1, Torso+Head or Torso+Arms+Legs=x2, Whole Body=x3 */
 export function getCorpsCoverageTier(
   limbs: Exclude<HitLocKey, 'wholeBody'>[]
 ): 'none' | 'torso' | 'partial' | 'full' {
@@ -1659,9 +1659,8 @@ export function getCorpsCoverageTier(
   const hasLegs = set.has('lLeg') || set.has('rLeg');
   if (hasHead && hasTorso && hasArms && hasLegs) return 'full';
   if (
-    (hasTorso && (hasHead || hasArms || hasLegs)) ||
-    (hasHead && (hasArms || hasLegs)) ||
-    (hasArms && hasLegs)
+    (hasTorso && (hasHead || (hasArms && hasLegs))) ||
+    (hasHead && hasArms && hasLegs)
   ) {
     return 'partial';
   }

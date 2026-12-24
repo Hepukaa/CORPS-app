@@ -82,6 +82,7 @@ export interface FieldCalcInputs {
   envWinterClothing: boolean;
   envWinterTl: number;
   envWinterTlOverride?: number | null;
+  envWinterBtOverride?: number | null;
   htsHotHumid: boolean;
   htsResting: boolean;
   htsHoursAwake: number;
@@ -156,6 +157,7 @@ export function makeDefaultFieldCalcInputs(): FieldCalcInputs {
     envWinterClothing: false,
     envWinterTl: 10,
     envWinterTlOverride: null,
+    envWinterBtOverride: null,
     htsHotHumid: false,
     htsResting: false,
     htsHoursAwake: 16,
@@ -214,7 +216,7 @@ export function computeAllFieldCalcs(
     autoCov = wornCov.armorCoverageTier;
   } else if (maxArmorBt > 0) {
     if (torsoBt > 0 && headBt > 0 && armBt > 0 && legBt > 0) autoCov = 'full';
-    else if (torsoBt > 0 && (headBt > 0 || armBt > 0 || legBt > 0)) autoCov = 'partial';
+    else if (torsoBt > 0 && (headBt > 0 || (armBt > 0 && legBt > 0))) autoCov = 'partial';
     else autoCov = 'torso';
   }
   const armorCoverage = inp.envArmorCovOverride === 'auto' ? autoCov : inp.envArmorCovOverride;
@@ -364,7 +366,12 @@ export function computeAllFieldCalcs(
     typeof inp.envWinterTlOverride === 'number' &&
     Number.isFinite(inp.envWinterTlOverride) &&
     inp.envWinterTlOverride > 0;
-  const effectiveWinterClothing = inp.envWinterClothing || (detectedWinter && !isOverrideNone);
+  const hasWinterBtOverride =
+    typeof inp.envWinterBtOverride === 'number' &&
+    Number.isFinite(inp.envWinterBtOverride) &&
+    inp.envWinterBtOverride > 0;
+  // Selecting None (×0) strictly zeros out worn coverage (both armor & winter) so ×0 always yields +0°C.
+  const effectiveWinterClothing = !isOverrideNone && (inp.envWinterClothing || detectedWinter);
   const effectiveWinterTl = hasWinterTlOverride
     ? inp.envWinterTlOverride!
     : inp.envWinterClothing
@@ -374,18 +381,15 @@ export function computeAllFieldCalcs(
     ? 'none'
     : manualOverrideTier
       ? manualOverrideTier
-      : isOverrideNone
-        ? inp.envWinterClothing
-          ? 'torso'
-          : 'none'
-        : autoWinterTier !== 'none'
-          ? autoWinterTier
-          : 'partial';
+      : autoWinterTier !== 'none'
+        ? autoWinterTier
+        : 'torso';
+  const defaultWinterBt = detectedWinter ? autoWinterBt : 1;
   const effectiveWinterBt = !effectiveWinterClothing
     ? 0
-    : detectedWinter && !isOverrideNone
-      ? autoWinterBt
-      : 1;
+    : hasWinterBtOverride && inp.envWinterClothing
+      ? inp.envWinterBtOverride!
+      : defaultWinterBt;
 
   const displayGearBt =
     wornCov && wornCov.weightedArmorBt > 0 ? wornCov.weightedArmorBt : maxArmorBt;
@@ -507,6 +511,11 @@ export function computeAllFieldCalcs(
     tempResult,
     autoWinterTl,
     effectiveWinterTl,
+    defaultWinterBt,
+    effectiveWinterBt,
+    effectiveWinterCoverage,
+    effectiveArmorBt,
+    effectiveArmorCoverage,
     detectedGearTags,
     detectedSealed,
     htsResult,
@@ -707,6 +716,11 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     tempResult,
     autoWinterTl,
     effectiveWinterTl,
+    defaultWinterBt,
+    effectiveWinterBt,
+    effectiveWinterCoverage,
+    effectiveArmorBt,
+    effectiveArmorCoverage,
     detectedGearTags,
     detectedSealed,
     htsResult,
@@ -1371,7 +1385,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               <option value="auto">Auto ({armorCoverageLabel})</option>
               <option value="none">None (×0)</option>
               <option value="torso">Torso (×1)</option>
-              <option value="partial">Torso+Head/Limbs (×2)</option>
+              <option value="partial">Torso+Head or Arms+Legs (×2)</option>
               <option value="full">Full Body (×3)</option>
             </select>
           </label>
@@ -1392,12 +1406,32 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                   ...prev,
                   envWinterClothing: checked,
                   envWinterTl: prev.envWinterTlOverride ?? autoWinterTl,
+                  envWinterBtOverride: checked ? prev.envWinterBtOverride ?? defaultWinterBt : null,
                 }));
               }}
               className="accent-[var(--accent)]"
             />
             <span>Winter Insulation (Override)</span>
           </label>
+          {inputs.envWinterClothing && (
+            <label className="flex items-center gap-1">
+              <span className="text-[11px] text-[var(--ink-muted)]">Winter B.T.</span>
+              <CompactNumInput
+                ariaLabel="Winter clothing blunt trauma rating"
+                min={1}
+                max={20}
+                value={inputs.envWinterBtOverride ?? defaultWinterBt}
+                onChange={(v) => {
+                  const nextBt = Math.max(1, Math.min(20, Math.round(v) || 1));
+                  setInputs((prev) => ({
+                    ...prev,
+                    envWinterBtOverride: nextBt,
+                  }));
+                }}
+                className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+              />
+            </label>
+          )}
           <label className="flex items-center gap-1">
             <span className="text-[11px] text-[var(--ink-muted)]">Winter TL</span>
             <CompactNumInput
@@ -1439,7 +1473,12 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <span><strong>{tempResult.condition}</strong></span>
             <span>
               Wind {signed(tempResult.windChillC)}°C · Armor +{tempResult.armorWarmthC}°C
-              {tempResult.winterBonusC > 0 ? ` · Winter +${tempResult.winterBonusC}°C` : ''}
+              {tempResult.armorWarmthC > 0
+                ? ` (B.T. ${effectiveArmorBt} ×${effectiveArmorCoverage === 'full' ? 3 : effectiveArmorCoverage === 'partial' ? 2 : 1})`
+                : ''}
+              {tempResult.winterBonusC > 0
+                ? ` · Winter +${tempResult.winterBonusC}°C (B.T. ${effectiveWinterBt} ×${effectiveWinterCoverage === 'full' ? 3 : effectiveWinterCoverage === 'partial' ? 2 : 1} × TL${effectiveWinterTl}/2)`
+                : ''}
               {tempResult.clothingWarmthC !== 0 ? ` · Cloth ${signed(tempResult.clothingWarmthC)}°C` : ''}
               {tempResult.climateShiftC !== 0 ? ` · Climate ${signed(tempResult.climateShiftC)}°C` : ''}
             </span>

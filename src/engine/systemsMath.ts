@@ -2983,9 +2983,8 @@ export function calcArmor(v: ArmorInput): CalcResult {
   const winterCovMult =
     winterHasHead && winterHasTorso && winterHasArms && winterHasLegs
       ? 3
-      : (winterHasTorso && (winterHasHead || winterHasArms || winterHasLegs)) ||
-          (winterHasHead && (winterHasArms || winterHasLegs)) ||
-          (winterHasArms && winterHasLegs)
+      : (winterHasTorso && (winterHasHead || (winterHasArms && winterHasLegs))) ||
+          (winterHasHead && winterHasArms && winterHasLegs)
         ? 2
         : winterHasHead || winterHasTorso || winterHasArms || winterHasLegs
           ? 1
