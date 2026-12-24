@@ -66,6 +66,7 @@ import {
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 import { AttributeAspectPicker } from './AttributeAspectPicker';
+import { ForgeCopyModal, ForgeCopyOption } from './ForgeCopyModal';
 
 export interface PowerSheetSkillOption {
   key: string;
@@ -1262,7 +1263,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   const [sacrificeVictimPow, setSacrificeVictimPow] = useState(0);
 
   const [expandedMultIds, setExpandedMultIds] = useState<Record<string, boolean>>({});
-  const [copied, setCopied] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
 
   // Persist Powers Forge draft across tab switches
   useEffect(() => {
@@ -1382,50 +1383,84 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     onSaveToCharacter(entry, Boolean(editingEntry));
   };
 
-  const handleCopySummary = () => {
-    const statModsLine = (input.statModifiers || [])
-      .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
-      .map((m) => formatTraitModChip(m))
-      .join(', ');
-    const castSkillOpt = input.modifiers.castingSkillKey
-      ? sheetSkillOptions?.find((s) => s.key === input.modifiers.castingSkillKey)
-      : undefined;
-    const combatSkillOpt = input.modifiers.combatSkillKey
-      ? sheetSkillOptions?.find((s) => s.key === input.modifiers.combatSkillKey)
-      : undefined;
-    const lines = [
-      `CORPS 2E POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label}, ${result.typeDef.refPage}) [${result.visibleLabel}]`,
-      `Attribute: ${result.attrLabel} ${result.basePow} → Eff. ${result.effectivePow}${
-        result.maxEffectivePow !== result.effectivePow ? ` (Max ${result.maxEffectivePow})` : ''
-      } · Cost: ${
-        result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''
-      }${result.finalSpCost} SP (Base ${result.baseFinalSp} + Multiples ${result.multiplesTotalSp}, Campaign ×${result.campaignCostMultiplier})`,
-      `Categories: ${result.categoryBreakdown}`,
-      ...(castSkillOpt ? [`Skill Roll: ${castSkillOpt.label} (Lv ${castSkillOpt.level})`] : []),
-      ...(combatSkillOpt
-        ? [`Combat Roll: ${combatSkillOpt.label} (Lv ${combatSkillOpt.level})`]
-        : input.modifiers.combatSkillName?.trim()
-          ? [`Combat Roll: ${input.modifiers.combatSkillName.trim()}`]
+  const powerCopyOptions = useMemo<ForgeCopyOption[]>(() => {
+    const buildFullLines = () => {
+      const statModsLine = (input.statModifiers || [])
+        .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
+        .map((m) => formatTraitModChip(m))
+        .join(', ');
+      const castSkillOpt = input.modifiers.castingSkillKey
+        ? sheetSkillOptions?.find((s) => s.key === input.modifiers.castingSkillKey)
+        : undefined;
+      const combatSkillOpt = input.modifiers.combatSkillKey
+        ? sheetSkillOptions?.find((s) => s.key === input.modifiers.combatSkillKey)
+        : undefined;
+      return [
+        `CORPS 2E POWER: ${input.name.trim() || result.typeDef.shortLabel} (${result.typeDef.label}, ${result.typeDef.refPage}) [${result.visibleLabel}]`,
+        `Attribute: ${result.attrLabel} ${result.basePow} → Eff. ${result.effectivePow}${
+          result.maxEffectivePow !== result.effectivePow ? ` (Max ${result.maxEffectivePow})` : ''
+        } · Cost: ${
+          result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''
+        }${result.finalSpCost} SP (Base ${result.baseFinalSp} + Multiples ${result.multiplesTotalSp}, Campaign ×${result.campaignCostMultiplier})`,
+        `Categories: ${result.categoryBreakdown}`,
+        ...(castSkillOpt ? [`Skill Roll: ${castSkillOpt.label} (Lv ${castSkillOpt.level})`] : []),
+        ...(combatSkillOpt
+          ? [`Combat Roll: ${combatSkillOpt.label} (Lv ${combatSkillOpt.level})`]
+          : input.modifiers.combatSkillName?.trim()
+            ? [`Combat Roll: ${input.modifiers.combatSkillName.trim()}`]
+            : []),
+        ...(statModsLine ? [`Attached Stat Modifiers: ${statModsLine}`] : []),
+        ...(result.religiousMagicDiff !== null ? [`Religious Magic Difficulty (Exp p.23): Diff ${result.religiousMagicDiff}`] : []),
+        ...(result.objectEnchantment.enabled
+          ? [
+              `Focus Object: Enchant Diff ${result.objectEnchantment.enchantDiff ?? '—'} · Item AV +${result.objectEnchantment.itemAvBonus} · ${result.objectEnchantment.creationHours} hrs / ${result.objectEnchantment.creationCostCr.toLocaleString()} Cr`,
+            ]
           : []),
-      ...(statModsLine ? [`Attached Stat Modifiers: ${statModsLine}`] : []),
-      ...(result.religiousMagicDiff !== null ? [`Religious Magic Difficulty (Exp p.23): Diff ${result.religiousMagicDiff}`] : []),
-      ...(result.objectEnchantment.enabled
-        ? [
-            `Focus Object: Enchant Diff ${result.objectEnchantment.enchantDiff ?? '—'} · Item AV +${result.objectEnchantment.itemAvBonus} · ${result.objectEnchantment.creationHours} hrs / ${result.objectEnchantment.creationCostCr.toLocaleString()} Cr`,
+        `Drain / Profile: ${result.activationLabel} · ${result.drainRuleText}`,
+        `Conditional States:`,
+        ...result.conditionalStates.map((s) => `  • ${s.label}: ${s.effectSummary} [${s.rollHint || s.rangeLabel}]`),
+        `Base Modifiers: ${result.limitationsSummary}`,
+        input.notes.trim() ? `Notes: ${input.notes.trim()}` : '',
+      ].filter(Boolean);
+    };
+
+    return [
+      {
+        id: 'corps_full',
+        label: 'CORPS Power Statblock',
+        desc: 'Complete CORPS 2nd Ed power breakdown with costs, categories, modifiers, drain, and conditional states.',
+        getText: () => buildFullLines().join('\n'),
+      },
+      {
+        id: 'discord_code',
+        label: 'Discord Code Block',
+        desc: 'Formatted in a monospace Discord code block for clean pasting in campaign channels.',
+        getText: () => `\`\`\`text\n${buildFullLines().join('\n')}\n\`\`\``,
+      },
+      {
+        id: 'compact',
+        label: 'Base / Compact Summary',
+        desc: 'Short summary with core attribute, SP/AP cost, drain, and primary effect.',
+        getText: () => {
+          const primary = result.conditionalStates[0];
+          return [
+            `**${input.name.trim() || result.typeDef.shortLabel}** (${result.typeDef.label}) — ${result.attrLabel} ${result.basePow} → Eff ${result.effectivePow} · ${result.finalApCost > 0 ? `${result.finalApCost} AP / ` : ''}${result.finalSpCost} SP`,
+            `Profile: ${result.activationLabel} · ${result.drainRuleText}`,
+            primary ? `Primary Effect: ${primary.effectSummary} [${primary.rollHint || primary.rangeLabel}]` : '',
+            result.limitationsSummary ? `Modifiers: ${result.limitationsSummary}` : '',
           ]
-        : []),
-      `Drain / Profile: ${result.activationLabel} · ${result.drainRuleText}`,
-      `Conditional States:`,
-      ...result.conditionalStates.map((s) => `  • ${s.label}: ${s.effectSummary} [${s.rollHint || s.rangeLabel}]`),
-      `Base Modifiers: ${result.limitationsSummary}`,
-      input.notes.trim() ? `Notes: ${input.notes.trim()}` : '',
-    ].filter(Boolean);
-    navigator.clipboard?.writeText(lines.join('\n')).then(() => {
-      setCopied(true);
-      onNotify?.('Copied CORPS 2E Power statblock to clipboard.');
-      setTimeout(() => setCopied(false), 1800);
-    });
-  };
+            .filter(Boolean)
+            .join('\n');
+        },
+      },
+      {
+        id: 'debug_json',
+        label: 'Debug JSON',
+        desc: 'Full JSON of power builder inputs and computed result.',
+        getText: () => JSON.stringify({ input, result }, null, 2),
+      },
+    ];
+  }, [input, result, sheetSkillOptions]);
 
   const basicPowers = CORPS_POWER_TYPES.filter((t) => t.sourceBook === 'Basic');
   const expPowers = CORPS_POWER_TYPES.filter((t) => t.sourceBook === 'Expansion');
@@ -1519,11 +1554,11 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleCopySummary}
+            onClick={() => setCopyModalOpen(true)}
             className="px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
           >
-            {copied ? <Check className="w-3 h-3 text-[var(--ok)]" /> : <Copy className="w-3 h-3" />}
-            {copied ? 'Copied' : 'Copy'}
+            <Copy className="w-3 h-3" />
+            Copy / Export
           </button>
           {onCancel && (
             <button
@@ -2778,6 +2813,13 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
           </div>
         </div>
       </div>
+      <ForgeCopyModal
+        open={copyModalOpen}
+        onClose={() => setCopyModalOpen(false)}
+        title={input.name.trim() || result.typeDef.shortLabel}
+        options={powerCopyOptions}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -2976,8 +2976,23 @@ export function calcArmor(v: ArmorInput): CalcResult {
   const baseClothingCostCr = isClothing ? Math.round(45 * clothingCoverageFrac * Math.max(0.5, tl / 10)) : 0;
   const winterExtraMassKg = isWinter ? Math.max(0.25, 1.9 * clothingCoverageFrac * Math.max(0.5, 11 / Math.max(5, tl)) * (bodyAreaM2 / 1.8)) : 0;
   const winterExtraCostCr = isWinter ? Math.round(180 * clothingCoverageFrac * Math.max(0.6, tl / 10)) : 0;
+  const winterHasHead = limbProtection.head.enabled;
+  const winterHasTorso = limbProtection.torso.enabled || limbProtection.abdomen.enabled;
+  const winterHasArms = limbProtection.lArm.enabled || limbProtection.rArm.enabled;
+  const winterHasLegs = limbProtection.lLeg.enabled || limbProtection.rLeg.enabled;
+  const winterCovMult =
+    winterHasHead && winterHasTorso && winterHasArms && winterHasLegs
+      ? 3
+      : (winterHasTorso && (winterHasHead || winterHasArms || winterHasLegs)) ||
+          (winterHasHead && (winterHasArms || winterHasLegs)) ||
+          (winterHasArms && winterHasLegs)
+        ? 2
+        : winterHasHead || winterHasTorso || winterHasArms || winterHasLegs
+          ? 1
+          : 0;
+  const winterBaseBt = Math.max(1, zoneProtection.torso.bt || zoneProtection.arms.bt || zoneProtection.legs.bt || zoneProtection.head.bt || 0);
   const autoThermalShiftC = isWinter
-    ? Math.round(((4 * Math.max(1, tl)) / 2) * clothingCoverageFrac)
+    ? r(winterBaseBt * winterCovMult * Math.max(1, tl / 2), 1)
     : isClothing
       ? Math.max(1, Math.round(2 * clothingCoverageFrac))
       : 0;

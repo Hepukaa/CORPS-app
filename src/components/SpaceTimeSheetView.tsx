@@ -168,6 +168,8 @@ export interface SpaceTimeTabSession {
   recordId: string | null;
   storage: 'local' | 'cloud' | null;
   dirty: boolean;
+  syncedUpdatedAtMs?: number;
+  cloudUpdateAvailable?: { updatedAtMs: number; name: string } | null;
 }
 
 interface SpaceTimeSheetViewProps {
@@ -1831,8 +1833,9 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     for (const l of savedRecords) {
       const existing = map.get(l.id);
       if (existing) {
+        // Keep the Cloud document authoritative so stale/clock-skewed local browser copies never roll back Cloud sheets
         map.set(l.id, {
-          ...(l.updatedAtMs > existing.updatedAtMs ? l : existing),
+          ...existing,
           storage: 'cloud',
           inCloud: true,
           inLocal: true,

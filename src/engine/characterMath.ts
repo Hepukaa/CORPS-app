@@ -1620,16 +1620,69 @@ export function getItemCoveredLimbs(it: CharEquipmentItem): Exclude<HitLocKey, '
   return [];
 }
 
+export function isWinterClothingItem(it: CharEquipmentItem): boolean {
+  if (it.winterClothing) return true;
+  const nm = `${it.name || ''} ${it.notes || ''}`;
+  return /\b(winter|arctic|parka|cold[\s-]?weather|thermal suit|insulated coat|snowsuit)\b/i.test(nm);
+}
+
+/** Resolve an equipment item's effective Tech Level (honoring "8+" relative to campaign TL) */
+export function resolveItemTechLevel(it: CharEquipmentItem, fallbackTl = 10): number {
+  const campaignTl = Number.isFinite(Number(fallbackTl)) && Number(fallbackTl) > 0 ? Number(fallbackTl) : 10;
+  if (typeof it.winterTl === 'number' && Number.isFinite(it.winterTl) && it.winterTl > 0) {
+    return it.winterTl;
+  }
+  const snapTl = Number(it.sourceBuildSnapshot?.tl);
+  if (Number.isFinite(snapTl) && snapTl > 0) return snapTl;
+  if (typeof it.tl === 'number' && Number.isFinite(it.tl) && it.tl > 0) return it.tl;
+  if (typeof it.tl === 'string') {
+    const m = it.tl.trim().match(/^(\d+(?:\.\d+)?)\s*(\+)?/);
+    if (m) {
+      const baseTl = Number(m[1]);
+      if (Number.isFinite(baseTl) && baseTl > 0) {
+        return m[2] === '+' ? Math.max(baseTl, campaignTl) : baseTl;
+      }
+    }
+  }
+  return campaignTl;
+}
+
+/** CORPS v1.0 p. 83 thermal coverage multiplier tier: Torso=x1, Torso+Head or Arms/Legs=x2, Whole Body=x3 */
+export function getCorpsCoverageTier(
+  limbs: Exclude<HitLocKey, 'wholeBody'>[]
+): 'none' | 'torso' | 'partial' | 'full' {
+  if (limbs.length === 0) return 'none';
+  const set = new Set(limbs);
+  const hasHead = set.has('head');
+  const hasTorso = set.has('torso') || set.has('abdomen');
+  const hasArms = set.has('lArm') || set.has('rArm');
+  const hasLegs = set.has('lLeg') || set.has('rLeg');
+  if (hasHead && hasTorso && hasArms && hasLegs) return 'full';
+  if (
+    (hasTorso && (hasHead || hasArms || hasLegs)) ||
+    (hasHead && (hasArms || hasLegs)) ||
+    (hasArms && hasLegs)
+  ) {
+    return 'partial';
+  }
+  return 'torso';
+}
+
 export interface WornCoverageSummary {
   armorLimbs: Exclude<HitLocKey, 'wholeBody'>[];
+  nonWinterArmorLimbs: Exclude<HitLocKey, 'wholeBody'>[];
   clothingLimbs: Exclude<HitLocKey, 'wholeBody'>[];
   winterLimbs: Exclude<HitLocKey, 'wholeBody'>[];
   armorCoverageFrac: number;
   clothingCoverageFrac: number;
   winterCoverageFrac: number;
   armorCoverageTier: 'none' | 'torso' | 'partial' | 'full';
+  nonWinterArmorTier: 'none' | 'torso' | 'partial' | 'full';
+  winterCoverageTier: 'none' | 'torso' | 'partial' | 'full';
   armorCoverageLabel: string;
   weightedArmorBt: number;
+  nonWinterArmorBt: number;
+  winterBt: number;
 }
 
 export function formatLimbCoverageLabel(limbs: Exclude<HitLocKey, 'wholeBody'>[]): string {
@@ -1653,6 +1706,8 @@ export function calcWornCoverageSummary(
   excludedSet?: Set<string> | null
 ): WornCoverageSummary {
   const armorBtByLimb: Partial<Record<Exclude<HitLocKey, 'wholeBody'>, number>> = {};
+  const nonWinterArmorBtByLimb: Partial<Record<Exclude<HitLocKey, 'wholeBody'>, number>> = {};
+  const winterBtByLimb: Partial<Record<Exclude<HitLocKey, 'wholeBody'>, number>> = {};
   const clothingSet = new Set<Exclude<HitLocKey, 'wholeBody'>>();
   const winterSet = new Set<Exclude<HitLocKey, 'wholeBody'>>();
 
@@ -1661,10 +1716,15 @@ export function calcWornCoverageSummary(
     const limbs = getItemCoveredLimbs(it);
     if (limbs.length === 0) continue;
 
-    if (it.winterClothing) {
+    const isWinter = isWinterClothingItem(it);
+    if (isWinter) {
       for (const k of limbs) {
         winterSet.add(k);
         clothingSet.add(k);
+        const locZ = it.locArmor?.[k];
+        const btVal = locZ !== undefined ? Math.max(0, Number(locZ.bt) || 0) : Math.max(0, Number(it.bt) || 0);
+        // Pure non-armored winter coats still behave as at least BT 1 base jacket rating for CORPS p. 83 (TL/2) scaling
+        winterBtByLimb[k] = Math.max(winterBtByLimb[k] || 0, Math.max(1, btVal));
       }
     } else if (it.clothingLayer || (Number(it.thermalShiftC) || 0) !== 0) {
       for (const k of limbs) clothingSet.add(k);
@@ -1676,15 +1736,18 @@ export function calcWornCoverageSummary(
       const soakVal = locZ !== undefined ? Math.max(0, Number(locZ.soak) || 0) : Math.max(0, Number(it.soak) || 0);
       if (btVal > 0 || soakVal > 0) {
         armorBtByLimb[k] = Math.max(armorBtByLimb[k] || 0, btVal);
+        if (!isWinter) {
+          nonWinterArmorBtByLimb[k] = Math.max(nonWinterArmorBtByLimb[k] || 0, btVal);
+        }
       }
     }
   }
 
-  const armorLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter(
-    (k) => armorBtByLimb[k] !== undefined
-  );
-  const clothingLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter((k) => clothingSet.has(k));
-  const winterLimbs = (BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[]).filter((k) => winterSet.has(k));
+  const allLimbs = BODY_LIMB_KEYS as Exclude<HitLocKey, 'wholeBody'>[];
+  const armorLimbs = allLimbs.filter((k) => armorBtByLimb[k] !== undefined);
+  const nonWinterArmorLimbs = allLimbs.filter((k) => nonWinterArmorBtByLimb[k] !== undefined);
+  const clothingLimbs = allLimbs.filter((k) => clothingSet.has(k));
+  const winterLimbs = allLimbs.filter((k) => winterSet.has(k));
 
   const armorCoverageFrac = r(
     armorLimbs.reduce((s, k) => s + BODY_LIMB_WEIGHTS[k], 0),
@@ -1699,37 +1762,45 @@ export function calcWornCoverageSummary(
     3
   );
 
-  // Weighted average B.T. across covered armor limbs (used alongside exact armorCoverageFrac in calcFeltTemperature)
-  let weightedBtSum = 0;
-  let weightedBtDen = 0;
-  for (const k of armorLimbs) {
-    const bt = armorBtByLimb[k] || 0;
-    if (bt > 0) {
-      weightedBtSum += bt * BODY_LIMB_WEIGHTS[k];
-      weightedBtDen += BODY_LIMB_WEIGHTS[k];
+  const calcWeightedBt = (
+    limbs: Exclude<HitLocKey, 'wholeBody'>[],
+    map: Partial<Record<Exclude<HitLocKey, 'wholeBody'>, number>>
+  ): number => {
+    let sum = 0;
+    let den = 0;
+    for (const k of limbs) {
+      const bt = map[k] || 0;
+      if (bt > 0) {
+        sum += bt * BODY_LIMB_WEIGHTS[k];
+        den += BODY_LIMB_WEIGHTS[k];
+      }
     }
-  }
-  const weightedArmorBt = weightedBtDen > 0 ? r(weightedBtSum / weightedBtDen, 1) : 0;
+    return den > 0 ? r(sum / den, 1) : 0;
+  };
 
-  const armorCoverageTier: 'none' | 'torso' | 'partial' | 'full' =
-    armorCoverageFrac <= 0
-      ? 'none'
-      : armorCoverageFrac >= 0.9
-        ? 'full'
-        : armorCoverageFrac >= 0.45
-          ? 'partial'
-          : 'torso';
+  const weightedArmorBt = calcWeightedBt(armorLimbs, armorBtByLimb);
+  const nonWinterArmorBt = calcWeightedBt(nonWinterArmorLimbs, nonWinterArmorBtByLimb);
+  const winterBt = calcWeightedBt(winterLimbs, winterBtByLimb);
+
+  const armorCoverageTier = getCorpsCoverageTier(armorLimbs);
+  const nonWinterArmorTier = getCorpsCoverageTier(nonWinterArmorLimbs);
+  const winterCoverageTier = getCorpsCoverageTier(winterLimbs);
 
   return {
     armorLimbs,
+    nonWinterArmorLimbs,
     clothingLimbs,
     winterLimbs,
     armorCoverageFrac,
     clothingCoverageFrac,
     winterCoverageFrac,
     armorCoverageTier,
+    nonWinterArmorTier,
+    winterCoverageTier,
     armorCoverageLabel: formatLimbCoverageLabel(armorLimbs),
     weightedArmorBt,
+    nonWinterArmorBt,
+    winterBt,
   };
 }
 
@@ -5312,15 +5383,20 @@ export function calcFeltTemperature(inp: {
   medium: 'air' | 'water';
   windMs: number;
   wet: boolean;
+  /** Blunt Trauma rating of non-winter armor (never double-counted with winter gear) */
   armorBt: number;
   armorCoverage: 'none' | 'torso' | 'partial' | 'full'; // ×0, ×1, ×2, ×3
-  /** Optional exact worn armor limb coverage fraction (0..1); overrides discrete tier when provided */
+  /** @deprecated CORPS p. 83 uses discrete ×1 / ×2 / ×3 coverage tiers */
   armorCoverageFrac?: number;
   winterClothing: boolean;
   winterTl: number;
-  /** Optional exact worn clothing/winter limb coverage fraction (0..1); scales insulation accurately when limbs like Head are uncovered */
+  /** Base Blunt Trauma rating of worn winter garment (defaults to 1 for pure civilian winter jacket) */
+  winterBt?: number;
+  /** CORPS coverage tier of worn winter garment (defaults to armorCoverage when omitted) */
+  winterCoverage?: 'none' | 'torso' | 'partial' | 'full';
+  /** @deprecated kept for backwards compatibility */
   clothingCoverageFrac?: number;
-  clothingWarmthC?: number; // extra insulation shift from worn clothing / blankets (°C)
+  clothingWarmthC?: number; // extra insulation shift from unarmored clothing / blankets (°C)
   climateControlC?: number; // active suit climate regulation ±°C (20 / 40 / 60)
   sealedSuit?: boolean;     // pressurized/sealed suit blocks wind & water chill
 }) {
@@ -5328,47 +5404,42 @@ export function calcFeltTemperature(inp: {
   const windCapped = Math.max(0, Math.min(5, Number(inp.windMs) || 0));
   const isSealed = Boolean(inp.sealedSuit);
 
+  const tierToMult = (tier: 'none' | 'torso' | 'partial' | 'full'): number =>
+    tier === 'full' ? 3 : tier === 'partial' ? 2 : tier === 'torso' ? 1 : 0;
+
   // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air; sealed suits block windchill
   const windChillC =
     inp.medium === 'air' && !isSealed ? -windCapped * (inp.wet ? 3 : 1) : 0;
 
-  // Armor adds Blunt Trauma (B.T.) ×1 (torso), ×2 (partial), ×3 (full body), or exact limb fraction ×3
-  const hasExactArmorFrac =
-    typeof inp.armorCoverageFrac === 'number' && Number.isFinite(inp.armorCoverageFrac);
-  const covMult = hasExactArmorFrac
-    ? r(Math.max(0, Math.min(1, inp.armorCoverageFrac!)) * 3, 2)
-    : inp.armorCoverage === 'full'
-      ? 3
-      : inp.armorCoverage === 'partial'
-        ? 2
-        : inp.armorCoverage === 'torso'
-          ? 1
-          : 0;
-  const armorWarmthC = Math.max(0, Number(inp.armorBt) || 0) * covMult;
+  // CORPS p. 83: Armor adds B.T. ×1 (torso), ×2 (torso + head or arms/legs), ×3 (whole body)
+  const armorCovMult = tierToMult(inp.armorCoverage);
+  const rawArmorWarmthC = r(Math.max(0, Number(inp.armorBt) || 0) * armorCovMult, 1);
 
-  // Winter insulated clothes add cold protection scaling with TL / 2, weighted by covered limb fraction when provided
-  const clothScale =
-    typeof inp.clothingCoverageFrac === 'number' && Number.isFinite(inp.clothingCoverageFrac)
-      ? Math.max(0, Math.min(1, inp.clothingCoverageFrac))
-      : 1;
-  const winterBonusC = inp.winterClothing
-    ? Math.round(((4 * Math.max(1, Number(inp.winterTl) || 10)) / 2) * clothScale)
-    : 0;
-  const extraClothingC = r((Number(inp.clothingWarmthC) || 0) * clothScale, 1);
+  // CORPS p. 83: Insulating cold-weather clothes have (TL / 2) times the normal effect of a garment with the same B.T. rating
+  const winterTier = inp.winterCoverage ?? inp.armorCoverage;
+  const winterCovMult = tierToMult(winterTier);
+  const winterBaseBt = Math.max(0, Number(inp.winterBt ?? 1) || 0);
+  const winterTlMult = Math.max(1, (Number(inp.winterTl) || 10) / 2);
+  const rawWinterBonusC =
+    inp.winterClothing && winterCovMult > 0
+      ? r(winterBaseBt * winterCovMult * winterTlMult, 1)
+      : 0;
 
-  // In water, wind doesn't apply; winter/sealed drysuit insulates
+  const rawExtraClothingC = r(Number(inp.clothingWarmthC) || 0, 1);
+
+  // In unsealed water, wind doesn't apply and soaked fabric loses air-trapping insulation; only full armor buffers partially.
+  const appliedArmorWarmthC =
+    inp.medium === 'water' && !isSealed
+      ? inp.armorCoverage === 'full'
+        ? r(rawArmorWarmthC * 0.5, 1)
+        : 0
+      : rawArmorWarmthC;
+  const appliedWinterBonusC = inp.medium === 'water' && !isSealed ? 0 : rawWinterBonusC;
+  const appliedClothingWarmthC = inp.medium === 'water' && !isSealed ? 0 : rawExtraClothingC;
+
+  // CORPS p. 83: Armor & insulating clothes add their thermal effect to effective temperature in both cold and heat
   let rawEffectiveC =
-    inp.medium === 'water'
-      ? T +
-        (isSealed
-          ? armorWarmthC + winterBonusC * 0.6 + extraClothingC * 0.5
-          : inp.armorCoverage === 'full' || (hasExactArmorFrac && inp.armorCoverageFrac! >= 0.85)
-            ? armorWarmthC * 0.5
-            : 0)
-      : T +
-        windChillC +
-        armorWarmthC +
-        (T < 16 ? winterBonusC + extraClothingC : inp.winterClothing ? Math.round(winterBonusC * 0.5) + Math.max(0, extraClothingC) : extraClothingC);
+    T + windChillC + appliedArmorWarmthC + appliedWinterBonusC + appliedClothingWarmthC;
 
   // Active Suit Climate Control pulls felt temperature toward comfortable 22°C by up to ±climateControlC
   const climCap = Math.max(0, Number(inp.climateControlC) || 0);
@@ -5376,7 +5447,7 @@ export function calcFeltTemperature(inp: {
   if (climCap > 0) {
     const targetC = 22;
     const diff = targetC - rawEffectiveC;
-    climateShiftC = Math.sign(diff) * Math.min(Math.abs(diff), climCap);
+    climateShiftC = r(Math.sign(diff) * Math.min(Math.abs(diff), climCap), 1);
     rawEffectiveC += climateShiftC;
   }
 
@@ -5385,38 +5456,71 @@ export function calcFeltTemperature(inp: {
 
   let tempExertionMod = 0;
   let zone: 'cold' | 'comfortable' | 'hot' = 'comfortable';
-  let condition = 'Comfortable (No Temp Exertion)';
+  let condition = 'Comfortable (16–30°C · Normal)';
   let forcesBaseExertion = false;
 
   if (inp.medium === 'water' && !isSealed) {
-    // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C adds +1 exertion level
-    if (feltC < 21) {
+    // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C maps to the next lower Air bracket (16–20°C = +0 Lvl 1 cold, 11–15°C = +1, 6–10°C = +2...); >35°C as in air, burn at 60°C+
+    if (feltC < 16) {
       zone = 'cold';
-      tempExertionMod = Math.ceil((21 - feltC) / 5);
+      tempExertionMod = Math.ceil((16 - feltC) / 5);
       forcesBaseExertion = true;
-      condition = feltC <= 5 ? 'Severe Cold-Water Immersion (Rapid Hypothermia)' : 'Cold Water Exposure';
+      condition =
+        feltC <= 5
+          ? `Severe Cold-Water Immersion (+${tempExertionMod} Ex, Lvl 1 base)`
+          : `Cold Water Exposure (+${tempExertionMod} Ex, Lvl 1 base)`;
+    } else if (feltC < 21) {
+      zone = 'cold';
+      tempExertionMod = 0;
+      forcesBaseExertion = true;
+      condition = 'Cool Water (16–20°C · +0 Ex, Lvl 1 cold)';
     } else if (feltC > 35) {
       zone = 'hot';
-      tempExertionMod = Math.ceil((feltC - 35) / 5);
+      tempExertionMod = Math.ceil((feltC - 30) / 5);
       forcesBaseExertion = true;
-      condition = feltC >= 60 ? 'Scalding Water (Physical Burn)' : 'Hot Water Fatigue';
+      condition =
+        feltC >= 60
+          ? `Scalding Water (Physical Burn · +${tempExertionMod} Ex)`
+          : `Hot Water Fatigue (+${tempExertionMod} Ex)`;
+    } else {
+      zone = 'comfortable';
+      tempExertionMod = 0;
+      condition = 'Comfortable (Water 21–35°C · Normal)';
     }
   } else {
-    // CORPS p. 83 Air (or inside sealed suit): 16–30°C normal; 5–15°C mild cool (0); <5°C = +1 per 10°C step; >30°C = +1 per 5°C step
+    // CORPS p. 83 Air (or inside sealed suit):
+    // 16–30°C Normal; 5–15°C +0 Ex (cold Lvl 1 base); -5–4°C +1; -15–-6°C +2; -25–-16°C +3; >30°C +1 per 5°C step
     if (feltC < 5) {
       zone = 'cold';
       tempExertionMod = Math.ceil((5 - feltC) / 10);
       forcesBaseExertion = true;
-      condition = feltC <= -25 ? 'Extreme Arctic Cold' : feltC <= -5 ? 'Freezing Cold Exposure' : 'Chilling Cold';
+      if (feltC < -25) {
+        condition = `Extreme Arctic Cold (< −25°C · +${tempExertionMod} Ex, Lvl 1 base)`;
+      } else if (feltC < -15) {
+        condition = 'Severe Cold (−25 to −16°C · +3 Ex, Lvl 1 base)';
+      } else if (feltC < -5) {
+        condition = 'Freezing Cold (−15 to −6°C · +2 Ex, Lvl 1 base)';
+      } else {
+        condition = 'Chilling Cold (−5 to 4°C · +1 Ex, Lvl 1 base)';
+      }
     } else if (feltC < 16) {
-      zone = 'comfortable';
+      zone = 'cold';
       tempExertionMod = 0;
-      condition = 'Cool (5–15°C, +0 Exertion)';
+      forcesBaseExertion = true;
+      condition = 'Cool (5–15°C · +0 Ex, Lvl 1 cold)';
     } else if (feltC > 30) {
       zone = 'hot';
       tempExertionMod = Math.ceil((feltC - 30) / 5);
       forcesBaseExertion = true;
-      condition = feltC >= 45 ? 'Extreme Heatstroke Hazard' : 'Heat Exhaustion Exposure';
+      if (feltC > 45) {
+        condition = `Extreme Heatstroke (> 45°C · +${tempExertionMod} Ex)`;
+      } else if (feltC > 40) {
+        condition = 'Extreme Heat (41–45°C · +3 Ex)';
+      } else if (feltC > 35) {
+        condition = 'Very Hot (36–40°C · +2 Ex)';
+      } else {
+        condition = 'Hot (31–35°C · +1 Ex)';
+      }
     }
   }
 
@@ -5424,10 +5528,10 @@ export function calcFeltTemperature(inp: {
     feltC,
     feltF,
     windChillC: r(windChillC, 1),
-    armorWarmthC: r(armorWarmthC, 1),
-    winterBonusC,
-    clothingWarmthC: r(extraClothingC, 1),
-    climateShiftC: r(climateShiftC, 1),
+    armorWarmthC: appliedArmorWarmthC,
+    winterBonusC: appliedWinterBonusC,
+    clothingWarmthC: appliedClothingWarmthC,
+    climateShiftC,
     tempExertionMod,
     forcesBaseExertion,
     zone,
@@ -5544,6 +5648,8 @@ export function calcExertionTime(inp: {
   encumbranceLevels: number; // 0..5 (+1 level per load multiple past STR^2)
   pressure: ExertionPressure;
   tempExertionMod: number; // +0, +1, +2, +3...
+  /** True in cold conditions (CORPS p. 83: automatically accrues at least Level 1 rate, 1 per 10 min) */
+  forceMinLevel1?: boolean;
   disableRecovery: boolean;
 }) {
   const baseHlt = Math.max(1, Math.round(Number(inp.baseHlt) || 4));
@@ -5560,7 +5666,7 @@ export function calcExertionTime(inp: {
 
   // If resting (0) with temperature or pressure hazard, baseline ticks at Level 1 rate
   const rawBaseLevel = actLvl + (actLvl > 0 ? encLvl : 0) + pMeta.levelMod;
-  const effectiveLevel = rawBaseLevel === 0 && tempMod > 0 ? 1 : rawBaseLevel;
+  const effectiveLevel = rawBaseLevel === 0 && (tempMod > 0 || inp.forceMinLevel1) ? 1 : rawBaseLevel;
 
   // CORPS p. 83 Level → interval in seconds for 1 base point:
   // Lvl 1 = 600s (10m), Lvl 2 = 60s (1m), Lvl 3 = 10s, Lvl 4 = 1s; above 4 multiplies pts/sec

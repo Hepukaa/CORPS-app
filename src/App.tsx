@@ -2,11 +2,9 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import {
   Copy,
   Check,
-  FileText,
   RotateCcw,
   Sun,
   Moon,
-  Bug,
   Info,
   SlidersHorizontal,
   Table2,
@@ -14,7 +12,6 @@ import {
   MapPin,
   Cloud,
   Type,
-  ClipboardList,
   GraduationCap,
   Layers,
   Monitor,
@@ -31,6 +28,8 @@ import {
   HardDrive,
   LogOut,
   Megaphone,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import {
   ACT_OPTS,
@@ -200,13 +199,12 @@ import { ShareCharacterModal } from './components/ShareCharacterModal';
 import { ElectronAuthHandoff, ElectronAuthWaitModal } from './components/ElectronAuthHandoff';
 import { BuildTemplate } from './data/templates';
 import {
-  DISCORD_FORMAT_OPTS,
-  DiscordFormatMode,
   formatCharacterDiscord,
   formatDebugSnapshot,
   formatExportText,
   formatRealisticPlainText,
 } from './utils/formatters';
+import { backdropDismissProps } from './utils/modalBackdrop';
 import {
   User,
   cancelPendingElectronSignIn,
@@ -277,8 +275,10 @@ import {
   deletePartyCulturalLimit,
   deletePartyDutyPackage,
   deletePartySkillTree,
+  computeCloudRecordSig,
   deleteSharedCollection,
   findPartiesContainingCharacter,
+  getCloudCharacterRecord,
   getPayloadSystem,
   listCloudBuilds,
   listCloudCharacters,
@@ -329,6 +329,7 @@ import {
   toEabaRecordFromCloud,
   toSpaceTimeRecordFromCloud,
   upsertLocalEabaChar,
+  subscribeCloudCharacters,
   subscribeMyDmThreads,
   subscribeToBlockedUsers,
   subscribeToFriendRequests,
@@ -469,6 +470,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { STForgeCatalogPanel } from './components/STForgeCatalogPanel';
 import { G3WeaponForgePanel } from './components/G3WeaponForgePanel';
+import { ForgeCopyModal, ForgeCopyOption } from './components/ForgeCopyModal';
 import type { STSheetItemTarget } from './data/stForgeCatalog';
 
 type TabKey =
@@ -612,6 +614,11 @@ function WorkbenchApp() {
             recordId: typeof t?.recordId === 'string' ? t.recordId : null,
             storage: t?.storage === 'local' || t?.storage === 'cloud' ? t.storage : null,
             dirty: Boolean(t?.dirty),
+            syncedUpdatedAtMs:
+              Number.isFinite(Number(t?.syncedUpdatedAtMs)) && Number(t?.syncedUpdatedAtMs) > 0
+                ? Number(t.syncedUpdatedAtMs)
+                : undefined,
+            cloudUpdateAvailable: null,
           }));
         }
       }
@@ -625,6 +632,8 @@ function WorkbenchApp() {
             recordId: ch.id || null,
             storage: null,
             dirty: false,
+            syncedUpdatedAtMs: undefined,
+            cloudUpdateAvailable: null,
           },
         ];
       }
@@ -638,6 +647,8 @@ function WorkbenchApp() {
         recordId: null,
         storage: null,
         dirty: false,
+        syncedUpdatedAtMs: undefined,
+        cloudUpdateAvailable: null,
       },
     ];
   });
@@ -685,24 +696,49 @@ function WorkbenchApp() {
     ch: SpaceTimeCharacter,
     recordId: string | null = null,
     storage: 'local' | 'cloud' | null = null,
-    markDirty = false
+    markDirty = false,
+    syncedUpdatedAtMs?: number
   ) => {
     const norm = normalizeSpaceTimeCharacter(ch);
+    const resolvedSyncedMs =
+      storage === 'cloud'
+        ? syncedUpdatedAtMs ??
+          (recordId ? cloudSpaceTimeChars.find((c) => c.id === recordId)?.updatedAtMs : undefined)
+        : undefined;
     if (recordId) {
-      const existing = stCharTabs.find((t) => t.recordId === recordId && t.storage === storage);
+      const existing = stCharTabs.find(
+        (t) =>
+          (t.recordId === recordId || (storage === 'cloud' && t.storage === null && t.character.id === recordId)) &&
+          (t.storage === storage || (storage === 'cloud' && t.storage === null))
+      );
       if (existing) {
         setStCharTabs((prev) =>
           prev.map((t) => {
             if (t.tabId !== existing.tabId) return t;
             if (!t.dirty) {
+              const prevPhotosById = new Map(
+                (t.character.photos || [])
+                  .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+                  .map((p) => [p.id, p.imageData])
+              );
+              const mergedPhotos = (norm.photos || []).map((p) =>
+                !isRenderableMediaUrl(p.imageData) && prevPhotosById.has(p.id)
+                  ? { ...p, imageData: prevPhotosById.get(p.id)! }
+                  : p
+              );
               const nextIdx =
-                norm.photos.length > 0
-                  ? Math.min(t.character.activePhotoIdx || 0, norm.photos.length - 1)
+                mergedPhotos.length > 0
+                  ? Math.min(t.character.activePhotoIdx || 0, mergedPhotos.length - 1)
                   : 0;
               return {
                 ...t,
+                recordId,
+                storage,
+                syncedUpdatedAtMs: resolvedSyncedMs ?? t.syncedUpdatedAtMs,
+                cloudUpdateAvailable: null,
                 character: {
                   ...norm,
+                  photos: mergedPhotos,
                   photoViewMode: t.character.photoViewMode,
                   activePhotoIdx: nextIdx,
                 },
@@ -738,12 +774,33 @@ function WorkbenchApp() {
       (!stCharTabs[0].character.name.trim() || stCharTabs[0].character.name === 'New Operative');
     if (isSinglePristineBlank) {
       const tid = stCharTabs[0].tabId;
-      setStCharTabs([{ tabId: tid, character: norm, recordId, storage, dirty: markDirty }]);
+      setStCharTabs([
+        {
+          tabId: tid,
+          character: norm,
+          recordId,
+          storage,
+          dirty: markDirty,
+          syncedUpdatedAtMs: resolvedSyncedMs,
+          cloudUpdateAvailable: null,
+        },
+      ]);
       setActiveStTabId(tid);
       return;
     }
     const newTabId = makeSafeId('sttab');
-    setStCharTabs((prev) => [...prev, { tabId: newTabId, character: norm, recordId, storage, dirty: markDirty }]);
+    setStCharTabs((prev) => [
+      ...prev,
+      {
+        tabId: newTabId,
+        character: norm,
+        recordId,
+        storage,
+        dirty: markDirty,
+        syncedUpdatedAtMs: resolvedSyncedMs,
+        cloudUpdateAvailable: null,
+      },
+    ]);
     setActiveStTabId(newTabId);
   };
   const handleNewStTab = () => {
@@ -802,7 +859,11 @@ function WorkbenchApp() {
   useEffect(() => {
     try {
       const lightTabs = stCharTabs.map((t) => ({
-        ...t,
+        tabId: t.tabId,
+        recordId: t.recordId,
+        storage: t.storage,
+        dirty: t.dirty,
+        syncedUpdatedAtMs: t.syncedUpdatedAtMs,
         character: {
           ...t.character,
           photos: (t.character.photos || []).map((ph) => {
@@ -872,12 +933,9 @@ function WorkbenchApp() {
       return false;
     }
   });
-  const [showText, setShowText] = useState(false);
+  const [forgeCopyModalOpen, setForgeCopyModalOpen] = useState(false);
+  const [forgeCopyOptionId, setForgeCopyOptionId] = useState<string>('code_full');
   const [resultDetailMode, setResultDetailMode] = useState<'detailed' | 'basic' | 'timelords'>('detailed');
-  const [discordFormat, setDiscordFormat] = useState<DiscordFormatMode>('code_full');
-  const [copied, setCopied] = useState(false);
-  const [realCopied, setRealCopied] = useState(false);
-  const [debugCopied, setDebugCopied] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Guided Build-from-Scratch Tutorial & Optional Templates state
@@ -1639,12 +1697,250 @@ function WorkbenchApp() {
     }
   };
 
+  // Cross-device cloud sync helpers & conflict protection
+  const allBuildsRef = useRef<SavedBuild[]>([]);
+  const ownSavedCloudSigRef = useRef<Map<string, string>>(new Map());
+  const lastCloudFocusPullAtRef = useRef<number>(0);
+  const [cloudSyncConflict, setCloudSyncConflict] = useState<{
+    system: 'corps' | 'spacetime';
+    tabId: string;
+    recordId: string;
+    localName: string;
+    cloudRecord: SavedCharacterRecord;
+    localUpdatedHintMs?: number;
+    pendingSpaceTimeChar?: SpaceTimeCharacter;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cloudSyncConflict) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCloudSyncConflict(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cloudSyncConflict]);
+
+  const parseCorpsRecordToCharacter = (
+    rec: SavedCharacterRecord,
+    buildsForAmmo: SavedBuild[]
+  ): CorpsCharacter => {
+    const parsed = JSON.parse(rec.payloadJson) as Partial<CorpsCharacter>;
+    const base = makeDefaultCharacter();
+    const loadedHitLocs = { ...base.hitLocs };
+    if (parsed.hitLocs) {
+      for (const k of Object.keys(base.hitLocs) as (keyof typeof base.hitLocs)[]) {
+        const rawLoc = parsed.hitLocs[k];
+        if (rawLoc) {
+          loadedHitLocs[k] = {
+            ...base.hitLocs[k],
+            ...rawLoc,
+            modSoak: rawLoc.modSoak !== undefined ? rawLoc.modSoak : (rawLoc.manualArmor || 0),
+            modBt: rawLoc.modBt !== undefined ? rawLoc.modBt : 0,
+          };
+        }
+      }
+    }
+    return {
+      ...base,
+      ...parsed,
+      id: rec.id,
+      folder: sanitizeCharFolder(rec.folder || parsed.folder),
+      presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy || parsed.presencePrivacy),
+      sizeLevel: Number.isFinite(Number(parsed.sizeLevel))
+        ? Math.round(Number(parsed.sizeLevel))
+        : 0,
+      agingConfig: parsed.agingConfig ? resolveAgingConfig(parsed.agingConfig) : undefined,
+      locked: Boolean(parsed.locked),
+      attrs: { ...base.attrs, ...(parsed.attrs || {}) },
+      attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
+      hitLocs: loadedHitLocs,
+      bankMultiplier: Number.isFinite(Number(parsed.bankMultiplier)) ? Number(parsed.bankMultiplier) : 1,
+      customStats: Array.isArray(parsed.customStats)
+        ? parsed.customStats.map((x) => String(x || ''))
+        : base.customStats,
+      injuries: Array.isArray(parsed.injuries) ? parsed.injuries : base.injuries,
+      advDisads: Array.isArray(parsed.advDisads)
+        ? parsed.advDisads.map((a) => ({ ...a, note: typeof a.note === 'string' ? a.note : '' }))
+        : base.advDisads,
+      skills: Array.isArray(parsed.skills)
+        ? parsed.skills.map((sk) => ({
+            ...sk,
+            isFree: Boolean(sk.isFree),
+            familiarity: Boolean(sk.familiarity),
+            costMultMode: normalizeTraitCostMod(sk.costMultMode),
+            secondary: Array.isArray(sk.secondary) ? sk.secondary : [],
+          }))
+        : base.skills,
+      journal: Array.isArray(parsed.journal) ? parsed.journal : base.journal,
+      bleedingWounds: Array.isArray(parsed.bleedingWounds) ? parsed.bleedingWounds : [],
+      companions: Array.isArray(parsed.companions) ? parsed.companions : [],
+      equipment: Array.isArray(parsed.equipment)
+        ? sanitizeEquipmentAmmo(
+            parsed.equipment.map((it) => ({
+              ...it,
+              chargeTo: it.chargeTo || 'free',
+              monthlyCostCr: Number.isFinite(Number(it.monthlyCostCr)) ? Number(it.monthlyCostCr) : 0,
+              chargeMonthlyTo: it.chargeMonthlyTo === 'income' ? 'income' : 'none',
+              soak: resolveArmorSoak(it),
+              bt: it.bt !== undefined ? it.bt : 0,
+              weaponAv: Number.isFinite(Number(it.weaponAv)) ? Number(it.weaponAv) : 0,
+            })),
+            buildsForAmmo
+          )
+        : base.equipment,
+      photos: Array.isArray(parsed.photos) ? parsed.photos : base.photos,
+      activePhotoIdx:
+        Number.isFinite(Number(parsed.activePhotoIdx)) && Array.isArray(parsed.photos) && parsed.photos.length > 0
+          ? Math.max(0, Math.min(Math.round(Number(parsed.activePhotoIdx)), parsed.photos.length - 1))
+          : 0,
+    };
+  };
+
+  const corpsSyncFingerprint = (ch: CorpsCharacter): string =>
+    JSON.stringify({
+      ...ch,
+      photoViewMode: 'single',
+      activePhotoIdx: 0,
+      photos: (ch.photos || []).map((p) => ({
+        id: p.id,
+        caption: p.caption || '',
+      })),
+    });
+
+  const spaceTimeSyncFingerprint = (ch: SpaceTimeCharacter): string =>
+    JSON.stringify({
+      ...ch,
+      photoViewMode: 'single',
+      activePhotoIdx: 0,
+      photos: (ch.photos || []).map((p) => ({
+        id: p.id,
+        caption: p.caption || '',
+      })),
+    });
+
+  const spaceTimeRecordToCloudSig = (rec: SavedSpaceTimeRecord): string =>
+    computeCloudRecordSig({
+      name: rec.name || 'Unnamed Operative',
+      occupation: rec.background || 'SpaceTime / TimeLords',
+      age: Math.max(1, Math.min(999, parseInt(rec.age, 10) || 24)),
+      folder: sanitizeCharFolder(rec.folder || 'SpaceTime'),
+      presencePrivacy: 'hidden',
+      payloadJson: rec.payloadJson,
+    });
+
+  const applyCloudCorpsRecordToTab = (
+    tabId: string,
+    rec: SavedCharacterRecord,
+    notifyMsg?: string
+  ) => {
+    try {
+      const loaded = parseCorpsRecordToCharacter(rec, allBuildsRef.current);
+      suppressEditMarkRef.current = true;
+      lastCharEditAtRef.current = 0;
+      setCharTabs((prev) =>
+        prev.map((t) => {
+          if (t.tabId !== tabId || t.kind !== 'own') return t;
+          const prevPhotosById = new Map(
+            (t.character.photos || [])
+              .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+              .map((p) => [p.id, p.imageData])
+          );
+          const mergedPhotos = (loaded.photos || []).map((p) =>
+            !isRenderableMediaUrl(p.imageData) && prevPhotosById.has(p.id)
+              ? { ...p, imageData: prevPhotosById.get(p.id)! }
+              : p
+          );
+          const nextIdx =
+            mergedPhotos.length > 0
+              ? Math.min(t.character.activePhotoIdx || 0, mergedPhotos.length - 1)
+              : 0;
+          return {
+            ...t,
+            character: {
+              ...loaded,
+              photos: mergedPhotos,
+              photoViewMode: t.character.photoViewMode,
+              activePhotoIdx: nextIdx,
+            },
+            recordId: rec.id,
+            storage: 'cloud',
+            dirty: false,
+            locked: Boolean(loaded.locked),
+            syncedUpdatedAtMs: rec.updatedAtMs,
+            cloudUpdateAvailable: null,
+          };
+        })
+      );
+      if (notifyMsg) {
+        setCharSaveError(false);
+        setCharSaveStatus(notifyMsg);
+        showToast(notifyMsg);
+      }
+    } catch (err) {
+      console.error('Failed applying cloud CORPS record to tab:', err);
+      showToast('Could not parse newer cloud character version.');
+    }
+  };
+
+  const applyCloudSpaceTimeRecordToTab = (
+    tabId: string,
+    rec: SavedSpaceTimeRecord & { storage: 'cloud' },
+    notifyMsg?: string
+  ) => {
+    try {
+      const parsed = normalizeSpaceTimeCharacter(JSON.parse(rec.payloadJson || '{}'));
+      setStCharTabs((prev) =>
+        prev.map((t) => {
+          if (t.tabId !== tabId) return t;
+          const prevPhotosById = new Map(
+            (t.character.photos || [])
+              .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+              .map((p) => [p.id, p.imageData])
+          );
+          const mergedPhotos = (parsed.photos || []).map((p) =>
+            !isRenderableMediaUrl(p.imageData) && prevPhotosById.has(p.id)
+              ? { ...p, imageData: prevPhotosById.get(p.id)! }
+              : p
+          );
+          const nextIdx =
+            mergedPhotos.length > 0
+              ? Math.min(t.character.activePhotoIdx || 0, mergedPhotos.length - 1)
+              : 0;
+          return {
+            ...t,
+            character: {
+              ...parsed,
+              photos: mergedPhotos,
+              photoViewMode: t.character.photoViewMode,
+              activePhotoIdx: nextIdx,
+            },
+            recordId: rec.id,
+            storage: 'cloud',
+            dirty: false,
+            syncedUpdatedAtMs: rec.updatedAtMs,
+            cloudUpdateAvailable: null,
+          };
+        })
+      );
+      if (notifyMsg) {
+        setStCloudSaveError(false);
+        setStCloudSaveStatus(notifyMsg);
+        showToast(notifyMsg);
+      }
+    } catch (err) {
+      console.error('Failed applying cloud SpaceTime record to tab:', err);
+      showToast('Could not parse newer cloud SpaceTime sheet.');
+    }
+  };
+
   useEffect(() => {
     if (!authReady) return;
     if (user?.uid) {
       setCloudRosterReady(false);
       void refreshCloud(user.uid);
     } else {
+      ownSavedCloudSigRef.current.clear();
+      setCloudSyncConflict(null);
       setCloudRosterReady(false);
       setCloudBuilds([]);
       setCloudMaps([]);
@@ -1662,6 +1958,252 @@ function WorkbenchApp() {
     }
   }, [authReady, user?.uid]);
 
+  // Real-time cloud character listener + visibility resume pull so saves from other devices sync immediately
+  useEffect(() => {
+    if (!authReady || !user?.uid) return;
+    const uid = user.uid;
+    const applyCloudCharacterSnapshot = (cList: SavedCharacterRecord[]) => {
+      const corpsCloudList = cList.filter((c) => getPayloadSystem(c.payloadJson) === 'corps');
+      const stCloudList = cList
+        .filter((c) => getPayloadSystem(c.payloadJson) === 'spacetime')
+        .map(toSpaceTimeRecordFromCloud);
+      const eabaCloudList = cList
+        .filter((c) => getPayloadSystem(c.payloadJson) === 'eaba')
+        .map(toEabaRecordFromCloud);
+      setCloudChars(corpsCloudList);
+      setCloudSpaceTimeChars(stCloudList);
+      setCloudEabaChars(eabaCloudList);
+      setCloudRosterReady(true);
+    };
+
+    const unsub = subscribeCloudCharacters(
+      uid,
+      (cList) => {
+        applyCloudCharacterSnapshot(cList);
+      },
+      (err) => {
+        console.error('Cloud character subscription error:', err);
+      }
+    );
+
+    const pullOnResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastCloudFocusPullAtRef.current < 15_000) return;
+      lastCloudFocusPullAtRef.current = now;
+      void listCloudCharacters(uid)
+        .then((cList) => {
+          applyCloudCharacterSnapshot(cList);
+        })
+        .catch(() => {});
+    };
+
+    document.addEventListener('visibilitychange', pullOnResume);
+    window.addEventListener('focus', pullOnResume);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', pullOnResume);
+      window.removeEventListener('focus', pullOnResume);
+    };
+  }, [authReady, user?.uid]);
+
+  // Reconcile open CORPS cloud tabs whenever newer cloud records arrive from another device
+  useEffect(() => {
+    if (!user?.uid || cloudChars.length === 0) return;
+    const byId = new Map(cloudChars.map((c) => [c.id, c]));
+    const syncedNames: string[] = [];
+    setCharTabs((prev) => {
+      let anyChanged = false;
+      const next = prev.map((t) => {
+        if (t.kind !== 'own' || t.storage !== 'cloud' || !t.recordId) return t;
+        const cloudRec = byId.get(t.recordId);
+        if (!cloudRec) return t;
+        const cloudSig = computeCloudRecordSig(cloudRec);
+        if (ownSavedCloudSigRef.current.get(cloudRec.id) === cloudSig) {
+          if ((t.syncedUpdatedAtMs || 0) < cloudRec.updatedAtMs || t.cloudUpdateAvailable) {
+            anyChanged = true;
+            return {
+              ...t,
+              syncedUpdatedAtMs: Math.max(t.syncedUpdatedAtMs || 0, cloudRec.updatedAtMs),
+              cloudUpdateAvailable: null,
+            };
+          }
+          return t;
+        }
+        const isNewer = !t.syncedUpdatedAtMs || cloudRec.updatedAtMs > t.syncedUpdatedAtMs + 1500;
+        if (!isNewer) return t;
+        try {
+          const parsedCloud = parseCorpsRecordToCharacter(cloudRec, allBuildsRef.current);
+          if (corpsSyncFingerprint(parsedCloud) === corpsSyncFingerprint(t.character)) {
+            if (t.syncedUpdatedAtMs !== cloudRec.updatedAtMs || t.cloudUpdateAvailable) {
+              anyChanged = true;
+              return { ...t, syncedUpdatedAtMs: cloudRec.updatedAtMs, cloudUpdateAvailable: null };
+            }
+            return t;
+          }
+          if (!t.dirty) {
+            const prevPhotosById = new Map(
+              (t.character.photos || [])
+                .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+                .map((p) => [p.id, p.imageData])
+            );
+            const mergedPhotos = (parsedCloud.photos || []).map((p) =>
+              !isRenderableMediaUrl(p.imageData) && prevPhotosById.has(p.id)
+                ? { ...p, imageData: prevPhotosById.get(p.id)! }
+                : p
+            );
+            const nextIdx =
+              mergedPhotos.length > 0
+                ? Math.min(t.character.activePhotoIdx || 0, mergedPhotos.length - 1)
+                : 0;
+            suppressEditMarkRef.current = true;
+            anyChanged = true;
+            syncedNames.push(cloudRec.name || parsedCloud.name || 'Operative');
+            return {
+              ...t,
+              character: {
+                ...parsedCloud,
+                photos: mergedPhotos,
+                photoViewMode: t.character.photoViewMode,
+                activePhotoIdx: nextIdx,
+              },
+              locked: Boolean(parsedCloud.locked),
+              syncedUpdatedAtMs: cloudRec.updatedAtMs,
+              cloudUpdateAvailable: null,
+            };
+          }
+          if (t.cloudUpdateAvailable?.updatedAtMs !== cloudRec.updatedAtMs) {
+            anyChanged = true;
+            return {
+              ...t,
+              cloudUpdateAvailable: {
+                updatedAtMs: cloudRec.updatedAtMs,
+                name: cloudRec.name || parsedCloud.name || 'Operative',
+              },
+            };
+          }
+        } catch {
+          // ignore malformed remote payload
+        }
+        return t;
+      });
+      return anyChanged ? next : prev;
+    });
+    if (syncedNames.length > 0) {
+      const label = syncedNames.map((n) => `"${n}"`).join(', ');
+      showToast(`Synced newer cloud save for ${label} from another device.`);
+    }
+  }, [user?.uid, cloudChars]);
+
+  // Reconcile open SpaceTime / TimeLords cloud tabs (including localStorage-restored tabs) whenever newer cloud records arrive
+  useEffect(() => {
+    if (!user?.uid || cloudSpaceTimeChars.length === 0) return;
+    const byId = new Map(cloudSpaceTimeChars.map((c) => [c.id, c]));
+    const syncedNames: string[] = [];
+    setStCharTabs((prev) => {
+      let anyChanged = false;
+      const next = prev.map((t) => {
+        const candidateId = t.recordId || t.character.id;
+        if (!candidateId) return t;
+        const cloudRec = byId.get(candidateId);
+        if (!cloudRec) return t;
+        if (t.storage === 'local') return t;
+        const cloudSig = spaceTimeRecordToCloudSig(cloudRec);
+        if (ownSavedCloudSigRef.current.get(cloudRec.id) === cloudSig) {
+          if (
+            t.storage !== 'cloud' ||
+            (t.syncedUpdatedAtMs || 0) < cloudRec.updatedAtMs ||
+            t.cloudUpdateAvailable
+          ) {
+            anyChanged = true;
+            return {
+              ...t,
+              recordId: cloudRec.id,
+              storage: 'cloud' as const,
+              syncedUpdatedAtMs: Math.max(t.syncedUpdatedAtMs || 0, cloudRec.updatedAtMs),
+              cloudUpdateAvailable: null,
+            };
+          }
+          return t;
+        }
+        const isNewer = !t.syncedUpdatedAtMs || cloudRec.updatedAtMs > t.syncedUpdatedAtMs + 1500;
+        if (!isNewer) return t;
+        try {
+          const parsedCloud = normalizeSpaceTimeCharacter(JSON.parse(cloudRec.payloadJson || '{}'));
+          if (spaceTimeSyncFingerprint(parsedCloud) === spaceTimeSyncFingerprint(t.character)) {
+            if (
+              t.storage !== 'cloud' ||
+              t.syncedUpdatedAtMs !== cloudRec.updatedAtMs ||
+              t.cloudUpdateAvailable
+            ) {
+              anyChanged = true;
+              return {
+                ...t,
+                recordId: cloudRec.id,
+                storage: 'cloud' as const,
+                syncedUpdatedAtMs: cloudRec.updatedAtMs,
+                cloudUpdateAvailable: null,
+              };
+            }
+            return t;
+          }
+          if (!t.dirty) {
+            const prevPhotosById = new Map(
+              (t.character.photos || [])
+                .filter((p) => p && p.id && isRenderableMediaUrl(p.imageData))
+                .map((p) => [p.id, p.imageData])
+            );
+            const mergedPhotos = (parsedCloud.photos || []).map((p) =>
+              !isRenderableMediaUrl(p.imageData) && prevPhotosById.has(p.id)
+                ? { ...p, imageData: prevPhotosById.get(p.id)! }
+                : p
+            );
+            const nextIdx =
+              mergedPhotos.length > 0
+                ? Math.min(t.character.activePhotoIdx || 0, mergedPhotos.length - 1)
+                : 0;
+            anyChanged = true;
+            syncedNames.push(cloudRec.name || parsedCloud.name || 'Operative');
+            return {
+              ...t,
+              character: {
+                ...parsedCloud,
+                photos: mergedPhotos,
+                photoViewMode: t.character.photoViewMode,
+                activePhotoIdx: nextIdx,
+              },
+              recordId: cloudRec.id,
+              storage: 'cloud' as const,
+              dirty: false,
+              syncedUpdatedAtMs: cloudRec.updatedAtMs,
+              cloudUpdateAvailable: null,
+            };
+          }
+          if (t.cloudUpdateAvailable?.updatedAtMs !== cloudRec.updatedAtMs) {
+            anyChanged = true;
+            return {
+              ...t,
+              recordId: cloudRec.id,
+              storage: 'cloud' as const,
+              cloudUpdateAvailable: {
+                updatedAtMs: cloudRec.updatedAtMs,
+                name: cloudRec.name || parsedCloud.name || 'Operative',
+              },
+            };
+          }
+        } catch {
+          // ignore malformed remote payload
+        }
+        return t;
+      });
+      return anyChanged ? next : prev;
+    });
+    if (syncedNames.length > 0) {
+      const label = syncedNames.map((n) => `"${n}"`).join(', ');
+      showToast(`Synced newer cloud save for ${label} from another device.`);
+    }
+  }, [user?.uid, cloudSpaceTimeChars]);
+
   // Sync user cloud storage footprint to user_storage_usage/{uid} whenever totals change
   useEffect(() => {
     if (!authReady || !user?.uid || !cloudRosterReady) return;
@@ -1677,7 +2219,10 @@ function WorkbenchApp() {
     }).then(setMyStorageUsage);
   }, [authReady, user?.uid, cloudRosterReady, liveCloudUsage]);
 
-  const handleSaveSpaceTimeToCloud = async (ch: SpaceTimeCharacter) => {
+  const handleSaveSpaceTimeToCloud = async (
+    ch: SpaceTimeCharacter,
+    opts?: { forceOverwrite?: boolean; saveAsNew?: boolean; targetTabId?: string }
+  ) => {
     if (!user?.uid) {
       showToast('Sign in with Google to save SpaceTime / TimeLords characters to the Cloud.');
       return;
@@ -1691,36 +2236,102 @@ function WorkbenchApp() {
       showToast(msg);
       return;
     }
+    const forceOverwrite = Boolean(opts?.forceOverwrite);
+    const saveAsNew = Boolean(opts?.saveAsNew);
+    const targetTab =
+      (opts?.targetTabId ? stCharTabs.find((t) => t.tabId === opts.targetTabId) : undefined) ||
+      stCharTabs.find((t) => t.tabId === activeStTab.tabId) ||
+      stCharTabs.find((t) => t.recordId === ch.id || t.character.id === ch.id);
     setStCloudSaving(true);
     try {
       const now = Date.now();
-      const existing = cloudSpaceTimeChars.find((r) => r.id === ch.id);
+      const targetId = saveAsNew ? makeSafeId('stchar') : ch.id || makeSafeId('stchar');
+      const outgoingChar: SpaceTimeCharacter = saveAsNew
+        ? {
+            ...ch,
+            id: targetId,
+            name: ch.name?.trim() ? `${ch.name.trim()} (Copy)` : 'Unnamed Operative (Copy)',
+          }
+        : { ...ch, id: targetId };
+      const existing = saveAsNew ? undefined : cloudSpaceTimeChars.find((r) => r.id === targetId);
+
+      // Guard against overwriting a newer save made on another device
+      if (!saveAsNew && !forceOverwrite && (existing || targetTab?.storage === 'cloud')) {
+        const remoteDoc = await getCloudCharacterRecord(user.uid, targetId);
+        if (remoteDoc && getPayloadSystem(remoteDoc.payloadJson) === 'spacetime') {
+          const remoteSig = computeCloudRecordSig(remoteDoc);
+          const isOwnLastSave = ownSavedCloudSigRef.current.get(targetId) === remoteSig;
+          const remoteIsNewer =
+            !isOwnLastSave &&
+            (!targetTab?.syncedUpdatedAtMs || remoteDoc.updatedAtMs > targetTab.syncedUpdatedAtMs + 2000);
+          if (remoteIsNewer) {
+            let contentDiffers = true;
+            try {
+              const remoteParsed = normalizeSpaceTimeCharacter(JSON.parse(remoteDoc.payloadJson || '{}'));
+              contentDiffers =
+                spaceTimeSyncFingerprint(remoteParsed) !== spaceTimeSyncFingerprint(outgoingChar);
+            } catch {
+              contentDiffers = true;
+            }
+            if (contentDiffers) {
+              setCloudSyncConflict({
+                system: 'spacetime',
+                tabId: targetTab?.tabId || activeStTab.tabId,
+                recordId: targetId,
+                localName: outgoingChar.name || 'Unnamed Operative',
+                cloudRecord: remoteDoc,
+                localUpdatedHintMs: targetTab?.syncedUpdatedAtMs,
+                pendingSpaceTimeChar: outgoingChar,
+              });
+              setStCloudSaveError(true);
+              setStCloudSaveStatus('Newer cloud version detected from another device — choose how to resolve.');
+              return;
+            }
+          }
+        }
+      }
+
       const rec: SavedSpaceTimeRecord = {
-        id: ch.id || makeSafeId('stchar'),
-        name: ch.name || 'Unnamed Operative',
-        background: ch.background || '',
-        age: ch.age || '',
-        folder: ch.folder || 'SpaceTime',
-        payloadJson: JSON.stringify(ch),
+        id: targetId,
+        name: outgoingChar.name || 'Unnamed Operative',
+        background: outgoingChar.background || '',
+        age: outgoingChar.age || '',
+        folder: outgoingChar.folder || 'SpaceTime',
+        payloadJson: JSON.stringify(outgoingChar),
         createdAtMs: existing?.createdAtMs || now,
         updatedAtMs: now,
       };
       const saved = await saveCloudSpaceTimeChar(user.uid, rec, Boolean(existing));
+      ownSavedCloudSigRef.current.set(saved.id, spaceTimeRecordToCloudSig(saved));
       setCloudSpaceTimeChars((prev) => {
         const idx = prev.findIndex((x) => x.id === saved.id);
         return idx >= 0 ? prev.map((x, i) => (i === idx ? saved : x)) : [saved, ...prev];
       });
       setStCharTabs((prev) =>
-        prev.map((t) =>
-          t.character.id === saved.id || t.recordId === saved.id
-            ? { ...t, recordId: saved.id, storage: 'cloud', dirty: false }
-            : t
-        )
+        prev.map((t) => {
+          const matchesTarget = saveAsNew
+            ? t.tabId === (targetTab?.tabId || activeStTab.tabId)
+            : t.character.id === saved.id || t.recordId === saved.id || t.tabId === targetTab?.tabId;
+          if (!matchesTarget) return t;
+          return {
+            ...t,
+            character: saveAsNew ? outgoingChar : { ...t.character, id: saved.id },
+            recordId: saved.id,
+            storage: 'cloud',
+            dirty: false,
+            syncedUpdatedAtMs: saved.updatedAtMs,
+            cloudUpdateAvailable: null,
+          };
+        })
       );
       const hhmm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setStCloudSaveError(false);
-      setStCloudSaveStatus(`Saved to Cloud ${hhmm}`);
-      showToast(`Saved "${saved.name}" to Firebase Cloud!`);
+      setStCloudSaveStatus(saveAsNew ? `Saved copy to Cloud ${hhmm}` : `Saved to Cloud ${hhmm}`);
+      showToast(
+        saveAsNew
+          ? `Saved new copy "${saved.name}" to Firebase Cloud!`
+          : `Saved "${saved.name}" to Firebase Cloud!`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save SpaceTime character to Cloud.';
       console.error('Failed saving SpaceTime character to cloud:', err);
@@ -1876,6 +2487,7 @@ function WorkbenchApp() {
   }, [workspaceMode, wizardOpen, isFullWidthForgeTab]);
 
   const allBuilds = useMemo(() => [...cloudBuilds, ...localBuilds], [cloudBuilds, localBuilds]);
+  allBuildsRef.current = allBuilds;
   const allMaps = useMemo(() => [...cloudMaps, ...localMaps], [cloudMaps, localMaps]);
   const allChars = useMemo(() => [...cloudChars, ...localChars], [cloudChars, localChars]);
   const allNpcEncounters = useMemo(
@@ -5799,7 +6411,12 @@ function WorkbenchApp() {
     showToast(`Loaded "${b.name}"${rawBugs.length > 0 ? ` (${rawBugs.length} attached bug${rawBugs.length === 1 ? '' : 's'})` : ''}.`);
   };
 
-  const handleSaveCharacter = async (tabId: string, mode: 'local' | 'cloud', saveAsNew = false) => {
+  const handleSaveCharacter = async (
+    tabId: string,
+    mode: 'local' | 'cloud',
+    saveAsNew = false,
+    forceOverwrite = false
+  ) => {
     const targetTab = charTabs.find((t) => t.tabId === tabId);
     if (!targetTab || targetTab.kind === 'shared') return;
     setCharSaving(true);
@@ -5835,8 +6452,44 @@ function WorkbenchApp() {
       if (mode === 'cloud') {
         if (!user) throw new Error('Sign in with Google first to save operatives to Cloud.');
         assertCanUploadToCloud();
-        const isExistingCloudDoc = !saveAsNew && cloudChars.some((c) => c.id === recId);
+        const isExistingCloudDoc = !saveAsNew && (cloudChars.some((c) => c.id === recId) || targetTab.storage === 'cloud');
+
+        // Pre-save conflict check: verify server hasn't received a newer save from another device
+        if (!saveAsNew && !forceOverwrite && isExistingCloudDoc) {
+          const remoteDoc = await getCloudCharacterRecord(user.uid, recId);
+          if (remoteDoc && getPayloadSystem(remoteDoc.payloadJson) === 'corps') {
+            const remoteSig = computeCloudRecordSig(remoteDoc);
+            const isOwnLastSave = ownSavedCloudSigRef.current.get(recId) === remoteSig;
+            const remoteIsNewer =
+              !isOwnLastSave &&
+              (!targetTab.syncedUpdatedAtMs || remoteDoc.updatedAtMs > targetTab.syncedUpdatedAtMs + 2000);
+            if (remoteIsNewer) {
+              let contentDiffers = true;
+              try {
+                const remoteParsed = parseCorpsRecordToCharacter(remoteDoc, allBuilds);
+                contentDiffers = corpsSyncFingerprint(remoteParsed) !== corpsSyncFingerprint(charPayload);
+              } catch {
+                contentDiffers = true;
+              }
+              if (contentDiffers) {
+                setCloudSyncConflict({
+                  system: 'corps',
+                  tabId,
+                  recordId: recId,
+                  localName: charPayload.name.trim() || 'Unnamed Operative',
+                  cloudRecord: remoteDoc,
+                  localUpdatedHintMs: targetTab.syncedUpdatedAtMs,
+                });
+                setCharSaveError(true);
+                setCharSaveStatus('Newer cloud version detected from another device — choose how to resolve.');
+                return;
+              }
+            }
+          }
+        }
+
         const saved = await saveCloudCharacter(user.uid, rec, isExistingCloudDoc);
+        ownSavedCloudSigRef.current.set(saved.id, computeCloudRecordSig(saved));
         setCloudChars((prev) =>
           prev.some((c) => c.id === saved.id)
             ? prev.map((c) => (c.id === saved.id ? saved : c))
@@ -5853,6 +6506,8 @@ function WorkbenchApp() {
               recordId: saved.id,
               storage: 'cloud',
               dirty: editedDuringSave,
+              syncedUpdatedAtMs: saved.updatedAtMs,
+              cloudUpdateAvailable: null,
             };
           })
         );
@@ -5943,13 +6598,23 @@ function WorkbenchApp() {
         },
         alreadyInCloud
       );
+      ownSavedCloudSigRef.current.set(saved.id, computeCloudRecordSig(saved));
       setCloudChars((prev) =>
         prev.some((c) => c.id === saved.id)
           ? prev.map((c) => (c.id === saved.id ? saved : c))
           : [saved, ...prev]
       );
       setCharTabs((prev) =>
-        prev.map((t) => (t.kind === 'own' && t.recordId === rec.id ? { ...t, storage: 'cloud' } : t))
+        prev.map((t) =>
+          t.kind === 'own' && t.recordId === rec.id
+            ? {
+                ...t,
+                storage: 'cloud',
+                syncedUpdatedAtMs: saved.updatedAtMs,
+                cloudUpdateAvailable: null,
+              }
+            : t
+        )
       );
       const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
       if (myCharShares.length > 0 || joinedPartyCodes.length > 0) {
@@ -5988,7 +6653,15 @@ function WorkbenchApp() {
       if (alreadyOpen) {
         setActiveCharTabId(alreadyOpen.tabId);
         setWorkspaceMode('character');
-        setCharSaveStatus(`Switched to open tab "${rec.name}".`);
+        const shouldRefreshFromNewerCloud =
+          rec.storage === 'cloud' &&
+          !alreadyOpen.dirty &&
+          (!alreadyOpen.syncedUpdatedAtMs || rec.updatedAtMs > alreadyOpen.syncedUpdatedAtMs);
+        if (shouldRefreshFromNewerCloud) {
+          applyCloudCorpsRecordToTab(alreadyOpen.tabId, rec, `Refreshed "${rec.name}" from Cloud.`);
+        } else {
+          setCharSaveStatus(`Switched to open tab "${rec.name}".`);
+        }
         const hasMissingMedia =
           alreadyOpen.character.photos.some((p) => !isRenderableMediaUrl(p.imageData)) ||
           (!alreadyOpen.dirty && alreadyOpen.character.photos.length === 0 && rec.payloadJson.includes('"photos"'));
@@ -6038,76 +6711,7 @@ function WorkbenchApp() {
         return;
       }
 
-      const parsed = JSON.parse(rec.payloadJson) as Partial<CorpsCharacter>;
-      const base = makeDefaultCharacter();
-      const loadedHitLocs = { ...base.hitLocs };
-      if (parsed.hitLocs) {
-        for (const k of Object.keys(base.hitLocs) as (keyof typeof base.hitLocs)[]) {
-          const rawLoc = parsed.hitLocs[k];
-          if (rawLoc) {
-            loadedHitLocs[k] = {
-              ...base.hitLocs[k],
-              ...rawLoc,
-              modSoak: rawLoc.modSoak !== undefined ? rawLoc.modSoak : (rawLoc.manualArmor || 0),
-              modBt: rawLoc.modBt !== undefined ? rawLoc.modBt : 0,
-            };
-          }
-        }
-      }
-      const loaded: CorpsCharacter = {
-        ...base,
-        ...parsed,
-        id: rec.id,
-        folder: sanitizeCharFolder(rec.folder || parsed.folder),
-        presencePrivacy: sanitizePresencePrivacy(rec.presencePrivacy || parsed.presencePrivacy),
-        sizeLevel: Number.isFinite(Number(parsed.sizeLevel))
-          ? Math.round(Number(parsed.sizeLevel))
-          : 0,
-        agingConfig: parsed.agingConfig ? resolveAgingConfig(parsed.agingConfig) : undefined,
-        locked: Boolean(parsed.locked),
-        attrs: { ...base.attrs, ...(parsed.attrs || {}) },
-        attrCostMods: { ...base.attrCostMods, ...(parsed.attrCostMods || {}) },
-        hitLocs: loadedHitLocs,
-        bankMultiplier: Number.isFinite(Number(parsed.bankMultiplier)) ? Number(parsed.bankMultiplier) : 1,
-        customStats: Array.isArray(parsed.customStats)
-          ? parsed.customStats.map((x) => String(x || ''))
-          : base.customStats,
-        injuries: Array.isArray(parsed.injuries) ? parsed.injuries : base.injuries,
-        advDisads: Array.isArray(parsed.advDisads)
-          ? parsed.advDisads.map((a) => ({ ...a, note: typeof a.note === 'string' ? a.note : '' }))
-          : base.advDisads,
-        skills: Array.isArray(parsed.skills)
-          ? parsed.skills.map((sk) => ({
-              ...sk,
-              isFree: Boolean(sk.isFree),
-              familiarity: Boolean(sk.familiarity),
-              costMultMode: normalizeTraitCostMod(sk.costMultMode),
-              secondary: Array.isArray(sk.secondary) ? sk.secondary : [],
-            }))
-          : base.skills,
-        journal: Array.isArray(parsed.journal) ? parsed.journal : base.journal,
-        bleedingWounds: Array.isArray(parsed.bleedingWounds) ? parsed.bleedingWounds : [],
-        companions: Array.isArray(parsed.companions) ? parsed.companions : [],
-        equipment: Array.isArray(parsed.equipment)
-          ? sanitizeEquipmentAmmo(
-              parsed.equipment.map((it) => ({
-                ...it,
-                chargeTo: it.chargeTo || 'free',
-                monthlyCostCr: Number.isFinite(Number(it.monthlyCostCr)) ? Number(it.monthlyCostCr) : 0,
-                chargeMonthlyTo: it.chargeMonthlyTo === 'income' ? 'income' : 'none',
-                soak: resolveArmorSoak(it),
-                bt: it.bt !== undefined ? it.bt : 0,
-                weaponAv: Number.isFinite(Number(it.weaponAv)) ? Number(it.weaponAv) : 0,
-              })),
-              allBuilds
-            )
-          : base.equipment,
-        photos: Array.isArray(parsed.photos) ? parsed.photos : base.photos,
-        activePhotoIdx:
-          Number.isFinite(Number(parsed.activePhotoIdx)) && Array.isArray(parsed.photos) && parsed.photos.length > 0
-            ? Math.max(0, Math.min(Math.round(Number(parsed.activePhotoIdx)), parsed.photos.length - 1))
-            : 0,
-      };
+      const loaded = parseCorpsRecordToCharacter(rec, allBuilds);
       suppressEditMarkRef.current = true;
       lastCharEditAtRef.current = 0;
 
@@ -6118,6 +6722,7 @@ function WorkbenchApp() {
         !charTabs[0].recordId &&
         !charTabs[0].character.name.trim();
 
+      const syncedTs = rec.storage === 'cloud' ? rec.updatedAtMs : undefined;
       let openedTabId: string;
       if (isSinglePristineBlank) {
         openedTabId = charTabs[0].tabId;
@@ -6130,6 +6735,8 @@ function WorkbenchApp() {
             storage: rec.storage,
             dirty: false,
             locked: Boolean(loaded.locked),
+            syncedUpdatedAtMs: syncedTs,
+            cloudUpdateAvailable: null,
           },
         ]);
         setActiveCharTabId(openedTabId);
@@ -6145,6 +6752,8 @@ function WorkbenchApp() {
             storage: rec.storage,
             dirty: false,
             locked: Boolean(loaded.locked),
+            syncedUpdatedAtMs: syncedTs,
+            cloudUpdateAvailable: null,
           },
         ]);
         setActiveCharTabId(openedTabId);
@@ -6720,11 +7329,6 @@ function WorkbenchApp() {
     return 'Weaponry (p. 111)';
   }, [tab, sysSub]);
 
-  const discordText = useMemo(
-    () => formatExportText(displayResult, discordFormat),
-    [displayResult, discordFormat]
-  );
-
   const debugText = useMemo(
     () =>
       formatDebugSnapshot({
@@ -6740,6 +7344,65 @@ function WorkbenchApp() {
     () => formatRealisticPlainText(activeResult),
     [activeResult]
   );
+
+  const forgeCopyOptions = useMemo<ForgeCopyOption[]>(
+    () => [
+      {
+        id: 'code_full',
+        label: 'Full Spec (Code)',
+        desc: 'Complete technical & game specification inside a monospace Discord code block.',
+        getText: () => formatExportText(displayResult, 'code_full'),
+      },
+      {
+        id: 'corps_only',
+        label: 'CORPS Stats',
+        desc: 'CORPS 2nd Ed combat & game stats only (DV, RM, ROF, AV, Size Mod, Cost).',
+        getText: () => formatExportText(displayResult, 'corps_only'),
+      },
+      {
+        id: 'g3_only',
+        label: '3G3 / Technical',
+        desc: 'Guns! Guns! Guns! / VDS technical engineering specs only.',
+        getText: () => formatExportText(displayResult, 'g3_only'),
+      },
+      {
+        id: 'realistic_plain',
+        label: 'Base / Real Specs',
+        desc: 'Plain physical dimensions, mass, ballistics & real-world performance (no RPG game stats).',
+        getText: () => realisticText,
+      },
+      {
+        id: 'timelords',
+        label: 'TimeLords / ST',
+        desc: 'Converted TimeLords / SpaceTime (3G3) stat block.',
+        getText: () => formatExportText(displayResult, 'timelords'),
+      },
+      {
+        id: 'fancy_md',
+        label: 'Fancy Markdown',
+        desc: 'Rich Discord markdown headers and bulleted sections.',
+        getText: () => formatExportText(displayResult, 'fancy_md'),
+      },
+      {
+        id: 'compact',
+        label: 'Compact Card',
+        desc: 'Short summary card for quick campaign chat pasting.',
+        getText: () => formatExportText(displayResult, 'compact'),
+      },
+      {
+        id: 'debug_json',
+        label: 'Debug JSON',
+        desc: 'Full JSON inputs, intermediate formulas, and computed outputs for troubleshooting.',
+        getText: () => debugText,
+      },
+    ],
+    [displayResult, realisticText, debugText]
+  );
+
+  const openForgeCopyModal = (initialMode?: string) => {
+    if (initialMode) setForgeCopyOptionId(initialMode);
+    setForgeCopyModalOpen(true);
+  };
 
   const rows: OutputRow[] = displayResult?.rows || [];
   const outliers: string[] = displayResult?.outliers || [];
@@ -6759,38 +7422,6 @@ function WorkbenchApp() {
     }
     return 'Specs';
   }, [tab, vehicleResult, weaponResult, rows]);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(discordText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      setShowText(true);
-    }
-  };
-
-  const handleCopyDebug = async () => {
-    try {
-      await navigator.clipboard.writeText(debugText);
-      setDebugCopied(true);
-      setTimeout(() => setDebugCopied(false), 1800);
-    } catch {
-      setShowText(true);
-    }
-  };
-
-  const handleCopyRealistic = async () => {
-    try {
-      await navigator.clipboard.writeText(realisticText);
-      setRealCopied(true);
-      showToast('Copied realistic physical specs (plain text, no game stats).');
-      setTimeout(() => setRealCopied(false), 1800);
-    } catch {
-      setDiscordFormat('realistic_plain');
-      setShowText(true);
-    }
-  };
 
   const handleReset = () => {
     if (tab === 'conventional') setConv(DEFAULT_CONV);
@@ -7030,29 +7661,16 @@ function WorkbenchApp() {
               {dark ? 'Light' : 'Dark'}
             </button>
 
-            {workspaceMode === 'forge' && (
-              <div className="flex items-stretch">
-                <select
-                  aria-label="Discord export format"
-                  value={discordFormat}
-                  onChange={(e) => setDiscordFormat(e.target.value as DiscordFormatMode)}
-                  className="hidden xl:block px-2 py-1.5 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] border-r-0 text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)] max-w-[145px]"
-                >
-                  {DISCORD_FORMAT_OPTS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleCopy}
-                  className="px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity flex items-center gap-1.5 cursor-pointer touch-manipulation"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copied ? 'Copied' : 'Copy Discord'}
-                </button>
-              </div>
+            {workspaceMode === 'forge' && !isFullWidthForgeTab && (
+              <button
+                type="button"
+                onClick={() => openForgeCopyModal()}
+                title="Open Copy / Export popup (CORPS, 3G3, Base Specs, TimeLords, Markdown, Compact, Debug JSON)"
+                className="px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity flex items-center gap-1.5 cursor-pointer touch-manipulation"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy / Export
+              </button>
             )}
 
             {/* Top-Right Hamburger Button (toggles collapsible Right Sidebar to remembered panel) */}
@@ -7269,7 +7887,60 @@ function WorkbenchApp() {
             ownerUid={user?.uid}
           />
         ) : workspaceMode === 'character' ? (
-          <CharacterSheetView
+          <>
+            {activeCharTab.kind === 'own' &&
+              activeCharTab.cloudUpdateAvailable &&
+              activeCharTab.recordId && (
+                <div className="mb-3 rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Cloud className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="text-[var(--ink)]">
+                      Newer cloud save for{' '}
+                      <strong className="font-semibold">{activeCharTab.cloudUpdateAvailable.name}</strong>{' '}
+                      from another device (
+                      {new Date(activeCharTab.cloudUpdateAvailable.updatedAtMs).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      ). You have unsaved edits on this device.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const latest = cloudChars.find((c) => c.id === activeCharTab.recordId);
+                        if (latest) {
+                          applyCloudCorpsRecordToTab(
+                            activeCharTab.tabId,
+                            latest,
+                            `Pulled newer cloud save for "${latest.name}".`
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-white font-semibold hover:opacity-90 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Pull Newer Cloud Version
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCharTabs((prev) =>
+                          prev.map((t) =>
+                            t.tabId === activeCharTab.tabId ? { ...t, cloudUpdateAvailable: null } : t
+                          )
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border)] bg-[var(--bg-card)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+            <CharacterSheetView
             character={character}
             setCharacter={setCharacter}
             charTabs={charTabs}
@@ -7365,7 +8036,15 @@ function WorkbenchApp() {
                   { ...existingCloud, payloadJson: JSON.stringify(updated), updatedAtMs: Date.now() },
                   true
                 );
+                ownSavedCloudSigRef.current.set(saved.id, computeCloudRecordSig(saved));
                 setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+                setCharTabs((prev) =>
+                  prev.map((t) =>
+                    t.kind === 'own' && (t.recordId === recordId || t.character.id === recordId)
+                      ? { ...t, syncedUpdatedAtMs: saved.updatedAtMs, cloudUpdateAvailable: null }
+                      : t
+                  )
+                );
               } else {
                 const existingLocal = localChars.find((c) => c.id === recordId);
                 if (existingLocal) {
@@ -7439,8 +8118,61 @@ function WorkbenchApp() {
             dossierViewers={dossierViewers}
             wideSidebarPinned={sidebarOpen && sidebarSticky && sidebarWide}
           />
+          </>
         ) : workspaceMode === 'spacetime' ? (
-          <SpaceTimeSheetView
+          <>
+            {activeStTab.cloudUpdateAvailable && (activeStTab.recordId || activeStTab.character.id) && (
+              <div className="mb-3 rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cloud className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="text-[var(--ink)]">
+                    Newer cloud save for{' '}
+                    <strong className="font-semibold">{activeStTab.cloudUpdateAvailable.name}</strong>{' '}
+                    from another device (
+                    {new Date(activeStTab.cloudUpdateAvailable.updatedAtMs).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                    ). You have unsaved edits on this device.
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const recId = activeStTab.recordId || activeStTab.character.id;
+                      const latest = cloudSpaceTimeChars.find((c) => c.id === recId);
+                      if (latest) {
+                        applyCloudSpaceTimeRecordToTab(
+                          activeStTab.tabId,
+                          latest,
+                          `Pulled newer cloud save for "${latest.name}".`
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-white font-semibold hover:opacity-90 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Pull Newer Cloud Version
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStCharTabs((prev) =>
+                        prev.map((t) =>
+                          t.tabId === activeStTab.tabId ? { ...t, cloudUpdateAvailable: null } : t
+                        )
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border)] bg-[var(--bg-card)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+            <SpaceTimeSheetView
             character={spaceTimeChar}
             onChangeCharacter={setSpaceTimeChar}
             stTabs={stCharTabs}
@@ -7521,6 +8253,7 @@ function WorkbenchApp() {
             }}
             onNotify={showToast}
           />
+          </>
         ) : workspaceMode === 'conversions' ? (
           <ConversionsView
             activeCorpsChar={character}
@@ -8027,43 +8760,14 @@ function WorkbenchApp() {
                   <MapPin className="w-3.5 h-3.5 text-[var(--ok)]" />
                   Map
                 </button>
-                <select
-                  aria-label="Discord export format"
-                  value={discordFormat}
-                  onChange={(e) => setDiscordFormat(e.target.value as DiscordFormatMode)}
-                  className="xl:hidden flex-1 min-w-[130px] px-2 py-1 text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] focus:outline-none focus:border-[var(--accent)]"
-                >
-                  {DISCORD_FORMAT_OPTS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
-                  onClick={handleCopyRealistic}
-                  title="Copy plain-text real-world physical specs (dimensions, weights, energy, performance — no game stats)"
-                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
+                  onClick={() => openForgeCopyModal()}
+                  title="Open Copy / Export window to copy CORPS, 3G3, Base/Real Specs, TimeLords, Markdown, Compact, or Debug JSON"
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
                 >
-                  {realCopied ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <ClipboardList className="w-3.5 h-3.5" />}
-                  {realCopied ? 'Copied' : 'Real Specs'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyDebug}
-                  title="Copy full JSON inputs, intermediate formulas, and outputs to paste for debugging"
-                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
-                >
-                  {debugCopied ? <Check className="w-3.5 h-3.5 text-[var(--accent)]" /> : <Bug className="w-3.5 h-3.5" />}
-                  {debugCopied ? 'Copied' : 'Debug'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowText((s) => !s)}
-                  className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer touch-manipulation"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  {showText ? 'Hide Text' : 'Text'}
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy / Export
                 </button>
                 <button
                   type="button"
@@ -8077,46 +8781,6 @@ function WorkbenchApp() {
             )}
           </div>
         </div>
-
-        {/* Collapsible Discord Plain Text Export */}
-        {showText && !isFullWidthForgeTab && (
-          <div className="mb-4 border border-[var(--border-line)] bg-[var(--bg-well)] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] mb-1.5">
-              <span>
-                Export Preview ({DISCORD_FORMAT_OPTS.find((o) => o.id === discordFormat)?.label})
-              </span>
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleCopyRealistic}
-                  className="text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer"
-                >
-                  {realCopied ? 'Real specs copied' : 'Copy Real Specs (Plain Text)'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyDebug}
-                  className="text-[var(--ink-main)] hover:text-[var(--accent)] hover:underline cursor-pointer"
-                >
-                  {debugCopied ? 'Debug JSON copied' : 'Copy Debug JSON'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopy}
-                  className="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
-                >
-                  {copied ? 'Copied to clipboard' : 'Copy formatted text'}
-                </button>
-              </div>
-            </div>
-            <textarea
-              readOnly
-              value={discordText}
-              onFocus={(e) => e.currentTarget.select()}
-              className="w-full h-48 p-2 font-mono-num text-xs bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-main)] resize-y"
-            />
-          </div>
-        )}
 
         {/* Saved Library & Live Shared Campaign View */}
         {tab === 'library' && (
@@ -8434,17 +9098,10 @@ function WorkbenchApp() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(tlCard.copyText);
-                              showToast('Copied TimeLords / SpaceTime stat block!');
-                            } catch {
-                              showToast('Clipboard copy unavailable.');
-                            }
-                          }}
+                          onClick={() => openForgeCopyModal('timelords')}
                           className="px-2.5 py-1 text-xs font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer"
                         >
-                          Copy TL Stats
+                          Copy / Export
                         </button>
                         <button
                           type="button"
@@ -9102,15 +9759,148 @@ function WorkbenchApp() {
 
           <button
             type="button"
-            onClick={handleCopy}
-            aria-label="Copy formatted Discord output"
+            onClick={() => openForgeCopyModal()}
+            aria-label="Open Copy and Export options"
             className="px-4 flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--accent)] active:bg-[var(--bg-hover)] cursor-pointer touch-manipulation whitespace-nowrap"
           >
-            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            <Copy className="w-4 h-4" />
+            <span>Copy</span>
           </button>
         </div>
       </div>
+      )}
+      <ForgeCopyModal
+        open={forgeCopyModalOpen}
+        onClose={() => setForgeCopyModalOpen(false)}
+        title={currentBuildMeta.title || displayResult?.title || 'Forge Specification'}
+        options={forgeCopyOptions}
+        selectedOptionId={forgeCopyOptionId}
+        onSelectOptionId={setForgeCopyOptionId}
+        onNotify={showToast}
+      />
+      {cloudSyncConflict && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          {...backdropDismissProps(() => setCloudSyncConflict(null))}
+        >
+          <div
+            className="w-full max-w-lg rounded-md border border-[var(--border)] bg-[var(--bg-card)] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border)] bg-amber-500/10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <h3 className="text-sm font-bold text-[var(--ink)] truncate">
+                  Newer Cloud Save Found on Another Device
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudSyncConflict(null)}
+                aria-label="Close sync conflict dialog"
+                className="p-1 rounded text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-[var(--ink)]">
+              <p className="leading-relaxed">
+                <strong className="font-semibold">&ldquo;{cloudSyncConflict.localName}&rdquo;</strong> was updated
+                in the Cloud from another device at{' '}
+                <strong className="font-mono-num">
+                  {new Date(cloudSyncConflict.cloudRecord.updatedAtMs).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </strong>
+                . Saving this device&rsquo;s older copy right now would overwrite and roll back those changes.
+              </p>
+              <p className="text-[var(--ink-muted)] leading-relaxed">
+                Choose whether to pull the newer cloud version, keep both by saving this device&rsquo;s edits as a
+                separate copy, or overwrite the cloud anyway.
+              </p>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const conflict = cloudSyncConflict;
+                    setCloudSyncConflict(null);
+                    if (conflict.system === 'corps') {
+                      setCloudChars((prev) =>
+                        prev.some((c) => c.id === conflict.cloudRecord.id)
+                          ? prev.map((c) => (c.id === conflict.cloudRecord.id ? conflict.cloudRecord : c))
+                          : [conflict.cloudRecord, ...prev]
+                      );
+                      applyCloudCorpsRecordToTab(
+                        conflict.tabId,
+                        conflict.cloudRecord,
+                        `Loaded newer cloud save for "${conflict.cloudRecord.name}".`
+                      );
+                    } else {
+                      const stRec = toSpaceTimeRecordFromCloud(conflict.cloudRecord);
+                      setCloudSpaceTimeChars((prev) =>
+                        prev.some((c) => c.id === stRec.id)
+                          ? prev.map((c) => (c.id === stRec.id ? stRec : c))
+                          : [stRec, ...prev]
+                      );
+                      applyCloudSpaceTimeRecordToTab(
+                        conflict.tabId,
+                        stRec,
+                        `Loaded newer cloud save for "${stRec.name}".`
+                      );
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded bg-[var(--accent)] text-white font-semibold hover:opacity-90 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Load Newer Cloud Version (Recommended)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const conflict = cloudSyncConflict;
+                    setCloudSyncConflict(null);
+                    if (conflict.system === 'corps') {
+                      void handleSaveCharacter(conflict.tabId, 'cloud', true, true);
+                    } else if (conflict.pendingSpaceTimeChar) {
+                      void handleSaveSpaceTimeToCloud(conflict.pendingSpaceTimeChar, {
+                        saveAsNew: true,
+                        forceOverwrite: true,
+                        targetTabId: conflict.tabId,
+                      });
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink)] font-semibold hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  Save This Device&rsquo;s Edits as a New Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const conflict = cloudSyncConflict;
+                    setCloudSyncConflict(null);
+                    if (conflict.system === 'corps') {
+                      void handleSaveCharacter(conflict.tabId, 'cloud', false, true);
+                    } else if (conflict.pendingSpaceTimeChar) {
+                      void handleSaveSpaceTimeToCloud(conflict.pendingSpaceTimeChar, {
+                        forceOverwrite: true,
+                        targetTabId: conflict.tabId,
+                      });
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded border border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300 font-semibold hover:bg-red-500/20 cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Overwrite Cloud Anyway
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
       <OfflineIndicator />
     </div>

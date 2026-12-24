@@ -34,7 +34,9 @@ import {
   calcTrainingAndAdvancement,
   corpsRollTarget,
   getCharacterSkillOptions,
+  isWinterClothingItem,
   parseBaseDvFromSummary,
+  resolveItemTechLevel,
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import { CompactNumInput } from './FormFields';
@@ -79,6 +81,7 @@ export interface FieldCalcInputs {
   envArmorCovOverride: 'auto' | 'none' | 'torso' | 'partial' | 'full';
   envWinterClothing: boolean;
   envWinterTl: number;
+  envWinterTlOverride?: number | null;
   htsHotHumid: boolean;
   htsResting: boolean;
   htsHoursAwake: number;
@@ -151,7 +154,8 @@ export function makeDefaultFieldCalcInputs(): FieldCalcInputs {
     envWet: false,
     envArmorCovOverride: 'auto',
     envWinterClothing: false,
-    envWinterTl: 11,
+    envWinterTl: 10,
+    envWinterTlOverride: null,
     htsHotHumid: false,
     htsResting: false,
     htsHoursAwake: 16,
@@ -206,18 +210,20 @@ export function computeAllFieldCalcs(
   const wornCov = derived.wornCoverage;
   const maxArmorBt = Math.max(torsoBt, headBt, armBt, legBt);
   let autoCov: 'none' | 'torso' | 'partial' | 'full' = 'none';
-  if (wornCov && wornCov.armorCoverageFrac > 0) {
+  if (wornCov && wornCov.armorCoverageTier !== 'none') {
     autoCov = wornCov.armorCoverageTier;
   } else if (maxArmorBt > 0) {
-    if (torsoBt > 0 && armBt > 0 && legBt > 0) autoCov = 'full';
+    if (torsoBt > 0 && headBt > 0 && armBt > 0 && legBt > 0) autoCov = 'full';
     else if (torsoBt > 0 && (headBt > 0 || armBt > 0 || legBt > 0)) autoCov = 'partial';
     else autoCov = 'torso';
   }
   const armorCoverage = inp.envArmorCovOverride === 'auto' ? autoCov : inp.envArmorCovOverride;
+  const covTierMultStr = (t: 'none' | 'torso' | 'partial' | 'full') =>
+    t === 'full' ? '×3' : t === 'partial' ? '×2' : t === 'torso' ? '×1' : '×0';
   const armorCoverageLabel =
     wornCov && wornCov.armorCoverageFrac > 0
-      ? wornCov.armorCoverageLabel
-      : autoCov;
+      ? `${wornCov.armorCoverageLabel} · ${covTierMultStr(autoCov)}`
+      : `${autoCov === 'none' ? 'None' : autoCov} · ${covTierMultStr(autoCov)}`;
 
   // Resolve selected equipment weapon & character skill automatically if bound
   const selectedWeapon: CharEquipmentItem | undefined =
@@ -273,7 +279,10 @@ export function computeAllFieldCalcs(
   });
 
   // Auto-detect worn/carried armor, winter clothing, civilian clothing, blankets, and climate suits
-  const activeGear = (character.equipment || []).filter((it) => it.equipped && it.readiness !== 'stowed' && it.slot !== 'stowed');
+  const campaignTl = Math.max(1, Number(character.campaignTl) || 10);
+  const activeGear = (character.equipment || []).filter(
+    (it) => it.equipped && it.readiness !== 'stowed' && it.slot !== 'stowed' && !it.containerId
+  );
   let detectedWinter = false;
   let detectedWinterTl = 0;
   let detectedClimateLvl = 0;
@@ -283,24 +292,27 @@ export function computeAllFieldCalcs(
 
   for (const it of activeGear) {
     const nm = `${it.name || ''} ${it.notes || ''}`.toLowerCase();
-    const isWinterItem =
-      Boolean(it.winterClothing) ||
-      /\b(winter|arctic|parka|cold[\s-]?weather|thermal suit|insulated coat|snowsuit)\b/.test(nm);
-    const isCommonCloth =
-      Boolean(it.clothingLayer) ||
-      /\b(clothing|clothes|jacket|coat|sweater|uniform|fatigues|hoodie|blanket|sleeping bag)\b/.test(nm);
+    const isWinterItem = isWinterClothingItem(it);
+    const hasArmorProtection =
+      (Number(it.bt) || 0) > 0 ||
+      (Number(it.soak) || 0) > 0 ||
+      Boolean(it.locArmor && Object.values(it.locArmor).some((z) => (Number(z?.bt) || 0) > 0 || (Number(z?.soak) || 0) > 0));
+    const isUnarmoredCloth =
+      !hasArmorProtection &&
+      (Boolean(it.clothingLayer) || /\b(blanket|sleeping bag|thermal underwear|heavy clothes)\b/.test(nm));
+
     if (isWinterItem) {
       detectedWinter = true;
-      const itemTl = Number(it.winterTl || it.sourceBuildSnapshot?.tl || 11);
+      const itemTl = resolveItemTechLevel(it, campaignTl);
       detectedWinterTl = Math.max(detectedWinterTl, itemTl);
-      detectedGearTags.push(`${it.name} (Winter TL${itemTl})`);
-    } else if (isCommonCloth) {
-      const shift = typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) ? it.thermalShiftC : 2;
-      detectedClothingWarmthC = Math.max(detectedClothingWarmthC, shift);
-      detectedGearTags.push(`${it.name} (+${shift}°C)`);
+      const itemBt = Math.max(1, Number(it.bt) || 0);
+      detectedGearTags.push(`${it.name} (Winter TL${itemTl} · B.T. ${itemBt})`);
     } else if (typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) && it.thermalShiftC !== 0) {
       detectedClothingWarmthC += it.thermalShiftC;
       detectedGearTags.push(`${it.name} (${it.thermalShiftC > 0 ? '+' : ''}${it.thermalShiftC}°C)`);
+    } else if (isUnarmoredCloth) {
+      detectedClothingWarmthC = Math.max(detectedClothingWarmthC, 1);
+      detectedGearTags.push(`${it.name} (+1°C)`);
     }
     const cLvl = Math.max(0, Math.min(3, Math.round(Number(it.climateLvl || 0))));
     if (cLvl > detectedClimateLvl) {
@@ -312,24 +324,71 @@ export function computeAllFieldCalcs(
     }
   }
 
-  const effectiveWinterClothing = inp.envWinterClothing || detectedWinter;
-  const effectiveWinterTl = inp.envWinterClothing ? inp.envWinterTl : detectedWinterTl || inp.envWinterTl;
-  const exactArmorFrac =
-    inp.envArmorCovOverride === 'auto' && wornCov && wornCov.armorCoverageFrac > 0
-      ? wornCov.armorCoverageFrac
-      : undefined;
+  // Separate non-winter armor from winter clothing so winter coats are NEVER double-counted!
+  // Selecting Armor Cov: "None (×0)" clears both worn armor AND auto-detected winter coat warmth
+  // (manual "Winter Insulation" checkbox can still be ticked independently).
+  const isOverrideNone = inp.envArmorCovOverride === 'none';
+  const manualOverrideTier: 'torso' | 'partial' | 'full' | null =
+    inp.envArmorCovOverride === 'torso' ||
+    inp.envArmorCovOverride === 'partial' ||
+    inp.envArmorCovOverride === 'full'
+      ? inp.envArmorCovOverride
+      : null;
+
+  const autoNonWinterTier = wornCov ? wornCov.nonWinterArmorTier : 'none';
+  const autoNonWinterBt = wornCov ? wornCov.nonWinterArmorBt : 0;
+  const autoWinterTier = wornCov ? wornCov.winterCoverageTier : detectedWinter ? 'partial' : 'none';
+  const autoWinterBt = wornCov && wornCov.winterBt > 0 ? wornCov.winterBt : 1;
+
+  const effectiveArmorCoverage: 'none' | 'torso' | 'partial' | 'full' = isOverrideNone
+    ? 'none'
+    : manualOverrideTier
+      ? autoNonWinterBt > 0
+        ? manualOverrideTier
+        : !detectedWinter && !inp.envWinterClothing && maxArmorBt > 0
+          ? manualOverrideTier
+          : 'none'
+      : autoNonWinterTier;
+
   const effectiveArmorBt =
-    exactArmorFrac !== undefined && wornCov && wornCov.weightedArmorBt > 0
-      ? wornCov.weightedArmorBt
-      : maxArmorBt;
-  const exactClothingFrac =
-    !inp.envWinterClothing && wornCov
-      ? effectiveWinterClothing && wornCov.winterCoverageFrac > 0
-        ? wornCov.winterCoverageFrac
-        : wornCov.clothingCoverageFrac > 0
-          ? wornCov.clothingCoverageFrac
-          : undefined
-      : undefined;
+    effectiveArmorCoverage === 'none'
+      ? 0
+      : autoNonWinterBt > 0
+        ? autoNonWinterBt
+        : !detectedWinter && !inp.envWinterClothing
+          ? maxArmorBt
+          : 0;
+
+  const autoWinterTl = detectedWinterTl || campaignTl;
+  const hasWinterTlOverride =
+    typeof inp.envWinterTlOverride === 'number' &&
+    Number.isFinite(inp.envWinterTlOverride) &&
+    inp.envWinterTlOverride > 0;
+  const effectiveWinterClothing = inp.envWinterClothing || (detectedWinter && !isOverrideNone);
+  const effectiveWinterTl = hasWinterTlOverride
+    ? inp.envWinterTlOverride!
+    : inp.envWinterClothing
+      ? inp.envWinterTl
+      : autoWinterTl;
+  const effectiveWinterCoverage: 'none' | 'torso' | 'partial' | 'full' = !effectiveWinterClothing
+    ? 'none'
+    : manualOverrideTier
+      ? manualOverrideTier
+      : isOverrideNone
+        ? inp.envWinterClothing
+          ? 'torso'
+          : 'none'
+        : autoWinterTier !== 'none'
+          ? autoWinterTier
+          : 'partial';
+  const effectiveWinterBt = !effectiveWinterClothing
+    ? 0
+    : detectedWinter && !isOverrideNone
+      ? autoWinterBt
+      : 1;
+
+  const displayGearBt =
+    wornCov && wornCov.weightedArmorBt > 0 ? wornCov.weightedArmorBt : maxArmorBt;
 
   const tempResult = calcFeltTemperature({
     ambientC: inp.envAmbientC,
@@ -337,14 +396,14 @@ export function computeAllFieldCalcs(
     windMs: inp.envWindMs,
     wet: inp.envWet,
     armorBt: effectiveArmorBt,
-    armorCoverage,
-    armorCoverageFrac: exactArmorFrac,
+    armorCoverage: effectiveArmorCoverage,
     winterClothing: effectiveWinterClothing,
     winterTl: effectiveWinterTl,
-    clothingCoverageFrac: exactClothingFrac,
-    clothingWarmthC: detectedClothingWarmthC,
-    climateControlC: detectedClimateLvl * 20,
-    sealedSuit: detectedSealed,
+    winterBt: effectiveWinterBt,
+    winterCoverage: effectiveWinterCoverage,
+    clothingWarmthC: isOverrideNone ? 0 : detectedClothingWarmthC,
+    climateControlC: isOverrideNone ? 0 : detectedClimateLvl * 20,
+    sealedSuit: isOverrideNone ? false : detectedSealed,
   });
 
   const htsResult = calcHungerThirstSleep({
@@ -371,6 +430,7 @@ export function computeAllFieldCalcs(
     encumbranceLevels: encLevels,
     pressure: inp.exPressure,
     tempExertionMod: activeTempMod,
+    forceMinLevel1: inp.exUseTempMod && tempResult.forcesBaseExertion && tempResult.zone === 'cold',
     disableRecovery: inp.exDisableRecovery,
   });
 
@@ -433,7 +493,7 @@ export function computeAllFieldCalcs(
 
   return {
     avgTorsoSoak,
-    maxArmorBt: effectiveArmorBt,
+    maxArmorBt: displayGearBt,
     armorCoverage,
     armorCoverageLabel,
     encLevels,
@@ -445,6 +505,8 @@ export function computeAllFieldCalcs(
     shotResult,
     fallResult,
     tempResult,
+    autoWinterTl,
+    effectiveWinterTl,
     detectedGearTags,
     detectedSealed,
     htsResult,
@@ -643,6 +705,8 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     shotResult,
     fallResult,
     tempResult,
+    autoWinterTl,
+    effectiveWinterTl,
     detectedGearTags,
     detectedSealed,
     htsResult,
@@ -1267,7 +1331,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                   envWindMs: pr.windMs,
                   envWet: pr.wet,
                   envWinterClothing: pr.winterClothing,
-                  envWinterTl: pr.winterTl,
+                  envWinterTl: Math.max(1, Number(character.campaignTl) || pr.winterTl),
                 }))
               }
               className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
@@ -1298,7 +1362,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <NumBox value={inputs.envWindMs} min={0} allowFloat onChange={(v) => set('envWindMs', v)} />
           </label>
           <label>
-            <span className="text-[11px] text-[var(--ink-muted)]">Armor Cov (B.T. {maxArmorBt})</span>
+            <span className="text-[11px] text-[var(--ink-muted)]">Armor / Gear Cov (B.T. {maxArmorBt})</span>
             <select
               value={inputs.envArmorCovOverride}
               onChange={(e) => set('envArmorCovOverride', e.target.value as FieldCalcInputs['envArmorCovOverride'])}
@@ -1319,22 +1383,55 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <span>Wet (Wind ×3)</span>
           </label>
           <label className="flex items-center gap-1 cursor-pointer">
-            <input type="checkbox" checked={inputs.envWinterClothing} onChange={(e) => set('envWinterClothing', e.target.checked)} className="accent-[var(--accent)]" />
-            <span>Winter Insulation</span>
+            <input
+              type="checkbox"
+              checked={inputs.envWinterClothing}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setInputs((prev) => ({
+                  ...prev,
+                  envWinterClothing: checked,
+                  envWinterTl: prev.envWinterTlOverride ?? autoWinterTl,
+                }));
+              }}
+              className="accent-[var(--accent)]"
+            />
+            <span>Winter Insulation (Override)</span>
           </label>
-          {inputs.envWinterClothing && (
-            <label className="flex items-center gap-1">
-              <span className="text-[11px] text-[var(--ink-muted)]">TL</span>
-              <CompactNumInput
-                ariaLabel="Winter clothing tech level"
-                min={1}
-                max={19}
-                value={inputs.envWinterTl}
-                onChange={(v) => set('envWinterTl', Math.max(1, v))}
-                className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
-              />
-            </label>
-          )}
+          <label className="flex items-center gap-1">
+            <span className="text-[11px] text-[var(--ink-muted)]">Winter TL</span>
+            <CompactNumInput
+              ariaLabel="Winter clothing tech level"
+              min={1}
+              max={19}
+              value={effectiveWinterTl}
+              onChange={(v) => {
+                const nextTl = Math.max(1, Math.min(19, Math.round(v) || 1));
+                setInputs((prev) => ({
+                  ...prev,
+                  envWinterTl: nextTl,
+                  envWinterTlOverride: nextTl,
+                }));
+              }}
+              className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+            />
+            {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl && (
+              <button
+                type="button"
+                onClick={() =>
+                  setInputs((prev) => ({
+                    ...prev,
+                    envWinterTl: autoWinterTl,
+                    envWinterTlOverride: null,
+                  }))
+                }
+                title={`Reset to sheet/gear TL (${autoWinterTl})`}
+                className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                Auto (TL {autoWinterTl})
+              </button>
+            )}
+          </label>
         </div>
 
         <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] space-y-1">
@@ -1351,6 +1448,10 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <div className="text-[10px] text-[var(--accent-sec)]">
               Auto-equipped gear: {detectedGearTags.slice(0, 4).join(' · ')}
               {detectedSealed ? ' · Sealed Suit' : ''}
+              {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl
+                ? ` · Using TL ${effectiveWinterTl}`
+                : ''}
+              {inputs.envArmorCovOverride === 'none' ? ' (ignored: None ×0)' : ''}
             </div>
           )}
         </div>

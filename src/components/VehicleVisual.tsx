@@ -168,7 +168,7 @@ export const VehicleVisual: React.FC<VehicleVisualProps> = ({ vis, onChangeVisua
       </div>
 
       {/* Interactive Visualizer Card */}
-      <div className="mt-2.5 border border-[var(--border-line)] bg-[var(--bg-surface)] p-2.5">
+      <div className="mt-2.5 border border-[var(--border-line)] bg-[var(--bg-surface)] p-2.5 min-w-0 max-w-full overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-[var(--border-line)]">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
             <span>
@@ -1051,12 +1051,22 @@ const InteriorRoomsDiagram: React.FC<{
     return 'border-dashed border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]';
   };
 
+  const totalAssignedVol = rawCompartments
+    .filter((c) => c.cat !== 'free')
+    .reduce((s, c) => s + c.vol, 0);
+  const hullOverByM3 = Math.max(0, totalAssignedVol - netDeckVol);
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 min-w-0 max-w-full overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
         <span>← Stern (Aft)</span>
         <span className="font-mono-num">
           Drag rooms between decks · Net Deck: {r(netDeckVol, 1)} m³
+          {hullOverByM3 > 0.05 && (
+            <span className="ml-1.5 font-semibold text-[var(--danger)]">
+              (Over by +{r(hullOverByM3, 1)} m³)
+            </span>
+          )}
         </span>
         <div className="flex items-center gap-2">
           <span className="text-[var(--accent)] font-semibold">Bow (Fwd) →</span>
@@ -1072,16 +1082,18 @@ const InteriorRoomsDiagram: React.FC<{
         </div>
       </div>
 
-      {/* 3 Stacked Decks (Upper / Main / Lower) */}
-      <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 space-y-1.5">
+      {/* 3 Stacked Decks (Upper / Main / Lower) — strictly isolated & non-overlapping */}
+      <div className="border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 space-y-2 overflow-hidden">
         {DECK_LIST.map((deckDef) => {
           const deckItems = rawCompartments
             .filter((c) => getEntry(c).deck === deckDef.key)
             .sort((a, b) => getEntry(a).order - getEntry(b).order);
 
           const deckVol = deckItems.reduce((s, c) => s + c.vol, 0);
+          const deckPctOfNet = (deckVol / netDeckVol) * 100;
+          const deckOverCap = deckVol > netDeckVol + 0.05;
 
-          // Group consecutive split items into side-by-side paired columns
+          // Group consecutive split items into vertical paired bays within the deck
           type SlotColumn = { items: { comp: DeckCompartment; entry: RoomLayoutEntry }[]; totalVol: number };
           const columns: SlotColumn[] = [];
           for (const comp of deckItems) {
@@ -1106,33 +1118,56 @@ const InteriorRoomsDiagram: React.FC<{
                   setDragId(null);
                 }
               }}
-              className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1.5"
+              className={`border p-2 overflow-hidden min-w-0 max-w-full ${
+                deckOverCap
+                  ? 'border-[var(--danger)] bg-[var(--bg-surface)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+              }`}
             >
-              <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)] mb-1">
-                <span className="font-semibold uppercase tracking-wide">{deckDef.label}</span>
-                <span className="font-mono-num">
-                  {r(deckVol, 1)} m³ ({r((deckVol / netDeckVol) * 100, 0)}% net)
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[var(--ink-muted)] mb-1">
+                <span className="font-semibold uppercase tracking-wide text-[var(--ink-main)]">
+                  {deckDef.label}
+                </span>
+                <span className={`font-mono-num ${deckOverCap ? 'text-[var(--danger)] font-semibold' : ''}`}>
+                  {r(deckVol, 1)} m³ ({r(deckPctOfNet, 0)}% net)
+                  {deckOverCap && ` · Over +${r(deckVol - netDeckVol, 1)} m³`}
                 </span>
               </div>
 
+              {/* Clamped Deck Capacity Strip */}
+              <div className="h-1.5 w-full bg-[var(--bg-well)] border border-[var(--border-line)] mb-1.5 overflow-hidden">
+                <div
+                  style={{ width: `${Math.min(100, Math.max(0, deckPctOfNet))}%` }}
+                  className={`h-full transition-all ${deckOverCap ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'}`}
+                />
+              </div>
+
               {columns.length === 0 ? (
-                <div className="h-10 border border-dashed border-[var(--border-line)] flex items-center justify-center text-[10.5px] text-[var(--ink-muted)]">
+                <div className="h-10 border border-dashed border-[var(--border-line)] flex items-center justify-center text-[10.5px] text-[var(--ink-muted)] px-2 text-center">
                   Drop room here to stack on {deckDef.label}
                 </div>
               ) : (
-                <div className="flex flex-wrap sm:flex-nowrap gap-1 min-h-[60px]">
+                <div className="flex flex-wrap gap-1.5 items-stretch min-w-0 max-w-full overflow-hidden">
                   {columns.map((col, colIdx) => {
-                    const colBasisPct = Math.max(8, (col.totalVol / Math.max(0.1, deckVol)) * 100);
+                    const sharePct = Math.min(100, Math.max(12, (col.totalVol / Math.max(0.1, deckVol)) * 100));
+                    // Proportional basis that wraps cleanly when crowded or oversized, never overflowing the deck
+                    const basisPx = Math.min(340, Math.max(132, Math.round(sharePct * 3.1)));
+                    const growWeight = Math.max(1, Math.min(6, Math.round(sharePct / 16)));
                     return (
                       <div
                         key={`col-${colIdx}`}
-                        style={{ flexBasis: `${colBasisPct}%`, flexGrow: Math.max(1, Math.round(colBasisPct)) }}
-                        className={`flex gap-1 min-w-[82px] ${
-                          col.items.length > 1 ? 'flex-col' : ''
+                        style={{
+                          flexGrow: growWeight,
+                          flexShrink: 1,
+                          flexBasis: `${basisPx}px`,
+                        }}
+                        className={`flex gap-1.5 min-w-0 max-w-full overflow-hidden ${
+                          col.items.length > 1 ? 'flex-col' : 'flex-row'
                         }`}
                       >
                         {col.items.map(({ comp, entry }) => {
                           const deckIdx = DECK_LIST.findIndex((d) => d.key === deckDef.key);
+                          const exceedsHull = comp.cat !== 'free' && comp.vol > netDeckVol + 0.05;
                           return (
                             <div
                               key={comp.id}
@@ -1148,26 +1183,39 @@ const InteriorRoomsDiagram: React.FC<{
                                   setDragId(null);
                                 }
                               }}
-                              title={`${comp.label}: ${r(comp.vol, 2)} m³ (${r((comp.vol / totalVol) * 100, 1)}%). Drag to reorder or stack decks.`}
-                              className={`border px-1.5 py-1 flex-1 flex flex-col justify-between cursor-grab active:cursor-grabbing ${badgeStyle(comp.cat)}`}
+                              title={`${comp.label}: ${r(comp.vol, 2)} m³ (${r((comp.vol / totalVol) * 100, 1)}% hull). Drag to reorder or stack decks.`}
+                              className={`border px-2 py-1.5 flex-1 min-w-0 max-w-full overflow-hidden flex flex-col justify-between gap-1 cursor-grab active:cursor-grabbing ${badgeStyle(comp.cat)} ${
+                                exceedsHull ? 'ring-1 ring-inset ring-[var(--danger)]' : ''
+                              }`}
                             >
-                              <div className="flex items-start justify-between gap-1">
-                                <span className="text-[10.5px] font-semibold leading-tight truncate">
+                              <div className="flex items-start justify-between gap-1.5 min-w-0">
+                                <span className="text-[10.5px] font-semibold leading-tight truncate min-w-0">
                                   {comp.label}
                                 </span>
-                                <span className="text-[9.5px] font-mono-num shrink-0 opacity-80">
+                                <span
+                                  className={`text-[9.5px] font-mono-num shrink-0 whitespace-nowrap ${
+                                    exceedsHull ? 'text-[var(--danger)] font-bold' : 'opacity-80'
+                                  }`}
+                                >
                                   {r(comp.vol, 1)}m³
+                                  {exceedsHull ? ' (!)' : ''}
                                 </span>
                               </div>
 
-                              <div className="mt-1 flex items-center justify-between gap-0.5 text-[9.5px]">
-                                <div className="flex items-center gap-0.5">
+                              {exceedsHull && (
+                                <div className="text-[9px] font-semibold text-[var(--danger)] leading-tight truncate">
+                                  Exceeds net hull ({r(netDeckVol, 1)} m³)
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] min-w-0">
+                                <div className="flex items-center gap-0.5 shrink-0">
                                   <button
                                     type="button"
                                     disabled={deckIdx <= 0}
                                     onClick={() => moveItemTo(comp.id, DECK_LIST[deckIdx - 1].key)}
                                     title="Move up one deck"
-                                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] disabled:opacity-30 cursor-pointer"
+                                    className="px-1 py-0.5 leading-none border border-[var(--border-line)] bg-[var(--bg-surface)] disabled:opacity-30 cursor-pointer"
                                   >
                                     ↑
                                   </button>
@@ -1176,7 +1224,7 @@ const InteriorRoomsDiagram: React.FC<{
                                     disabled={deckIdx >= DECK_LIST.length - 1}
                                     onClick={() => moveItemTo(comp.id, DECK_LIST[deckIdx + 1].key)}
                                     title="Move down one deck"
-                                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] disabled:opacity-30 cursor-pointer"
+                                    className="px-1 py-0.5 leading-none border border-[var(--border-line)] bg-[var(--bg-surface)] disabled:opacity-30 cursor-pointer"
                                   >
                                     ↓
                                   </button>
@@ -1184,7 +1232,7 @@ const InteriorRoomsDiagram: React.FC<{
                                     type="button"
                                     onClick={() => shiftOrder(comp.id, -1)}
                                     title="Move toward Stern"
-                                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                                    className="px-1 py-0.5 leading-none border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
                                   >
                                     ←
                                   </button>
@@ -1192,7 +1240,7 @@ const InteriorRoomsDiagram: React.FC<{
                                     type="button"
                                     onClick={() => shiftOrder(comp.id, 1)}
                                     title="Move toward Bow"
-                                    className="px-1 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                                    className="px-1 py-0.5 leading-none border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
                                   >
                                     →
                                   </button>
@@ -1201,7 +1249,7 @@ const InteriorRoomsDiagram: React.FC<{
                                   type="button"
                                   onClick={() => toggleSplit(comp.id)}
                                   title="Pair side-by-side / half-height in deck bay"
-                                  className={`px-1 border cursor-pointer ${
+                                  className={`px-1 py-0.5 leading-none border cursor-pointer shrink-0 ${
                                     entry.split
                                       ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                                       : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
@@ -1224,16 +1272,23 @@ const InteriorRoomsDiagram: React.FC<{
       </div>
 
       {/* Room Manifest Summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
-        {rawCompartments.map((c) => (
-          <div
-            key={`man_${c.id}`}
-            className={`px-2 py-1 border flex items-center justify-between gap-2 ${badgeStyle(c.cat)}`}
-          >
-            <span className="truncate">{c.label}</span>
-            <span className="font-mono-num shrink-0">{r(c.vol, 1)} m³</span>
-          </div>
-        ))}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 text-[11px] min-w-0">
+        {rawCompartments.map((c) => {
+          const exceedsHull = c.cat !== 'free' && c.vol > netDeckVol + 0.05;
+          return (
+            <div
+              key={`man_${c.id}`}
+              className={`px-2 py-1 border flex items-center justify-between gap-2 min-w-0 overflow-hidden ${badgeStyle(c.cat)} ${
+                exceedsHull ? 'border-[var(--danger)]' : ''
+              }`}
+            >
+              <span className="truncate min-w-0">{c.label}</span>
+              <span className={`font-mono-num shrink-0 ${exceedsHull ? 'text-[var(--danger)] font-bold' : ''}`}>
+                {r(c.vol, 1)} m³
+              </span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

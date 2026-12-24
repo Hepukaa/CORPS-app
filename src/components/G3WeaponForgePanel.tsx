@@ -35,6 +35,7 @@ import { STDamageClass } from '../engine/spacetimeMath';
 import { STSheetItemTarget } from '../data/stForgeCatalog';
 import { CharEquipmentItem } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
+import { ForgeCopyModal, ForgeCopyOption } from './ForgeCopyModal';
 
 interface G3WeaponForgePanelProps {
   spaceTimeCharName: string;
@@ -119,6 +120,7 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
   onNotify,
 }) => {
   const [builderTab, setBuilderTab] = useState<G3WeaponTab>('conventional');
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [conv, setConv] = useState<G3ConvInput>(DEFAULT_G3_CONV);
   const [energy, setEnergy] = useState<G3EnergyInput>(DEFAULT_G3_ENERGY);
   const [rail, setRail] = useState<G3RailgunInput>(DEFAULT_G3_RAILGUN);
@@ -295,26 +297,154 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
     }
   };
 
-  const handleCopySpec = () => {
-    let text = '';
-    if (builderTab === 'conventional') {
-      const st = g3ConvToSTRanged(conv, convRes);
-      text = `**${st.name}** (3G3 Conventional · TL${st.tl})\nDV: ${st.dv}${st.dmgClass} · RC: ${st.aimRc}/${st.dmgRc} · IA: ${st.ia >= 0 ? `+${st.ia}` : st.ia} · Init: ${st.init >= 0 ? `+${st.init}` : st.init} · Skill: ${st.skill}\nAction: ${st.act} · Clip: ${st.shots} (${st.clipMassKg} kg) · ROF: ${st.maxShots} · Hands: ${st.hands}\nMass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr\nPhysics: ${convRes.muzzleEnergyJ} J · ${convRes.velocityMs} m/s · Barrel ${convRes.actualBarrelCm} cm (Base ${convRes.baseBarrelCm} cm) · ${convRes.malfClass}`;
-    } else if (builderTab === 'energy') {
-      const st = g3EnergyToSTRanged(energy, energyRes);
-      text = `**${st.name}** (3G3 ${energy.kind === 'laser' ? 'Laser' : 'Particle Beam'} · TL${st.tl})\nDV: ${energyRes.dv}I (Stun ${energyRes.stunDv}V) · RC: ${st.aimRc}/${st.dmgRc} · IA: +${st.ia} · Init: ${st.init}\nAperture: ${energyRes.actualDiamMm} mm (Min ${energyRes.minDiamMm} mm) · Eff: ${energyRes.efficiencyPct}% · Storage: ${energy.storage} (${energyRes.storageDensityJg} J/g) · Folds: ${energy.folds}\nShots: ${st.shots} (Cell ${energyRes.cellMassKg} kg) · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
-    } else if (builderTab === 'railgun') {
-      const st = g3RailgunToSTRanged(rail, railRes);
-      text = `**${st.name}** (3G3 Railgun · TL${st.tl})\nDV: ${st.dv}I · RC: ${st.aimRc}/${st.dmgRc} · IA: +${st.ia} · Init: ${st.init} · Velocity: ${railRes.velocityMs} m/s\nBore: ${railRes.actualDiamMm} mm (Min ${railRes.minDiamMm} mm) · Eff: ${railRes.efficiencyPct}% · Shots: ${st.shots}\nMass: ${st.massKg} kg (Accel ${railRes.accelMassKg} + Cell ${railRes.powerCellMassKg} + Ammo ${railRes.ammoMassKg}) · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
-    } else {
-      const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
-      const dvTxt = st.dvSecondary !== undefined ? `${st.dv}${st.dmgClass} / ${st.dvSecondary}${st.dmgClassSecondary || st.dmgClass}` : `${st.dv}${st.dmgClass}`;
-      const initTxt = st.initSecondary !== undefined ? `${st.init >= 0 ? `+${st.init}` : st.init} / ${st.initSecondary >= 0 ? `+${st.initSecondary}` : st.initSecondary}` : `${st.init >= 0 ? `+${st.init}` : st.init}`;
-      text = `**${st.name}** (3G3 Melee · TL${st.tl} · ${meleeRes.modeLabels})\nDV: ${dvTxt} · IA: ${st.ia >= 0 ? `+${st.ia}` : st.ia} · Init: ${initTxt} · Skill: ${st.skill} · Hands: ${st.hands} (${meleeRes.baseHandedness})\nLength: ${st.lengthM} m · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
-    }
-    navigator.clipboard?.writeText(text).catch(() => {});
-    onNotify('Copied 3G3 custom SpaceTime weapon spec to clipboard.');
-  };
+  const activeWeaponName =
+    builderTab === 'conventional'
+      ? conv.name
+      : builderTab === 'energy'
+        ? energy.name
+        : builderTab === 'railgun'
+          ? rail.name
+          : melee.name;
+
+  const copyOptions = useMemo<ForgeCopyOption[]>(() => {
+    const signedN = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+    return [
+      {
+        id: 'g3_spacetime',
+        label: '3G3 / SpaceTime Stats',
+        desc: 'Full Guns! Guns! Guns! → SpaceTime / TimeLords stat block (DV, RC, IA, Init, Bulk, AV/BP, Cost, Physics).',
+        getText: () => {
+          if (builderTab === 'conventional') {
+            const st = g3ConvToSTRanged(conv, convRes);
+            return `**${st.name}** (3G3 Conventional · TL${st.tl})\nDV: ${st.dv}${st.dmgClass} · RC: ${st.aimRc}/${st.dmgRc} · IA: ${signedN(st.ia)} · Init: ${signedN(st.init)} · Skill: ${st.skill}\nAction: ${st.act} · Clip: ${st.shots} (${st.clipMassKg} kg) · ROF: ${st.maxShots} · Hands: ${st.hands}\nMass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr\nPhysics: ${convRes.muzzleEnergyJ} J · ${convRes.velocityMs} m/s · Barrel ${convRes.actualBarrelCm} cm (Base ${convRes.baseBarrelCm} cm) · ${convRes.malfClass}`;
+          }
+          if (builderTab === 'energy') {
+            const st = g3EnergyToSTRanged(energy, energyRes);
+            return `**${st.name}** (3G3 ${energy.kind === 'laser' ? 'Laser' : 'Particle Beam'} · TL${st.tl})\nDV: ${energyRes.dv}I (Stun ${energyRes.stunDv}V) · RC: ${st.aimRc}/${st.dmgRc} · IA: ${signedN(st.ia)} · Init: ${signedN(st.init)}\nAperture: ${energyRes.actualDiamMm} mm (Min ${energyRes.minDiamMm} mm) · Eff: ${energyRes.efficiencyPct}% · Storage: ${energy.storage} (${energyRes.storageDensityJg} J/g) · Folds: ${energy.folds}\nShots: ${st.shots} (Cell ${energyRes.cellMassKg} kg) · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
+          }
+          if (builderTab === 'railgun') {
+            const st = g3RailgunToSTRanged(rail, railRes);
+            return `**${st.name}** (3G3 Railgun · TL${st.tl})\nDV: ${st.dv}I · RC: ${st.aimRc}/${st.dmgRc} · IA: ${signedN(st.ia)} · Init: ${signedN(st.init)} · Velocity: ${railRes.velocityMs} m/s\nBore: ${railRes.actualDiamMm} mm (Min ${railRes.minDiamMm} mm) · Eff: ${railRes.efficiencyPct}% · Shots: ${st.shots}\nMass: ${st.massKg} kg (Accel ${railRes.accelMassKg} + Cell ${railRes.powerCellMassKg} + Ammo ${railRes.ammoMassKg}) · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
+          }
+          const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
+          const dvTxt =
+            st.dvSecondary !== undefined
+              ? `${st.dv}${st.dmgClass} / ${st.dvSecondary}${st.dmgClassSecondary || st.dmgClass}`
+              : `${st.dv}${st.dmgClass}`;
+          const initTxt =
+            st.initSecondary !== undefined
+              ? `${signedN(st.init)} / ${signedN(st.initSecondary)}`
+              : signedN(st.init);
+          return `**${st.name}** (3G3 Melee · TL${st.tl} · ${meleeRes.modeLabels})\nDV: ${dvTxt} · IA: ${signedN(st.ia)} · Init: ${initTxt} · Skill: ${st.skill} · Hands: ${st.hands} (${meleeRes.baseHandedness})\nLength: ${st.lengthM} m · Mass: ${st.massKg} kg · Bulk: ${st.size} · AV/BP: ${st.av}/${st.bp} · Cost: ${st.costCr.toLocaleString()} Cr`;
+        },
+      },
+      {
+        id: 'corps',
+        label: 'CORPS Stats',
+        desc: 'Converted CORPS 2nd Ed combat profile (DV, RM, ROF, Clip, Init, Mass, Cost).',
+        getText: () => {
+          if (builderTab === 'conventional') {
+            const st = g3ConvToSTRanged(conv, convRes);
+            const rm = st.aimRc * 2;
+            const rmM = Math.pow(rm + 8, 2);
+            const corpsDv = Math.max(1, Math.floor(st.dv / 3));
+            return `**${st.name}** [CORPS 2E · TL${st.tl}]\nDV: ${corpsDv} (3G3 ${st.dv}${st.dmgClass}) · RM: ${rm} (${rmM} m) · ROF: ${st.maxShots} · Clip: ${st.shots} (${st.act})\nInit Mod: ${signedN(Math.ceil(st.init / 2))} · Hands: ${st.hands} · Mass: ${st.massKg} kg · Cost: ${st.costCr.toLocaleString()} Cr`;
+          }
+          if (builderTab === 'energy') {
+            const st = g3EnergyToSTRanged(energy, energyRes);
+            const rm = st.aimRc * 2;
+            const rmM = Math.pow(rm + 8, 2);
+            const corpsDv = Math.max(1, Math.floor(st.dv / 3));
+            return `**${st.name}** [CORPS 2E Energy · TL${st.tl}]\nDV: ${corpsDv} (3G3 ${st.dv}${st.dmgClass}) · RM: ${rm} (${rmM} m) · ROF: ${st.maxShots} · Shots: ${st.shots}\nInit Mod: ${signedN(Math.ceil(st.init / 2))} · Mass: ${st.massKg} kg · Cost: ${st.costCr.toLocaleString()} Cr`;
+          }
+          if (builderTab === 'railgun') {
+            const st = g3RailgunToSTRanged(rail, railRes);
+            const rm = st.aimRc * 2;
+            const rmM = Math.pow(rm + 8, 2);
+            const corpsDv = Math.max(1, Math.floor(st.dv / 3));
+            return `**${st.name}** [CORPS 2E Railgun · TL${st.tl}]\nDV: ${corpsDv} (3G3 ${st.dv}I) · RM: ${rm} (${rmM} m) · ROF: ${st.maxShots} · Shots: ${st.shots}\nInit Mod: ${signedN(Math.ceil(st.init / 2))} · Mass: ${st.massKg} kg · Cost: ${st.costCr.toLocaleString()} Cr`;
+          }
+          const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
+          const dvStr =
+            meleeRes.corpsDv2 !== undefined
+              ? `${signedN(meleeRes.corpsDv1)} / ${signedN(meleeRes.corpsDv2)}`
+              : signedN(meleeRes.corpsDv1);
+          const initStr =
+            meleeRes.corpsInit2 !== undefined
+              ? `${signedN(meleeRes.corpsInit1)} / ${signedN(meleeRes.corpsInit2)}`
+              : signedN(meleeRes.corpsInit1);
+          return `**${st.name}** [CORPS 2E Melee · TL${st.tl}]\nDV Bonus: ${dvStr} (${meleeRes.combinedDmgType}) · Init: ${initStr} · Skill Mod: ${signedN(Math.floor(st.ia / 2))} · Weapon AV: ${Math.max(1, Math.ceil((st.av * 2) / 3))}\nHands: ${st.hands} · Length: ${st.lengthM} m · Mass: ${st.massKg} kg · Cost: ${st.costCr.toLocaleString()} Cr`;
+        },
+      },
+      {
+        id: 'base_physical',
+        label: 'Base / Physical Specs',
+        desc: 'Plain physical measurements, mass, ballistics, and construction stats without RPG combat numbers.',
+        getText: () => {
+          if (builderTab === 'conventional') {
+            return `${conv.name}\nType: Conventional Firearm (${conv.form}, ${conv.action})\nCaliber: ${conv.diamMm} mm · Projectile: ${conv.projMassG} g · Propellant: ${conv.powderMassG} g\nMuzzle Velocity: ${convRes.velocityMs} m/s · Muzzle Energy: ${convRes.muzzleEnergyJ} J\nBarrel Length: ${convRes.actualBarrelCm} cm · Total Length: ${convRes.totalLenCm} cm\nLoaded Mass: ${convRes.loadedMassKg} kg · Magazine: ${conv.rounds} rds (${convRes.clipMassKg} kg)\nReliability: ${convRes.malfClass}`;
+          }
+          if (builderTab === 'energy') {
+            return `${energy.name}\nType: ${energy.kind === 'laser' ? 'Laser' : 'Particle Beam'} Weapon\nBeam Energy: ${energy.beamEnergyJ} J · Efficiency: ${energyRes.efficiencyPct}%\nAperture: ${energyRes.actualDiamMm} mm (Min ${energyRes.minDiamMm} mm) · Folds: ${energy.folds}\nStorage: ${energy.storage} (${energyRes.storageDensityJg} J/g) · Capacity: ${energy.shots} shots (Cell ${energyRes.cellMassKg} kg)\nTotal Length: ${energyRes.totalLenCm} cm · Loaded Mass: ${energyRes.loadedMassKg} kg`;
+          }
+          if (builderTab === 'railgun') {
+            return `${rail.name}\nType: Electromagnetic Railgun\nMuzzle Energy: ${rail.muzzleEnergyJ} J · Projectile Velocity: ${railRes.velocityMs} m/s\nBore: ${railRes.actualDiamMm} mm (Min ${railRes.minDiamMm} mm) · Efficiency: ${railRes.efficiencyPct}%\nMass Breakdown: ${railRes.loadedMassKg} kg total (Accel ${railRes.accelMassKg} kg, Power Cell ${railRes.powerCellMassKg} kg, Ammo ${railRes.ammoMassKg} kg)\nTotal Length: ${railRes.totalLenCm} cm · Capacity: ${rail.shots} shots`;
+          }
+          return `${melee.name}\nType: Melee Weapon (${meleeRes.modeLabels})\nGrip: ${meleeRes.baseHandedness} (Active: ${meleeRes.effectiveHands})\nLength: ${meleeRes.lengthM} m · Mass: ${melee.massKg} kg`;
+        },
+      },
+      {
+        id: 'compact',
+        label: 'Compact Line',
+        desc: 'Single-line summary for quick inline chat or character notes.',
+        getText: () => {
+          if (builderTab === 'conventional') {
+            const st = g3ConvToSTRanged(conv, convRes);
+            return `${st.name} (TL${st.tl}) — 3G3 DV ${st.dv}${st.dmgClass} | RC ${st.aimRc}/${st.dmgRc} | IA ${signedN(st.ia)} | Init ${signedN(st.init)} | ${st.act} ${st.shots}rd | ${st.massKg}kg | ${st.costCr.toLocaleString()} Cr`;
+          }
+          if (builderTab === 'energy') {
+            const st = g3EnergyToSTRanged(energy, energyRes);
+            return `${st.name} (TL${st.tl}) — 3G3 DV ${energyRes.dv}I | RC ${st.aimRc}/${st.dmgRc} | IA ${signedN(st.ia)} | ${st.shots} shots | ${st.massKg}kg | ${st.costCr.toLocaleString()} Cr`;
+          }
+          if (builderTab === 'railgun') {
+            const st = g3RailgunToSTRanged(rail, railRes);
+            return `${st.name} (TL${st.tl}) — 3G3 DV ${st.dv}I | ${railRes.velocityMs} m/s | RC ${st.aimRc}/${st.dmgRc} | ${st.shots} shots | ${st.massKg}kg | ${st.costCr.toLocaleString()} Cr`;
+          }
+          const st = g3MeleeToSTHth(effectiveMeleeInput, meleeRes);
+          return `${st.name} (TL${st.tl}) — 3G3 DV ${st.dv}${st.dmgClass} | CORPS ${signedN(meleeRes.corpsDv1)} | Init ${signedN(st.init)} | ${st.hands} | ${st.massKg}kg | ${st.costCr.toLocaleString()} Cr`;
+        },
+      },
+      {
+        id: 'debug_json',
+        label: 'Debug JSON',
+        desc: 'Raw JSON of inputs and computed 3G3 weapon results.',
+        getText: () =>
+          JSON.stringify(
+            {
+              builderTab,
+              input:
+                builderTab === 'conventional'
+                  ? conv
+                  : builderTab === 'energy'
+                    ? energy
+                    : builderTab === 'railgun'
+                      ? rail
+                      : effectiveMeleeInput,
+              result:
+                builderTab === 'conventional'
+                  ? convRes
+                  : builderTab === 'energy'
+                    ? energyRes
+                    : builderTab === 'railgun'
+                      ? railRes
+                      : meleeRes,
+            },
+            null,
+            2
+          ),
+      },
+    ];
+  }, [builderTab, conv, convRes, energy, energyRes, rail, railRes, effectiveMeleeInput, melee, meleeRes]);
 
   return (
     <div className="space-y-4">
@@ -1175,11 +1305,11 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleCopySpec}
+                  onClick={() => setCopyModalOpen(true)}
                   className="px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1 cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  Copy
+                  Copy / Export
                 </button>
               </div>
             </div>
@@ -1348,6 +1478,13 @@ export const G3WeaponForgePanel: React.FC<G3WeaponForgePanelProps> = ({
           </div>
         </div>
       </div>
+      <ForgeCopyModal
+        open={copyModalOpen}
+        onClose={() => setCopyModalOpen(false)}
+        title={activeWeaponName || '3G3 Custom Weapon'}
+        options={copyOptions}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

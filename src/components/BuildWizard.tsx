@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  ClipboardList,
   Copy,
   HelpCircle,
   MapPin,
@@ -79,7 +78,8 @@ import { BuildCategory } from '../lib/storage';
 import { CheckField, MiniNumField, NumField, SelField } from './FormFields';
 import { WeaponVisual } from './WeaponVisual';
 import { VehicleVisual } from './VehicleVisual';
-import { formatExportText, formatRealisticPlainText } from '../utils/formatters';
+import { ForgeCopyModal, ForgeCopyOption } from './ForgeCopyModal';
+import { formatDebugSnapshot, formatExportText, formatRealisticPlainText } from '../utils/formatters';
 
 export type WizardTrack = 'conventional' | 'energy' | 'vehicle' | 'armor' | 'melee' | 'explosion';
 
@@ -232,8 +232,7 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
   const [step, setStep] = useState<number>(initialTemplate ? 1 : 0);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialTemplate?.id || '');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState<boolean>(false);
-  const [copiedReal, setCopiedReal] = useState(false);
-  const [copiedDiscord, setCopiedDiscord] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
 
   // Isolated wizard draft state for each track
   const [conv, setConv] = useState<ConventionalInput>(() =>
@@ -360,29 +359,59 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
     return { category: 'systems', subTab: 'explosion', input: exp };
   };
 
-  const handleCopyReal = async () => {
-    const txt = formatRealisticPlainText(activeResult);
-    try {
-      await navigator.clipboard.writeText(txt);
-      setCopiedReal(true);
-      onNotify('Copied realistic physical specs (plain text, no game stats).');
-      setTimeout(() => setCopiedReal(false), 1800);
-    } catch {
-      onNotify('Clipboard blocked — open in Full Calculator to view text.');
-    }
-  };
-
-  const handleCopyDiscord = async () => {
-    const txt = formatExportText(activeResult, 'code_full');
-    try {
-      await navigator.clipboard.writeText(txt);
-      setCopiedDiscord(true);
-      onNotify('Copied full Discord specification.');
-      setTimeout(() => setCopiedDiscord(false), 1800);
-    } catch {
-      onNotify('Clipboard blocked — open in Full Calculator to view text.');
-    }
-  };
+  const wizardCopyOptions = useMemo<ForgeCopyOption[]>(
+    () => [
+      {
+        id: 'code_full',
+        label: 'Full Spec (Code)',
+        desc: 'Complete technical & game specification inside a Discord monospace code block.',
+        getText: () => formatExportText(activeResult, 'code_full'),
+      },
+      {
+        id: 'corps_only',
+        label: 'CORPS Stats',
+        desc: 'CORPS 2nd Ed combat and game stats only.',
+        getText: () => formatExportText(activeResult, 'corps_only'),
+      },
+      {
+        id: 'g3_only',
+        label: '3G3 / Technical',
+        desc: 'Guns! Guns! Guns! / VDS technical engineering specs only.',
+        getText: () => formatExportText(activeResult, 'g3_only'),
+      },
+      {
+        id: 'realistic_plain',
+        label: 'Base / Real Specs',
+        desc: 'Plain physical dimensions, mass, ballistics & real-world performance (no RPG stats).',
+        getText: () => formatRealisticPlainText(activeResult),
+      },
+      {
+        id: 'timelords',
+        label: 'TimeLords / ST',
+        desc: 'Converted TimeLords / SpaceTime 3G3 stat block.',
+        getText: () => formatExportText(activeResult, 'timelords'),
+      },
+      {
+        id: 'fancy_md',
+        label: 'Fancy Markdown',
+        desc: 'Rich Discord markdown headers and bulleted sections.',
+        getText: () => formatExportText(activeResult, 'fancy_md'),
+      },
+      {
+        id: 'compact',
+        label: 'Compact Card',
+        desc: 'Short summary card for quick chat pasting.',
+        getText: () => formatExportText(activeResult, 'compact'),
+      },
+      {
+        id: 'debug_json',
+        label: 'Debug JSON',
+        desc: 'Full JSON snapshot of inputs, intermediate formulas, and outputs.',
+        getText: () => formatDebugSnapshot({ tab: track, result: activeResult }),
+      },
+    ],
+    [activeResult, track]
+  );
 
   const goBack = () => setStep((s) => Math.max(0, s - 1));
   const goNext = () => setStep((s) => Math.min(lastStep, s + 1));
@@ -1301,19 +1330,11 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleCopyReal}
-                  className="min-h-[42px] sm:min-h-0 px-3 py-2 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                  onClick={() => setCopyModalOpen(true)}
+                  className="min-h-[42px] sm:min-h-0 px-3 py-2 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 flex items-center gap-1.5 cursor-pointer touch-manipulation"
                 >
-                  {copiedReal ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <ClipboardList className="w-3.5 h-3.5" />}
-                  {copiedReal ? 'Copied Real Specs' : 'Copy Real Specs'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyDiscord}
-                  className="min-h-[42px] sm:min-h-0 px-3 py-2 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] flex items-center gap-1.5 cursor-pointer touch-manipulation"
-                >
-                  {copiedDiscord ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedDiscord ? 'Copied Discord' : 'Copy Discord'}
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy / Export
                 </button>
               </div>
 
@@ -1506,6 +1527,13 @@ export const BuildWizard: React.FC<BuildWizardProps> = ({
           )}
         </div>
       </div>
+      <ForgeCopyModal
+        open={copyModalOpen}
+        onClose={() => setCopyModalOpen(false)}
+        title={activeResult?.title || TRACK_CARDS.find((c) => c.id === track)?.title || 'Forge Build'}
+        options={wizardCopyOptions}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

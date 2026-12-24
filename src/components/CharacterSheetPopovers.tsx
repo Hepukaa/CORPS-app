@@ -40,6 +40,8 @@ export interface CharacterTabSession {
   storage: 'local' | 'cloud' | null;
   dirty: boolean;
   locked: boolean;
+  syncedUpdatedAtMs?: number;
+  cloudUpdateAvailable?: { updatedAtMs: number; name: string } | null;
   shareSource?: SharedTabSource;
 }
 

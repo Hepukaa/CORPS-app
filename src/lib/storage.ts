@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -1845,6 +1846,68 @@ export async function hydrateCharacterPayloadMedia(
   }
 }
 
+function parseCloudCharacterDoc(
+  uid: string,
+  docId: string,
+  data: Record<string, unknown>,
+  updateSigCache = true
+): SavedCharacterRecord {
+  let folder = sanitizeCharFolder(data.folder);
+  let presencePrivacy = sanitizePresencePrivacy(data.presencePrivacy);
+  const payloadJson = String(data.payloadJson || '{}');
+  if (!data.folder || !data.presencePrivacy) {
+    try {
+      const parsed = JSON.parse(payloadJson) as {
+        folder?: unknown;
+        presencePrivacy?: unknown;
+      };
+      if (!data.folder && parsed.folder) folder = sanitizeCharFolder(parsed.folder);
+      if (!data.presencePrivacy && parsed.presencePrivacy) {
+        presencePrivacy = sanitizePresencePrivacy(parsed.presencePrivacy);
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+  const safeId = String(data.id || docId);
+  const cleanName = String(data.name || 'Unnamed Operative');
+  const cleanOcc = String(data.occupation || '');
+  const cleanAge = Number(data.age || 20);
+  if (updateSigCache) {
+    lastCloudMainSigCache.set(`users/${uid}/characters/${safeId}`, {
+      sig: computeDocSnapshotSig([cleanName, cleanOcc, cleanAge, folder, presencePrivacy, payloadJson]),
+      hadOffloaded: payloadJson.includes(CLOUD_MEDIA_PREFIX),
+    });
+  }
+  return {
+    id: safeId,
+    ownerId: String(data.ownerId || uid),
+    name: cleanName,
+    occupation: cleanOcc,
+    age: cleanAge,
+    folder,
+    presencePrivacy,
+    payloadJson,
+    storage: 'cloud' as const,
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+export function computeCloudRecordSig(
+  rec: Pick<SavedCharacterRecord, 'name' | 'occupation' | 'age' | 'folder' | 'presencePrivacy' | 'payloadJson'>
+): string {
+  const { mainPayloadJson } = splitCharacterPayloadForCloud(String(rec.payloadJson || '{}'));
+  return computeDocSnapshotSig([
+    clampStr(rec.name, MAX_NAME) || 'Unnamed Operative',
+    clampStr(rec.occupation, 80),
+    Math.max(0, Math.min(1000000000, Math.round(Number.isFinite(rec.age) ? rec.age : 20))),
+    sanitizeCharFolder(rec.folder),
+    sanitizePresencePrivacy(rec.presencePrivacy),
+    mainPayloadJson,
+  ]);
+}
+
 export async function listCloudCharacters(uid: string): Promise<SavedCharacterRecord[]> {
   const path = `users/${uid}/characters`;
   try {
@@ -1855,50 +1918,74 @@ export async function listCloudCharacters(uid: string): Promise<SavedCharacterRe
     );
     const snap = await getDocs(q);
     return snap.docs
-      .map((d) => {
-        const data = d.data();
-        let folder = sanitizeCharFolder(data.folder);
-        let presencePrivacy = sanitizePresencePrivacy(data.presencePrivacy);
-        const payloadJson = String(data.payloadJson || '{}');
-        if (!data.folder || !data.presencePrivacy) {
-          try {
-            const parsed = JSON.parse(payloadJson) as {
-              folder?: unknown;
-              presencePrivacy?: unknown;
-            };
-            if (!data.folder && parsed.folder) folder = sanitizeCharFolder(parsed.folder);
-            if (!data.presencePrivacy && parsed.presencePrivacy) {
-              presencePrivacy = sanitizePresencePrivacy(parsed.presencePrivacy);
-            }
-          } catch {
-            // keep defaults
-          }
-        }
-        const safeId = String(data.id || d.id);
-        const cleanName = String(data.name || 'Unnamed Operative');
-        const cleanOcc = String(data.occupation || '');
-        const cleanAge = Number(data.age || 20);
-        lastCloudMainSigCache.set(`users/${uid}/characters/${safeId}`, {
-          sig: computeDocSnapshotSig([cleanName, cleanOcc, cleanAge, folder, presencePrivacy, payloadJson]),
-          hadOffloaded: payloadJson.includes(CLOUD_MEDIA_PREFIX),
-        });
-        return {
-          id: safeId,
-          ownerId: String(data.ownerId || uid),
-          name: cleanName,
-          occupation: cleanOcc,
-          age: cleanAge,
-          folder,
-          presencePrivacy,
-          payloadJson,
-          storage: 'cloud' as const,
-          createdAtMs: tsToMs(data.createdAt),
-          updatedAtMs: tsToMs(data.updatedAt),
-        };
-      })
+      .map((d) => parseCloudCharacterDoc(uid, d.id, d.data() as Record<string, unknown>, true))
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeCloudCharacters(
+  uid: string,
+  onData: (records: SavedCharacterRecord[], meta: { fromCache: boolean; hasPendingWrites: boolean }) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = `users/${uid}/characters`;
+  const q = query(
+    collection(db, 'users', uid, 'characters'),
+    where('ownerId', '==', uid),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const fromCache = Boolean(snap.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snap.metadata?.hasPendingWrites);
+      const list = snap.docs
+        .map((d) =>
+          parseCloudCharacterDoc(
+            uid,
+            d.id,
+            d.data() as Record<string, unknown>,
+            !fromCache
+          )
+        )
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onData(list, { fromCache, hasPendingWrites });
+    },
+    (error) => {
+      console.error(`Firestore snapshot error on ${path}:`, error);
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function getCloudCharacterRecord(
+  uid: string,
+  charId: string
+): Promise<SavedCharacterRecord | null> {
+  if (!uid || !charId || !ID_REGEX.test(charId)) return null;
+  const ref = doc(db, 'users', uid, 'characters', charId);
+  try {
+    const snap = await withFirestoreTimeout(
+      getDocFromServer(ref),
+      10_000,
+      'checking latest cloud character version'
+    );
+    if (!snap.exists()) return null;
+    return parseCloudCharacterDoc(uid, snap.id, snap.data() as Record<string, unknown>, true);
+  } catch {
+    try {
+      const fallback = await withFirestoreTimeout(
+        getDoc(ref),
+        10_000,
+        'checking cached cloud character version'
+      );
+      if (!fallback.exists()) return null;
+      return parseCloudCharacterDoc(uid, fallback.id, fallback.data() as Record<string, unknown>, false);
+    } catch {
+      return null;
+    }
   }
 }
 
