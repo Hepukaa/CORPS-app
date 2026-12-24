@@ -5364,17 +5364,18 @@ export interface TempPreset {
   medium: 'air' | 'water';
   windMs: number;
   wet: boolean;
+  humid?: boolean;
   winterClothing: boolean;
   winterTl: number;
 }
 
 export const TEMP_PRESETS: TempPreset[] = [
-  { id: 'room', label: 'Temperate Room (22°C)', ambientC: 22, medium: 'air', windMs: 0, wet: false, winterClothing: false, winterTl: 11 },
-  { id: 'desert', label: 'Hot Desert (42°C)', ambientC: 42, medium: 'air', windMs: 3, wet: false, winterClothing: false, winterTl: 11 },
-  { id: 'jungle', label: 'Humid Jungle (36°C Wet)', ambientC: 36, medium: 'air', windMs: 1, wet: true, winterClothing: false, winterTl: 11 },
-  { id: 'rain', label: 'Freezing Rain (2°C Wet + Wind)', ambientC: 2, medium: 'air', windMs: 5, wet: true, winterClothing: false, winterTl: 11 },
-  { id: 'arctic', label: 'Arctic Blizzard (-25°C)', ambientC: -25, medium: 'air', windMs: 5, wet: false, winterClothing: true, winterTl: 11 },
-  { id: 'ocean', label: 'Cold Ocean Water (10°C)', ambientC: 10, medium: 'water', windMs: 0, wet: true, winterClothing: false, winterTl: 11 },
+  { id: 'room', label: 'Temperate Room (22°C)', ambientC: 22, medium: 'air', windMs: 0, wet: false, humid: false, winterClothing: false, winterTl: 11 },
+  { id: 'desert', label: 'Hot Desert (42°C)', ambientC: 42, medium: 'air', windMs: 3, wet: false, humid: false, winterClothing: false, winterTl: 11 },
+  { id: 'jungle', label: 'Humid Jungle (35°C Humid)', ambientC: 35, medium: 'air', windMs: 0, wet: false, humid: true, winterClothing: false, winterTl: 11 },
+  { id: 'rain', label: 'Freezing Rain (2°C Wet + Wind)', ambientC: 2, medium: 'air', windMs: 5, wet: true, humid: false, winterClothing: false, winterTl: 11 },
+  { id: 'arctic', label: 'Arctic Blizzard (-25°C)', ambientC: -25, medium: 'air', windMs: 5, wet: false, humid: false, winterClothing: true, winterTl: 11 },
+  { id: 'ocean', label: 'Cold Ocean Water (10°C)', ambientC: 10, medium: 'water', windMs: 0, wet: true, humid: false, winterClothing: false, winterTl: 11 },
 ];
 
 export function calcFeltTemperature(inp: {
@@ -5382,6 +5383,8 @@ export function calcFeltTemperature(inp: {
   medium: 'air' | 'water';
   windMs: number;
   wet: boolean;
+  /** Very humid air (CORPS p. 83: adds +1 exertion in warm/hot air ≥16°C and halves thirst grace to 3h) */
+  humid?: boolean;
   /** Blunt Trauma rating of non-winter armor (never double-counted with winter gear) */
   armorBt: number;
   armorCoverage: 'none' | 'torso' | 'partial' | 'full'; // ×0, ×1, ×2, ×3
@@ -5397,16 +5400,19 @@ export function calcFeltTemperature(inp: {
   clothingCoverageFrac?: number;
   clothingWarmthC?: number; // extra insulation shift from unarmored clothing / blankets (°C)
   climateControlC?: number; // active suit climate regulation ±°C (20 / 40 / 60)
-  sealedSuit?: boolean;     // pressurized/sealed suit blocks wind & water chill
+  sealedSuit?: boolean;     // pressurized/sealed suit (vacc suit, drysuit, hazmat) blocks wind & water immersion
+  waterInsulated?: boolean; // wetsuit / diving suit retains thermal insulation while submerged in water
 }) {
-  const T = Number(inp.ambientC) || 0;
+  const T = Number.isFinite(Number(inp.ambientC)) ? Number(inp.ambientC) : 0;
   const windCapped = Math.max(0, Math.min(5, Number(inp.windMs) || 0));
   const isSealed = Boolean(inp.sealedSuit);
+  const isUnsealedWater = inp.medium === 'water' && !isSealed;
+  const isWaterInsulated = Boolean(inp.waterInsulated);
 
   const tierToMult = (tier: 'none' | 'torso' | 'partial' | 'full'): number =>
     tier === 'full' ? 3 : tier === 'partial' ? 2 : tier === 'torso' ? 1 : 0;
 
-  // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air; sealed suits block windchill
+  // CORPS p. 83: Wind = -1°C per m/s up to 5 m/s (×3 if wet → up to -15°C) in air; sealed suits and underwater block windchill
   const windChillC =
     inp.medium === 'air' && !isSealed ? -windCapped * (inp.wet ? 3 : 1) : 0;
 
@@ -5426,15 +5432,13 @@ export function calcFeltTemperature(inp: {
 
   const rawExtraClothingC = r(Number(inp.clothingWarmthC) || 0, 1);
 
-  // In unsealed water, wind doesn't apply and soaked fabric loses air-trapping insulation; only full armor buffers partially.
+  // In unsealed water, flooded armor/clothing/blankets lose insulation completely (water conducts heat ~25× faster than air);
+  // only sealed suits (drysuit/vacc suit) or dedicated wetsuits (waterInsulated) retain warmth in water.
   const appliedArmorWarmthC =
-    inp.medium === 'water' && !isSealed
-      ? inp.armorCoverage === 'full'
-        ? r(rawArmorWarmthC * 0.5, 1)
-        : 0
-      : rawArmorWarmthC;
-  const appliedWinterBonusC = inp.medium === 'water' && !isSealed ? 0 : rawWinterBonusC;
-  const appliedClothingWarmthC = inp.medium === 'water' && !isSealed ? 0 : rawExtraClothingC;
+    isUnsealedWater && !isWaterInsulated ? 0 : rawArmorWarmthC;
+  const appliedWinterBonusC =
+    isUnsealedWater && !isWaterInsulated ? 0 : rawWinterBonusC;
+  const appliedClothingWarmthC = isUnsealedWater ? 0 : rawExtraClothingC;
 
   // CORPS p. 83: Armor & insulating clothes add their thermal effect to effective temperature in both cold and heat
   let rawEffectiveC =
@@ -5453,34 +5457,56 @@ export function calcFeltTemperature(inp: {
   const feltC = r(rawEffectiveC, 1);
   const feltF = r((feltC * 9) / 5 + 32, 1);
 
+  // Exact CORPS p. 83 Air-equivalent temperature for unsealed water:
+  // Water 21–35°C = Air 16–30°C (-5°C shift); each 5°C below 21°C = 10°C Air bracket (2*feltC - 27); >35°C = as in air.
+  const airEquivalentC = isUnsealedWater
+    ? feltC < 21
+      ? r(2 * feltC - 27, 1)
+      : feltC <= 35
+        ? r(feltC - 5, 1)
+        : feltC
+    : feltC;
+  const airEquivalentF = r((airEquivalentC * 9) / 5 + 32, 1);
+
   let tempExertionMod = 0;
+  let humidMod = 0;
   let zone: 'cold' | 'comfortable' | 'hot' = 'comfortable';
   let condition = 'Comfortable (16–30°C · Normal)';
   let forcesBaseExertion = false;
 
-  if (inp.medium === 'water' && !isSealed) {
-    // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C maps to the next lower Air bracket (16–20°C = +0 Lvl 1 cold, 11–15°C = +1, 6–10°C = +2...); >35°C as in air, burn at 60°C+
+  if (isUnsealedWater) {
+    // CORPS p. 83: Water safe range 21–35°C; each 5°C below 21°C maps to the next lower Air bracket
+    // (16–20°C = 5–15°C air [+0, Lvl 1 cold]; 11–15°C = -5..4°C air [+1]; 6–10°C = -15..-6°C air [+2]; 1–5°C = -25..-16°C air [+3]);
+    // >35°C as in air, physical burn at 60°C+.
     if (feltC < 16) {
       zone = 'cold';
       tempExertionMod = Math.ceil((16 - feltC) / 5);
       forcesBaseExertion = true;
+      const waterHi = 21 - tempExertionMod * 5;
+      const waterLo = waterHi - 4;
+      const airHi = 14 - tempExertionMod * 10;
+      const airLo = 5 - tempExertionMod * 10;
+      const rangeLabel =
+        feltC <= 0
+          ? `≤ 0°C water ≈ < −25°C air`
+          : `${waterLo}–${waterHi}°C water ≈ ${airLo} to ${airHi}°C air`;
       condition =
         feltC <= 5
-          ? `Severe Cold-Water Immersion (+${tempExertionMod} Ex, Lvl 1 base)`
-          : `Cold Water Exposure (+${tempExertionMod} Ex, Lvl 1 base)`;
+          ? `Severe Cold-Water Immersion (${rangeLabel} · +${tempExertionMod} Ex, Lvl 1 base)`
+          : `Cold Water Exposure (${rangeLabel} · +${tempExertionMod} Ex, Lvl 1 base)`;
     } else if (feltC < 21) {
       zone = 'cold';
       tempExertionMod = 0;
       forcesBaseExertion = true;
-      condition = 'Cool Water (16–20°C · +0 Ex, Lvl 1 cold)';
+      condition = 'Cool Water (16–20°C water ≈ 5–15°C air · +0 Ex, Lvl 1 cold)';
     } else if (feltC > 35) {
       zone = 'hot';
       tempExertionMod = Math.ceil((feltC - 30) / 5);
       forcesBaseExertion = true;
       condition =
         feltC >= 60
-          ? `Scalding Water (Physical Burn · +${tempExertionMod} Ex)`
-          : `Hot Water Fatigue (+${tempExertionMod} Ex)`;
+          ? `Scalding Water (≥ 60°C Physical Burn · +${tempExertionMod} Ex)`
+          : `Hot Water Fatigue (> 35°C as in air · +${tempExertionMod} Ex)`;
     } else {
       zone = 'comfortable';
       tempExertionMod = 0;
@@ -5489,6 +5515,7 @@ export function calcFeltTemperature(inp: {
   } else {
     // CORPS p. 83 Air (or inside sealed suit):
     // 16–30°C Normal; 5–15°C +0 Ex (cold Lvl 1 base); -5–4°C +1; -15–-6°C +2; -25–-16°C +3; >30°C +1 per 5°C step
+    const applyHumid = Boolean(inp.humid) && inp.medium === 'air' && !isSealed && feltC >= 16;
     if (feltC < 5) {
       zone = 'cold';
       tempExertionMod = Math.ceil((5 - feltC) / 10);
@@ -5509,28 +5536,42 @@ export function calcFeltTemperature(inp: {
       condition = 'Cool (5–15°C · +0 Ex, Lvl 1 cold)';
     } else if (feltC > 30) {
       zone = 'hot';
-      tempExertionMod = Math.ceil((feltC - 30) / 5);
+      const heatMod = Math.ceil((feltC - 30) / 5);
+      humidMod = applyHumid ? 1 : 0;
+      tempExertionMod = heatMod + humidMod;
       forcesBaseExertion = true;
+      const humidTag = humidMod > 0 ? ', +1 Humid' : '';
       if (feltC > 45) {
-        condition = `Extreme Heatstroke (> 45°C · +${tempExertionMod} Ex)`;
+        condition = `Extreme Heatstroke (> 45°C${humidTag} · +${tempExertionMod} Ex)`;
       } else if (feltC > 40) {
-        condition = 'Extreme Heat (41–45°C · +3 Ex)';
+        condition = `Extreme Heat (41–45°C${humidTag} · +${tempExertionMod} Ex)`;
       } else if (feltC > 35) {
-        condition = 'Very Hot (36–40°C · +2 Ex)';
+        condition = `Very Hot (36–40°C${humidTag} · +${tempExertionMod} Ex)`;
       } else {
-        condition = 'Hot (31–35°C · +1 Ex)';
+        condition = `Hot (31–35°C${humidTag} · +${tempExertionMod} Ex)`;
       }
+    } else if (applyHumid) {
+      // CORPS p. 83: "If hotter than this, or very humid, all exertion levels have 1 point added to them"
+      zone = 'hot';
+      humidMod = 1;
+      tempExertionMod = 1;
+      forcesBaseExertion = true;
+      condition = 'Very Humid (16–30°C · +1 Ex, 3h Thirst)';
     }
   }
 
   return {
     feltC,
     feltF,
+    airEquivalentC,
+    airEquivalentF,
+    isUnsealedWater,
     windChillC: r(windChillC, 1),
     armorWarmthC: appliedArmorWarmthC,
     winterBonusC: appliedWinterBonusC,
     clothingWarmthC: appliedClothingWarmthC,
     climateShiftC,
+    humidMod,
     tempExertionMod,
     forcesBaseExertion,
     zone,
@@ -5649,6 +5690,8 @@ export function calcExertionTime(inp: {
   tempExertionMod: number; // +0, +1, +2, +3...
   /** True in cold conditions (CORPS p. 83: automatically accrues at least Level 1 rate, 1 per 10 min) */
   forceMinLevel1?: boolean;
+  /** Thermal zone from calcFeltTemperature: hot at rest accrues tempMod pts/hr (CORPS p. 83), cold at rest accrues Level 1 (1+tempMod per 10 min) */
+  tempZone?: 'cold' | 'comfortable' | 'hot';
   disableRecovery: boolean;
 }) {
   const baseHlt = Math.max(1, Math.round(Number(inp.baseHlt) || 4));
@@ -5663,19 +5706,32 @@ export function calcExertionTime(inp: {
   const encLvl = Math.max(0, Math.round(Number(inp.encumbranceLevels) || 0));
   const tempMod = Math.max(0, Math.round(Number(inp.tempExertionMod) || 0));
 
-  // If resting (0) with temperature or pressure hazard, baseline ticks at Level 1 rate
+  // CORPS p. 83:
+  // - Cold at rest (Level 0) automatically ticks at Level 1 rate: (1 + tempMod) pts / 10 min
+  // - Hot/humid at rest (Level 0) accrues tempMod pts / 1 hour (recoverable under normal circumstances)
   const rawBaseLevel = actLvl + (actLvl > 0 ? encLvl : 0) + pMeta.levelMod;
-  const effectiveLevel = rawBaseLevel === 0 && (tempMod > 0 || inp.forceMinLevel1) ? 1 : rawBaseLevel;
+  const isHotRest = rawBaseLevel === 0 && inp.tempZone === 'hot' && tempMod > 0 && !inp.forceMinLevel1;
+  const effectiveLevel =
+    rawBaseLevel === 0 && !isHotRest && (tempMod > 0 || inp.forceMinLevel1) ? 1 : rawBaseLevel;
 
   // CORPS p. 83 Level → interval in seconds for 1 base point:
   // Lvl 1 = 600s (10m), Lvl 2 = 60s (1m), Lvl 3 = 10s, Lvl 4 = 1s; above 4 multiplies pts/sec
   const intervalPtsPerHour = (lvl: number, extraTempPts: number): { ptsPerHr: number; intervalLabel: string } => {
-    if (lvl <= 0) return { ptsPerHr: 0, intervalLabel: 'At Rest (0 pts)' };
+    if (lvl <= 0) {
+      if (isHotRest) {
+        return {
+          ptsPerHr: extraTempPts,
+          intervalLabel: `${extraTempPts} pt${extraTempPts === 1 ? '' : 's'} / 1 hr (Hot Rest)`,
+        };
+      }
+      return { ptsPerHr: 0, intervalLabel: 'At Rest (0 pts)' };
+    }
     const ptsPerTick = 1 + extraTempPts;
-    if (lvl === 1) return { ptsPerHr: ptsPerTick * 6, intervalLabel: `${ptsPerTick} pt / 10 min` };
-    if (lvl === 2) return { ptsPerHr: ptsPerTick * 60, intervalLabel: `${ptsPerTick} pt / 1 min` };
-    if (lvl === 3) return { ptsPerHr: ptsPerTick * 360, intervalLabel: `${ptsPerTick} pt / 10 sec` };
-    if (lvl === 4) return { ptsPerHr: ptsPerTick * 3600, intervalLabel: `${ptsPerTick} pt / 1 sec` };
+    const ptUnit = ptsPerTick === 1 ? 'pt' : 'pts';
+    if (lvl === 1) return { ptsPerHr: ptsPerTick * 6, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 min` };
+    if (lvl === 2) return { ptsPerHr: ptsPerTick * 60, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 min` };
+    if (lvl === 3) return { ptsPerHr: ptsPerTick * 360, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 sec` };
+    if (lvl === 4) return { ptsPerHr: ptsPerTick * 3600, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 sec` };
     const mult = lvl - 3; // Lvl 5 = 2/sec, Lvl 6 = 3/sec, etc.
     const perSec = mult + extraTempPts;
     return { ptsPerHr: perSec * 3600, intervalLabel: `${perSec} pts / 1 sec` };

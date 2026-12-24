@@ -86,6 +86,7 @@ export interface FieldCalcInputs {
   envWinterTl: number;
   envWinterTlOverride?: number | null;
   envWinterBtOverride?: number | null;
+  envUseBedding?: boolean;
   htsHotHumid: boolean;
   htsResting: boolean;
   htsHoursAwake: number;
@@ -162,6 +163,7 @@ export function makeDefaultFieldCalcInputs(): FieldCalcInputs {
     envWinterTl: 10,
     envWinterTlOverride: null,
     envWinterBtOverride: null,
+    envUseBedding: false,
     htsHotHumid: false,
     htsResting: false,
     htsHoursAwake: 16,
@@ -294,7 +296,10 @@ export function computeAllFieldCalcs(
   let detectedWinterTl = 0;
   let detectedClimateLvl = 0;
   let detectedSealed = false;
+  let detectedWetsuit = false;
   let detectedClothingWarmthC = 0;
+  let detectedBeddingWarmthC = 0;
+  let detectedBeddingName = '';
   const detectedGearTags: string[] = [];
 
   for (const it of activeGear) {
@@ -308,9 +313,19 @@ export function computeAllFieldCalcs(
       (Number(it.bt) || 0) > 0 ||
       (Number(it.soak) || 0) > 0 ||
       Boolean(it.locArmor && Object.values(it.locArmor).some((z) => (Number(z?.bt) || 0) > 0 || (Number(z?.soak) || 0) > 0));
+    const isCampBedding = !hasArmorProtection && /\b(blanket|sleeping bag)\b/.test(nm);
     const isUnarmoredCloth =
       !hasArmorProtection &&
-      (Boolean(it.clothingLayer) || /\b(blanket|sleeping bag|thermal underwear|heavy clothes)\b/.test(nm));
+      !isCampBedding &&
+      (Boolean(it.clothingLayer) || /\b(thermal underwear|heavy clothes)\b/.test(nm));
+
+    // Parse explicit CORPS p. 131 temperature shift from item field or notes (e.g. "Provides a 20°C temperature shift")
+    let parsedShiftC =
+      typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) ? it.thermalShiftC : 0;
+    if (parsedShiftC === 0 && it.notes) {
+      const m = it.notes.match(/([+-]?\d+(?:\.\d+)?)\s*°?\s*c\s*temperature\s*shift/i);
+      if (m) parsedShiftC = Number(m[1]) || 0;
+    }
 
     if (isWinterItem) {
       if (coveredLimbs.length > 0) {
@@ -320,25 +335,38 @@ export function computeAllFieldCalcs(
         const itemBt = Math.max(1, locMaxBt || Number(it.bt) || 0);
         detectedGearTags.push(`${it.name} (Winter TL${itemTl} · B.T. ${itemBt})`);
       }
-    } else if (
-      typeof it.thermalShiftC === 'number' &&
-      Number.isFinite(it.thermalShiftC) &&
-      it.thermalShiftC !== 0 &&
-      (!hasArmorProtection || it.thermalShiftC < 0)
-    ) {
-      detectedClothingWarmthC += it.thermalShiftC;
-      detectedGearTags.push(`${it.name} (${it.thermalShiftC > 0 ? '+' : ''}${it.thermalShiftC}°C)`);
+    } else if (isCampBedding) {
+      // CORPS p. 131: Blankets (+5°C) & Sleeping bags (+10°C / +20°C) only warm you when actively wrapped/sleeping in them
+      const bedShift = parsedShiftC > 0 ? parsedShiftC : 5;
+      if (bedShift > detectedBeddingWarmthC) {
+        detectedBeddingWarmthC = bedShift;
+        detectedBeddingName = it.name;
+      }
+    } else if (parsedShiftC !== 0 && (!hasArmorProtection || parsedShiftC < 0)) {
+      detectedClothingWarmthC += parsedShiftC;
+      detectedGearTags.push(`${it.name} (${parsedShiftC > 0 ? '+' : ''}${parsedShiftC}°C)`);
     } else if (isUnarmoredCloth) {
       detectedClothingWarmthC = Math.max(detectedClothingWarmthC, 1);
       detectedGearTags.push(`${it.name} (+1°C)`);
     }
+
     const cLvl = Math.max(0, Math.min(3, Math.round(Number(it.climateLvl || 0))));
-    if (cLvl > detectedClimateLvl) {
+    if (cLvl > detectedClimateLvl && (coveredLimbs.length > 0 || Boolean(it.climateLvl))) {
       detectedClimateLvl = cLvl;
       detectedGearTags.push(`${it.name} (Climate ±${cLvl * 20}°C)`);
     }
-    if (it.sealedSuit || /\b(sealed|vacuum suit|spacesuit|hazmat|nbc|drysuit)\b/.test(nm)) {
+    if (
+      Boolean(it.sealedSuit) ||
+      (coveredLimbs.length > 0 &&
+        /\b(sealed|vacc\s*suit|vacuum suit|spacesuit|hazmat|nbc\s*suit|drysuit|enviro[\s-]?suit|pressure suit)\b/.test(nm))
+    ) {
       detectedSealed = true;
+    } else if (
+      coveredLimbs.length > 0 &&
+      /\b(wetsuit|wet suit|diving suit|neoprene)\b/.test(nm)
+    ) {
+      detectedWetsuit = true;
+      detectedGearTags.push(`${it.name} (Wetsuit)`);
     }
   }
 
@@ -422,26 +450,41 @@ export function computeAllFieldCalcs(
   const displayGearBt =
     wornCov && wornCov.weightedArmorBt > 0 ? wornCov.weightedArmorBt : maxArmorBt;
 
+  const activeBeddingWarmthC =
+    !isOverrideNone && Boolean(inp.envUseBedding) && detectedBeddingWarmthC > 0
+      ? detectedBeddingWarmthC
+      : 0;
+  if (activeBeddingWarmthC > 0 && detectedBeddingName) {
+    detectedGearTags.push(`${detectedBeddingName} (+${activeBeddingWarmthC}°C)`);
+  }
+
+  const effectiveSealed = isOverrideNone ? false : detectedSealed;
+  const effectiveWetsuit = isOverrideNone ? false : detectedWetsuit;
+
   const tempResult = calcFeltTemperature({
     ambientC: inp.envAmbientC,
     medium: inp.envMedium,
     windMs: inp.envWindMs,
     wet: inp.envWet,
+    humid: Boolean(inp.htsHotHumid),
     armorBt: effectiveArmorBt,
     armorCoverage: effectiveArmorCoverage,
     winterClothing: effectiveWinterClothing,
     winterTl: effectiveWinterTl,
     winterBt: effectiveWinterBt,
     winterCoverage: effectiveWinterCoverage,
-    clothingWarmthC: isOverrideNone ? 0 : detectedClothingWarmthC,
+    clothingWarmthC: isOverrideNone ? 0 : detectedClothingWarmthC + activeBeddingWarmthC,
     climateControlC: isOverrideNone ? 0 : detectedClimateLvl * 20,
-    sealedSuit: isOverrideNone ? false : detectedSealed,
+    sealedSuit: effectiveSealed,
+    waterInsulated: effectiveWetsuit,
   });
 
   const htsResult = calcHungerThirstSleep({
     hlt: derived.effectiveAttrs.HLT,
     exertionMax: derived.exertionMax,
-    hotOrHumid: inp.htsHotHumid || tempResult.zone === 'hot',
+    hotOrHumid:
+      (Boolean(inp.htsHotHumid) && !tempResult.isUnsealedWater && !effectiveSealed) ||
+      tempResult.zone === 'hot',
     resting: inp.htsResting,
     hoursAwake: inp.htsHoursAwake,
   });
@@ -463,6 +506,7 @@ export function computeAllFieldCalcs(
     pressure: inp.exPressure,
     tempExertionMod: activeTempMod,
     forceMinLevel1: inp.exUseTempMod && tempResult.forcesBaseExertion && tempResult.zone === 'cold',
+    tempZone: inp.exUseTempMod ? tempResult.zone : undefined,
     disableRecovery: inp.exDisableRecovery,
   });
 
@@ -547,7 +591,10 @@ export function computeAllFieldCalcs(
     effectiveArmorBt,
     effectiveArmorCoverage,
     detectedGearTags,
-    detectedSealed,
+    detectedSealed: effectiveSealed,
+    detectedWetsuit: effectiveWetsuit,
+    detectedBeddingWarmthC,
+    detectedBeddingName,
     htsResult,
     exertionResult,
     hasSheetBrokenBone,
@@ -755,6 +802,9 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     effectiveArmorCoverage,
     detectedGearTags,
     detectedSealed,
+    detectedWetsuit,
+    detectedBeddingWarmthC,
+    detectedBeddingName,
     htsResult,
     exertionResult,
     hasSheetBrokenBone,
@@ -1359,7 +1409,9 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
         <div className="pb-1.5 border-b border-[var(--border-line)] flex flex-wrap justify-between items-center gap-1">
           <h3 className="font-bold text-sm text-[var(--ink-main)]">3. Felt Temp + Hunger / Thirst / Sleep</h3>
           <span className="font-mono-num font-bold text-[var(--accent)]">
-            Felt {tempResult.feltC}°C ({tempResult.feltF}°F) · +{tempResult.tempExertionMod} Ex
+            {tempResult.isUnsealedWater
+              ? `Water ${tempResult.feltC}°C (Air eq. ${tempResult.airEquivalentC}°C / ${tempResult.airEquivalentF}°F) · +${tempResult.tempExertionMod} Ex`
+              : `Felt ${tempResult.feltC}°C (${tempResult.feltF}°F) · +${tempResult.tempExertionMod} Ex`}
           </span>
         </div>
 
@@ -1376,6 +1428,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                   envMedium: pr.medium,
                   envWindMs: pr.windMs,
                   envWet: pr.wet,
+                  htsHotHumid: Boolean(pr.humid),
                   envArmorCovOverride:
                     pr.winterClothing && prev.envArmorCovOverride === 'none'
                       ? 'auto'
@@ -1409,9 +1462,20 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               <option value="water">Water (21–35°C)</option>
             </select>
           </label>
-          <label>
-            <span className="text-[11px] text-[var(--ink-muted)]">Wind (m/s, max 5)</span>
-            <NumBox value={inputs.envWindMs} min={0} allowFloat onChange={(v) => set('envWindMs', v)} />
+          <label className={inputs.envMedium === 'water' || detectedSealed ? 'opacity-50' : ''}>
+            <span className="text-[11px] text-[var(--ink-muted)]">
+              {inputs.envMedium === 'water'
+                ? 'Wind (N/A in water)'
+                : detectedSealed
+                  ? 'Wind (Blocked: Sealed)'
+                  : 'Wind (m/s, max 5)'}
+            </span>
+            <NumBox
+              value={inputs.envWindMs}
+              min={0}
+              allowFloat
+              onChange={(v) => set('envWindMs', v)}
+            />
           </label>
           <label>
             <span className="text-[11px] text-[var(--ink-muted)]">Armor / Gear Cov (B.T. {maxArmorBt})</span>
@@ -1430,9 +1494,34 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-[11px]">
-          <label className="flex items-center gap-1 cursor-pointer">
-            <input type="checkbox" checked={inputs.envWet} onChange={(e) => set('envWet', e.target.checked)} className="accent-[var(--accent)]" />
-            <span>Wet (Wind ×3)</span>
+          <label
+            className={`flex items-center gap-1 ${
+              inputs.envMedium === 'water' || detectedSealed ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={inputs.envWet}
+              disabled={inputs.envMedium === 'water' || detectedSealed}
+              onChange={(e) => set('envWet', e.target.checked)}
+              className="accent-[var(--accent)]"
+            />
+            <span>{inputs.envMedium === 'water' ? 'Wet (submerged)' : 'Wet (Wind ×3)'}</span>
+          </label>
+          <label
+            className={`flex items-center gap-1 ${
+              inputs.envMedium === 'water' || detectedSealed ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+            }`}
+            title="CORPS p. 83 & p. 94: Very humid air (≥16°C) adds +1 exertion and cuts thirst grace to 3h"
+          >
+            <input
+              type="checkbox"
+              checked={inputs.htsHotHumid}
+              disabled={inputs.envMedium === 'water' || detectedSealed}
+              onChange={(e) => set('htsHotHumid', e.target.checked)}
+              className="accent-[var(--accent)]"
+            />
+            <span>Very Humid (+1 Ex, 3h Thirst)</span>
           </label>
           <label className="flex items-center gap-1.5">
             <span className="text-[11px] text-[var(--ink-muted)]">Winter Insulation</span>
@@ -1444,6 +1533,10 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                   ...prev,
                   envWinterMode: nextMode,
                   envWinterClothing: nextMode === 'on',
+                  envArmorCovOverride:
+                    nextMode === 'on' && prev.envArmorCovOverride === 'none'
+                      ? 'auto'
+                      : prev.envArmorCovOverride,
                   envWinterTl: prev.envWinterTlOverride ?? autoWinterTl,
                   envWinterBtOverride: nextMode === 'on' ? prev.envWinterBtOverride ?? defaultWinterBt : null,
                 }));
@@ -1510,13 +1603,33 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               )}
             </label>
           )}
+          {detectedBeddingWarmthC > 0 && (
+            <label
+              className={`flex items-center gap-1 ${
+                tempResult.isUnsealedWater ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+              title="CORPS p. 131: Blankets (+5°C) and Sleeping Bags (+10°C/+20°C) apply when wrapped/sleeping in camp"
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(inputs.envUseBedding)}
+                disabled={tempResult.isUnsealedWater}
+                onChange={(e) => set('envUseBedding', e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>In {detectedBeddingName} (+{detectedBeddingWarmthC}°C)</span>
+            </label>
+          )}
         </div>
 
         <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] space-y-1">
           <div className="flex flex-wrap justify-between gap-1">
             <span><strong>{tempResult.condition}</strong></span>
             <span>
-              Wind {signed(tempResult.windChillC)}°C · Armor +{tempResult.armorWarmthC}°C
+              {tempResult.isUnsealedWater
+                ? 'Wind N/A (water)'
+                : `Wind ${signed(tempResult.windChillC)}°C`}
+              {' · '}Armor +{tempResult.armorWarmthC}°C
               {tempResult.armorWarmthC > 0
                 ? ` (B.T. ${effectiveArmorBt} ×${effectiveArmorCoverage === 'full' ? 3 : effectiveArmorCoverage === 'partial' ? 2 : 1})`
                 : ''}
@@ -1536,8 +1649,8 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                 : inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl
                   ? ` · Using TL ${effectiveWinterTl}`
                   : ''}
-              {inputs.envMedium === 'water' && !detectedSealed && inputs.envArmorCovOverride !== 'none'
-                ? ' (soaked in water)'
+              {tempResult.isUnsealedWater && !detectedWetsuit && inputs.envArmorCovOverride !== 'none'
+                ? ' (soaked in water — 0°C insulation)'
                 : ''}
               {inputs.envArmorCovOverride === 'none' ? ' (ignored: None ×0)' : ''}
             </div>

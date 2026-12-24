@@ -102,6 +102,7 @@ export interface CorpsCoreItem {
   bt?: number;
   hardened?: boolean;
   locArmor?: Partial<Record<CoreHitLocKey, { soak: number; bt: number }>>;
+  thermalShiftC?: number;
   slot: CoreEquipSlot;
   notes: string;
 }
@@ -296,10 +297,10 @@ export const CORPS_CORE_ITEMS: CorpsCoreItem[] = [
   { id: 'cr_eq_08', category: 'equipment', name: 'Carbide lamp (rating 4)', tl: '8+', massKg: 0.3, size: 5, weaponAv: 1, costCr: 20, slot: 'carried', notes: 'Holds 0.1kg carbide, burns 10 hours' },
   { id: 'cr_eq_09', category: 'equipment', name: 'Flashlight (rating TL/3)', tl: '8+', massKg: 0.6, size: 5, weaponAv: 1, costCr: 20, slot: 'carried', notes: '0.3kg batteries, burns for TL hours' },
   { id: 'cr_eq_10', category: 'equipment', name: 'Lightstick (rating 2)', tl: '11+', massKg: 0.1, size: 2, weaponAv: 1, costCr: 2, slot: 'carried', notes: 'Loses 1 rating each 3 hours' },
-  { id: 'cr_eq_11', category: 'equipment', name: 'Blanket', tl: '2+', massKg: 1.2, size: 5, weaponAv: 2, costCr: 15, slot: 'carried', notes: 'Provides a 5°C temperature shift' },
-  { id: 'cr_eq_12', category: 'equipment', name: 'Sleeping bag (TL8+)', tl: '8+', massKg: 3.0, size: 15, weaponAv: 3, costCr: 50, slot: 'carried', notes: 'Provides a 10°C temperature shift' },
-  { id: 'cr_eq_13', category: 'equipment', name: 'Sleeping bag (TL10+)', tl: '10+', massKg: 2.5, size: 10, weaponAv: 2, costCr: 150, slot: 'carried', notes: 'Provides a 20°C temperature shift' },
-  { id: 'cr_eq_14', category: 'equipment', name: 'Emergency blanket', tl: '11+', massKg: 0.1, size: 2, weaponAv: 0, costCr: 10, slot: 'carried', notes: 'Mylar space blanket: 5°C temperature shift' },
+  { id: 'cr_eq_11', category: 'equipment', name: 'Blanket', tl: '2+', massKg: 1.2, size: 5, weaponAv: 2, costCr: 15, thermalShiftC: 5, slot: 'carried', notes: 'Provides a 5°C temperature shift' },
+  { id: 'cr_eq_12', category: 'equipment', name: 'Sleeping bag (TL8+)', tl: '8+', massKg: 3.0, size: 15, weaponAv: 3, costCr: 50, thermalShiftC: 10, slot: 'carried', notes: 'Provides a 10°C temperature shift' },
+  { id: 'cr_eq_13', category: 'equipment', name: 'Sleeping bag (TL10+)', tl: '10+', massKg: 2.5, size: 10, weaponAv: 2, costCr: 150, thermalShiftC: 20, slot: 'carried', notes: 'Provides a 20°C temperature shift' },
+  { id: 'cr_eq_14', category: 'equipment', name: 'Emergency blanket', tl: '11+', massKg: 0.1, size: 2, weaponAv: 0, costCr: 10, thermalShiftC: 5, slot: 'carried', notes: 'Mylar space blanket: 5°C temperature shift' },
   { id: 'cr_eq_15', category: 'equipment', name: 'Mess kit (TL4+)', tl: '4+', massKg: 0.7, size: 10, weaponAv: 3, costCr: 15, slot: 'carried', notes: 'Suitable for cooking for 2 people' },
   { id: 'cr_eq_16', category: 'equipment', name: 'Mess kit (TL9+)', tl: '9+', massKg: 0.4, size: 5, weaponAv: 2, costCr: 15, slot: 'carried', notes: 'Lightweight camp cookware for 2' },
   { id: 'cr_eq_17', category: 'equipment', name: '2 person tent (TL6+)', tl: '6+', massKg: 6.0, size: 20, weaponAv: 3, costCr: 40, slot: 'carried', notes: 'Minimal protection from weather' },
@@ -427,7 +428,7 @@ export const CORPS_CORE_ITEMS: CorpsCoreItem[] = [
   { id: 'dt_eq_07', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Leather rope, 10m (TL1)', tl: '1', massKg: 5.0, size: 5, weaponAv: 2, costCr: 10, slot: 'stowed', notes: 'Dreamtime p.50 · Braided hide rope supporting a large person (barter value 10).' },
   { id: 'dt_eq_08', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Hut, per person (TL1)', tl: '1', massKg: 30, size: 200, weaponAv: 2, costCr: 100, slot: 'stowed', notes: 'Dreamtime p.50 · Portable wooden frame & hide dwelling (barter value 100).' },
   { id: 'dt_eq_09', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Sleeping mat (TL1)', tl: '1', massKg: 1.0, size: 10, weaponAv: 1, costCr: 2, slot: 'stowed', notes: 'Dreamtime p.50 · Rolled grass/hide travel mat (barter value 2).' },
-  { id: 'dt_eq_10', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Fur blanket (TL1)', tl: '1', massKg: 2.0, size: 10, weaponAv: 1, costCr: 5, slot: 'stowed', notes: 'Dreamtime p.50 · Provides 10°C temperature shift (barter value 5).' },
+  { id: 'dt_eq_10', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Fur blanket (TL1)', tl: '1', massKg: 2.0, size: 10, weaponAv: 1, costCr: 5, thermalShiftC: 10, slot: 'stowed', notes: 'Dreamtime p.50 · Provides 10°C temperature shift (barter value 5).' },
   { id: 'dt_eq_11', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Pohnee sledge (TL1)', tl: '1', massKg: 15, size: 200, weaponAv: 3, costCr: 20, slot: 'stowed', notes: 'Dreamtime p.50 · Travois pulled by Pohnee; can transport injured person (barter value 20).' },
   { id: 'dt_eq_12', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Talisman: Sunstone', tl: '1', massKg: 0.4, size: 2, weaponAv: 6, costCr: 0, slot: 'stowed', notes: 'Dreamtime p.22 · Glows with eternal light; speaking words of power unleashes blinding/burning Sun shakt burst (may crack stone and blind wielder).' },
   { id: 'dt_eq_13', category: 'equipment', source: 'Dreamtime', jumpStability: 4, name: 'Talisman: Black Tear', tl: '1', massKg: 0.2, size: 1, weaponAv: 4, costCr: 0, slot: 'stowed', notes: 'Dreamtime p.22 · Fallen black glass containing 10 SP for visual scrying (-1 SP per use until it crumbles; Moon shakt sees everything viewed through it).' },
