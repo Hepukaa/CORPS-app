@@ -1003,8 +1003,10 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                               </span>
                             </div>
                             <div className="flex flex-wrap gap-1 font-mono-num text-[10px] text-[var(--ink-muted)]">
-                              {w.dvSummary && (
-                                <span className="px-1 border border-[var(--border-line)]">{w.dvSummary}</span>
+                              {(w.dvSummary || w.dvFormula) && (
+                                <span className="px-1 border border-[var(--border-line)]">
+                                  {computeItemTotalDv(w, derived).totalText || w.dvSummary}
+                                </span>
                               )}
                               {w.rm !== undefined && (
                                 <span className="px-1 border border-[var(--border-line)]">RM {w.rm}</span>

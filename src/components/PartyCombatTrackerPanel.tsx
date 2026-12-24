@@ -61,7 +61,7 @@ import {
   sortCorpsCombatants,
   startCorpsCombatRound,
 } from '../engine/corpsCombatEngine';
-import { CorpsCharacter, calcCharacter, resolveItemReadiness } from '../engine/characterMath';
+import { CorpsCharacter, calcCharacter, computeItemTotalDv, resolveItemReadiness } from '../engine/characterMath';
 import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
 import { computeMemberDamageSummary } from './PartyCollaborationPanels';
 import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
@@ -238,7 +238,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
         tier: 'weapon',
         weaponName: primaryWeapon.name,
         weaponInitMod: Number(primaryWeapon.initMod) || 0,
-        dvSummary: primaryWeapon.dvSummary || '',
+        dvSummary: computeItemTotalDv(primaryWeapon, derived).totalText || primaryWeapon.dvSummary || '',
       });
     }
   }
@@ -1530,7 +1530,9 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                                   badge: `Lv ${sk.level}${initBadge}`,
                                   sublabel: [
                                     sk.attr ? `${sk.attr}` : '',
-                                    sk.dvSummary ? `DV ${sk.dvSummary}` : '',
+                                    sk.dvSummary
+                                      ? (/DV\b/i.test(sk.dvSummary) ? sk.dvSummary : `DV ${sk.dvSummary}`)
+                                      : '',
                                   ]
                                     .filter(Boolean)
                                     .join(' · ') || undefined,

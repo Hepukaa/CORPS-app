@@ -4558,15 +4558,22 @@ export function computeItemTotalDv(
   const raw = (item.dvSummary || '').trim();
   const cleaned = raw.replace(/^(?:CORPS\s+)?DV\s*[:=]?\s*/i, '').trim();
 
-  // Detect melee bonus notation like "+2", "+3/+2", "+0/+0", "STR+2", "Punch+3/+2"
+  // Detect melee / thrown STR-based bonus notation:
+  // "+2", "+3/+2", "+0/+0", "STR/4 +2", "STR/4 +1/+1", "STR/4(n)", "STR/4(n)+2", "STR+3 L", "STR Apt +2", "Punch+3/+2"
   const meleeDualMatch = cleaned.match(
-    /^(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)\s*\/\s*(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i
+    /^(?:(?:STR(?:\s*\/\s*4(?:\s*\(n\))?|\s*Apt)?|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)\s*\/\s*(?:(?:STR(?:\s*\/\s*4(?:\s*\(n\))?|\s*Apt)?|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*(?:DV|L|NL))?$/i
   );
   const meleeSingleMatch = !meleeDualMatch
-    ? cleaned.match(/^(?:(?:STR|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*DV)?$/i)
+    ? cleaned.match(
+        /^(?:(?:STR(?:\s*\/\s*4(?:\s*\(n\))?|\s*Apt)?|Punch|P)\s*)?([+-]\s*\d+(?:\.\d+)?)(?:\s*(?:DV|L|NL))?$/i
+      )
     : null;
-  const fixedDualMatch =
+  const meleeBareMatch =
     !meleeDualMatch && !meleeSingleMatch
+      ? cleaned.match(/^(?:STR(?:\s*\/\s*4(?:\s*\(n\))?|\s*Apt)?|Punch)(?:\s*(?:DV|L|NL))?$/i)
+      : null;
+  const fixedDualMatch =
+    !meleeDualMatch && !meleeSingleMatch && !meleeBareMatch
       ? cleaned.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)(?:\s*DV)?$/i)
       : null;
 
@@ -4596,11 +4603,14 @@ export function computeItemTotalDv(
       dualDisplayStyle: 'total',
       unit: 'DV',
     };
-  } else if (meleeSingleMatch) {
-    const b1 = Number(meleeSingleMatch[1].replace(/\s+/g, '')) || 0;
+  } else if (meleeSingleMatch || meleeBareMatch) {
+    const b1 = meleeSingleMatch ? Number(meleeSingleMatch[1].replace(/\s+/g, '')) || 0 : 0;
     const t1 = Math.max(0, meleeBase + b1);
     computedTotalText = `${t1}DV`;
-    computedFormulaText = `STR Apt(${meleeBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1}DV`;
+    computedFormulaText =
+      b1 === 0
+        ? `STR Apt(${meleeBase}) = ${t1}DV`
+        : `STR Apt(${meleeBase}) + Weapon (${b1 >= 0 ? `+${b1}` : b1}) = ${t1}DV`;
     defaultFormula = {
       label: item.attackDisplayName || item.name,
       baseMode: 'attr',

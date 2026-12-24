@@ -71,6 +71,7 @@ import {
   CharAdvDisad,
   CharAttrKey,
   CharCompanion,
+  CharDerived,
   CharEquipmentItem,
   CharJournalEntry,
   CharLinkedVehicle,
@@ -7594,9 +7595,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     {character.equipment.map((it) => {
                       const soakVal = resolveArmorSoak(it);
                       const btVal = it.bt ?? 0;
+                      const resolvedItDv =
+                        it.dvSummary || it.dvFormula
+                          ? computeItemTotalDv(it, derived).totalText || formatWeaponDvStat(it.dvSummary) || it.dvSummary
+                          : '';
                       const bits: string[] = [];
                       if (it.isShield && it.shieldBlockBonus) bits.push(`+${it.shieldBlockBonus} Block/Parry`);
-                      if (it.dvSummary) bits.push(formatWeaponDvStat(it.dvSummary) || it.dvSummary);
+                      if (resolvedItDv) bits.push(resolvedItDv);
                       if (it.rm !== undefined) bits.push(`RM ${it.rm}`);
                       if (it.initSummary) bits.push(`Init ${it.initSummary}`);
                       else if (it.initMod !== 0) bits.push(`Init ${signed(it.initMod)}`);
@@ -7699,7 +7704,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                       ? 'IN VEHICLE'
                                       : readinessLabel}
                                 </span>
-                                {it.dvSummary && !effStowed && (
+                                {(it.dvSummary || it.dvFormula) && !effStowed && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -7715,7 +7720,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         kind: 'weapon',
                                         isPhysical: true,
                                         weaponItem: it,
-                                        weaponDv: formatWeaponDvStat(it.dvSummary) || it.dvSummary,
+                                        weaponDv: resolvedItDv || formatWeaponDvStat(it.dvSummary) || it.dvSummary,
                                       });
                                     }}
                                     title="1-Click CORPS Attack Check (auto-pulls wounds, encumbrance, combat mods & optional -1 Ammo)"
@@ -11262,8 +11267,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             </div>
                             <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
                               {massKg.toFixed(2)} kg · {EQUIP_SLOT_LABELS[item.slot] || item.slot}
-                              {item.dvSummary ? ` · ${item.dvSummary}` : ''}
-                              {item.summaryText ? ` · ${item.summaryText}` : ''}
+                              {item.dvSummary || item.dvFormula
+                                ? ` · ${computeItemTotalDv(item, calcCharacter(ch)).totalText || item.dvSummary}`
+                                : ''}
+                              {!(item.dvSummary || item.dvFormula) && item.summaryText ? ` · ${item.summaryText}` : ''}
                             </div>
                           </div>
                           <div className="shrink-0">
@@ -11647,6 +11654,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <EquipmentItemCard
                         key={it.id}
                         item={it}
+                        derived={derived}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
                         linkedVehicles={character.linkedVehicles || []}
@@ -11713,6 +11721,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       <EquipmentItemCard
                         key={it.id}
                         item={it}
+                        derived={derived}
                         allItems={character.equipment}
                         allBuilds={allBuilds}
                         linkedVehicles={character.linkedVehicles || []}
@@ -13095,6 +13104,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
 const EquipmentItemCard: React.FC<{
   item: CharEquipmentItem;
+  derived?: CharDerived;
   allItems: CharEquipmentItem[];
   allBuilds: SavedBuild[];
   linkedVehicles?: CharLinkedVehicle[];
@@ -13108,6 +13118,7 @@ const EquipmentItemCard: React.FC<{
   onRemove: () => void;
 }> = ({
   item,
+  derived,
   allItems,
   allBuilds,
   linkedVehicles = [],
@@ -13169,7 +13180,11 @@ const EquipmentItemCard: React.FC<{
 
   const statBadges: string[] = [];
   if (item.isShield && item.shieldBlockBonus) statBadges.push(`+${item.shieldBlockBonus} Block/Parry`);
-  if (item.dvSummary) statBadges.push(formatWeaponDvStat(item.dvSummary) || item.dvSummary);
+  if (item.dvSummary || item.dvFormula) {
+    const resolvedDv = derived ? computeItemTotalDv(item, derived).totalText : '';
+    const dvBadge = resolvedDv || formatWeaponDvStat(item.dvSummary) || item.dvSummary;
+    if (dvBadge) statBadges.push(dvBadge);
+  }
   if (item.rm !== undefined) statBadges.push(`RM ${item.rm}`);
   if (item.initSummary) statBadges.push(`Init ${item.initSummary}`);
   else if (item.initMod !== 0) statBadges.push(`Init ${signed(item.initMod)}`);

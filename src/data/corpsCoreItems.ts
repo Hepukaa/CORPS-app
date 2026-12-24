@@ -94,6 +94,7 @@ export function coreItemToEquipment(
     bt: isArmor ? bt : 0,
     hardened: item.hardened,
     locArmor: item.locArmor ? { ...item.locArmor } : undefined,
+    thermalShiftC: item.thermalShiftC,
     weaponAv: !isArmor ? (item.weaponAv ?? 0) : 0,
     avPer10mm: 0,
     avPer1mm: 0,
