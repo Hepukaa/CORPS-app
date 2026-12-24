@@ -91,6 +91,28 @@ interface PendingAttackDraft {
   resolved: boolean;
 }
 
+interface CombatSheetMutationUndo {
+  discordUserId: string;
+  linkKey: string;
+  charId: string;
+  charName: string;
+  prevStateJson: string;
+  nextStateJson: string;
+  prevEmbed?: Record<string, unknown>;
+  nextEmbed?: Record<string, unknown>;
+  prevDiscordText?: string;
+  nextDiscordText?: string;
+}
+
+interface CombatHistoryEntry {
+  prevSession: CorpsCombatSession | null;
+  label: string;
+  sheetMutations: CombatSheetMutationUndo[];
+  createdAt: number;
+}
+
+const MAX_UNDO_HISTORY = 25;
+
 declare global {
   // eslint-disable-next-line no-var
   var __corpsDiscordCombatSessions: Map<string, CorpsCombatSession> | undefined;
@@ -102,6 +124,10 @@ declare global {
   var __corpsDiscordStartPrompts: Map<string, PendingStartPrompt> | undefined;
   // eslint-disable-next-line no-var
   var __corpsDiscordAttackDrafts: Map<string, PendingAttackDraft> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordUndoStacks: Map<string, CombatHistoryEntry[]> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordRedoStacks: Map<string, CombatHistoryEntry[]> | undefined;
 }
 
 const combatSessions: Map<string, CorpsCombatSession> =
@@ -112,6 +138,40 @@ const startPrompts: Map<string, PendingStartPrompt> =
   globalThis.__corpsDiscordStartPrompts ?? (globalThis.__corpsDiscordStartPrompts = new Map());
 const attackDrafts: Map<string, PendingAttackDraft> =
   globalThis.__corpsDiscordAttackDrafts ?? (globalThis.__corpsDiscordAttackDrafts = new Map());
+const undoStacks: Map<string, CombatHistoryEntry[]> =
+  globalThis.__corpsDiscordUndoStacks ?? (globalThis.__corpsDiscordUndoStacks = new Map());
+const redoStacks: Map<string, CombatHistoryEntry[]> =
+  globalThis.__corpsDiscordRedoStacks ?? (globalThis.__corpsDiscordRedoStacks = new Map());
+
+function cloneSession(s: CorpsCombatSession | null): CorpsCombatSession | null {
+  if (!s) return null;
+  return JSON.parse(JSON.stringify(s)) as CorpsCombatSession;
+}
+
+function pushCombatUndoSnapshot(
+  channelId: string,
+  prevSession: CorpsCombatSession | null,
+  label: string,
+  sheetMutations: CombatSheetMutationUndo[] = []
+): void {
+  const stack = undoStacks.get(channelId) || [];
+  stack.push({
+    prevSession: cloneSession(prevSession),
+    label: label.slice(0, 120),
+    sheetMutations,
+    createdAt: Date.now(),
+  });
+  if (stack.length > MAX_UNDO_HISTORY) {
+    stack.splice(0, stack.length - MAX_UNDO_HISTORY);
+  }
+  undoStacks.set(channelId, stack);
+  redoStacks.delete(channelId);
+}
+
+function clearCombatHistory(channelId: string): void {
+  undoStacks.delete(channelId);
+  redoStacks.delete(channelId);
+}
 
 function pruneInteractiveDrafts(): void {
   const now = Date.now();
@@ -216,9 +276,23 @@ export function broadcastCombatSync(
 function saveChannelCombatSession(
   channelId: string,
   session: CorpsCombatSession,
-  extraLinkKey?: string
+  extraLinkKey?: string,
+  historyOpts?: { label?: string; sheetMutations?: CombatSheetMutationUndo[]; skipHistory?: boolean }
 ): void {
   hydrateCombatStoreOnce();
+  if (!historyOpts?.skipHistory) {
+    const prev = combatSessions.get(channelId) ?? null;
+    if (prev) {
+      const latestLog = session.log?.[0];
+      const fallbackLabel = latestLog ? `${latestLog.actorName}: ${latestLog.text}` : 'Combat step';
+      pushCombatUndoSnapshot(
+        channelId,
+        prev,
+        historyOpts?.label || fallbackLabel,
+        historyOpts?.sheetMutations || []
+      );
+    }
+  }
   const stamped: CorpsCombatSession = { ...session, updatedAtMs: Date.now() };
   combatSessions.set(channelId, stamped);
   persistCombatStore();
@@ -231,9 +305,185 @@ function clearChannelCombatSession(
   extraLinkKey?: string
 ): void {
   hydrateCombatStoreOnce();
+  pushCombatUndoSnapshot(channelId, sessionSnapshot, 'End Combat', []);
   combatSessions.delete(channelId);
   persistCombatStore();
   broadcastCombatSync(channelId, sessionSnapshot, { extraLinkKey, ended: true });
+}
+
+function applySheetRollbacks(
+  mutations: CombatSheetMutationUndo[],
+  direction: 'undo' | 'redo'
+): string[] {
+  if (!mutations || mutations.length === 0) return [];
+  const ordered = direction === 'undo' ? [...mutations].reverse() : mutations;
+  const affectedNames: string[] = [];
+  for (const m of ordered) {
+    const targetJson = direction === 'undo' ? m.prevStateJson : m.nextStateJson;
+    const targetEmbed = direction === 'undo' ? m.prevEmbed : m.nextEmbed;
+    const targetText = direction === 'undo' ? m.prevDiscordText : m.nextDiscordText;
+    try {
+      const parsed = JSON.parse(targetJson) as CorpsBotState;
+      recordCorpsOverlayMutation({
+        discordUserId: m.discordUserId,
+        linkKey: m.linkKey,
+        charId: m.charId,
+        charName: m.charName,
+        summary: direction === 'undo' ? `Undid combat damage on ${m.charName}` : `Redid combat damage on ${m.charName}`,
+        nextState: parsed,
+        nextEmbed: targetEmbed,
+        nextDiscordText: targetText,
+      });
+      if (m.linkKey) {
+        void persistCorpsMutationToFirestoreAdmin({
+          linkKey: m.linkKey,
+          charId: m.charId,
+          corpsStateJson: targetJson,
+          embed: targetEmbed,
+          discordText: targetText,
+        });
+      }
+      if (!affectedNames.includes(m.charName)) affectedNames.push(m.charName);
+    } catch {
+      // ignore invalid snapshot
+    }
+  }
+  return affectedNames;
+}
+
+export function executeDiscordCombatUndo(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+}): DiscordCombatReply {
+  const { channelId, discordUserId, linkKey } = opts;
+  hydrateCombatStoreOnce();
+  const stack = undoStacks.get(channelId);
+  if (!stack || stack.length === 0) {
+    return {
+      ephemeral: true,
+      content: 'Nothing to undo in this channel yet.',
+    };
+  }
+  const entry = stack.pop()!;
+  undoStacks.set(channelId, stack);
+
+  const curSession = combatSessions.get(channelId) ?? null;
+  const rStack = redoStacks.get(channelId) || [];
+  rStack.push({
+    prevSession: cloneSession(curSession),
+    label: entry.label,
+    sheetMutations: entry.sheetMutations,
+    createdAt: Date.now(),
+  });
+  if (rStack.length > MAX_UNDO_HISTORY) {
+    rStack.splice(0, rStack.length - MAX_UNDO_HISTORY);
+  }
+  redoStacks.set(channelId, rStack);
+
+  const revertedChars = applySheetRollbacks(entry.sheetMutations, 'undo');
+
+  if (entry.prevSession) {
+    const restored: CorpsCombatSession = {
+      ...entry.prevSession,
+      active: true,
+      updatedAtMs: Date.now(),
+    };
+    combatSessions.set(channelId, restored);
+    persistCombatStore();
+    broadcastCombatSync(channelId, restored, { extraLinkKey: linkKey });
+
+    const lines = [
+      `Reverted: **${entry.label}**`,
+      ...(revertedChars.length > 0
+        ? [`📄 Reverted online sheet damage for: **${revertedChars.join(', ')}**`]
+        : []),
+      `*(Undo left: ${stack.length} · Redo available: ${rStack.length} via \`/combat redo\`)*`,
+    ];
+    return formatCompactActionReply(restored, discordUserId, '↩️ Combat Undone', lines, 0xd97706);
+  }
+
+  combatSessions.delete(channelId);
+  persistCombatStore();
+  if (curSession) {
+    broadcastCombatSync(channelId, curSession, { extraLinkKey: linkKey, ended: true });
+  }
+  return {
+    embeds: [
+      {
+        title: '↩️ Combat Undone',
+        description: `Reverted: **${entry.label}** (no active combat prior to this step).`,
+        color: 0xd97706,
+      },
+    ],
+  };
+}
+
+export function executeDiscordCombatRedo(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+}): DiscordCombatReply {
+  const { channelId, discordUserId, linkKey } = opts;
+  hydrateCombatStoreOnce();
+  const rStack = redoStacks.get(channelId);
+  if (!rStack || rStack.length === 0) {
+    return {
+      ephemeral: true,
+      content: 'Nothing to redo in this channel.',
+    };
+  }
+  const entry = rStack.pop()!;
+  redoStacks.set(channelId, rStack);
+
+  const curSession = combatSessions.get(channelId) ?? null;
+  const uStack = undoStacks.get(channelId) || [];
+  uStack.push({
+    prevSession: cloneSession(curSession),
+    label: entry.label,
+    sheetMutations: entry.sheetMutations,
+    createdAt: Date.now(),
+  });
+  if (uStack.length > MAX_UNDO_HISTORY) {
+    uStack.splice(0, uStack.length - MAX_UNDO_HISTORY);
+  }
+  undoStacks.set(channelId, uStack);
+
+  const reappliedChars = applySheetRollbacks(entry.sheetMutations, 'redo');
+
+  if (entry.prevSession) {
+    const restored: CorpsCombatSession = {
+      ...entry.prevSession,
+      updatedAtMs: Date.now(),
+    };
+    combatSessions.set(channelId, restored);
+    persistCombatStore();
+    broadcastCombatSync(channelId, restored, { extraLinkKey: linkKey });
+
+    const lines = [
+      `Re-applied: **${entry.label}**`,
+      ...(reappliedChars.length > 0
+        ? [`📄 Re-applied online sheet damage for: **${reappliedChars.join(', ')}**`]
+        : []),
+      `*(Undo available: ${uStack.length} · Redo left: ${rStack.length})*`,
+    ];
+    return formatCompactActionReply(restored, discordUserId, '↪️ Combat Redone', lines, 0x10b981);
+  }
+
+  combatSessions.delete(channelId);
+  persistCombatStore();
+  if (curSession) {
+    broadcastCombatSync(channelId, curSession, { extraLinkKey: linkKey, ended: true });
+  }
+  return {
+    embeds: [
+      {
+        title: '↪️ Combat Redone',
+        description: `Re-applied: **${entry.label}** (combat ended).`,
+        color: 0x10b981,
+      },
+    ],
+  };
 }
 
 function makeLogEntry(
@@ -505,7 +755,7 @@ export function buildDiscordStatsReply(
         color: sys === 'CORPS' ? 0x0284c7 : 0xf59e0b,
         fields,
         footer: {
-          text: '/corps init · /corps combat single · /corps combat combo',
+          text: '/corps init · /combat single · /combat combo · /combat undo',
         },
       },
     ],
@@ -562,7 +812,7 @@ function buildCompactTurnStatusBar(
   if (vis.phase === 'awaiting_skills' || vis.phase === 'setup') {
     const sorted = sortCorpsCombatants(vis.combatants);
     const fastest = sorted[0];
-    return `Sec ${vis.round} · Setup (${sorted.length} joined)${fastest ? ` · ⚡ Fastest: ${fastest.name} (${fastest.initiative})` : ''}${partyTag} · Run /corps combat go`;
+    return `Sec ${vis.round} · Setup (${sorted.length} joined)${fastest ? ` · ⚡ Fastest: ${fastest.name} (${fastest.initiative})` : ''}${partyTag} · Run /combat go`;
   }
   const active = getActiveSegmentActors(vis);
   if (active.length > 0) {
@@ -584,7 +834,7 @@ function buildCompactTurnStatusBar(
     const nextActors = vis.combatants.filter((c) => c.nextActionSegment === nextOccupied);
     return `Sec ${vis.round} · Seg ${vis.currentSegment} · ⏱️ ${formatCombatClock(vis.elapsedSeconds)}${partyTag} · Next: ${nextActors.map((a) => a.name).join(', ')} (Seg ${nextOccupied})`;
   }
-  return `Sec ${vis.round} · End of second · ⏱️ ${formatCombatClock(vis.elapsedSeconds)}${partyTag} · Run /corps combat next`;
+  return `Sec ${vis.round} · End of second · ⏱️ ${formatCombatClock(vis.elapsedSeconds)}${partyTag} · Run /combat next`;
 }
 
 /**
@@ -650,7 +900,7 @@ function formatCombatBoardEmbed(
   if (headline) headerLines.push(headline);
   if (visibleSession.phase === 'awaiting_skills' || visibleSession.phase === 'setup') {
     headerLines.push(
-      'Use `/corps init skill:<Skill>` to lock your opening skill, then `/corps combat go` to start Second 1.'
+      'Use `/corps init skill:<Skill>` to lock your opening skill, then `/combat go` to start Second 1.'
     );
   } else if (activeActors.length > 0) {
     headerLines.push(
@@ -660,7 +910,7 @@ function formatCombatBoardEmbed(
     );
   } else {
     headerLines.push(
-      `⏱️ Run \`/corps combat next\` to step to the next active segment or Second ${visibleSession.round + 1}.`
+      `⏱️ Run \`/combat next\` to step to the next active segment or Second ${visibleSession.round + 1}.`
     );
   }
 
@@ -711,11 +961,11 @@ function formatCombatBoardEmbed(
           '',
           rosterLines.length > 0
             ? rosterLines.join('\n').slice(0, 2600)
-            : '_No combatants yet — players run `/corps init` or GM runs `/corps combat add`._',
+            : '_No combatants yet — players run `/corps init` or GM runs `/combat add`._',
         ].join('\n'),
         color: visibleSession.phase === 'awaiting_skills' ? 0xd97706 : 0xdc2626,
         footer: {
-          text: '/corps combat single | combo | defense | next | log | end',
+          text: '/combat single | combo | defense | next | undo | redo | log | end',
         },
       },
     ],
@@ -725,18 +975,120 @@ function formatCombatBoardEmbed(
 function findMyCombatant(
   session: CorpsCombatSession,
   discordUserId: string,
-  char?: SyncedDiscordCharacter | null
+  char?: SyncedDiscordCharacter | null,
+  explicitName?: string | null
 ): CorpsCombatantState | undefined {
+  if (explicitName && explicitName.trim()) {
+    const q = explicitName.trim().toLowerCase();
+    const byExact = session.combatants.find((c) => c.name.toLowerCase() === q);
+    if (byExact) return byExact;
+    const byPartial = session.combatants.find((c) => c.name.toLowerCase().includes(q));
+    if (byPartial) return byPartial;
+  }
   if (char) {
     const byChar = session.combatants.find(
       (c) => c.charId === char.id || c.name.toLowerCase() === char.name.toLowerCase()
     );
     if (byChar) return byChar;
   }
+  const activeActors = getActiveSegmentActors(session);
+  const activeByOwner = activeActors.find((c) => c.ownerUid === discordUserId);
+  if (activeByOwner) return activeByOwner;
   const byOwner = session.combatants.find((c) => c.ownerUid === discordUserId);
   if (byOwner) return byOwner;
-  const activeActors = getActiveSegmentActors(session);
   return activeActors[0] ?? session.combatants[0];
+}
+
+/**
+ * Enforce CORPS segment turn order so characters cannot act outside their eligible segment.
+ * Returns an ephemeral blocking reply if it is not the combatant's turn, or null if allowed.
+ */
+function checkCombatantTurnEligibility(
+  session: CorpsCombatSession,
+  actor: CorpsCombatantState,
+  opts?: { allowHeldInterrupt?: boolean; allowFreeCarryOverBlock?: boolean }
+): DiscordCombatReply | null {
+  if (session.phase === 'awaiting_skills' || session.phase === 'setup') {
+    return {
+      ephemeral: true,
+      content:
+        '⏳ Combat hasn\'t started Second 1 yet — run `/combat go` once everyone has locked their skill with `/corps init`.',
+    };
+  }
+  if (opts?.allowFreeCarryOverBlock && actor.freeCarryOverBlock) {
+    return null;
+  }
+  const curSeg = session.currentSegment;
+  const activeActors = getActiveSegmentActors(session);
+  if (actor.nextActionSegment === null) {
+    const hint =
+      activeActors.length > 0
+        ? ` Currently **Seg ${curSeg}** (**${activeActors.map((a) => a.name).join(', ')}**).`
+        : ' Run `/combat next` to advance to the next second.';
+    return {
+      ephemeral: true,
+      content: `⏳ **Not ${actor.name}'s turn!** **${actor.name}** has no segments left in **Second ${session.round}**.${hint}`,
+    };
+  }
+  if (actor.nextActionSegment === curSeg) {
+    return null;
+  }
+  if (opts?.allowHeldInterrupt && actor.holdingAction && curSeg < actor.nextActionSegment) {
+    return null;
+  }
+  if (activeActors.length > 0) {
+    return {
+      ephemeral: true,
+      content: `⏳ **Not ${actor.name}'s turn!** It is **Segment ${curSeg}** (**${activeActors.map((a) => a.name).join(', ')}** acts now). **${actor.name}** acts next on **Segment ${actor.nextActionSegment}**.`,
+    };
+  }
+  const nextOccupied = session.combatants.reduce((best, c) => {
+    if (
+      c.status !== 'dead' &&
+      c.status !== 'unconscious' &&
+      c.status !== 'fled' &&
+      c.nextActionSegment !== null &&
+      c.nextActionSegment < curSeg
+    ) {
+      return Math.max(best, c.nextActionSegment);
+    }
+    return best;
+  }, -1);
+  if (nextOccupied >= 0) {
+    const nextNames = session.combatants
+      .filter((c) => c.nextActionSegment === nextOccupied)
+      .map((c) => c.name)
+      .join(', ');
+    return {
+      ephemeral: true,
+      content: `⏳ **Not ${actor.name}'s turn!** **Segment ${curSeg}** has no actors left — run \`/combat next\` to advance to **Segment ${nextOccupied}** (${nextNames}). **${actor.name}** acts next on **Segment ${actor.nextActionSegment}**.`,
+    };
+  }
+  return {
+    ephemeral: true,
+    content: `⏳ **Not ${actor.name}'s turn!** **Segment ${curSeg}** has finished — run \`/combat next\` to begin **Second ${session.round + 1}**.`,
+  };
+}
+
+/**
+ * When nobody else remains on the current segment, automatically step down to the next
+ * occupied segment within the SAME second (flushing simultaneous-segment deferred trauma).
+ * Does NOT auto-wrap into a new second so players/GM control Second boundaries with /combat next.
+ */
+function autoAdvanceEmptySegmentWithinRound(session: CorpsCombatSession): CorpsCombatSession {
+  if (session.phase !== 'in_progress') return session;
+  if (getActiveSegmentActors(session).length > 0) return session;
+  const hasLaterSegInSameSecond = session.combatants.some(
+    (c) =>
+      c.status !== 'dead' &&
+      c.status !== 'unconscious' &&
+      c.status !== 'fled' &&
+      c.nextActionSegment !== null &&
+      c.nextActionSegment < session.currentSegment
+  );
+  if (!hasLaterSegInSameSecond) return session;
+  const adv = advanceCorpsSegmentOrRound(session, { jumpToNextActiveSegment: true });
+  return adv.wrappedNewSecond ? session : adv.session;
 }
 
 function makeFreshChannelSession(
@@ -1008,7 +1360,8 @@ function createCombatSessionFromChoice(opts: {
           ? 'Solo combat started.'
           : 'Combat started — choose opening skills.',
   });
-  saveChannelCombatSession(channelId, fresh, linkKey);
+  clearCombatHistory(channelId);
+  saveChannelCombatSession(channelId, fresh, linkKey, { skipHistory: true });
 
   const headline = isPrivate
     ? '🔒 **GM Private Combat started!** Add NPCs with `/corps combat add` or reveal with `/corps combat private mode:off`.'
@@ -1758,23 +2111,24 @@ export async function executeDiscordCombatSequence(opts: {
   endTurn?: boolean;
   skipPopup?: boolean;
   forcedTargetId?: string | null;
+  actorNameOverride?: string | null;
 }): Promise<DiscordCombatReply> {
   const { channelId, discordUserId, linkKey, char } = opts;
   const botToken = (opts.botToken ?? process.env.DISCORD_BOT_TOKEN ?? '').trim();
   const initialSession = getChannelCombatSession(channelId);
   if (!initialSession || !initialSession.active) {
     return {
-      content: 'No active combat in this channel. Start one with `/corps combat start`!',
+      content: 'No active combat in this channel. Start one with `/combat start`!',
     };
   }
   if (initialSession.phase === 'awaiting_skills' || initialSession.phase === 'setup') {
     return {
-      content: 'Combat hasn\'t started Second 1 yet! Run `/corps combat go` once skills are locked.',
+      content: 'Combat hasn\'t started Second 1 yet! Run `/combat go` once skills are locked.',
     };
   }
   let session: CorpsCombatSession = initialSession;
 
-  const attacker = findMyCombatant(session, discordUserId, char);
+  const attacker = findMyCombatant(session, discordUserId, char, opts.actorNameOverride);
   if (!attacker) {
     return {
       content: 'You are not in this combat yet. Join first with `/corps init`!',
@@ -1799,6 +2153,19 @@ export async function executeDiscordCombatSequence(opts: {
       content: `**${attacker.name}** is currently **${effectiveStatus}** and cannot act.`,
     };
   }
+
+  // Enforce segment turn order (allow held-action interrupts & free carry-over blocks)
+  const isPureFreeBlock =
+    parsed.steps.length === 1 &&
+    (parsed.steps[0].kind === 'block' ||
+      parsed.steps[0].kind === 'parry' ||
+      parsed.steps[0].kind === 'called_block') &&
+    Boolean(attacker.freeCarryOverBlock);
+  const turnBlock = checkCombatantTurnEligibility(session, attacker, {
+    allowHeldInterrupt: true,
+    allowFreeCarryOverBlock: isPureFreeBlock,
+  });
+  if (turnBlock) return turnBlock;
 
   const hasAttack = parsed.steps.some((s) => s.kind === 'attack');
   const isGm = Boolean(session.gmUid && session.gmUid === discordUserId);
@@ -1864,6 +2231,7 @@ export async function executeDiscordCombatSequence(opts: {
   // Execute steps sequentially!
   const resultLines: string[] = [];
   const logSummaryParts: string[] = [];
+  const sequenceSheetMutations: CombatSheetMutationUndo[] = [];
   let interruptedBy: { name: string; seg: number; remainingLabel: string } | null = null;
   let actionsInCombo = 0;
 
@@ -2245,6 +2613,18 @@ export async function executeDiscordCombatSequence(opts: {
             if (dmgRes.ok && dmgRes.mutated && dmgRes.nextState) {
               const targetLinkKey = pcLoaded.linkKey || liveTarget.discordLinkKey || '';
               const nextStateStr = JSON.stringify(dmgRes.nextState);
+              sequenceSheetMutations.push({
+                discordUserId: liveTarget.ownerUid!,
+                linkKey: targetLinkKey,
+                charId: pcLoaded.char.id,
+                charName: pcLoaded.char.name,
+                prevStateJson: pcLoaded.char.corpsStateJson,
+                nextStateJson: nextStateStr,
+                prevEmbed: pcLoaded.char.embed,
+                nextEmbed: dmgRes.nextEmbed,
+                prevDiscordText: pcLoaded.char.discordText,
+                nextDiscordText: dmgRes.nextDiscordText,
+              });
               recordCorpsOverlayMutation({
                 discordUserId: liveTarget.ownerUid!,
                 linkKey: targetLinkKey,
@@ -2428,14 +2808,19 @@ export async function executeDiscordCombatSequence(opts: {
         `⏱️ **Second ${session.round} begins** (+1s → ${formatCombatClock(session.elapsedSeconds)}) · Top Seg **${session.currentSegment}**`
       );
     }
+  } else if (!interruptedBy) {
+    session = autoAdvanceEmptySegmentWithinRound(session);
   }
-
-  saveChannelCombatSession(channelId, session, linkKey);
 
   const titlePrefix =
     parsed.combination || parsed.steps.length > 1
       ? `⚔️ ${attacker.name} — ${parsed.combination ? 'Combo' : 'Sequence'}`
       : `⚔️ ${attacker.name} — ${parsed.steps[0]?.label || 'Turn Ended'}`;
+
+  saveChannelCombatSession(channelId, session, linkKey, {
+    label: `${attacker.name}: ${opts.actions.trim() || 'Turn Ended'}`,
+    sheetMutations: sequenceSheetMutations,
+  });
 
   return formatCompactActionReply(
     session,
@@ -2739,8 +3124,9 @@ export async function executeDiscordCombatCommand(opts: {
   botToken?: string;
   char: SyncedDiscordCharacter | null;
   args: string;
+  actorNameOverride?: string | null;
 }): Promise<DiscordCombatReply> {
-  const { channelId, discordUserId, linkKey, botToken, char, args } = opts;
+  const { channelId, discordUserId, linkKey, botToken, char, args, actorNameOverride } = opts;
   const trimmed = args.trim();
   const parts = trimmed ? trimmed.split(/\s+/) : [];
   const sub = (parts[0] || 'status').toLowerCase();
@@ -2762,11 +3148,19 @@ export async function executeDiscordCombatCommand(opts: {
     });
   }
 
+  if (sub === 'undo' || sub === 'back' || sub === 'revert') {
+    return executeDiscordCombatUndo({ channelId, discordUserId, linkKey });
+  }
+
+  if (sub === 'redo') {
+    return executeDiscordCombatRedo({ channelId, discordUserId, linkKey });
+  }
+
   const session = getChannelCombatSession(channelId);
   if (!session || !session.active) {
     return {
       content:
-        'No active combat in this channel. Start one with `/corps combat start`!',
+        'No active combat in this channel. Start one with `/combat start` (or run `/combat undo` if combat was just ended)!',
     };
   }
 
@@ -2984,7 +3378,7 @@ export async function executeDiscordCombatCommand(opts: {
     });
   }
 
-  const target = findMyCombatant(session, discordUserId, char);
+  const target = findMyCombatant(session, discordUserId, char, actorNameOverride);
   if (!target) {
     return {
       content: 'You are not in this combat yet. Join first with `/corps init`!',
@@ -2992,10 +3386,15 @@ export async function executeDiscordCombatCommand(opts: {
   }
 
   if (sub === 'act' || sub === 'action') {
-    const nextSession = recordCombatantAction(session, target.id, rest || 'Action', {
+    const turnBlock = checkCombatantTurnEligibility(session, target, { allowHeldInterrupt: true });
+    if (turnBlock) return turnBlock;
+    let nextSession = recordCombatantAction(session, target.id, rest || 'Action', {
       releaseKi: target.gatheringKiSegments > 0,
     });
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: ${rest || 'Action'}`,
+    });
     const updated = nextSession.combatants.find((c) => c.id === target.id);
     const mPen = computeMultiActionDiffPenalty(updated?.actionsTakenThisTurn || 0);
     return formatCompactActionReply(
@@ -3018,7 +3417,9 @@ export async function executeDiscordCombatCommand(opts: {
         ),
         log: [makeLogEntry(session, target.name, 'Released Gathering Ki.'), ...(session.log || [])].slice(0, 60),
       };
-      saveChannelCombatSession(channelId, nextSession, linkKey);
+      saveChannelCombatSession(channelId, nextSession, linkKey, {
+        label: `${target.name}: Released Ki`,
+      });
       return formatCompactActionReply(nextSession, discordUserId, `🔥 ${target.name} — Released Ki`, [
         'Gathering Ki reset to **0**.',
       ]);
@@ -3035,6 +3436,7 @@ export async function executeDiscordCombatCommand(opts: {
       actions: `Gather Ki x${count}`,
       endTurn,
       skipPopup: true,
+      actorNameOverride,
     });
   }
 
@@ -3044,20 +3446,47 @@ export async function executeDiscordCombatCommand(opts: {
     if (r === 'off' || r === 'none') mode = 'none';
     else if (r.includes('martial')) mode = 'martial_dodge';
     else if (r.includes('retreat')) mode = 'retreat';
-    const nextSession: CorpsCombatSession = {
+
+    if (mode !== 'none') {
+      const turnBlock = checkCombatantTurnEligibility(session, target, { allowHeldInterrupt: true });
+      if (turnBlock) return turnBlock;
+    }
+
+    const nextSeg =
+      mode !== 'none'
+        ? session.currentSegment - 2 < 0
+          ? null
+          : session.currentSegment - 2
+        : target.nextActionSegment;
+
+    let nextSession: CorpsCombatSession = {
       ...session,
-      combatants: session.combatants.map((c) =>
-        c.id === target.id
-          ? {
-              ...c,
-              defenseMode: mode,
-              ...(mode !== 'none' ? { lastActionKind: 'dodge' as const, holdingAction: true } : {}),
-            }
-          : c
+      combatants: sortCorpsCombatants(
+        session.combatants.map((c) =>
+          c.id === target.id
+            ? {
+                ...c,
+                defenseMode: mode,
+                ...(mode !== 'none'
+                  ? {
+                      lastActionKind: 'dodge' as const,
+                      holdingAction: true,
+                      actionsTakenThisTurn: c.actionsTakenThisTurn + 1,
+                      nextActionSegment: nextSeg,
+                    }
+                  : {}),
+              }
+            : c
+        )
       ),
       log: [makeLogEntry(session, target.name, `Dodge → ${mode}`), ...(session.log || [])].slice(0, 60),
     };
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    if (mode !== 'none') {
+      nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    }
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: ${mode.toUpperCase()}`,
+    });
     const after = nextSession.combatants.find((c) => c.id === target.id)!;
     const defs = computeCombatantDefenses(after);
     return formatCompactActionReply(nextSession, discordUserId, `🛡️ ${target.name} — ${mode.toUpperCase()}`, [
@@ -3086,11 +3515,19 @@ export async function executeDiscordCombatCommand(opts: {
         ),
         log: [makeLogEntry(session, target.name, 'Cleared Block/Parry.'), ...(session.log || [])].slice(0, 60),
       };
-      saveChannelCombatSession(channelId, nextSession, linkKey);
+      saveChannelCombatSession(channelId, nextSession, linkKey, {
+        label: `${target.name}: Cleared Block/Parry`,
+      });
       return formatCompactActionReply(nextSession, discordUserId, `⚔️ ${target.name} — Cleared Block/Parry`, [
         'Weapon defense cleared.',
       ]);
     }
+
+    const turnBlock = checkCombatantTurnEligibility(session, target, {
+      allowHeldInterrupt: true,
+      allowFreeCarryOverBlock: true,
+    });
+    if (turnBlock) return turnBlock;
 
     const usedFree = Boolean(target.freeCarryOverBlock);
     let nextSession = recordCombatantAction(
@@ -3109,7 +3546,10 @@ export async function executeDiscordCombatCommand(opts: {
         ),
       };
     }
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: ${mode.toUpperCase()}`,
+    });
     const after = nextSession.combatants.find((c) => c.id === target.id)!;
     const defs = computeCombatantDefenses(after);
     return formatCompactActionReply(
@@ -3126,7 +3566,11 @@ export async function executeDiscordCombatCommand(opts: {
 
   if (sub === 'hold') {
     const nextHold = !target.holdingAction;
-    const nextSession = nextHold
+    if (nextHold) {
+      const turnBlock = checkCombatantTurnEligibility(session, target, { allowHeldInterrupt: true });
+      if (turnBlock) return turnBlock;
+    }
+    let nextSession = nextHold
       ? recordCombatantAction(session, target.id, 'Holds action (+2 Init next second if unused)', { hold: true })
       : {
           ...session,
@@ -3135,7 +3579,12 @@ export async function executeDiscordCombatCommand(opts: {
           ),
           log: [makeLogEntry(session, target.name, 'Released Held action.'), ...(session.log || [])].slice(0, 60),
         };
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    if (nextHold) {
+      nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    }
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: ${nextHold ? 'Hold' : 'Released Hold'}`,
+    });
     return formatCompactActionReply(
       nextSession,
       discordUserId,
@@ -3154,13 +3603,20 @@ export async function executeDiscordCombatCommand(opts: {
         ),
         log: [makeLogEntry(session, target.name, 'Cleared Aim/Brace.'), ...(session.log || [])].slice(0, 60),
       };
-      saveChannelCombatSession(channelId, nextSession, linkKey);
+      saveChannelCombatSession(channelId, nextSession, linkKey, {
+        label: `${target.name}: Cleared Aim`,
+      });
       return formatCompactActionReply(nextSession, discordUserId, `🎯 ${target.name} — Aim Cleared`, [
         'Aim/Brace reset to 0s.',
       ]);
     }
-    const nextSession = recordCombatantAction(session, target.id, 'Aims / Braces (+1s)', { aim: true });
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    const turnBlock = checkCombatantTurnEligibility(session, target, { allowHeldInterrupt: true });
+    if (turnBlock) return turnBlock;
+    let nextSession = recordCombatantAction(session, target.id, 'Aims / Braces (+1s)', { aim: true });
+    nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: Aim`,
+    });
     const updated = nextSession.combatants.find((c) => c.id === target.id);
     const secs = updated?.aimSeconds || 1;
     return formatCompactActionReply(nextSession, discordUserId, `🎯 ${target.name} — Aiming (${secs}s)`, [
@@ -3169,6 +3625,8 @@ export async function executeDiscordCombatCommand(opts: {
   }
 
   if (sub === 'stance') {
+    const turnBlock = checkCombatantTurnEligibility(session, target, { allowHeldInterrupt: true });
+    if (turnBlock) return turnBlock;
     const r = rest.toLowerCase();
     const stance: CorpsCombatStance =
       r.startsWith('prone')
@@ -3185,7 +3643,9 @@ export async function executeDiscordCombatCommand(opts: {
       ),
       log: [makeLogEntry(session, target.name, `Stance → ${CORPS_STANCE_META[stance].label}`), ...(session.log || [])].slice(0, 60),
     };
-    saveChannelCombatSession(channelId, nextSession, linkKey);
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${target.name}: Stance ${CORPS_STANCE_META[stance].label}`,
+    });
     return formatCompactActionReply(
       nextSession,
       discordUserId,

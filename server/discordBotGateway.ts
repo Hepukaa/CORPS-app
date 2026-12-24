@@ -89,7 +89,7 @@ export async function autoRegisterDiscordSlashCommands(guildId?: string): Promis
     gatewayStatus.commandsRegistered = true;
     gatewayStatus.lastRegisterError = null;
     console.log(
-      `[Discord Bot] Registered ${count} slash commands (/corps, /co, /randomchar)${
+      `[Discord Bot] Registered ${count} slash commands (/corps, /co, /combat, /randomchar)${
         cleanGuild ? ` in server ${cleanGuild}` : ' globally (User + Server Install)'
       }`,
     );
@@ -330,7 +330,7 @@ export function startDiscordBotGateway(): void {
           gatewayStatus.guildCount = knownGuildIds.size;
           backoffMs = 2000;
           console.log(
-            `[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (${gatewayStatus.guildCount} servers; /corps, /co & /randomchar slash commands active)`,
+            `[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (${gatewayStatus.guildCount} servers; /corps, /co, /combat & /randomchar slash commands active)`,
           );
           return;
         }

@@ -33,8 +33,10 @@ import {
 import {
   buildDiscordStatsReply,
   executeDiscordCombatCommand,
+  executeDiscordCombatRedo,
   executeDiscordCombatSequence,
   executeDiscordCombatStart,
+  executeDiscordCombatUndo,
   executeDiscordInitCommand,
   getChannelCombatSession,
   handleCombatComponentInteraction,
@@ -502,7 +504,7 @@ function buildHelpReply(): DiscordBotReply {
           {
             name: 'Combat & Initiative (CORPS 2e)',
             value:
-              '`/corps combat start` — Start combat (links to your Campaign Party or Solo Sheet).\n`/corps init skill:Handgun [weapon_mod] [unready] [held] [arc]` — Pick opening skill & Initiative.\n`/corps combat go` · `/corps combat single` · `/corps combat combo` · `/corps combat defense` · `/corps combat next|status|log|add|private|end`',
+              '`/combat start` — Start combat (links to Campaign Party or Solo Sheet).\n`/corps init skill:Handgun [weapon_mod] [unready] [held] [arc]` — Pick opening skill & Initiative.\n`/combat go` · `/combat single` · `/combat combo` · `/combat defense` · `/combat next` · `/combat undo` · `/combat redo` · `/combat status|log|add|private|end`',
           },
           {
             name: 'Roll Dice (CORPS 2e)',
@@ -1867,311 +1869,37 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
         ],
       },
       {
-        type: 2, // SUB_COMMAND_GROUP
+        type: 1,
         name: 'combat',
-        description: '[CORPS Combat] Start, attacks, combos, defenses, turns, NPCs & live campaign sync',
+        description: 'Quick combat shortcut (for full attacks/combos/undo use /combat)',
         options: [
           {
-            type: 1,
-            name: 'start',
-            description: 'Start combat (prompts to link Campaign Party or Solo Sheet)',
-            options: [
-              {
-                type: 3,
-                name: 'scope',
-                description: 'Link to Campaign Party, Solo Sheet, or GM Private (omit to choose via buttons)',
-                required: false,
-                choices: [
-                  { name: 'Campaign Party (Sync Tracker)', value: 'party' },
-                  { name: 'Solo Combat (Sync Character Sheet)', value: 'solo' },
-                  { name: 'GM Private Combat', value: 'private' },
-                ],
-              },
-              {
-                type: 3,
-                name: 'party_code',
-                description: 'Optional Campaign Party code to link directly',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'character',
-                description: 'Case-sensitive character name (omit to use channel default)',
-                required: false,
-              },
+            type: 3,
+            name: 'action',
+            description: 'Quick action (use /combat for single, combo, defense, undo, redo)',
+            required: true,
+            choices: [
+              { name: 'start', value: 'start' },
+              { name: 'go', value: 'go' },
+              { name: 'status', value: 'status' },
+              { name: 'next', value: 'next' },
+              { name: 'undo', value: 'undo' },
+              { name: 'redo', value: 'redo' },
+              { name: 'log', value: 'log' },
+              { name: 'end', value: 'end' },
             ],
           },
           {
-            type: 1,
-            name: 'go',
-            description: 'Lock declared skills and begin Second 1 (shows who acts first)',
+            type: 3,
+            name: 'detail',
+            description: 'Optional args',
+            required: false,
           },
           {
-            type: 1,
-            name: 'single',
-            description: 'Execute one attack or action (omit target to open interactive setup popup)',
-            options: [
-              {
-                type: 3,
-                name: 'action',
-                description: 'Action or weapon (e.g. Punch, Kick, Knife, Beretta 92F, Gather Ki x2)',
-                required: true,
-              },
-              {
-                type: 3,
-                name: 'target',
-                description: 'Target name (omit to pick target, hit location & extra damage in a popup)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'location',
-                description: 'Hit location (omit for random 1d10 roll)',
-                required: false,
-                choices: HIT_LOC_CHOICES,
-              },
-              {
-                type: 4,
-                name: 'extra_diff',
-                description: 'Extra Difficulty for Increased Damage (+1 to +5, capped at penetrating DV)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'extra_type',
-                description: 'Damage type for Extra Difficulty (default Non-Lethal)',
-                required: false,
-                choices: [
-                  { name: 'Non-Lethal (NL)', value: 'non_lethal' },
-                  { name: 'Lethal (LT)', value: 'lethal' },
-                ],
-              },
-              {
-                type: 4,
-                name: 'hit_mod',
-                description: 'Custom 1d10 hit location modifier (default: -1 Punch/Knife, +1 Kick)',
-                required: false,
-              },
-              {
-                type: 5,
-                name: 'end_turn',
-                description: 'End turn and advance to next eligible segment after acting',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'character',
-                description: 'Case-sensitive character name (omit to use channel default)',
-                required: false,
-              },
-            ],
-          },
-          {
-            type: 1,
-            name: 'combo',
-            description: 'Run comma-separated actions/combos (e.g. "Combo, Punch, Punch, End turn")',
-            options: [
-              {
-                type: 3,
-                name: 'actions',
-                description: 'Comma-separated list (e.g. "Combo, Punch, Punch, End turn" or "Gather Ki x3, End")',
-                required: true,
-              },
-              {
-                type: 5,
-                name: 'combination',
-                description: 'Use CORPS Combination (+1 Diff/action, -1 seg spacing instead of +0/+2/+4)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'target',
-                description: 'Target name (omit to open interactive Target / Hit Loc / Extra Diff popup)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'location',
-                description: 'Hit location (omit for random 1d10 roll)',
-                required: false,
-                choices: HIT_LOC_CHOICES,
-              },
-              {
-                type: 4,
-                name: 'extra_diff',
-                description: 'Extra Difficulty for Increased Damage (+1 to +5)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'extra_type',
-                description: 'Damage type for Extra Difficulty (default Non-Lethal)',
-                required: false,
-                choices: [
-                  { name: 'Non-Lethal (NL)', value: 'non_lethal' },
-                  { name: 'Lethal (LT)', value: 'lethal' },
-                ],
-              },
-              {
-                type: 4,
-                name: 'hit_mod',
-                description: 'Custom 1d10 hit location modifier',
-                required: false,
-              },
-              {
-                type: 5,
-                name: 'end_turn',
-                description: 'Auto-advance turn after completing sequence',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'character',
-                description: 'Case-sensitive character name (omit to use channel default)',
-                required: false,
-              },
-            ],
-          },
-          {
-            type: 1,
-            name: 'defense',
-            description: 'Dodge, Block, Called Block, Parry, Gather Ki, Hold, Aim, Stance or Condition',
-            options: [
-              {
-                type: 3,
-                name: 'mode',
-                description: 'Defense, Ki, stance or condition mode',
-                required: true,
-                choices: [
-                  { name: 'Dodge', value: 'dodge' },
-                  { name: 'Martial Dodge', value: 'martial_dodge' },
-                  { name: 'Retreat', value: 'retreat' },
-                  { name: 'Block', value: 'block' },
-                  { name: 'Called Block (specify location in detail)', value: 'called_block' },
-                  { name: 'Parry', value: 'parry' },
-                  { name: 'Gather Ki (use count for xN)', value: 'ki' },
-                  { name: 'Hold Action (+2 Init next sec)', value: 'hold' },
-                  { name: 'Aim / Brace (+1s)', value: 'aim' },
-                  { name: 'Stance (standing/kneeling/prone/running)', value: 'stance' },
-                  { name: 'Condition (stunned/knocked_down/clear)', value: 'cond' },
-                ],
-              },
-              {
-                type: 3,
-                name: 'detail',
-                description: 'Body part for Called Block, stance name, condition, or "off"/"reset"',
-                required: false,
-              },
-              {
-                type: 4,
-                name: 'count',
-                description: 'How many segments to Gather Ki (e.g. 3 for Gather Ki x3)',
-                required: false,
-              },
-              {
-                type: 5,
-                name: 'end_turn',
-                description: 'Advance to next segment after acting',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'character',
-                description: 'Case-sensitive character name (omit to use channel default)',
-                required: false,
-              },
-            ],
-          },
-          {
-            type: 1,
-            name: 'next',
-            description: 'Advance to the next active segment or next 1-second round (+1s clock)',
-          },
-          {
-            type: 1,
-            name: 'status',
-            description: 'Show the compact Initiative Order & active defenses',
-          },
-          {
-            type: 1,
-            name: 'log',
-            description: 'Show the recent Combat Log entries on demand',
-          },
-          {
-            type: 1,
-            name: 'add',
-            description: 'Add an NPC / enemy / ally to the combat tracker',
-            options: [
-              {
-                type: 3,
-                name: 'name',
-                description: 'NPC or enemy name (e.g. Street Thug)',
-                required: true,
-              },
-              {
-                type: 4,
-                name: 'skill',
-                description: 'Opening combat skill level / Initiative (default 5)',
-                required: false,
-              },
-              {
-                type: 3,
-                name: 'role',
-                description: 'Combatant role (default Enemy)',
-                required: false,
-                choices: [
-                  { name: 'Enemy', value: 'enemy' },
-                  { name: 'Ally', value: 'ally' },
-                  { name: 'NPC', value: 'npc' },
-                ],
-              },
-              {
-                type: 4,
-                name: 'armor_soak',
-                description: 'Optional NPC armor Soak value',
-                required: false,
-              },
-              {
-                type: 4,
-                name: 'armor_bt',
-                description: 'Optional NPC armor Blunt Trauma (BT) value',
-                required: false,
-              },
-              {
-                type: 4,
-                name: 'size_mod',
-                description: 'Optional Target Size Defense Modifier (e.g. -2 large, +1 small)',
-                required: false,
-              },
-              {
-                type: 5,
-                name: 'hidden',
-                description: 'Hide this NPC from non-GM players',
-                required: false,
-              },
-            ],
-          },
-          {
-            type: 1,
-            name: 'private',
-            description: 'Toggle GM Private Combat Mode (hides tracker from non-GM players)',
-            options: [
-              {
-                type: 3,
-                name: 'mode',
-                description: 'Turn private mode on or off',
-                required: false,
-                choices: [
-                  { name: 'On (Hide from players)', value: 'on' },
-                  { name: 'Off (Reveal to players)', value: 'off' },
-                ],
-              },
-            ],
-          },
-          {
-            type: 1,
-            name: 'end',
-            description: 'End active combat and sync end state to web app',
+            type: 3,
+            name: 'character',
+            description: 'Character name (optional)',
+            required: false,
           },
         ],
       },
@@ -2200,6 +1928,188 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
   return base;
 }
 
+const COMBAT_LOC_CHOICES = [
+  { name: 'Head', value: 'head' },
+  { name: 'Face', value: 'face' },
+  { name: 'Eye', value: 'eye' },
+  { name: 'Throat', value: 'throat' },
+  { name: 'R.Arm', value: 'rArm' },
+  { name: 'Torso', value: 'torso' },
+  { name: 'Spine', value: 'spine' },
+  { name: 'L.Arm', value: 'lArm' },
+  { name: 'Abdomen', value: 'abdomen' },
+  { name: 'Groin', value: 'groin' },
+  { name: 'R.Leg', value: 'rLeg' },
+  { name: 'L.Leg', value: 'lLeg' },
+];
+
+function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    name: 'combat',
+    description: 'CORPS 2e combat: start, single/combo attacks, defenses, turns, undo/redo & sync',
+    type: 1,
+    options: [
+      {
+        type: 1,
+        name: 'start',
+        description: 'Start combat (prompts to link Campaign Party or Solo Sheet)',
+        options: [
+          {
+            type: 3,
+            name: 'scope',
+            description: 'Party, Solo, or Private (omit for button picker)',
+            required: false,
+            choices: [
+              { name: 'Campaign Party', value: 'party' },
+              { name: 'Solo Sheet', value: 'solo' },
+              { name: 'GM Private', value: 'private' },
+            ],
+          },
+          { type: 3, name: 'party_code', description: 'Optional Party code', required: false },
+          { type: 3, name: 'character', description: 'Character name', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'go',
+        description: 'Lock declared skills and begin Second 1',
+      },
+      {
+        type: 1,
+        name: 'single',
+        description: 'Run one attack or action (omit target for setup popup)',
+        options: [
+          { type: 3, name: 'action', description: 'Weapon or action (e.g. Punch, Kick, Knife)', required: true },
+          { type: 3, name: 'target', description: 'Target name (omit for popup menu)', required: false },
+          { type: 3, name: 'location', description: 'Called shot (omit for 1d10)', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 4, name: 'extra_diff', description: 'Extra Diff for +dmg (+1..+5)', required: false },
+          {
+            type: 3,
+            name: 'extra_type',
+            description: 'Extra dmg type (default NL)',
+            required: false,
+            choices: [
+              { name: 'NL', value: 'non_lethal' },
+              { name: 'LT', value: 'lethal' },
+            ],
+          },
+          { type: 4, name: 'hit_mod', description: '1d10 hit mod (default -1 punch/knife, +1 kick)', required: false },
+          { type: 5, name: 'end_turn', description: 'End turn after acting', required: false },
+          { type: 3, name: 'character', description: 'Character name', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'combo',
+        description: 'Run comma-separated actions/combos (e.g. "Combo, Punch, Punch, End")',
+        options: [
+          { type: 3, name: 'actions', description: 'Actions list (e.g. "Combo, Punch, Punch, End turn")', required: true },
+          { type: 5, name: 'combination', description: 'CORPS Combo (+1 Diff/act, -1 seg)', required: false },
+          { type: 3, name: 'target', description: 'Target name (omit for popup menu)', required: false },
+          { type: 3, name: 'location', description: 'Called shot (omit for 1d10)', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 4, name: 'extra_diff', description: 'Extra Diff for +dmg (+1..+5)', required: false },
+          {
+            type: 3,
+            name: 'extra_type',
+            description: 'Extra dmg type (default NL)',
+            required: false,
+            choices: [
+              { name: 'NL', value: 'non_lethal' },
+              { name: 'LT', value: 'lethal' },
+            ],
+          },
+          { type: 4, name: 'hit_mod', description: '1d10 hit location mod', required: false },
+          { type: 5, name: 'end_turn', description: 'Auto-advance turn when done', required: false },
+          { type: 3, name: 'character', description: 'Character name', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'defense',
+        description: 'Dodge, Block, Called Block, Parry, Gather Ki, Hold, Aim, Stance, Cond',
+        options: [
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Maneuver or status mode',
+            required: true,
+            choices: [
+              { name: 'Dodge', value: 'dodge' },
+              { name: 'Martial Dodge', value: 'martial_dodge' },
+              { name: 'Retreat', value: 'retreat' },
+              { name: 'Block', value: 'block' },
+              { name: 'Called Block', value: 'called_block' },
+              { name: 'Parry', value: 'parry' },
+              { name: 'Gather Ki', value: 'ki' },
+              { name: 'Hold Action', value: 'hold' },
+              { name: 'Aim / Brace', value: 'aim' },
+              { name: 'Stance', value: 'stance' },
+              { name: 'Condition', value: 'cond' },
+            ],
+          },
+          { type: 3, name: 'detail', description: 'Called Block part, stance, cond, or off', required: false },
+          { type: 4, name: 'count', description: 'Segments to Gather Ki (e.g. 3)', required: false },
+          { type: 5, name: 'end_turn', description: 'End turn after acting', required: false },
+          { type: 3, name: 'character', description: 'Character name', required: false },
+        ],
+      },
+      { type: 1, name: 'next', description: 'Advance to next segment or next second (+1s)' },
+      { type: 1, name: 'undo', description: 'Undo last combat step or attack (reverts synced sheet damage too)' },
+      { type: 1, name: 'redo', description: 'Redo the last undone combat step' },
+      { type: 1, name: 'status', description: 'Show compact Initiative Order and defenses' },
+      { type: 1, name: 'log', description: 'Show recent Combat Log entries' },
+      {
+        type: 1,
+        name: 'add',
+        description: 'Add an NPC, enemy, or ally to combat',
+        options: [
+          { type: 3, name: 'name', description: 'NPC name', required: true },
+          { type: 4, name: 'skill', description: 'Combat skill / Init (default 5)', required: false },
+          {
+            type: 3,
+            name: 'role',
+            description: 'Role (default Enemy)',
+            required: false,
+            choices: [
+              { name: 'Enemy', value: 'enemy' },
+              { name: 'Ally', value: 'ally' },
+              { name: 'NPC', value: 'npc' },
+            ],
+          },
+          { type: 4, name: 'armor_soak', description: 'Armor Soak', required: false },
+          { type: 4, name: 'armor_bt', description: 'Armor BT', required: false },
+          { type: 4, name: 'size_mod', description: 'Size Def Mod (-2 large, +1 small)', required: false },
+          { type: 5, name: 'hidden', description: 'Hide from players', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'private',
+        description: 'Toggle GM Private Combat Mode',
+        options: [
+          {
+            type: 3,
+            name: 'mode',
+            description: 'On or Off',
+            required: false,
+            choices: [
+              { name: 'On', value: 'on' },
+              { name: 'Off', value: 'off' },
+            ],
+          },
+        ],
+      },
+      { type: 1, name: 'end', description: 'End combat (can still be undone via /combat undo)' },
+    ],
+  };
+
+  if (includeUserInstall) {
+    base.integration_types = [0, 1];
+    base.contexts = [0, 1, 2];
+  }
+  return base;
+}
+
 export function getDiscordSlashCommandDefinitions(includeUserInstall: boolean): Array<Record<string, unknown>> {
   const randomChar: Record<string, unknown> = {
     name: 'randomchar',
@@ -2213,6 +2123,7 @@ export function getDiscordSlashCommandDefinitions(includeUserInstall: boolean): 
   return [
     buildCorpsSlashCommandBody('corps', includeUserInstall),
     buildCorpsSlashCommandBody('co', includeUserInstall),
+    buildCombatSlashCommandBody(includeUserInstall),
     randomChar,
   ];
 }
@@ -2475,6 +2386,18 @@ export async function handleDiscordInteraction(
       };
     }
 
+    if (cmdName === 'combat') {
+      const sub = interaction.data?.options?.[0];
+      const cSub = (sub?.name || 'status').toLowerCase();
+      const cOpts = sub?.options;
+      return handleCombatSlashCommand({
+        channelId,
+        discordUserId,
+        cSub,
+        cOpts,
+      });
+    }
+
     if (cmdName === 'corps' || cmdName === 'co') {
       const sub = interaction.data?.options?.[0];
       const subName = (sub?.name || '').toLowerCase();
@@ -2655,203 +2578,15 @@ export async function handleDiscordInteraction(
           ? `/corps "${escapeQuotedArg(ch)}" init${tail ? ` ${tail}` : ''}`
           : `/corps init${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'combat') {
-        const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
-        const roster = discordUserId
-          ? await loadCharactersForDiscordUser(discordUserId)
-          : { linked: false, characters: [], builds: [], linkKey: undefined };
-        const userChars = roster.characters;
-
-        // Subcommand group (type 2): sub.options[0] is the nested combat subcommand!
         const nested = sub?.type === 2 ? sub.options?.[0] : undefined;
         const cSub = (nested?.name || getStringOpt(subOpts, 'action') || 'status').toLowerCase();
         const cOpts = nested?.options ?? subOpts;
-        const chName = getStringOpt(cOpts, 'character');
-
-        let resolvedChar: SyncedDiscordCharacter | null = null;
-        if (chName) {
-          const matches = findCharactersCaseSensitive(userChars, chName);
-          if (matches.length === 0) {
-            return {
-              payload: {
-                type: 4,
-                data: buildInteractionDataFromReply(noCharMatchReply(chName), { ephemeral: true }),
-              },
-              fileAttachment: null,
-            };
-          }
-          resolvedChar = matches[0];
-        } else {
-          resolvedChar = findChannelDefaultInRoster(channelId, discordUserId, userChars);
-        }
-
-        let combatReply: DiscordBotReply;
-        if (cSub === 'start') {
-          combatReply = executeDiscordCombatStart({
-            channelId,
-            discordUserId,
-            linkKey: roster.linkKey,
-            char: resolvedChar,
-            scope: getStringOpt(cOpts, 'scope'),
-            partyCode: getStringOpt(cOpts, 'party_code'),
-          });
-        } else if (cSub === 'single' || cSub === 'combo') {
-          const actionsText =
-            (cSub === 'single' ? getStringOpt(cOpts, 'action') : getStringOpt(cOpts, 'actions')) ??
-            'Punch';
-          const extraTypeRaw = getStringOpt(cOpts, 'extra_type');
-          combatReply = await executeDiscordCombatSequence({
-            channelId,
-            discordUserId,
-            linkKey: roster.linkKey,
-            botToken,
-            char: resolvedChar,
-            actions: actionsText,
-            combination: cSub === 'combo' ? getBoolOpt(cOpts, 'combination') : false,
-            targetQuery: getStringOpt(cOpts, 'target'),
-            hitLocation: getStringOpt(cOpts, 'location'),
-            extraDiff: getIntOpt(cOpts, 'extra_diff'),
-            extraType: extraTypeRaw === 'lethal' ? 'lethal' : extraTypeRaw === 'non_lethal' ? 'non_lethal' : undefined,
-            hitModOverride: getIntOpt(cOpts, 'hit_mod'),
-            endTurn: getBoolOpt(cOpts, 'end_turn'),
-          });
-        } else if (cSub === 'defense') {
-          const mode = (getStringOpt(cOpts, 'mode') || 'dodge').toLowerCase();
-          const detail = (getStringOpt(cOpts, 'detail') || '').trim();
-          const count = getIntOpt(cOpts, 'count');
-          const endTurn = getBoolOpt(cOpts, 'end_turn');
-          if (mode === 'ki') {
-            const detailLower = detail.toLowerCase();
-            if (detailLower === 'reset' || detailLower === 'off' || detailLower === '0') {
-              combatReply = await executeDiscordCombatCommand({
-                channelId,
-                discordUserId,
-                linkKey: roster.linkKey,
-                botToken,
-                char: resolvedChar,
-                args: 'ki reset',
-              });
-            } else {
-              combatReply = await executeDiscordCombatSequence({
-                channelId,
-                discordUserId,
-                linkKey: roster.linkKey,
-                botToken,
-                char: resolvedChar,
-                actions: `Gather Ki x${Math.max(1, Math.min(12, count ?? 1))}`,
-                endTurn,
-                skipPopup: true,
-              });
-            }
-          } else if (mode === 'called_block') {
-            combatReply = await executeDiscordCombatSequence({
-              channelId,
-              discordUserId,
-              linkKey: roster.linkKey,
-              botToken,
-              char: resolvedChar,
-              actions: `Called Block ${detail || 'torso'}`,
-              endTurn,
-              skipPopup: true,
-            });
-          } else if (
-            !detail &&
-            (mode === 'dodge' ||
-              mode === 'martial_dodge' ||
-              mode === 'retreat' ||
-              mode === 'block' ||
-              mode === 'parry' ||
-              mode === 'hold' ||
-              mode === 'aim')
-          ) {
-            const labelMap: Record<string, string> = {
-              dodge: 'Dodge',
-              martial_dodge: 'Martial Dodge',
-              retreat: 'Retreat',
-              block: 'Block',
-              parry: 'Parry',
-              hold: 'Hold',
-              aim: 'Aim',
-            };
-            combatReply = await executeDiscordCombatSequence({
-              channelId,
-              discordUserId,
-              linkKey: roster.linkKey,
-              botToken,
-              char: resolvedChar,
-              actions: labelMap[mode] || mode,
-              endTurn,
-              skipPopup: true,
-            });
-          } else {
-            const argsStr =
-              mode === 'martial_dodge'
-                ? `dodge martial ${detail}`.trim()
-                : `${mode} ${detail}`.trim();
-            combatReply = await executeDiscordCombatCommand({
-              channelId,
-              discordUserId,
-              linkKey: roster.linkKey,
-              botToken,
-              char: resolvedChar,
-              args: argsStr,
-            });
-          }
-        } else if (cSub === 'add') {
-          const npcName = (getStringOpt(cOpts, 'name') || 'NPC').trim();
-          const skill = getIntOpt(cOpts, 'skill') ?? 5;
-          const role = getStringOpt(cOpts, 'role') || 'enemy';
-          const soak = getIntOpt(cOpts, 'armor_soak');
-          const bt = getIntOpt(cOpts, 'armor_bt');
-          const sizeMod = getIntOpt(cOpts, 'size_mod');
-          const hidden = getBoolOpt(cOpts, 'hidden');
-          const flags = [
-            role,
-            typeof soak === 'number' && soak > 0 ? `soak ${soak}` : '',
-            typeof bt === 'number' && bt > 0 ? `bt ${bt}` : '',
-            typeof sizeMod === 'number' && sizeMod !== 0 ? `size ${sizeMod}` : '',
-            hidden ? 'hidden' : '',
-          ]
-            .filter(Boolean)
-            .join(' ');
-          combatReply = await executeDiscordCombatCommand({
-            channelId,
-            discordUserId,
-            linkKey: roster.linkKey,
-            botToken,
-            char: resolvedChar,
-            args: `add "${escapeQuotedArg(npcName)}" ${skill} ${flags}`.trim(),
-          });
-        } else if (cSub === 'private') {
-          const mode = (getStringOpt(cOpts, 'mode') || '').trim();
-          combatReply = await executeDiscordCombatCommand({
-            channelId,
-            discordUserId,
-            linkKey: roster.linkKey,
-            botToken,
-            char: resolvedChar,
-            args: mode ? `private ${mode}` : 'private',
-          });
-        } else {
-          const detail = (getStringOpt(cOpts, 'detail') ?? '').trim();
-          combatReply = await executeDiscordCombatCommand({
-            channelId,
-            discordUserId,
-            linkKey: roster.linkKey,
-            botToken,
-            char: resolvedChar,
-            args: [cSub, detail].filter(Boolean).join(' '),
-          });
-        }
-
-        return {
-          payload: {
-            type: 4,
-            data: buildInteractionDataFromReply(combatReply, {
-              ephemeral: Boolean(combatReply.ephemeral),
-            }),
-          },
-          fileAttachment: null,
-        };
+        return handleCombatSlashCommand({
+          channelId,
+          discordUserId,
+          cSub,
+          cOpts,
+        });
       } else if (subName === 'cmd') {
         const text = (getStringOpt(subOpts, 'text') || '').trim();
         const cleaned = text.replace(/^[!/](?:corps|co)(?:\s+|$)/i, '');
@@ -2889,7 +2624,226 @@ export async function handleDiscordInteraction(
   return {
     payload: {
       type: 4,
-      data: { flags: 64, content: 'Unknown command. Try `/corps`, `/co`, or `/randomchar`.' },
+      data: { flags: 64, content: 'Unknown command. Try `/corps`, `/co`, `/combat`, or `/randomchar`.' },
+    },
+    fileAttachment: null,
+  };
+}
+
+async function handleCombatSlashCommand(opts: {
+  channelId: string;
+  discordUserId: string;
+  cSub: string;
+  cOpts?: DiscordInteractionOption[];
+}): Promise<DiscordInteractionHttpResult> {
+  const { channelId, discordUserId, cSub, cOpts } = opts;
+  const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
+  const roster = discordUserId
+    ? await loadCharactersForDiscordUser(discordUserId)
+    : { linked: false, characters: [], builds: [], linkKey: undefined };
+  const userChars = roster.characters;
+  const chName = getStringOpt(cOpts, 'character');
+
+  let resolvedChar: SyncedDiscordCharacter | null = null;
+  let actorNameOverride: string | null = null;
+  if (chName) {
+    const matches = findCharactersCaseSensitive(userChars, chName);
+    if (matches.length > 0) {
+      resolvedChar = matches[0];
+    } else {
+      // Allow GM to target an NPC or combatant by name inside the active session
+      actorNameOverride = chName;
+    }
+  } else {
+    resolvedChar = findChannelDefaultInRoster(channelId, discordUserId, userChars);
+  }
+
+  let combatReply: DiscordBotReply;
+  if (cSub === 'start') {
+    combatReply = executeDiscordCombatStart({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      char: resolvedChar,
+      scope: getStringOpt(cOpts, 'scope'),
+      partyCode: getStringOpt(cOpts, 'party_code'),
+    });
+  } else if (cSub === 'undo' || cSub === 'back' || cSub === 'revert') {
+    combatReply = await executeDiscordCombatUndo({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+    });
+  } else if (cSub === 'redo') {
+    combatReply = await executeDiscordCombatRedo({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+    });
+  } else if (cSub === 'single' || cSub === 'combo') {
+    const actionsText =
+      (cSub === 'single' ? getStringOpt(cOpts, 'action') : getStringOpt(cOpts, 'actions')) ??
+      'Punch';
+    const extraTypeRaw = getStringOpt(cOpts, 'extra_type');
+    combatReply = await executeDiscordCombatSequence({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      botToken,
+      char: resolvedChar,
+      actions: actionsText,
+      combination: cSub === 'combo' ? getBoolOpt(cOpts, 'combination') : false,
+      targetQuery: getStringOpt(cOpts, 'target'),
+      hitLocation: getStringOpt(cOpts, 'location'),
+      extraDiff: getIntOpt(cOpts, 'extra_diff'),
+      extraType: extraTypeRaw === 'lethal' ? 'lethal' : extraTypeRaw === 'non_lethal' ? 'non_lethal' : undefined,
+      hitModOverride: getIntOpt(cOpts, 'hit_mod'),
+      endTurn: getBoolOpt(cOpts, 'end_turn'),
+      actorNameOverride,
+    });
+  } else if (cSub === 'defense') {
+    const mode = (getStringOpt(cOpts, 'mode') || 'dodge').toLowerCase();
+    const detail = (getStringOpt(cOpts, 'detail') || '').trim();
+    const count = getIntOpt(cOpts, 'count');
+    const endTurn = getBoolOpt(cOpts, 'end_turn');
+    if (mode === 'ki') {
+      const detailLower = detail.toLowerCase();
+      if (detailLower === 'reset' || detailLower === 'off' || detailLower === '0') {
+        combatReply = await executeDiscordCombatCommand({
+          channelId,
+          discordUserId,
+          linkKey: roster.linkKey,
+          botToken,
+          char: resolvedChar,
+          args: 'ki reset',
+          actorNameOverride,
+        });
+      } else {
+        combatReply = await executeDiscordCombatSequence({
+          channelId,
+          discordUserId,
+          linkKey: roster.linkKey,
+          botToken,
+          char: resolvedChar,
+          actions: `Gather Ki x${Math.max(1, Math.min(12, count ?? 1))}`,
+          endTurn,
+          skipPopup: true,
+          actorNameOverride,
+        });
+      }
+    } else if (mode === 'called_block') {
+      combatReply = await executeDiscordCombatSequence({
+        channelId,
+        discordUserId,
+        linkKey: roster.linkKey,
+        botToken,
+        char: resolvedChar,
+        actions: `Called Block ${detail || 'torso'}`,
+        endTurn,
+        skipPopup: true,
+        actorNameOverride,
+      });
+    } else if (
+      !detail &&
+      (mode === 'dodge' ||
+        mode === 'martial_dodge' ||
+        mode === 'retreat' ||
+        mode === 'block' ||
+        mode === 'parry' ||
+        mode === 'hold' ||
+        mode === 'aim')
+    ) {
+      const labelMap: Record<string, string> = {
+        dodge: 'Dodge',
+        martial_dodge: 'Martial Dodge',
+        retreat: 'Retreat',
+        block: 'Block',
+        parry: 'Parry',
+        hold: 'Hold',
+        aim: 'Aim',
+      };
+      combatReply = await executeDiscordCombatSequence({
+        channelId,
+        discordUserId,
+        linkKey: roster.linkKey,
+        botToken,
+        char: resolvedChar,
+        actions: labelMap[mode] || mode,
+        endTurn,
+        skipPopup: true,
+        actorNameOverride,
+      });
+    } else {
+      const argsStr =
+        mode === 'martial_dodge'
+          ? `dodge martial ${detail}`.trim()
+          : `${mode} ${detail}`.trim();
+      combatReply = await executeDiscordCombatCommand({
+        channelId,
+        discordUserId,
+        linkKey: roster.linkKey,
+        botToken,
+        char: resolvedChar,
+        args: argsStr,
+        actorNameOverride,
+      });
+    }
+  } else if (cSub === 'add') {
+    const npcName = (getStringOpt(cOpts, 'name') || 'NPC').trim();
+    const skill = getIntOpt(cOpts, 'skill') ?? 5;
+    const role = getStringOpt(cOpts, 'role') || 'enemy';
+    const soak = getIntOpt(cOpts, 'armor_soak');
+    const bt = getIntOpt(cOpts, 'armor_bt');
+    const sizeMod = getIntOpt(cOpts, 'size_mod');
+    const hidden = getBoolOpt(cOpts, 'hidden');
+    const flags = [
+      role,
+      typeof soak === 'number' && soak > 0 ? `soak ${soak}` : '',
+      typeof bt === 'number' && bt > 0 ? `bt ${bt}` : '',
+      typeof sizeMod === 'number' && sizeMod !== 0 ? `size ${sizeMod}` : '',
+      hidden ? 'hidden' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    combatReply = await executeDiscordCombatCommand({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      botToken,
+      char: resolvedChar,
+      args: `add "${escapeQuotedArg(npcName)}" ${skill} ${flags}`.trim(),
+      actorNameOverride,
+    });
+  } else if (cSub === 'private') {
+    const mode = (getStringOpt(cOpts, 'mode') || '').trim();
+    combatReply = await executeDiscordCombatCommand({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      botToken,
+      char: resolvedChar,
+      args: mode ? `private ${mode}` : 'private',
+      actorNameOverride,
+    });
+  } else {
+    const detail = (getStringOpt(cOpts, 'detail') ?? '').trim();
+    combatReply = await executeDiscordCombatCommand({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      botToken,
+      char: resolvedChar,
+      args: [cSub, detail].filter(Boolean).join(' '),
+      actorNameOverride,
+    });
+  }
+
+  return {
+    payload: {
+      type: 4,
+      data: buildInteractionDataFromReply(combatReply, {
+        ephemeral: Boolean(combatReply.ephemeral),
+      }),
     },
     fileAttachment: null,
   };
