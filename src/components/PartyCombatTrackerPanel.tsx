@@ -1292,7 +1292,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                 Click <strong>Start Combat</strong> to run with your full party, selected members, or solo — or add combatants below.
               </div>
               <div className="text-[10.5px]">
-                Tip: Discord players can also start &amp; run combat with <code>!corps combat start</code>, <code>!corps init &quot;Skill&quot;</code>, <code>!corps ki</code>, <code>!corps dodge</code>, and <code>!corps next</code>.
+                Tip: Discord players can also start &amp; run combat with <code>/corps combat</code> (start, go, ki, dodge, next) and <code>/corps init</code>.
               </div>
             </div>
           ) : (

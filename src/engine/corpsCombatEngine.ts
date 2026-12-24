@@ -96,6 +96,8 @@ export interface CorpsCombatantState {
   // ── CORPS Maneuvers & Defenses (CORPS pp. 53–66) ──
   /** Base AGL Aptitude (Base Defense) */
   baseDefense: number;
+  /** Size modifier applied AFTER Base Defense floors at 0 (negative for large targets, positive for small) */
+  sizeDefMod?: number;
   /** Full AGL score (used for Retreat Base Defense) */
   aglAttr: number;
   /** Character Dodge / Martial Dodge skill level */
@@ -106,6 +108,8 @@ export interface CorpsCombatantState {
   defenseMode: CorpsCombatDefenseMode;
   /** Active weapon/unarmed parry or block */
   weaponDefense: CorpsCombatWeaponDefense;
+  /** Body part protected when weaponDefense === 'called_block' (CORPS p. 58) */
+  calledBlockLocation?: string;
   /** Carryover defense value from end of last second (p. 54, applies until 1st action) */
   carryoverDefense: number;
   /** Current Stance */
@@ -132,6 +136,19 @@ export interface CorpsCombatantState {
   bleeding: boolean;
   conditions: CorpsCombatCondition[];
   notes: string;
+  /** Optional NPC / quick armor & attribute cache for Discord auto-resolution */
+  armorSoak?: number;
+  armorBt?: number;
+  wilAttr?: number;
+  strAttr?: number;
+  /** Linked Discord linkKey (for pushing live damage updates to another player's online sheet) */
+  discordLinkKey?: string;
+  /** Simultaneous Initiative snapshot at start of current segment (CORPS p. 42) */
+  segmentStartImp?: number;
+  segmentStartStatus?: CorpsCombatStatus;
+  /** Deferred status/impairment taken on the current segment, applied once segment finishes */
+  deferredStatus?: CorpsCombatStatus | null;
+  deferredImp?: number | null;
   /** Quick cached skill list for choosing opening skill in combat UI / Discord */
   availableSkills?: CorpsCombatSkillOption[];
 }
@@ -177,6 +194,11 @@ export interface CorpsCombatSession {
   announceInChat: boolean;
   combatants: CorpsCombatantState[];
   log: CorpsCombatLogEntry[];
+  /** Optional Campaign Party link when started from Discord */
+  linkedPartyCode?: string;
+  linkedPartyName?: string;
+  /** Optional Solo Character ID when started from Discord as Solo combat */
+  soloCharId?: string;
   updatedByUid: string;
   updatedByName: string;
   updatedAtMs: number;
@@ -302,24 +324,104 @@ export interface CorpsDefenseBreakdown {
 }
 
 /**
+ * CORPS v1.0 Called Shot Difficulty modifier by body location (pp. 58, 61–62):
+ *  - Big hit location (Torso / Abdomen): +1
+ *  - Small hit location (Head / Arms / Legs): +2
+ *  - Very small hit location (Face / Throat / Spine / Groin / Hand / Foot): +3
+ *  - Tiny hit location (Eye): +4
+ */
+export function getCorpsCalledShotMod(locationKey: string | undefined): number {
+  const k = String(locationKey || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (!k || k === 'random' || k === 'wholebody' || k === 'body' || k === 'all') return 0;
+  if (k === 'torso' || k === 'chest' || k === 'abdomen' || k === 'abd' || k === 'gut') return 1;
+  if (
+    k === 'head' ||
+    k === 'rarm' ||
+    k === 'larm' ||
+    k === 'rightarm' ||
+    k === 'leftarm' ||
+    k === 'rleg' ||
+    k === 'lleg' ||
+    k === 'rightleg' ||
+    k === 'leftleg'
+  ) {
+    return 2;
+  }
+  if (k === 'eye' || k === 'eyes') return 4;
+  if (k === 'face' || k === 'throat' || k === 'neck' || k === 'spine' || k === 'groin' || k === 'hand' || k === 'foot') {
+    return 3;
+  }
+  return 2;
+}
+
+/**
+ * Normalize a location key to its primary CORPS hit location bucket for Called Block matching.
+ */
+export function normalizeHitLocBucket(locationKey: string | undefined): string {
+  const k = String(locationKey || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (k === 'head' || k === 'face' || k === 'eye' || k === 'eyes' || k === 'throat' || k === 'neck') return 'head';
+  if (k === 'torso' || k === 'chest' || k === 'spine' || k === 'back') return 'torso';
+  if (k === 'abdomen' || k === 'abd' || k === 'gut' || k === 'groin') return 'abdomen';
+  if (k === 'rarm' || k === 'rightarm' || k === 'rhand') return 'rArm';
+  if (k === 'larm' || k === 'leftarm' || k === 'lhand') return 'lArm';
+  if (k === 'rleg' || k === 'rightleg' || k === 'rfoot') return 'rLeg';
+  if (k === 'lleg' || k === 'leftleg' || k === 'lfoot') return 'lLeg';
+  return k || 'torso';
+}
+
+/**
+ * Roll a CORPS 1d10 Hit Location with optional modifier (p. 48: Punch/Knife -1, Kick +1, or custom).
+ */
+export function rollCorpsHitLocation(
+  modifier = 0,
+  forcedRoll?: number
+): {
+  rawRoll: number;
+  modifier: number;
+  finalRoll: number;
+  locKey: 'head' | 'rArm' | 'torso' | 'lArm' | 'abdomen' | 'rLeg' | 'lLeg';
+  label: string;
+} {
+  const rawRoll =
+    typeof forcedRoll === 'number' && forcedRoll >= 1 && forcedRoll <= 10
+      ? Math.round(forcedRoll)
+      : Math.floor(Math.random() * 10) + 1;
+  const mod = Math.round(Number(modifier) || 0);
+  const finalRoll = Math.max(1, Math.min(10, rawRoll + mod));
+  if (finalRoll === 1) return { rawRoll, modifier: mod, finalRoll, locKey: 'head', label: 'Head (1)' };
+  if (finalRoll === 2) return { rawRoll, modifier: mod, finalRoll, locKey: 'rArm', label: 'Right Arm (2)' };
+  if (finalRoll === 3 || finalRoll === 4) return { rawRoll, modifier: mod, finalRoll, locKey: 'torso', label: `Torso (${finalRoll})` };
+  if (finalRoll === 5) return { rawRoll, modifier: mod, finalRoll, locKey: 'lArm', label: 'Left Arm (5)' };
+  if (finalRoll === 6) return { rawRoll, modifier: mod, finalRoll, locKey: 'abdomen', label: 'Abdomen (6)' };
+  if (finalRoll === 7 || finalRoll === 9) return { rawRoll, modifier: mod, finalRoll, locKey: 'rLeg', label: `Right Leg (${finalRoll})` };
+  return { rawRoll, modifier: mod, finalRoll, locKey: 'lLeg', label: `Left Leg (${finalRoll})` };
+}
+
+/**
  * Compute CORPS active defense values & self-imposed attack penalties (pp. 53–60):
- *  - Base Def = AGL Apt (or full AGL when Retreating)
- *  - Gathering Ki subtracts -1 per prepared segment from Base Def until strike lands
+ *  - Base Def = AGL Apt (or full AGL when Retreating), floored at 0, then adjusted by target Size Modifier
+ *  - Gathering Ki subtracts -1 per prepared segment from Base Def until strike lands (floored at 0 before Size)
  *  - Dodge adds up to AGL Apt to Base Def (same penalty to attacks)
  *  - Martial Dodge adds up to Dodge Skill to Base Def (same penalty to attacks)
  *  - Retreat uses full AGL as Base Def (AGL Apt penalty to attacks)
- *  - Block adds +Block Skill; Parry adds +(Block Skill - weaponInitMod, min -1)
+ *  - Block adds +Block Skill; Parry adds +(Block Skill - weaponInitMod, min 0)
+ *  - Called Block (p. 58): +CalledShotMod to the protected location, -CalledShotMod everywhere else
  *  - Carryover Defense applies if higher until the combatant takes their first action
  */
-export function computeCombatantDefenses(c: CorpsCombatantState): CorpsDefenseBreakdown {
+export function computeCombatantDefenses(
+  c: CorpsCombatantState,
+  incomingHitLocation?: string
+): CorpsDefenseBreakdown {
+  const sizeMod = Math.round(Number(c.sizeDefMod) || 0);
   if (c.status === 'unconscious' || c.status === 'dead') {
+    const helplessDef = Math.min(0, sizeMod);
     return {
-      effectiveBaseDef: 0,
-      modifiedDef: 0,
+      effectiveBaseDef: helplessDef,
+      modifiedDef: helplessDef,
       attackPenaltyFromDefense: 0,
       kiDamageStrBonus: 0,
       kiDefPenalty: 0,
-      summary: c.status === 'dead' ? 'Dead (0 Def)' : 'Unconscious / Helpless (0 Def)',
+      summary: c.status === 'dead' ? `Dead (${helplessDef} Def)` : `Unconscious / Helpless (${helplessDef} Def)`,
     };
   }
 
@@ -345,15 +447,33 @@ export function computeCombatantDefenses(c: CorpsCombatantState): CorpsDefenseBr
   }
 
   const kiDefPenalty = kiSegs;
-  const effectiveBaseDef = Math.max(0, baseDef - kiDefPenalty - pronePenalty);
+  // Base Defense floors at 0 before Size Modifier (large targets can drop below 0 via negative sizeDefMod)
+  const flooredBase = Math.max(0, baseDef - kiDefPenalty - pronePenalty);
+  const effectiveBaseDef = flooredBase + sizeMod;
 
   let weaponDefBonus = 0;
+  let calledBlockNote = '';
   if (c.weaponDefense === 'block') {
     weaponDefBonus = blockSkill;
   } else if (c.weaponDefense === 'called_block') {
-    weaponDefBonus = Math.max(0, blockSkill - 2);
+    const protectedLoc = c.calledBlockLocation || 'torso';
+    const calledMod = Math.max(1, getCorpsCalledShotMod(protectedLoc));
+    if (incomingHitLocation) {
+      const protectedBucket = normalizeHitLocBucket(protectedLoc);
+      const hitBucket = normalizeHitLocBucket(incomingHitLocation);
+      if (protectedBucket === hitBucket) {
+        weaponDefBonus = blockSkill + calledMod;
+        calledBlockNote = `Called Block (${protectedLoc} +${calledMod})`;
+      } else {
+        weaponDefBonus = Math.max(0, blockSkill - calledMod);
+        calledBlockNote = `Called Block miss (${protectedLoc} −${calledMod})`;
+      }
+    } else {
+      weaponDefBonus = blockSkill;
+      calledBlockNote = `Called Block [${protectedLoc} +${calledMod}/−${calledMod}]`;
+    }
   } else if (c.weaponDefense === 'parry') {
-    // CORPS p. 57: Parry bonus = Skill - weapon init mod (or at least +1 if positive skill)
+    // CORPS p. 57: Parry bonus = Skill + min(0, weaponInitMod)
     weaponDefBonus = Math.max(0, blockSkill + Math.min(0, c.weaponInitMod));
   }
 
@@ -363,8 +483,9 @@ export function computeCombatantDefenses(c: CorpsCombatantState): CorpsDefenseBr
     modifiedDef = c.carryoverDefense;
   }
 
-  const parts: string[] = [`Base ${effectiveBaseDef}`];
-  if (weaponDefBonus > 0) parts.push(`${c.weaponDefense.replace('_', ' ')} +${weaponDefBonus}`);
+  const parts: string[] = [`Base ${effectiveBaseDef}${sizeMod !== 0 ? ` (Size ${sizeMod > 0 ? `+${sizeMod}` : sizeMod})` : ''}`];
+  if (calledBlockNote) parts.push(`${calledBlockNote} +${weaponDefBonus}`);
+  else if (weaponDefBonus > 0) parts.push(`${c.weaponDefense.replace('_', ' ')} +${weaponDefBonus}`);
   if (c.actionsTakenThisTurn === 0 && c.carryoverDefense > 0) parts.push(`Carryover ${c.carryoverDefense}`);
   if (kiSegs > 0) parts.push(`Ki +${kiSegs} STR / −${kiSegs} Def`);
   if (attackPenaltyFromDefense > 0) parts.push(`Atk −${attackPenaltyFromDefense}`);
@@ -471,11 +592,13 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     lastActionKind: partial.lastActionKind ?? null,
     freeCarryOverBlock: Boolean(partial.freeCarryOverBlock),
     baseDefense: Math.max(0, Math.round(Number(partial.baseDefense) || 0)),
+    sizeDefMod: Math.round(Number(partial.sizeDefMod) || 0),
     aglAttr: Math.max(1, Math.round(Number(partial.aglAttr) || 6)),
     dodgeSkill: Math.max(0, Math.round(Number(partial.dodgeSkill) || 0)),
     blockSkill: Math.max(0, Math.round(Number(partial.blockSkill) || 0)),
     defenseMode: partial.defenseMode || 'none',
     weaponDefense: partial.weaponDefense || 'none',
+    calledBlockLocation: partial.calledBlockLocation || '',
     carryoverDefense: Math.max(0, Math.round(Number(partial.carryoverDefense) || 0)),
     stance: partial.stance || 'standing',
     gatheringKiSegments: Math.max(0, Math.round(Number(partial.gatheringKiSegments) || 0)),
@@ -492,6 +615,15 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     bleeding: Boolean(partial.bleeding),
     conditions: Array.isArray(partial.conditions) ? partial.conditions : [],
     notes: partial.notes || '',
+    armorSoak: partial.armorSoak !== undefined ? Math.max(0, Math.round(Number(partial.armorSoak) || 0)) : undefined,
+    armorBt: partial.armorBt !== undefined ? Math.max(0, Math.round(Number(partial.armorBt) || 0)) : undefined,
+    wilAttr: partial.wilAttr !== undefined ? Math.max(1, Math.round(Number(partial.wilAttr) || 5)) : undefined,
+    strAttr: partial.strAttr !== undefined ? Math.max(1, Math.round(Number(partial.strAttr) || 5)) : undefined,
+    discordLinkKey: partial.discordLinkKey || undefined,
+    segmentStartImp: Math.max(0, Math.round(Number(partial.segmentStartImp ?? partial.imp) || 0)),
+    segmentStartStatus: partial.segmentStartStatus || partial.status || 'active',
+    deferredStatus: partial.deferredStatus ?? null,
+    deferredImp: partial.deferredImp ?? null,
     availableSkills: Array.isArray(partial.availableSkills) ? partial.availableSkills : undefined,
   };
 }
@@ -507,10 +639,22 @@ export function startCorpsCombatRound(
 ): { session: CorpsCombatSession; firstActors: CorpsCombatantState[]; highestSegment: number } {
   const nextRound = roundNumber ?? session.round;
   const computed = session.combatants.map((c) => {
-    const init = computeCorpsInitiative(c);
-    const conscious = c.status !== 'dead' && c.status !== 'unconscious' && c.status !== 'fled';
-    return {
+    const flushedStatus = c.deferredStatus || c.status;
+    const flushedImp = typeof c.deferredImp === 'number' ? c.deferredImp : c.imp;
+    const updatedBase = {
       ...c,
+      status: flushedStatus,
+      imp: flushedImp,
+      impairmentPenalty: Math.max(c.impairmentPenalty, flushedImp),
+      segmentStartImp: flushedImp,
+      segmentStartStatus: flushedStatus,
+      deferredStatus: null,
+      deferredImp: null,
+    };
+    const init = computeCorpsInitiative(updatedBase);
+    const conscious = flushedStatus !== 'dead' && flushedStatus !== 'unconscious' && flushedStatus !== 'fled';
+    return {
+      ...updatedBase,
       initiative: init,
       initMod: c.openingSkillLevel,
       nextActionSegment: conscious ? init : null,
@@ -690,11 +834,29 @@ export function advanceCorpsSegmentOrRound(
     }
 
     if (targetSeg >= 0) {
+      // Flush any simultaneous-segment deferred trauma/status now that the old segment has finished!
+      const flushedCombatants = session.combatants.map((c) => {
+        const nextStatus = c.deferredStatus || c.status;
+        const nextImp = typeof c.deferredImp === 'number' ? c.deferredImp : c.imp;
+        const stillConscious = nextStatus !== 'dead' && nextStatus !== 'unconscious' && nextStatus !== 'fled';
+        return {
+          ...c,
+          status: nextStatus,
+          imp: nextImp,
+          impairmentPenalty: Math.max(c.impairmentPenalty, nextImp),
+          nextActionSegment: stillConscious ? c.nextActionSegment : null,
+          segmentStartImp: nextImp,
+          segmentStartStatus: nextStatus,
+          deferredStatus: null,
+          deferredImp: null,
+        };
+      });
       const nextSession: CorpsCombatSession = {
         ...session,
         active: true,
         phase: 'in_progress',
         currentSegment: targetSeg,
+        combatants: sortCorpsCombatants(flushedCombatants),
       };
       return {
         session: nextSession,
@@ -729,18 +891,20 @@ export function advanceCorpsSegmentOrRound(
       }
     }
 
+    const flushedStatus = c.deferredStatus || c.status;
+    const flushedImp = typeof c.deferredImp === 'number' ? c.deferredImp : c.imp;
     const stillUnconscious = nextConditions.some((x) => x.kind === 'unconscious');
     const stillStunned = nextConditions.some((x) => x.kind === 'stunned');
-    let nextStatus = c.status;
-    if (c.status === 'stunned' && !stillStunned) nextStatus = 'active';
-    if (c.status === 'unconscious' && !stillUnconscious && (c.conditions || []).some((x) => x.kind === 'unconscious')) {
+    let nextStatus = flushedStatus;
+    if (flushedStatus === 'stunned' && !stillStunned) nextStatus = 'active';
+    if (flushedStatus === 'unconscious' && !stillUnconscious && (c.conditions || []).some((x) => x.kind === 'unconscious')) {
       nextStatus = 'active';
     }
 
     const endedWithBlock =
-      c.status === 'active' && (c.lastActionKind === 'block' || c.weaponDefense !== 'none');
+      nextStatus === 'active' && (c.lastActionKind === 'block' || c.weaponDefense !== 'none');
     const endedWithHoldableAction =
-      c.status === 'active' &&
+      nextStatus === 'active' &&
       (c.holdingAction ||
         endedWithBlock ||
         c.lastActionKind === 'hold' ||
@@ -761,10 +925,17 @@ export function advanceCorpsSegmentOrRound(
       carryoverDefense: carryover,
       defenseMode: 'none',
       weaponDefense: 'none',
+      calledBlockLocation: '',
       combinationActive: false,
       feintActive: false,
       conditions: nextConditions,
       status: nextStatus,
+      imp: flushedImp,
+      impairmentPenalty: Math.max(c.impairmentPenalty, flushedImp),
+      segmentStartImp: flushedImp,
+      segmentStartStatus: nextStatus,
+      deferredStatus: null,
+      deferredImp: null,
       skillDeclared: !options?.promptSkillsOnNewRound,
     };
 

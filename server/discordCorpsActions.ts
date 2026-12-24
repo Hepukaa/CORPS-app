@@ -161,6 +161,53 @@ export interface PendingChannelDefault {
   selectedAtMs: number;
 }
 
+export interface DiscordPartyContextEntry {
+  partyCode: string;
+  partyName: string;
+  charIds: string[];
+  isOwner?: boolean;
+}
+
+export interface PendingCombatSync {
+  syncId: string;
+  channelId: string;
+  linkedPartyCode?: string;
+  linkedPartyName?: string;
+  soloCharId?: string;
+  ended?: boolean;
+  mutatedAtMs: number;
+  sessionJson: string;
+}
+
+export interface DiscordDamageMeta {
+  loc: CorpsHitLocKey;
+  locLabel: string;
+  rawSoak: number;
+  rawBt: number;
+  effSoak: number;
+  effBt: number;
+  penetratingDv: number;
+  extraDamageRequested: number;
+  extraDamageApplied: number;
+  extraDamageType?: 'non_lethal' | 'lethal';
+  toughnessMult: number;
+  painIgnored: number;
+  lethalTaken: number;
+  nlEffective: number;
+  hitLastingImp: number;
+  hitTurnImp: number;
+  totalImp: number;
+  currentHlt: number;
+  baseHlt: number;
+  stunPenalty: number;
+  koDurationLabel: string | null;
+  instantAutokill: boolean;
+  bleedStarted: boolean;
+  brokenBone: boolean;
+  stunLine?: string;
+  bleedLine?: string;
+}
+
 export interface DiscordCorpsActionResult {
   ok: boolean;
   mutated: boolean;
@@ -171,6 +218,7 @@ export interface DiscordCorpsActionResult {
   nextState?: CorpsBotState;
   nextEmbed?: Record<string, unknown>;
   nextDiscordText?: string;
+  damageMeta?: DiscordDamageMeta;
 }
 
 const OVERLAY_FILE = path.join(os.tmpdir(), 'corps-workbench-discord-corps-overlay.json');
@@ -185,6 +233,10 @@ declare global {
   // eslint-disable-next-line no-var
   var __corpsDiscordPendingChannelDefaults: Map<string, PendingChannelDefault[]> | undefined;
   // eslint-disable-next-line no-var
+  var __corpsDiscordPartyContexts: Map<string, DiscordPartyContextEntry[]> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordPendingCombatSyncs: Map<string, PendingCombatSync[]> | undefined;
+  // eslint-disable-next-line no-var
   var __corpsDiscordOverlayHydrated: boolean | undefined;
 }
 
@@ -198,6 +250,13 @@ const pendingChannelDefaultsStore: Map<string, PendingChannelDefault[]> =
   globalThis.__corpsDiscordPendingChannelDefaults ??
   (globalThis.__corpsDiscordPendingChannelDefaults = new Map());
 
+const partyContextsStore: Map<string, DiscordPartyContextEntry[]> =
+  globalThis.__corpsDiscordPartyContexts ?? (globalThis.__corpsDiscordPartyContexts = new Map());
+
+const pendingCombatSyncsStore: Map<string, PendingCombatSync[]> =
+  globalThis.__corpsDiscordPendingCombatSyncs ??
+  (globalThis.__corpsDiscordPendingCombatSyncs = new Map());
+
 function hydrateOverlayOnce(): void {
   if (globalThis.__corpsDiscordOverlayHydrated) return;
   globalThis.__corpsDiscordOverlayHydrated = true;
@@ -209,6 +268,8 @@ function hydrateOverlayOnce(): void {
       overlays?: Record<string, CorpsOverlayEntry>;
       pending?: Record<string, PendingCorpsUpdate[]>;
       channelDefaults?: Record<string, PendingChannelDefault[]>;
+      partyContexts?: Record<string, DiscordPartyContextEntry[]>;
+      combatSyncs?: Record<string, PendingCombatSync[]>;
     };
     if (parsed.overlays && typeof parsed.overlays === 'object') {
       for (const [k, v] of Object.entries(parsed.overlays).slice(0, MAX_OVERLAYS)) {
@@ -231,6 +292,20 @@ function hydrateOverlayOnce(): void {
         }
       }
     }
+    if (parsed.partyContexts && typeof parsed.partyContexts === 'object') {
+      for (const [k, arr] of Object.entries(parsed.partyContexts).slice(0, MAX_OVERLAYS)) {
+        if (Array.isArray(arr)) {
+          partyContextsStore.set(k, arr.slice(0, 30));
+        }
+      }
+    }
+    if (parsed.combatSyncs && typeof parsed.combatSyncs === 'object') {
+      for (const [k, arr] of Object.entries(parsed.combatSyncs).slice(0, MAX_OVERLAYS)) {
+        if (Array.isArray(arr)) {
+          pendingCombatSyncsStore.set(k, arr.slice(-20));
+        }
+      }
+    }
   } catch {
     // Ignore corrupted overlay cache
   }
@@ -248,7 +323,19 @@ function persistOverlay(): void {
     for (const [k, arr] of pendingChannelDefaultsStore.entries()) {
       if (arr.length > 0) channelDefaults[k] = arr.slice(-MAX_PENDING_PER_LINK);
     }
-    fs.writeFileSync(OVERLAY_FILE, JSON.stringify({ overlays, pending, channelDefaults }), 'utf8');
+    const partyContexts: Record<string, DiscordPartyContextEntry[]> = {};
+    for (const [k, arr] of partyContextsStore.entries()) {
+      if (arr.length > 0) partyContexts[k] = arr.slice(0, 30);
+    }
+    const combatSyncs: Record<string, PendingCombatSync[]> = {};
+    for (const [k, arr] of pendingCombatSyncsStore.entries()) {
+      if (arr.length > 0) combatSyncs[k] = arr.slice(-20);
+    }
+    fs.writeFileSync(
+      OVERLAY_FILE,
+      JSON.stringify({ overlays, pending, channelDefaults, partyContexts, combatSyncs }),
+      'utf8',
+    );
   } catch {
     // Non-fatal
   }
@@ -373,6 +460,80 @@ export function ackPendingChannelDefaultsForLinkKey(linkKey: string, channelIds:
   const removed = existing.length - next.length;
   if (next.length === 0) pendingChannelDefaultsStore.delete(linkKey);
   else pendingChannelDefaultsStore.set(linkKey, next);
+  if (removed > 0) persistOverlay();
+  return removed;
+}
+
+export function setDiscordPartyContextForLinkKey(
+  linkKey: string,
+  parties: DiscordPartyContextEntry[],
+): void {
+  if (!linkKey) return;
+  hydrateOverlayOnce();
+  const clean = parties
+    .filter((p) => p && typeof p.partyCode === 'string' && /^[A-Z0-9-]{4,32}$/.test(p.partyCode))
+    .slice(0, 30)
+    .map((p) => ({
+      partyCode: p.partyCode,
+      partyName: String(p.partyName || p.partyCode).slice(0, 80),
+      charIds: Array.isArray(p.charIds)
+        ? p.charIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 40)
+        : [],
+      isOwner: Boolean(p.isOwner),
+    }));
+  if (clean.length === 0) partyContextsStore.delete(linkKey);
+  else partyContextsStore.set(linkKey, clean);
+  persistOverlay();
+}
+
+export function getDiscordPartyContextForLinkKey(linkKey: string): DiscordPartyContextEntry[] {
+  if (!linkKey) return [];
+  hydrateOverlayOnce();
+  return [...(partyContextsStore.get(linkKey) || [])];
+}
+
+export function queuePendingCombatSync(
+  linkKey: string,
+  entry: Omit<PendingCombatSync, 'syncId' | 'mutatedAtMs'>,
+): PendingCombatSync | null {
+  if (!linkKey || !entry.channelId || !entry.sessionJson) return null;
+  hydrateOverlayOnce();
+  const now = Date.now();
+  const sync: PendingCombatSync = {
+    syncId: `cs_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    channelId: entry.channelId,
+    linkedPartyCode: entry.linkedPartyCode,
+    linkedPartyName: entry.linkedPartyName,
+    soloCharId: entry.soloCharId,
+    ended: entry.ended,
+    mutatedAtMs: now,
+    sessionJson: entry.sessionJson,
+  };
+  const existing = pendingCombatSyncsStore.get(linkKey) || [];
+  // Keep latest state per channelId so the web app always receives the freshest combat snapshot
+  const filtered = existing.filter((s) => s.channelId !== entry.channelId);
+  filtered.push(sync);
+  pendingCombatSyncsStore.set(linkKey, filtered.slice(-20));
+  persistOverlay();
+  return sync;
+}
+
+export function getPendingCombatSyncsForLinkKey(linkKey: string): PendingCombatSync[] {
+  if (!linkKey) return [];
+  hydrateOverlayOnce();
+  return [...(pendingCombatSyncsStore.get(linkKey) || [])];
+}
+
+export function ackPendingCombatSyncsForLinkKey(linkKey: string, syncIds: string[]): number {
+  if (!linkKey || syncIds.length === 0) return 0;
+  hydrateOverlayOnce();
+  const existing = pendingCombatSyncsStore.get(linkKey);
+  if (!existing || existing.length === 0) return 0;
+  const idSet = new Set(syncIds);
+  const next = existing.filter((s) => !idSet.has(s.syncId));
+  const removed = existing.length - next.length;
+  if (next.length === 0) pendingCombatSyncsStore.delete(linkKey);
+  else pendingCombatSyncsStore.set(linkKey, next);
   if (removed > 0) persistOverlay();
   return removed;
 }
@@ -1097,7 +1258,7 @@ function parseDamageArgs(rawArgs: string): {
     return {
       ok: false,
       error:
-        'Usage: `damage <DV> <type> <location> [AP|HP]`\nExamples: `!corps dam 10 LT 3 ap` · `!corps dam 8 nl head` · `!corps dam 12 comb rleg hp`',
+        'Usage: `/corps damage dv:<DV> type:<LT|NL|Comb> location:<loc> [special:AP|HP]`\nExamples: `/corps damage dv:10 type:LT location:torso special:AP` · `/corps damage dv:8 type:NL location:head`',
     };
   }
   const dv = Number(tokens[0]);
@@ -1244,6 +1405,11 @@ export interface DamageRollOverrides {
   efRollOverride?: number;
   stunRollOverride?: number;
   stunRoll2Override?: number;
+  /** CORPS p. 62 Increased Damage from Extra Difficulty — capped at armor-penetrating DV! */
+  extraDamage?: {
+    amount: number;
+    type: 'non_lethal' | 'lethal';
+  };
 }
 
 export function executeDiscordCorpsDamage(
@@ -1291,18 +1457,40 @@ export function executeDiscordCorpsDamage(
   let rawLethal = 0;
   let rawNonLethal = 0;
   const afterSoak = Math.max(0, parsed.dv - effSoak);
-  const scaledPen = Math.max(0, Math.round(Number((afterSoak * traits.toughnessMult).toFixed(6))));
+  // CORPS p. 62 Increased Damage: extra damage cannot exceed the DV that penetrated armor!
+  const extraReq = Math.max(0, Math.round(Number(overrides?.extraDamage?.amount) || 0));
+  const extraApplied = Math.min(extraReq, afterSoak);
+  const extraType = overrides?.extraDamage?.type;
+
+  const baseScaled = Math.max(0, Math.round(Number((afterSoak * traits.toughnessMult).toFixed(6))));
+  const extraScaled =
+    extraApplied > 0
+      ? Math.max(0, Math.round(Number((extraApplied * traits.toughnessMult).toFixed(6))))
+      : 0;
+
   if (parsed.type === 'lethal') {
-    const bluntConverted = Math.min(effBt, scaledPen);
-    rawLethal = Math.max(0, scaledPen - bluntConverted);
+    const bluntConverted = Math.min(effBt, baseScaled);
+    rawLethal = Math.max(0, baseScaled - bluntConverted);
     rawNonLethal = bluntConverted;
   } else if (parsed.type === 'non_lethal') {
     // CORPS p. 46: Blunt trauma has no effect vs. non-lethal attacks
-    rawNonLethal = scaledPen;
+    rawNonLethal = baseScaled;
   } else {
     // CORPS pp. 45–46: Blunt trauma has no effect vs. combination; split half each, rounding fractions toward NL
-    rawLethal = Math.floor(scaledPen / 2);
-    rawNonLethal = Math.ceil(scaledPen / 2);
+    rawLethal = Math.floor(baseScaled / 2);
+    rawNonLethal = Math.ceil(baseScaled / 2);
+  }
+
+  if (extraScaled > 0) {
+    if (extraType === 'lethal') {
+      // Extra lethal damage respects any remaining BT on the hit if base wasn't already BT-converted
+      const btRemaining = parsed.type === 'lethal' ? Math.max(0, effBt - rawNonLethal) : effBt;
+      const extraBt = Math.min(btRemaining, extraScaled);
+      rawLethal += Math.max(0, extraScaled - extraBt);
+      rawNonLethal += extraBt;
+    } else {
+      rawNonLethal += extraScaled;
+    }
   }
 
   const lethalTaken = Math.max(0, Math.round(rawLethal));
@@ -1489,6 +1677,8 @@ export function executeDiscordCorpsDamage(
 
   // Eventually Fatal, Autokill, & Doubling Bleeder Timer (CORPS p. 49) — ONLY when lethalTaken > 0
   let instantAutokill = false;
+  let bleedStarted = false;
+  let bleedLine: string | undefined;
   if (lethalTaken > 0) {
     const eventFatalTarget = Math.max(0, lethalTaken + locCfg.efMod + atkEfMod);
     const efRoll = overrides?.efRollOverride ?? rollDie(10);
@@ -1497,10 +1687,10 @@ export function executeDiscordCorpsDamage(
       if (locCfg.autokillMargin !== null && margin >= locCfg.autokillMargin) {
         instantAutokill = true;
         injuries.push(`INSTANT AUTOKILL — ${parsed.locLabel} (DV ${parsed.dv}, EF Roll ${efRoll} vs ≤ ${eventFatalTarget})`);
-        details.push(
-          `☠️ **INSTANT AUTOKILL!** Rolled **${efRoll}** vs Ev. Fatal ≤ **${eventFatalTarget}** (Margin **${margin}** ≥ **${locCfg.autokillMargin}**)`,
-        );
+        bleedLine = `☠️ **INSTANT AUTOKILL!** Rolled **${efRoll}** vs Ev. Fatal ≤ **${eventFatalTarget}** (Margin **${margin}** ≥ **${locCfg.autokillMargin}**)`;
+        details.push(bleedLine);
       } else {
+        bleedStarted = true;
         bleeds.push({
           id: makeId('bld'),
           location: parsed.locLabel,
@@ -1514,9 +1704,8 @@ export function executeDiscordCorpsDamage(
           brokenBone,
           notes: `Discord hit: DV ${parsed.dv} ${typeLabel} (${specLabel})`,
         });
-        details.push(
-          `🩸 **Eventually Fatal Bleed:** Rolled **${efRoll}** vs ≤ **${eventFatalTarget}** → Bleeding started (**−1 HLT** at **${efRoll}m** → **${efRoll * 2}m** → **${efRoll * 4}m** → **${efRoll * 8}m**…; 1st Aid Diff **${eventFatalTarget}**)`,
-        );
+        bleedLine = `🩸 **Eventually Fatal Bleed:** Rolled **${efRoll}** vs ≤ **${eventFatalTarget}** → Bleeding started (**−1 HLT** at **${efRoll}m** → **${efRoll * 2}m** → **${efRoll * 4}m**…; 1st Aid Diff **${eventFatalTarget}**)`;
+        details.push(bleedLine);
       }
     } else {
       details.push(
@@ -1529,6 +1718,9 @@ export function executeDiscordCorpsDamage(
   state.injuries = injuries;
 
   // Stun / Knockout Check (CORPS pp. 50, 23-24)
+  let stunPenalty = 0;
+  let koDurationLabel: string | null = null;
+  let stunLine: string | undefined;
   const largestDamage = Math.max(lethalTaken, nlEffective);
   if (largestDamage > 0) {
     const koLocMod = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 1 : isLimb ? -1 : 0;
@@ -1545,6 +1737,9 @@ export function executeDiscordCorpsDamage(
         r1Override: overrides?.stunRollOverride,
         r2Override: overrides?.stunRoll2Override,
       });
+      stunPenalty = stunResult.stunPenalty;
+      koDurationLabel = stunResult.koDurationLabel;
+      stunLine = stunResult.line;
       details.push(stunResult.line);
     }
   }
@@ -1570,6 +1765,34 @@ export function executeDiscordCorpsDamage(
     nextState: state,
     nextEmbed: rebuilt.embed,
     nextDiscordText: rebuilt.discordText,
+    damageMeta: {
+      loc: parsed.loc,
+      locLabel: parsed.locLabel,
+      rawSoak: rawArmor.soak,
+      rawBt: rawArmor.bt,
+      effSoak,
+      effBt,
+      penetratingDv: afterSoak,
+      extraDamageRequested: extraReq,
+      extraDamageApplied: extraApplied,
+      extraDamageType: extraType,
+      toughnessMult: traits.toughnessMult,
+      painIgnored,
+      lethalTaken,
+      nlEffective,
+      hitLastingImp,
+      hitTurnImp,
+      totalImp: vitals.totalImp,
+      currentHlt: vitals.currentHlt,
+      baseHlt: vitals.baseHlt,
+      stunPenalty,
+      koDurationLabel,
+      instantAutokill,
+      bleedStarted,
+      brokenBone,
+      stunLine,
+      bleedLine,
+    },
   };
 }
 
@@ -1606,7 +1829,7 @@ function parseActionCountItem(rawArgs: string): {
   };
   const action = actionMap[rawAction];
   if (!action) {
-    // Allow shorthand search like `!corps inv sword` or `!corps forge Beretta`
+    // Allow shorthand search like `/corps inv sword` or `/corps forge Beretta`
     return {
       ok: true,
       action: 'find',
@@ -1696,7 +1919,7 @@ export function executeDiscordCorpsInventory(
       ok: false,
       mutated: false,
       title: 'CORPS Inventory — Invalid Syntax',
-      summary: `${parsed.error}\nExamples: \`!corps inv\` · \`!corps inv find sword\` · \`!corps inv equip 2 knife\` · \`!corps inv stow Kevlar\``,
+      summary: `${parsed.error}\nExamples: \`/corps inventory action:list\` · \`/corps inventory action:find item:sword\` · \`/corps inventory action:equip item:knife count:2\``,
       details: [],
       color: 0xef4444,
     };
@@ -1749,7 +1972,7 @@ export function executeDiscordCorpsInventory(
     const displayLimit = isListMode ? 20 : 12;
     const lines = matched.slice(0, displayLimit).map(({ item }) => formatEquipmentItemLine(item));
     if (matched.length > displayLimit) {
-      lines.push(`*…and ${matched.length - displayLimit} more. Use \`!corps inv find <name>\` to filter.*`);
+      lines.push(`*…and ${matched.length - displayLimit} more. Use \`/corps inventory action:find item:<name>\` to filter.*`);
     }
 
     const title = isListMode
@@ -1803,7 +2026,7 @@ export function executeDiscordCorpsInventory(
       ok: false,
       mutated: false,
       title: `🎒 ${charName} — Item Not Found`,
-      summary: `Could not find **"${parsed.query}"** in ${charName}'s inventory. Try \`!corps forge ${applyAction} ${parsed.query}\` to add it from the Forge/Core catalog.`,
+      summary: `Could not find **"${parsed.query}"** in ${charName}'s inventory. Try \`/corps forge action:${applyAction} item:${parsed.query}\` to add it from the Forge/Core catalog.`,
       details: [],
       color: 0xf59e0b,
     };
@@ -2025,7 +2248,7 @@ export function executeDiscordCorpsForge(
       ok: false,
       mutated: false,
       title: 'CORPS Forge — Invalid Syntax',
-      summary: `${parsed.error}\nExamples: \`!corps forge find Beretta\` · \`!corps forge equip 2 Beretta 92F\` · \`!corps forge stow Kevlar\``,
+      summary: `${parsed.error}\nExamples: \`/corps forge action:find item:Beretta\` · \`/corps forge action:equip item:Beretta 92F count:2\` · \`/corps forge action:stow item:Kevlar\``,
       details: [],
       color: 0xef4444,
     };
@@ -2109,7 +2332,7 @@ export function executeDiscordCorpsForge(
       ok: false,
       mutated: false,
       title: '⚒️ CORPS Forge — Character Required',
-      summary: `Select a CORPS character first (e.g. \`!corps select <name>\` or \`!corps "<name>" forge ${parsed.action} ${parsed.query}\`).`,
+      summary: `Select a CORPS character first (\`/corps select\`) or pass the \`character\` option (e.g. \`/corps forge action:${parsed.action} item:${parsed.query} character:Name\`).`,
       details: [],
       color: 0xf59e0b,
     };
@@ -2247,7 +2470,7 @@ export function executeDiscordCorpsHeal(
       summary: `Eff HLT **${preVitals.currentHlt}**/${preVitals.baseHlt} · Exertion Used **${Math.max(0, Math.round(safeParseNum(state.exertionUsed, 0)))}** · Total Imp **-${preVitals.totalImp}**`,
       details: [
         ...(lines.length > 0 ? lines : ['No current hit-location trauma.']),
-        '**Usage:** `heal shock` · `heal 1hr` · `heal 1day` · `heal 30days` · `heal all` · `heal <amount> [lt|nl] [loc]`',
+        '**Usage:** `/corps heal preset:shock | 1hr | 1day | 30days | all` or `/corps heal amount:<N> type:<LT|NL> location:<loc>`',
       ],
       color: 0x10b981,
     };
@@ -2504,7 +2727,7 @@ export function executeDiscordCorpsHeal(
       ok: false,
       mutated: false,
       title: `CORPS Heal — Invalid Syntax`,
-      summary: `Try \`!corps heal shock\`, \`!corps heal 1hr\`, \`!corps heal 1day\`, \`!corps heal 30days\`, \`!corps heal all\`, or \`!corps heal <amount> [lt|nl] [loc]\`.`,
+      summary: `Try \`/corps heal preset:shock\`, \`1hr\`, \`1day\`, \`30days\`, \`all\`, or \`/corps heal amount:<N> type:<LT|NL> location:<loc>\`.`,
       details: [],
       color: 0xef4444,
     };
@@ -2623,7 +2846,7 @@ export function executeDiscordCorpsExertion(
       mutated: false,
       title: `💪 ${charName} — Exertion Status`,
       summary: `Used **${prevUsed}/${exertionMax}** (Remaining **${rem}**) · Exertion HLT Lost **-${vitals.exertionHltLost}** · Eff HLT **${vitals.currentHlt}/${vitals.baseHlt}**.`,
-      details: ['**Usage:** `exertion <n>` / `+<n>` (add) · `exertion -<n>` (recover) · `exertion set <n>` · `exertion reset`'],
+      details: ['**Usage:** `/corps exertion action:add amount:<N>` · `recover` · `set` · `reset` · `status`'],
       color: 0x0284c7,
     };
   }
@@ -2658,7 +2881,7 @@ export function executeDiscordCorpsExertion(
       ok: false,
       mutated: false,
       title: `CORPS Exertion — Invalid Syntax`,
-      summary: `Use \`!corps exertion <n>\`, \`!corps exertion -<n>\`, \`!corps exertion set <n>\`, or \`!corps exertion reset\`.`,
+      summary: `Use \`/corps exertion action:add amount:<N>\`, \`recover\`, \`set\`, \`reset\`, or \`status\`.`,
       details: [],
       color: 0xef4444,
     };
@@ -2713,7 +2936,7 @@ export function executeDiscordCorpsBroken(
       summary: brokenList.length > 0 ? `**${brokenList.length}** broken body part(s):` : 'No body parts currently marked as broken.',
       details: [
         ...brokenList,
-        '**Usage:** `!corps break <loc>` · `!corps unbreak <loc>` · `!corps broken <loc> [on|off|toggle]`',
+        '**Usage:** `/corps broken location:<loc> mode:on|off|toggle` (or omit `location` to list)',
       ],
       color: brokenList.length > 0 ? 0xdc2626 : 0x10b981,
     };

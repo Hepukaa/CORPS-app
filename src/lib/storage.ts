@@ -3250,6 +3250,12 @@ export async function deleteParty(uid: string, partyCode: string): Promise<void>
     for (const d of splitsSnap.docs) {
       await deleteDoc(doc(db, 'parties', partyCode, 'split_purchases', d.id));
     }
+    const vehiclesSnap = await getDocs(
+      query(collection(db, 'parties', partyCode, 'vehicles'), where('partyId', '==', partyCode), limit(100))
+    );
+    for (const d of vehiclesSnap.docs) {
+      await deleteDoc(doc(db, 'parties', partyCode, 'vehicles', d.id)).catch(() => {});
+    }
     const chatSnap = await getDocs(
       query(collection(db, 'parties', partyCode, 'chat'), where('partyId', '==', partyCode), limit(200))
     );
@@ -4123,6 +4129,8 @@ export interface SplitContribution {
   applied: boolean;
 }
 
+export type SplitDeliveryTarget = 'stash' | 'member' | 'vehicle';
+
 export interface PartySplitPurchase {
   id: string;
   partyId: string;
@@ -4134,7 +4142,7 @@ export interface PartySplitPurchase {
   category: string;
   notes: string;
   itemJson: string;
-  deliveryTarget: 'stash' | 'member';
+  deliveryTarget: SplitDeliveryTarget;
   recipientCharId: string;
   recipientCharName: string;
   contributionsJson: string;
@@ -4154,7 +4162,7 @@ export async function createPartySplitPurchase(
     category: string;
     notes: string;
     itemJson: string;
-    deliveryTarget: 'stash' | 'member';
+    deliveryTarget: SplitDeliveryTarget;
     recipientCharId: string;
     recipientCharName: string;
     contributions: SplitContribution[];
@@ -4171,6 +4179,12 @@ export async function createPartySplitPurchase(
     throw new Error('Item payload exceeds 158 KB limit.');
   }
   const contributionsJson = JSON.stringify(opts.contributions || []);
+  const safeTarget: SplitDeliveryTarget =
+    opts.deliveryTarget === 'member'
+      ? 'member'
+      : opts.deliveryTarget === 'vehicle'
+        ? 'vehicle'
+        : 'stash';
   try {
     await setDoc(doc(db, 'parties', partyCode, 'split_purchases', purchaseId), {
       id: purchaseId,
@@ -4183,7 +4197,7 @@ export async function createPartySplitPurchase(
       category: clampStr(opts.category || 'gear', 32) || 'gear',
       notes: clampStr(opts.notes || '', MAX_NOTES),
       itemJson: cleanItemJson,
-      deliveryTarget: opts.deliveryTarget === 'member' ? 'member' : 'stash',
+      deliveryTarget: safeTarget,
       recipientCharId: clampStr(opts.recipientCharId || '', 64),
       recipientCharName: clampStr(opts.recipientCharName || '', MAX_NAME),
       contributionsJson,
@@ -4203,7 +4217,7 @@ export async function updatePartySplitPurchase(
   patch: {
     contributions?: SplitContribution[];
     status?: 'open' | 'purchased' | 'settled';
-    deliveryTarget?: 'stash' | 'member';
+    deliveryTarget?: SplitDeliveryTarget;
     recipientCharId?: string;
     recipientCharName?: string;
   }
@@ -4273,7 +4287,12 @@ export function subscribeToPartySplitPurchases(
               : data.status === 'purchased'
                 ? 'purchased'
                 : 'open';
-          const dt: 'stash' | 'member' = data.deliveryTarget === 'member' ? 'member' : 'stash';
+          const dt: SplitDeliveryTarget =
+            data.deliveryTarget === 'member'
+              ? 'member'
+              : data.deliveryTarget === 'vehicle'
+                ? 'vehicle'
+                : 'stash';
           return {
             id: String(data.id || d.id),
             partyId: String(data.partyId || partyCode),
@@ -4300,6 +4319,309 @@ export function subscribeToPartySplitPurchases(
     (err) => {
       console.warn('Party split purchases snapshot error:', err);
       onPurchases([]);
+    }
+  );
+}
+
+// ── PARTY GROUP VEHICLES (/parties/{partyCode}/vehicles/{vehicleId}) ─────────
+
+export type PartyVehicleKind = 'vehicle' | 'mount' | 'drone';
+
+export interface PartyVehicleCargoEntry {
+  id: string;
+  name: string;
+  qty: number;
+  massKg: number;
+  notes?: string;
+}
+
+export interface PartyVehicleComponentDamage {
+  body: number;
+  controls: number;
+  engine: number;
+  window: number;
+  fuel: number;
+  cargo: number;
+  accessory: number;
+}
+
+export interface PartyVehicleExtraData {
+  componentDamage?: PartyVehicleComponentDamage;
+  assignedDriver?: string;
+  cargoManifest?: PartyVehicleCargoEntry[];
+  sourceLabel?: string;
+}
+
+export interface PartyVehicleRecord {
+  id: string;
+  partyId: string;
+  addedByUid: string;
+  addedByName: string;
+  name: string;
+  kind: PartyVehicleKind;
+  tl: number;
+  costCr: number;
+  massKg: number;
+  speedSummary: string;
+  armorSummary: string;
+  passengers: string;
+  cargoCapacityKg: number;
+  fuelCurrent: number;
+  fuelMax: number;
+  fuelUnit: string;
+  mountedWeapons: string;
+  notes: string;
+  sourceBuildId: string;
+  vehicleJson: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export function defaultPartyVehicleComponentDamage(): PartyVehicleComponentDamage {
+  return {
+    body: 0,
+    controls: 0,
+    engine: 0,
+    window: 0,
+    fuel: 0,
+    cargo: 0,
+    accessory: 0,
+  };
+}
+
+export function parsePartyVehicleExtraData(vehicleJson: string): PartyVehicleExtraData {
+  try {
+    const raw = JSON.parse(vehicleJson || '{}') as PartyVehicleExtraData;
+    return {
+      componentDamage: {
+        ...defaultPartyVehicleComponentDamage(),
+        ...(raw?.componentDamage || {}),
+      },
+      assignedDriver: typeof raw?.assignedDriver === 'string' ? raw.assignedDriver : '',
+      cargoManifest: Array.isArray(raw?.cargoManifest) ? raw.cargoManifest : [],
+      sourceLabel: typeof raw?.sourceLabel === 'string' ? raw.sourceLabel : '',
+    };
+  } catch {
+    return {
+      componentDamage: defaultPartyVehicleComponentDamage(),
+      assignedDriver: '',
+      cargoManifest: [],
+      sourceLabel: '',
+    };
+  }
+}
+
+export async function addPartyVehicle(
+  uid: string,
+  displayName: string,
+  partyCode: string,
+  opts: {
+    name: string;
+    kind?: PartyVehicleKind;
+    tl?: number;
+    costCr?: number;
+    massKg?: number;
+    speedSummary?: string;
+    armorSummary?: string;
+    passengers?: string;
+    cargoCapacityKg?: number;
+    fuelCurrent?: number;
+    fuelMax?: number;
+    fuelUnit?: string;
+    mountedWeapons?: string;
+    notes?: string;
+    sourceBuildId?: string;
+    vehicleJson?: string;
+  }
+): Promise<string> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to add a group vehicle.');
+  }
+  const vehicleId = makeSafeId('veh');
+  const path = `parties/${partyCode}/vehicles/${vehicleId}`;
+  const cleanVehicleJson = String(
+    opts.vehicleJson ||
+      JSON.stringify({
+        componentDamage: defaultPartyVehicleComponentDamage(),
+        assignedDriver: '',
+        cargoManifest: [],
+      })
+  );
+  if (cleanVehicleJson.length > 158000) {
+    throw new Error('Vehicle payload exceeds 158 KB limit.');
+  }
+  const safeKind: PartyVehicleKind =
+    opts.kind === 'mount' ? 'mount' : opts.kind === 'drone' ? 'drone' : 'vehicle';
+  const safeFuelMax = Math.max(0, Math.min(10_000_000, Number(opts.fuelMax) || 0));
+  const safeFuelCurrent = Math.max(
+    0,
+    Math.min(10_000_000, Number(opts.fuelCurrent ?? safeFuelMax) || 0)
+  );
+  try {
+    await setDoc(doc(db, 'parties', partyCode, 'vehicles', vehicleId), {
+      id: vehicleId,
+      partyId: partyCode,
+      addedByUid: uid,
+      addedByName: clampStr(displayName || 'Player', 64) || 'Player',
+      name: clampStr(opts.name, MAX_NAME) || 'Group Vehicle',
+      kind: safeKind,
+      tl: Math.max(0, Math.min(30, Math.round(Number(opts.tl) || 10))),
+      costCr: Math.max(0, Math.min(100_000_000_000, Math.round(Number(opts.costCr) || 0))),
+      massKg: Math.max(0, Math.min(100_000_000, Number(opts.massKg) || 0)),
+      speedSummary: clampStr(opts.speedSummary || '', 120),
+      armorSummary: clampStr(opts.armorSummary || '', 160),
+      passengers: clampStr(opts.passengers || '', 120),
+      cargoCapacityKg: Math.max(0, Math.min(100_000_000, Number(opts.cargoCapacityKg) || 0)),
+      fuelCurrent: safeFuelCurrent,
+      fuelMax: safeFuelMax,
+      fuelUnit: clampStr(opts.fuelUnit || (safeKind === 'mount' ? 'rations' : safeKind === 'drone' ? 'hrs' : 'L'), 24),
+      mountedWeapons: clampStr(opts.mountedWeapons || '', 300),
+      notes: clampStr(opts.notes || '', 1000),
+      sourceBuildId: clampStr(opts.sourceBuildId || '', 64),
+      vehicleJson: cleanVehicleJson,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return vehicleId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePartyVehicle(
+  partyCode: string,
+  vehicleId: string,
+  patch: Partial<{
+    name: string;
+    kind: PartyVehicleKind;
+    tl: number;
+    costCr: number;
+    massKg: number;
+    speedSummary: string;
+    armorSummary: string;
+    passengers: string;
+    cargoCapacityKg: number;
+    fuelCurrent: number;
+    fuelMax: number;
+    fuelUnit: string;
+    mountedWeapons: string;
+    notes: string;
+    sourceBuildId: string;
+    vehicleJson: string;
+  }>
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to update a group vehicle.');
+  }
+  const path = `parties/${partyCode}/vehicles/${vehicleId}`;
+  const updateData: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.name !== undefined) updateData.name = clampStr(patch.name, MAX_NAME) || 'Group Vehicle';
+  if (patch.kind !== undefined) {
+    updateData.kind =
+      patch.kind === 'mount' ? 'mount' : patch.kind === 'drone' ? 'drone' : 'vehicle';
+  }
+  if (patch.tl !== undefined) updateData.tl = Math.max(0, Math.min(30, Math.round(Number(patch.tl) || 10)));
+  if (patch.costCr !== undefined) {
+    updateData.costCr = Math.max(0, Math.min(100_000_000_000, Math.round(Number(patch.costCr) || 0)));
+  }
+  if (patch.massKg !== undefined) {
+    updateData.massKg = Math.max(0, Math.min(100_000_000, Number(patch.massKg) || 0));
+  }
+  if (patch.speedSummary !== undefined) updateData.speedSummary = clampStr(patch.speedSummary, 120);
+  if (patch.armorSummary !== undefined) updateData.armorSummary = clampStr(patch.armorSummary, 160);
+  if (patch.passengers !== undefined) updateData.passengers = clampStr(patch.passengers, 120);
+  if (patch.cargoCapacityKg !== undefined) {
+    updateData.cargoCapacityKg = Math.max(0, Math.min(100_000_000, Number(patch.cargoCapacityKg) || 0));
+  }
+  if (patch.fuelCurrent !== undefined) {
+    updateData.fuelCurrent = Math.max(0, Math.min(10_000_000, Number(patch.fuelCurrent) || 0));
+  }
+  if (patch.fuelMax !== undefined) {
+    updateData.fuelMax = Math.max(0, Math.min(10_000_000, Number(patch.fuelMax) || 0));
+  }
+  if (patch.fuelUnit !== undefined) updateData.fuelUnit = clampStr(patch.fuelUnit, 24);
+  if (patch.mountedWeapons !== undefined) updateData.mountedWeapons = clampStr(patch.mountedWeapons, 300);
+  if (patch.notes !== undefined) updateData.notes = clampStr(patch.notes, 1000);
+  if (patch.sourceBuildId !== undefined) updateData.sourceBuildId = clampStr(patch.sourceBuildId, 64);
+  if (patch.vehicleJson !== undefined) {
+    const clean = String(patch.vehicleJson || '{}');
+    if (clean.length > 158000) {
+      throw new Error('Vehicle payload exceeds 158 KB limit.');
+    }
+    updateData.vehicleJson = clean;
+  }
+  try {
+    await updateDoc(doc(db, 'parties', partyCode, 'vehicles', vehicleId), updateData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePartyVehicle(partyCode: string, vehicleId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = `parties/${partyCode}/vehicles/${vehicleId}`;
+  try {
+    await deleteDoc(doc(db, 'parties', partyCode, 'vehicles', vehicleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPartyVehicles(
+  rawCode: string,
+  onVehicles: (list: PartyVehicleRecord[]) => void
+): () => void {
+  const partyCode = normalizePartyCode(rawCode);
+  if (!SHARE_CODE_REGEX.test(partyCode)) {
+    onVehicles([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'parties', partyCode, 'vehicles'),
+    where('partyId', '==', partyCode),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: PartyVehicleRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const kind: PartyVehicleKind =
+            data.kind === 'mount' ? 'mount' : data.kind === 'drone' ? 'drone' : 'vehicle';
+          return {
+            id: String(data.id || d.id),
+            partyId: String(data.partyId || partyCode),
+            addedByUid: String(data.addedByUid || ''),
+            addedByName: String(data.addedByName || 'Player'),
+            name: String(data.name || 'Group Vehicle'),
+            kind,
+            tl: Number(data.tl ?? 10),
+            costCr: Number(data.costCr || 0),
+            massKg: Number(data.massKg || 0),
+            speedSummary: String(data.speedSummary || ''),
+            armorSummary: String(data.armorSummary || ''),
+            passengers: String(data.passengers || ''),
+            cargoCapacityKg: Number(data.cargoCapacityKg || 0),
+            fuelCurrent: Number(data.fuelCurrent || 0),
+            fuelMax: Number(data.fuelMax || 0),
+            fuelUnit: String(data.fuelUnit || 'L'),
+            mountedWeapons: String(data.mountedWeapons || ''),
+            notes: String(data.notes || ''),
+            sourceBuildId: String(data.sourceBuildId || ''),
+            vehicleJson: String(data.vehicleJson || '{}'),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onVehicles(list);
+    },
+    (err) => {
+      console.warn('Party vehicles snapshot error:', err);
+      onVehicles([]);
     }
   );
 }

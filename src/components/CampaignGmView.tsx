@@ -731,6 +731,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             onOpenOwnCharacter={onOpenOwnCharacter}
             onOpenInLiveTab={onOpenInLiveTab}
             onViewingSnapshotChange={onViewingSnapshotChange}
+            onLogActivity={onLogActivity}
             onSignIn={onSignIn}
             onNotify={onNotify}
           />

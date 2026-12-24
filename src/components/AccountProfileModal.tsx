@@ -175,7 +175,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const [discordChannelId, setDiscordChannelId] = useState('');
   const [discordPreviewText, setDiscordPreviewText] = useState('');
   const [discordMsg, setDiscordMsg] = useState('');
-  const [discordCmdInput, setDiscordCmdInput] = useState('!corps roll 5');
+  const [discordCmdInput, setDiscordCmdInput] = useState('/corps roll 5');
   const [discordCmdOutput, setDiscordCmdOutput] = useState('');
   const [discordCmdBusy, setDiscordCmdBusy] = useState(false);
   const [copiedEndpointUrl, setCopiedEndpointUrl] = useState(false);
@@ -629,7 +629,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       });
       setDiscordLinkCodeInput('');
       onClearPendingDiscordLinkToken?.();
-      const msg = `Linked Discord @${discordUsername} and synced ${syncedCount} character${syncedCount === 1 ? '' : 's'}! You can now run /corps, /co, /randomchar, and !corps in Discord.`;
+      const msg = `Linked Discord @${discordUsername} and synced ${syncedCount} character${syncedCount === 1 ? '' : 's'}! You can now run /corps, /co, and /randomchar in Discord.`;
       setDiscordMsg(msg);
       onNotify(`Linked Discord @${discordUsername}!`);
     } catch (err) {
@@ -690,7 +690,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       );
       if (!silent) {
         setDiscordMsg(
-          `Synced ${syncedCount} character${syncedCount === 1 ? '' : 's'} to Cloud Firestore for /corps, /co, /randomchar & !corps.`
+          `Synced ${syncedCount} character${syncedCount === 1 ? '' : 's'} to Cloud Firestore for /corps, /co, and /randomchar.`
         );
       }
     } catch (err) {
@@ -813,7 +813,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         return;
       }
       if (!data?.matched || !data.reply) {
-        setDiscordCmdOutput('(No bot reply — start with !corps or !co, or reply with a number when prompted.)');
+        setDiscordCmdOutput('(No bot reply — start with /corps, /co, or /randomchar, or reply with a number when prompted.)');
         return;
       }
       const parts: string[] = [];
@@ -1902,7 +1902,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             Install &amp; Share Discord App
                           </div>
                           <div className="text-[11px] text-[var(--ink-muted)]">
-                            Anyone who adds the app to their Discord account can run <code>/corps link</code>, <code>/corps</code>, <code>/co</code>, and <code>/randomchar</code> in any server or DM. Invite the bot to a server if you also want <code>!corps</code> chat messages.
+                            Anyone who adds the app to their Discord account can type <code>/corps</code>, <code>/co</code>, or <code>/randomchar</code> in any server or DM to see and use every command directly from Discord&apos;s slash menu.
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -1923,7 +1923,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-main)] text-[11px]"
                             >
-                              <Bot className="w-3 h-3" /> Invite Bot (!corps)
+                              <Bot className="w-3 h-3" /> Invite Bot to Server
                             </a>
                           )}
                         </div>
@@ -2005,11 +2005,11 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     )}
                   </div>
 
-                  {/* Slash & Prefix Commands Reference + Live Tester */}
+                  {/* Slash Commands Reference + Live Tester */}
                   <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold text-[var(--ink-main)]">
-                        Commands (/corps, /co &amp; !corps, !co)
+                        Slash Commands (/corps, /co &amp; /randomchar)
                       </div>
                       {(discordStatus?.gateway?.lastError || discordStatus?.gateway?.lastReplyError) && (
                         <span className="text-[11px] text-[var(--warn)]">
@@ -2019,25 +2019,25 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     </div>
                     <div className="text-[11px] text-[var(--ink-muted)] space-y-1 font-mono-num">
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps link</strong> — Private 1-click link to tie your Discord account to your Google workbench account
+                        <strong className="text-[var(--ink-main)]">/corps help</strong> &amp; <strong className="text-[var(--ink-main)]">/corps link</strong> — Show command guide or get a private 1-click link to tie Discord to your workbench account
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps search</strong> or <strong className="text-[var(--ink-main)]">!corps "Name"</strong> — List case-sensitive partial/full character matches
+                        <strong className="text-[var(--ink-main)]">/corps search</strong> · <strong className="text-[var(--ink-main)]">/corps select</strong> · <strong className="text-[var(--ink-main)]">/corps sheet</strong> · <strong className="text-[var(--ink-main)]">/corps stats</strong> — Find, select default character, post sheet + portrait, or inspect live combat stats
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps select</strong> or <strong className="text-[var(--ink-main)]">!corps "Name" select</strong> (<code>sel</code>) — Set default character in channel (dropdown or numbered pick if &gt;1 match)
+                        <strong className="text-[var(--ink-main)]">/corps roll</strong> — Roll raw <code>1d10 ≤ x</code>, or test an Attribute/Skill against CORPS Difficulty <code>x</code>
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps sheet</strong> or <strong className="text-[var(--ink-main)]">!corps ["Name"] sheet</strong> (<code>sh</code>) — Post character sheet embed + portrait
+                        <strong className="text-[var(--ink-main)]">/corps damage</strong> · <strong className="text-[var(--ink-main)]">/corps heal</strong> · <strong className="text-[var(--ink-main)]">/corps exertion</strong> · <strong className="text-[var(--ink-main)]">/corps broken</strong> — Apply damage (with location &amp; AP/HP dropdowns), rest/heal, track exertion, and toggle broken bones
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps roll</strong> or <strong className="text-[var(--ink-main)]">!corps roll X</strong> (<code>r X</code>) — Raw 1d10 roll vs target X (≤ X succeeds)
+                        <strong className="text-[var(--ink-main)]">/corps inventory</strong> · <strong className="text-[var(--ink-main)]">/corps forge</strong> — List, search, equip, carry, or stow inventory items and Forge/Core catalog gear
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps roll target:X stat:Y</strong> or <strong className="text-[var(--ink-main)]">!corps ["Name"] roll X "Y"</strong> — CORPS 2e test of Attribute/Skill Y vs Difficulty X
+                        <strong className="text-[var(--ink-main)]">/corps init</strong> · <strong className="text-[var(--ink-main)]">/corps combat</strong> — Lock opening skill &amp; initiative, run segments/seconds, Ki, Dodge/Retreat, Block/Parry, Hold, Aim, Stance, Conditions &amp; GM Private Mode
                       </div>
                       <div>
-                        <strong className="text-[var(--ink-main)]">/corps cmd</strong> — Run exact <code>!corps</code> text syntax anywhere with User Install
+                        <strong className="text-[var(--ink-main)]">/corps cmd</strong> · <strong className="text-[var(--ink-main)]">/randomchar</strong> — Run shorthand syntax or post a random synced character
                       </div>
                     </div>
                     <form
@@ -2051,7 +2051,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         type="text"
                         value={discordCmdInput}
                         onChange={(e) => setDiscordCmdInput(e.target.value)}
-                        placeholder='Try !corps "Mandy" select  or  !co r 5 "Punch"  or  1'
+                        placeholder='Try /corps help  or  /corps "Mandy" select  or  /co roll 5 "Punch"'
                         className="flex-1 min-w-[200px] px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-mono-num"
                       />
                       <button

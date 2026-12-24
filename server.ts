@@ -48,9 +48,12 @@ import {
 } from './server/discordFirestoreHelpers.ts';
 import {
   ackPendingChannelDefaultsForLinkKey,
+  ackPendingCombatSyncsForLinkKey,
   ackPendingCorpsUpdatesForLinkKey,
   getPendingChannelDefaultsForLinkKey,
+  getPendingCombatSyncsForLinkKey,
   getPendingCorpsUpdatesForLinkKey,
+  setDiscordPartyContextForLinkKey,
 } from './server/discordCorpsActions.ts';
 import {
   checkMediaImportRateLimit,
@@ -271,7 +274,63 @@ async function startServer() {
 
     const updates = getPendingCorpsUpdatesForLinkKey(linkKey);
     const channelDefaults = getPendingChannelDefaultsForLinkKey(linkKey);
-    res.json({ ok: true, updates, channelDefaults });
+    const combatUpdates = getPendingCombatSyncsForLinkKey(linkKey);
+    res.json({ ok: true, updates, channelDefaults, combatUpdates });
+  });
+
+  app.post('/api/discord/party-context', async (req: Request, res: Response) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({ error: 'Untrusted origin.' });
+      return;
+    }
+    const fbUser = await requireFirebaseUser(req, res);
+    if (!fbUser) return;
+
+    const cfg = getDiscordConfig();
+    const discordId = typeof req.body?.discordId === 'string' ? req.body.discordId.trim() : '';
+    const linkKey = typeof req.body?.linkKey === 'string' ? req.body.linkKey.trim() : '';
+    if (!verifyLinkKeyMatchesDiscordId(discordId, linkKey, cfg.botToken)) {
+      res.status(403).json({ error: 'Link key verification failed.' });
+      return;
+    }
+
+    const roster = await fetchDiscordCharactersFromFirestore(discordId, cfg.botToken, true);
+    if (roster.linked && roster.ownerId && roster.ownerId !== fbUser.uid) {
+      res.status(403).json({ error: 'This Discord link belongs to another account.' });
+      return;
+    }
+
+    const rawParties = Array.isArray(req.body?.parties) ? req.body.parties : [];
+    const sanitized: Array<{
+      partyCode: string;
+      partyName: string;
+      charIds: string[];
+      isOwner: boolean;
+    }> = [];
+    for (const p of rawParties.slice(0, 30)) {
+      if (!p || typeof p !== 'object') continue;
+      const rec = p as Record<string, unknown>;
+      const partyCode = typeof rec.partyCode === 'string' ? rec.partyCode.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9-]{4,32}$/.test(partyCode)) continue;
+      const partyName =
+        typeof rec.partyName === 'string' && rec.partyName.trim()
+          ? rec.partyName.trim().slice(0, 80)
+          : partyCode;
+      const charIds = Array.isArray(rec.charIds)
+        ? rec.charIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 80)
+            .slice(0, 40)
+        : [];
+      sanitized.push({
+        partyCode,
+        partyName,
+        charIds,
+        isOwner: rec.isOwner === true,
+      });
+    }
+
+    setDiscordPartyContextForLinkKey(linkKey, sanitized);
+    res.json({ ok: true, count: sanitized.length });
   });
 
   app.post('/api/discord/pending-updates/ack', async (req: Request, res: Response) => {
@@ -304,12 +363,17 @@ async function startServer() {
     const channelIds = rawChannelIds
       .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64)
       .slice(0, 100);
+    const rawCombatSyncIds = Array.isArray(req.body?.combatSyncIds) ? req.body.combatSyncIds : [];
+    const combatSyncIds = rawCombatSyncIds
+      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80)
+      .slice(0, 100);
     const cleared = ackPendingCorpsUpdatesForLinkKey(linkKey, mutationIds);
     const clearedDefaults = ackPendingChannelDefaultsForLinkKey(linkKey, channelIds);
-    res.json({ ok: true, cleared, clearedDefaults });
+    const clearedCombat = ackPendingCombatSyncsForLinkKey(linkKey, combatSyncIds);
+    res.json({ ok: true, cleared, clearedDefaults, clearedCombat });
   });
 
-  // ── Discord Bot: Authenticated local tester for !corps / !co commands ──────
+  // ── Discord Bot: Authenticated local tester for /corps / /co commands ──────
   app.post('/api/discord/test-command', async (req: Request, res: Response) => {
     if (!isTrustedOrigin(req)) {
       res.status(403).json({ error: 'Untrusted origin.' });
@@ -336,10 +400,32 @@ async function startServer() {
     const rawChan = typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
     const channelId = /^\d{15,25}$/.test(rawChan) ? rawChan : 'workbench_preview';
     if (!command.trim()) {
-      res.status(400).json({ error: 'Enter a !corps command or number reply.' });
+      res.status(400).json({ error: 'Enter a /corps or /co slash command.' });
       return;
     }
     try {
+      if (/^\/randomchar(?:\s|$)/i.test(command.trim())) {
+        const result = await handleDiscordInteraction({
+          type: 2,
+          channel_id: channelId,
+          user: { id: discordId },
+          data: { name: 'randomchar' },
+        });
+        const data = (result.payload.data || {}) as {
+          content?: string;
+          embeds?: Array<Record<string, unknown>>;
+        };
+        res.json({
+          ok: true,
+          matched: true,
+          reply: {
+            content: data.content || null,
+            embeds: data.embeds || [],
+            hasPortraitAttachment: Boolean(result.fileAttachment),
+          },
+        });
+        return;
+      }
       const reply = await handleDiscordBotMessage({
         channelId,
         discordUserId: discordId,
@@ -359,7 +445,7 @@ async function startServer() {
         },
       });
     } catch {
-      res.status(500).json({ error: 'Failed to execute !corps command.' });
+      res.status(500).json({ error: 'Failed to execute /corps command.' });
     }
   });
 

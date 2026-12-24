@@ -1377,12 +1377,12 @@
         "itemJson": {
           "type": "string",
           "maxLength": 160000,
-          "description": "Serialized CharEquipmentItem JSON for delivery to Party Stash or a character."
+          "description": "Serialized CharEquipmentItem or vehicle payload JSON for delivery to Party Stash, Group Vehicles, or a character."
         },
         "deliveryTarget": {
           "type": "string",
-          "enum": ["stash", "member"],
-          "description": "Whether the purchased item goes to Party Stash or a specific member."
+          "enum": ["stash", "member", "vehicle"],
+          "description": "Whether the purchased item goes to Party Stash, Group Vehicles, or a specific member."
         },
         "recipientCharId": {
           "type": "string",
@@ -1431,6 +1431,149 @@
         "recipientCharName",
         "contributionsJson",
         "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyVehicle": {
+      "title": "PartyVehicle",
+      "description": "A shared group vehicle, mount, or drone owned by a Campaign Party, tracking fuel, cargo capacity, mounted weapons, and CORPS component damage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique vehicle identifier matching document ID."
+        },
+        "partyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent partyCode."
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member who added the vehicle."
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Public display alias of the member who added the vehicle."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Vehicle display name."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["vehicle", "mount", "drone"],
+          "description": "Vehicle classification."
+        },
+        "tl": {
+          "type": "number",
+          "description": "Tech Level (0 to 30)."
+        },
+        "costCr": {
+          "type": "number",
+          "description": "Purchase/asset value in Credits."
+        },
+        "massKg": {
+          "type": "number",
+          "description": "Vehicle mass in kg."
+        },
+        "speedSummary": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Speed / handling summary."
+        },
+        "armorSummary": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Armor / hull summary."
+        },
+        "passengers": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Crew and passenger capacity summary."
+        },
+        "cargoCapacityKg": {
+          "type": "number",
+          "description": "Maximum cargo capacity in kg."
+        },
+        "fuelCurrent": {
+          "type": "number",
+          "description": "Current fuel/endurance level."
+        },
+        "fuelMax": {
+          "type": "number",
+          "description": "Maximum fuel/endurance capacity."
+        },
+        "fuelUnit": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Fuel unit label (L, hrs, rations, kWh)."
+        },
+        "mountedWeapons": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Summary of mounted weapons or hardpoints."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Operational notes and custom specs."
+        },
+        "sourceBuildId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional source Vehicle Forge build ID."
+        },
+        "vehicleJson": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Serialized extended vehicle state (componentDamage, assignedDriver, cargoManifest, sourceLabel)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "partyId",
+        "addedByUid",
+        "addedByName",
+        "name",
+        "kind",
+        "tl",
+        "costCr",
+        "massKg",
+        "speedSummary",
+        "armorSummary",
+        "passengers",
+        "cargoCapacityKg",
+        "fuelCurrent",
+        "fuelMax",
+        "fuelUnit",
+        "mountedWeapons",
+        "notes",
+        "sourceBuildId",
+        "vehicleJson",
         "createdAt",
         "updatedAt"
       ]
@@ -2285,7 +2428,11 @@
     },
     "/parties/{partyCode}/split_purchases/{purchaseId}": {
       "schema": { "$ref": "#/entities/PartySplitPurchase" },
-      "description": "Collaborative split-cost item purchases within a Party."
+      "description": "Collaborative split-cost item and vehicle purchases within a Party."
+    },
+    "/parties/{partyCode}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/PartyVehicle" },
+      "description": "Shared group vehicles, mounts, and drones owned by a Campaign Party."
     },
     "/parties/{partyCode}/chat/{msgId}": {
       "schema": { "$ref": "#/entities/PartyChatMessage" },

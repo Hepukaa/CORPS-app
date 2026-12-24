@@ -125,6 +125,7 @@ import {
   resolveArmorSoak,
   sanitizeEquipmentAmmo,
 } from './engine/characterMath';
+import type { CorpsCombatSession } from './engine/corpsCombatEngine';
 import {
   AI_COMP_PRESETS,
   ARMOR_PRESETS,
@@ -322,6 +323,7 @@ import {
   saveCloudNpcEncounter,
   saveCloudSkillTree,
   saveCloudSpaceTimeChar,
+  savePartyCombatState,
   saveUserReadMarkers,
   saveUserSubscription,
   sendPartyChatMessage,
@@ -2642,6 +2644,51 @@ function WorkbenchApp() {
     };
   }, [allChars, allBuilds, cloudSpaceTimeChars, localStRevision, cloudRosterReady, user?.uid]);
 
+  // Sync user's Campaign Parties to Discord bot so `/corps combat start` can link directly to a Party or Solo sheet
+  const myPartiesRef = useRef<PartyCollection[]>(myParties);
+  myPartiesRef.current = myParties;
+  useEffect(() => {
+    if (!user?.uid || !cloudRosterReady) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const cfg = await loadUserDiscordConfig(user.uid);
+        if (!cfg || cancelled) return;
+        const idToken = await user.getIdToken().catch(() => '');
+        if (!idToken || cancelled) return;
+        const ownedCharIds = allChars.map((c) => c.id);
+        const ownerIdsByCode = new Map<string, boolean>();
+        for (const p of myParties) {
+          ownerIdsByCode.set(p.id, p.ownerId === user.uid);
+        }
+        const partiesPayload = availableParties.map((p) => ({
+          partyCode: p.code,
+          partyName: p.name,
+          charIds: ownedCharIds,
+          isOwner: ownerIdsByCode.get(p.code) === true,
+        }));
+        await fetch('/api/discord/party-context', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            discordId: cfg.discordId,
+            linkKey: cfg.linkKey,
+            parties: partiesPayload,
+          }),
+        }).catch(() => {});
+      } catch {
+        // silent background sync
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [availableParties, myParties, allChars, cloudRosterReady, user?.uid]);
+
   // Pull live Discord bot CORPS mutations (damage, inventory, forge) & channel defaults back into open sheets & cloud records
   useEffect(() => {
     if (!user?.uid || !cloudRosterReady) {
@@ -2682,11 +2729,22 @@ function WorkbenchApp() {
               corpsStateJson: string;
             }>;
             channelDefaults?: DiscordChannelDefaultInput[];
+            combatUpdates?: Array<{
+              syncId: string;
+              channelId: string;
+              linkedPartyCode?: string;
+              linkedPartyName?: string;
+              soloCharId?: string;
+              ended?: boolean;
+              mutatedAtMs: number;
+              sessionJson: string;
+            }>;
           } | null;
 
           const updates = Array.isArray(data?.updates) ? data!.updates : [];
           const channelDefaults = Array.isArray(data?.channelDefaults) ? data!.channelDefaults : [];
-          if (updates.length === 0 && channelDefaults.length === 0) return 0;
+          const combatUpdates = Array.isArray(data?.combatUpdates) ? data!.combatUpdates : [];
+          if (updates.length === 0 && channelDefaults.length === 0 && combatUpdates.length === 0) return 0;
           if (cancelled) return 0;
 
           let ackedChannelIds: string[] = [];
@@ -2846,7 +2904,120 @@ function WorkbenchApp() {
             }
           }
 
-          if ((ackIds.length > 0 || ackedChannelIds.length > 0) && !cancelled) {
+          const ackCombatSyncIds: string[] = [];
+          if (combatUpdates.length > 0 && !cancelled) {
+            const ownerAlias = user.displayName || user.email?.split('@')[0] || 'Player';
+            const latestCloudById = new Map<string, SavedCharacterRecord>();
+            for (const c of cloudCharsRef.current) {
+              latestCloudById.set(c.id, c);
+              latestCloudById.set(sanitizeCharDocId(c.id, 0), c);
+            }
+            const latestLocalById = new Map<string, SavedCharacterRecord>();
+            for (const c of localCharsRef.current) {
+              latestLocalById.set(c.id, c);
+              latestLocalById.set(sanitizeCharDocId(c.id, 0), c);
+            }
+            for (const cu of combatUpdates) {
+              if (!cu?.syncId || !cu?.sessionJson) continue;
+              const dedupeKey = `combat:${cu.syncId}`;
+              if (appliedDiscordMutationKeysRef.current.has(dedupeKey)) {
+                ackCombatSyncIds.push(cu.syncId);
+                continue;
+              }
+              let parsedCombat: CorpsCombatSession | null = null;
+              try {
+                parsedCombat = JSON.parse(cu.sessionJson) as CorpsCombatSession;
+              } catch {
+                parsedCombat = null;
+              }
+              if (!parsedCombat) {
+                ackCombatSyncIds.push(cu.syncId);
+                continue;
+              }
+
+              let syncedOk = true;
+              const partyCode = (cu.linkedPartyCode || parsedCombat.linkedPartyCode || '').trim();
+              const soloCharId = (cu.soloCharId || parsedCombat.soloCharId || '').trim();
+
+              if (partyCode) {
+                try {
+                  const isGmOwner = myPartiesRef.current.some(
+                    (p) => p.id === partyCode && p.ownerId === user.uid
+                  );
+                  const { id: _ignoreId, partyId: _ignorePartyId, updatedAtMs: _ignoreTs, ...restCombat } =
+                    parsedCombat;
+                  await savePartyCombatState(
+                    partyCode,
+                    {
+                      ...restCombat,
+                      active: cu.ended ? false : Boolean(parsedCombat.active),
+                      updatedByUid: user.uid,
+                      updatedByName: `${ownerAlias} (Discord)`,
+                    } as Omit<PartyCombatTrackerState, 'id' | 'partyId' | 'updatedAtMs'>,
+                    { isGmOwner }
+                  );
+                } catch (err) {
+                  syncedOk = false;
+                  console.warn('Discord party combat sync warning:', err);
+                }
+              } else if (soloCharId) {
+                const nextSolo = cu.ended || !parsedCombat.active ? undefined : parsedCombat;
+                const cleanSoloId = sanitizeCharDocId(soloCharId, 0);
+                setCharTabs((prev) =>
+                  prev.map((t) => {
+                    if (t.kind !== 'own') return t;
+                    const recMatch =
+                      t.recordId === soloCharId ||
+                      t.character.id === soloCharId ||
+                      (t.recordId ? sanitizeCharDocId(t.recordId, 0) === cleanSoloId : false) ||
+                      sanitizeCharDocId(t.character.id, 0) === cleanSoloId;
+                    if (!recMatch) return t;
+                    return { ...t, character: { ...t.character, soloCombat: nextSolo } };
+                  })
+                );
+                const existingCloud = latestCloudById.get(soloCharId) || latestCloudById.get(cleanSoloId);
+                if (existingCloud) {
+                  try {
+                    const prevParsed = JSON.parse(existingCloud.payloadJson || '{}') as CorpsCharacter;
+                    const nextRec: SavedCharacterRecord = {
+                      ...existingCloud,
+                      payloadJson: JSON.stringify({ ...prevParsed, soloCombat: nextSolo }),
+                      updatedAtMs: Date.now(),
+                    };
+                    const saved = await saveCloudCharacter(user.uid, nextRec, true);
+                    setCloudChars((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+                  } catch (err) {
+                    syncedOk = false;
+                    console.warn('Discord solo combat cloud sync warning:', err);
+                  }
+                } else {
+                  const existingLocal = latestLocalById.get(soloCharId) || latestLocalById.get(cleanSoloId);
+                  if (existingLocal) {
+                    try {
+                      const prevParsed = JSON.parse(existingLocal.payloadJson || '{}') as CorpsCharacter;
+                      const nextRec: SavedCharacterRecord = {
+                        ...existingLocal,
+                        payloadJson: JSON.stringify({ ...prevParsed, soloCombat: nextSolo }),
+                        updatedAtMs: Date.now(),
+                      };
+                      const nextLocal = await upsertLocalCharacterAsync(nextRec);
+                      setLocalChars(nextLocal);
+                    } catch {
+                      syncedOk = false;
+                    }
+                  }
+                }
+              }
+
+              if (syncedOk) {
+                appliedDiscordMutationKeysRef.current.add(dedupeKey);
+                ackCombatSyncIds.push(cu.syncId);
+                appliedCount++;
+              }
+            }
+          }
+
+          if ((ackIds.length > 0 || ackedChannelIds.length > 0 || ackCombatSyncIds.length > 0) && !cancelled) {
             await fetch('/api/discord/pending-updates/ack', {
               method: 'POST',
               headers: {
@@ -2858,6 +3029,7 @@ function WorkbenchApp() {
                 linkKey: cfg.linkKey,
                 mutationIds: ackIds,
                 channelIds: ackedChannelIds,
+                combatSyncIds: ackCombatSyncIds,
               }),
             }).catch(() => {});
           }

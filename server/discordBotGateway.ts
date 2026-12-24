@@ -1,15 +1,13 @@
 import { buildDiscordMultipartBody } from './oauthHelpers.ts';
 import {
   getDiscordSlashCommandDefinitions,
-  handleDiscordBotMessage,
   handleDiscordInteraction,
-  type DiscordBotReply,
   type DiscordInteractionHttpResult,
   type DiscordInteractionPayload,
 } from './discordCommandEngine.ts';
 
-// GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | DIRECT_MESSAGES (1<<12) | MESSAGE_CONTENT (1<<15)
-const DISCORD_GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
+// GUILDS (1<<0) only — all bot commands use Slash Commands (INTERACTION_CREATE), so no privileged Message Content Intent is required.
+const DISCORD_GATEWAY_INTENTS = 1 << 0;
 const DEFAULT_GATEWAY_URL = 'wss://gateway.discord.gg/?v=10&encoding=json';
 
 interface GatewayStatus {
@@ -101,78 +99,6 @@ export async function autoRegisterDiscordSlashCommands(guildId?: string): Promis
     gatewayStatus.lastRegisterError = msg;
     return { ok: false, error: msg };
   }
-}
-
-async function postDiscordMessagePayload(
-  botToken: string,
-  endpoint: string,
-  payload: Record<string, unknown>,
-  fileAttachment?: DiscordBotReply['fileAttachment'],
-): Promise<Response> {
-  if (fileAttachment) {
-    const { body, contentType } = buildDiscordMultipartBody(payload, fileAttachment);
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${botToken}`,
-        'Content-Type': contentType,
-      },
-      body: new Uint8Array(body),
-    });
-  }
-  return fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bot ${botToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
-}
-
-async function sendDiscordChannelReply(
-  botToken: string,
-  channelId: string,
-  replyToMessageId: string | undefined,
-  reply: DiscordBotReply,
-): Promise<void> {
-  if (!/^\d{15,25}$/.test(channelId)) return;
-
-  const basePayload: Record<string, unknown> = {};
-  if (reply.content) basePayload.content = reply.content.slice(0, 2000);
-  if (reply.embeds && reply.embeds.length > 0) basePayload.embeds = reply.embeds;
-  if (reply.components && reply.components.length > 0) basePayload.components = reply.components;
-  if (reply.attachments && reply.attachments.length > 0) basePayload.attachments = reply.attachments;
-
-  const payload: Record<string, unknown> = { ...basePayload };
-  const hasMessageRef = Boolean(replyToMessageId && /^\d{15,25}$/.test(replyToMessageId));
-  if (hasMessageRef) {
-    payload.message_reference = {
-      message_id: replyToMessageId,
-      fail_if_not_exists: false,
-    };
-    payload.allowed_mentions = { replied_user: false };
-  }
-
-  const endpoint = `https://discord.com/api/v10/channels/${channelId}/messages`;
-  let resp = await postDiscordMessagePayload(botToken, endpoint, payload, reply.fileAttachment);
-
-  // Retry once without message_reference if Discord rejected the reply (e.g., missing Read Message History permission)
-  if (!resp.ok && hasMessageRef && (resp.status === 400 || resp.status === 403)) {
-    resp = await postDiscordMessagePayload(botToken, endpoint, basePayload, reply.fileAttachment);
-  }
-
-  if (resp.ok) {
-    gatewayStatus.lastReplyError = null;
-    return;
-  }
-
-  const errText = await resp.text().catch(() => '');
-  const summary = `Discord rejected channel reply (${resp.status})${
-    resp.status === 403 ? ' — check bot Send Messages / Embed Links / Attach Files permissions' : ''
-  }`;
-  gatewayStatus.lastReplyError = summary;
-  console.warn(`[Discord Bot] ${summary}: ${errText.slice(0, 140)}`);
 }
 
 async function sendDiscordInteractionCallback(
@@ -404,7 +330,7 @@ export function startDiscordBotGateway(): void {
           gatewayStatus.guildCount = knownGuildIds.size;
           backoffMs = 2000;
           console.log(
-            `[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (${gatewayStatus.guildCount} servers; /corps & !corps active)`,
+            `[Discord Bot] Gateway READY as ${gatewayStatus.botTag} (${gatewayStatus.guildCount} servers; /corps, /co & /randomchar slash commands active)`,
           );
           return;
         }
@@ -447,33 +373,6 @@ export function startDiscordBotGateway(): void {
             });
           return;
         }
-
-        if (payload.t === 'MESSAGE_CREATE' && payload.d && typeof payload.d === 'object') {
-          const msg = payload.d as {
-            id?: string;
-            channel_id?: string;
-            content?: string;
-            author?: { id?: string; bot?: boolean };
-          };
-          if (msg.author?.bot) return;
-          const channelId = typeof msg.channel_id === 'string' ? msg.channel_id : '';
-          const authorId = typeof msg.author?.id === 'string' ? msg.author.id : '';
-          const content = typeof msg.content === 'string' ? msg.content : '';
-          if (!channelId || !authorId || !content) return;
-
-          void handleDiscordBotMessage({
-            channelId,
-            discordUserId: authorId,
-            content,
-          })
-            .then((reply) => {
-              if (!reply) return;
-              return sendDiscordChannelReply(botToken, channelId, msg.id, reply);
-            })
-            .catch((err) => {
-              console.warn('[Discord Bot] Command error:', err instanceof Error ? err.message : err);
-            });
-        }
       }
     });
 
@@ -490,9 +389,8 @@ export function startDiscordBotGateway(): void {
       }
       if (code === 4014) {
         fatalStop = true;
-        gatewayStatus.lastError =
-          'Enable "Message Content Intent" under Bot -> Privileged Gateway Intents in the Discord Developer Portal, then restart the server.';
-        console.warn('[Discord Bot] Disallowed intent (4014): Enable Message Content Intent in Discord Developer Portal.');
+        gatewayStatus.lastError = 'Disallowed Discord Gateway intent (close 4014).';
+        console.warn('[Discord Bot] Disallowed intent (4014).');
         return;
       }
       if (code === 4013) {

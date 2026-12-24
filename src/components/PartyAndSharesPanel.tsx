@@ -5,6 +5,7 @@ import {
   Backpack,
   Bookmark,
   BookmarkCheck,
+  Car,
   Check,
   ChevronDown,
   ChevronUp,
@@ -56,6 +57,7 @@ import {
   FriendRequestRecord,
   LivePresenceEntry,
   PartyActionRequest,
+  PartyActivityLogKind,
   PartyCarryRecord,
   PartyCharacterNote,
   PartyCollection,
@@ -63,6 +65,7 @@ import {
   PartySharedItem,
   PartySplitPurchase,
   PartyStashItem,
+  PartyVehicleRecord,
   SavedBuild,
   SavedCharacterRecord,
   SavedSubscription,
@@ -96,6 +99,7 @@ import {
   subscribeToPartyParticipants,
   subscribeToPartySharedItems,
   subscribeToPartySplitPurchases,
+  subscribeToPartyVehicles,
   unlinkCharacterFromParty,
   updatePartyCredits,
   upsertPartyParticipant,
@@ -132,6 +136,14 @@ import {
   getMemberCarryAdjustment,
   parseCarryItemsJson,
 } from './PartyCollaborationPanels';
+import {
+  PartyVehiclesTab,
+  SplitBillPrefillDraft,
+  extractVehicleFromCoreItem,
+  extractVehicleFromSavedBuild,
+  isCoreVehicleItem,
+  serializeVehicleDraftForSplit,
+} from './PartyVehiclesTab';
 
 interface PartyAndSharesPanelProps {
   compactSidebar?: boolean;
@@ -181,6 +193,7 @@ interface PartyAndSharesPanelProps {
   onViewingSnapshotChange?: (
     target: { charId: string; ownerId: string; sourceType: 'party' | 'char_share' } | null
   ) => void;
+  onLogActivity?: (kind: PartyActivityLogKind, summary: string, detail?: string) => void;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -463,6 +476,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onOpenShareCharacterModal,
   onOpenInLiveTab,
   onViewingSnapshotChange,
+  onLogActivity,
   onSignIn,
   onNotify,
   compactSidebar = false,
@@ -497,12 +511,14 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyPresence, setPartyPresence] = useState<LivePresenceEntry[]>([]);
   const [partyCarries, setPartyCarries] = useState<PartyCarryRecord[]>([]);
   const [partySplitPurchases, setPartySplitPurchases] = useState<PartySplitPurchase[]>([]);
+  const [partyVehicles, setPartyVehicles] = useState<PartyVehicleRecord[]>([]);
   const [partyNotes, setPartyNotes] = useState<PartyCharacterNote[]>([]);
   const [partyActionRequests, setPartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
   const [partyTab, setPartyTab] = useState<
-    'roster' | 'equipment' | 'finder' | 'folders' | 'stash' | 'split'
+    'roster' | 'equipment' | 'vehicles' | 'finder' | 'folders' | 'stash' | 'split'
   >('roster');
+  const [splitBillPrefill, setSplitBillPrefill] = useState<SplitBillPrefillDraft | null>(null);
   const [folderFilterKind, setFolderFilterKind] = useState<'all' | 'power' | 'item'>('all');
   const [folderSearch, setFolderSearch] = useState('');
   const [selectedShareFolder, setSelectedShareFolder] = useState<string>('');
@@ -597,6 +613,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       setPartyPresence([]);
       setPartyCarries([]);
       setPartySplitPurchases([]);
+      setPartyVehicles([]);
       setPartyNotes([]);
       setPartyActionRequests([]);
       setPartyError(null);
@@ -621,6 +638,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (s) =>
       setPartySplitPurchases(s)
     );
+    const unsubVehicles = subscribeToPartyVehicles(activePartyCode, (v) =>
+      setPartyVehicles(v)
+    );
     const unsubNotes = subscribeToPartyNotes(activePartyCode, user?.uid || null, (n) =>
       setPartyNotes(n)
     );
@@ -633,6 +653,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       unsubSharedItems();
       unsubCarries();
       unsubSplits();
+      unsubVehicles();
       unsubNotes();
       unsubReqs();
     };
@@ -1288,6 +1309,122 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     }
   };
 
+  const handleStartSplitBill = (draft: SplitBillPrefillDraft) => {
+    setSplitBillPrefill(draft);
+    setPartyTab('split');
+    onNotify(`Prepared Split Bill for "${draft.itemName}" — each member can dedicate their own Cr share!`);
+  };
+
+  const handleSplitCustomStashDraft = () => {
+    const cleanName = customStashName.trim();
+    if (!cleanName) {
+      onNotify('Enter an item name first to start a Split Bill.');
+      return;
+    }
+    const qty = Math.max(1, Math.round(Number(customStashQty) || 1));
+    const unitCost = Math.max(0, Number(customStashCost) || 0);
+    const unitMass = Math.max(0, Number(customStashMass) || 0);
+    const totalCost = Math.round(unitCost * qty);
+    const totalMass = Math.round(unitMass * qty * 1000) / 1000;
+    const label = qty > 1 ? `${cleanName} (×${qty})` : cleanName;
+    const equip: CharEquipmentItem = {
+      id: makeSafeId('eq'),
+      name: label,
+      summaryText: customStashNotes.trim(),
+      size: 1,
+      massKg: totalMass,
+      costCr: totalCost,
+      equipped: false,
+      slot: 'carried',
+      av: 0,
+      soak: 0,
+      bt: 0,
+      avPer10mm: 0,
+      avPer1mm: 0,
+      armorMm: 0,
+      volMult: 1,
+      dvSummary: '',
+      rmM: 0,
+      rof: '',
+      initMod: 0,
+      imageData: '',
+      notes: customStashNotes.trim(),
+      chargeTo: 'free',
+    };
+    handleStartSplitBill({
+      id: makeSafeId('prefill'),
+      itemName: label,
+      totalCostCr: totalCost,
+      unitMassKg: totalMass,
+      category: 'custom',
+      notes: customStashNotes.trim(),
+      deliveryTarget: 'stash',
+      itemJson: JSON.stringify(equip),
+    });
+  };
+
+  const handleSplitForgeBuild = () => {
+    const build = equipBuilds.find((b) => b.id === (selectedBuildId || equipBuilds[0]?.id));
+    if (!build) return;
+    if (build.category === 'vehicle') {
+      const vDraft = extractVehicleFromSavedBuild(build);
+      handleStartSplitBill({
+        id: makeSafeId('prefill'),
+        itemName: vDraft.name,
+        totalCostCr: vDraft.costCr,
+        unitMassKg: vDraft.massKg,
+        category: 'vehicle',
+        notes: vDraft.notes,
+        deliveryTarget: 'vehicle',
+        itemJson: serializeVehicleDraftForSplit(vDraft),
+      });
+      return;
+    }
+    const equip = savedBuildToEquipment(build, false);
+    equip.chargeTo = 'free';
+    equip.imageData = '';
+    handleStartSplitBill({
+      id: makeSafeId('prefill'),
+      itemName: build.name,
+      totalCostCr: Math.max(0, Math.round(build.summary.costCr || 0)),
+      unitMassKg: Math.max(0, Number(build.summary.massKg) || 0),
+      category: build.category,
+      notes: build.summary.primaryStat || build.notes || '',
+      deliveryTarget: 'stash',
+      itemJson: JSON.stringify(equip),
+    });
+  };
+
+  const handleSplitCoreItem = (coreId: string) => {
+    const core = CORPS_CORE_ITEMS.find((i) => i.id === coreId);
+    if (!core) return;
+    if (isCoreVehicleItem(core)) {
+      const vDraft = extractVehicleFromCoreItem(core);
+      handleStartSplitBill({
+        id: makeSafeId('prefill'),
+        itemName: vDraft.name,
+        totalCostCr: vDraft.costCr,
+        unitMassKg: vDraft.massKg,
+        category: 'vehicle',
+        notes: vDraft.notes,
+        deliveryTarget: 'vehicle',
+        itemJson: serializeVehicleDraftForSplit(vDraft),
+      });
+      return;
+    }
+    const equip = coreItemToEquipment(core, false, 'free', false);
+    handleStartSplitBill({
+      id: makeSafeId('prefill'),
+      itemName: core.name,
+      totalCostCr: Math.max(0, Math.round(core.costCr || 0)),
+      unitMassKg: Math.max(0, Number(core.massKg) || 0),
+      category: core.category,
+      notes: core.notes || '',
+      deliveryTarget: 'stash',
+      itemJson: JSON.stringify(equip),
+    });
+  };
+
   const copyLink = (text: string, key: string) => {
     void navigator.clipboard.writeText(text).then(() => {
       setCopiedCode(key);
@@ -1662,6 +1799,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     [
                       ['roster', `Roster (${partyMembers.length})`, Users],
                       ['equipment', 'Party Gear', Backpack],
+                      ['vehicles', `Vehicles (${partyVehicles.length})`, Car],
                       ['finder', 'Skill Finder', Award],
                       ['folders', `Folders (${partySharedItems.length})`, FolderOpen],
                       ['stash', `Stash (${partyStash.length}) & Cr`, Package],
@@ -2264,6 +2402,22 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     carries={partyCarries}
                     myCarrierChar={myCarrierMember}
                     onNotify={onNotify}
+                  />
+                )}
+
+                {/* TAB 2.5: GROUP VEHICLES & MOUNTS */}
+                {partyTab === 'vehicles' && (
+                  <PartyVehiclesTab
+                    user={user}
+                    partyMeta={partyMeta}
+                    vehicles={partyVehicles}
+                    members={parsedPartyMembers}
+                    allBuilds={allBuilds}
+                    partySharedItems={partySharedItems}
+                    activeCharacter={activeCharacter}
+                    onStartSplitBill={handleStartSplitBill}
+                    onNotify={onNotify}
+                    onLogActivity={(summary, detail) => onLogActivity?.('stash', summary, detail)}
                   />
                 )}
 
@@ -2906,13 +3060,25 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                               placeholder="kg"
                               className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
                             />
-                            <button
-                              type="submit"
-                              disabled={stashBusy}
-                              className="col-span-2 sm:col-span-2 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-                            >
-                              Add
-                            </button>
+                            <div className="col-span-2 sm:col-span-2 flex gap-1">
+                              <button
+                                type="submit"
+                                disabled={stashBusy}
+                                className="flex-1 px-2 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+                              >
+                                Add
+                              </button>
+                              <button
+                                type="button"
+                                disabled={stashBusy}
+                                onClick={handleSplitCustomStashDraft}
+                                title="Split the cost across party members"
+                                className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] cursor-pointer disabled:opacity-40 inline-flex items-center gap-0.5 shrink-0"
+                              >
+                                <Split className="w-3 h-3" />
+                                <span>Split</span>
+                              </button>
+                            </div>
                             <input
                               type="text"
                               value={customStashNotes}
@@ -2948,6 +3114,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             >
                               Add Build to Stash
                             </button>
+                            <button
+                              type="button"
+                              disabled={stashBusy || equipBuilds.length === 0}
+                              onClick={handleSplitForgeBuild}
+                              className="px-3 py-1.5 text-xs font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] cursor-pointer disabled:opacity-40 inline-flex items-center gap-1"
+                            >
+                              <Split className="w-3.5 h-3.5" />
+                              <span>Split Bill</span>
+                            </button>
                           </div>
                         )}
 
@@ -2962,18 +3137,33 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             />
                             <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                               {filteredCoreItems.map((ci) => (
-                                <button
+                                <div
                                   key={ci.id}
-                                  type="button"
-                                  disabled={stashBusy}
-                                  onClick={() => void handleAddCoreItemToStash(ci.id)}
-                                  className="text-left px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer flex items-center justify-between gap-2"
+                                  className="px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] flex items-center justify-between gap-2"
                                 >
-                                  <span className="truncate font-medium">{ci.name}</span>
-                                  <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
-                                    {ci.costCr} Cr
-                                  </span>
-                                </button>
+                                  <button
+                                    type="button"
+                                    disabled={stashBusy}
+                                    onClick={() => void handleAddCoreItemToStash(ci.id)}
+                                    title="Add free to Party Stash"
+                                    className="flex-1 min-w-0 text-left cursor-pointer flex items-center justify-between gap-2"
+                                  >
+                                    <span className="truncate font-medium">{ci.name}</span>
+                                    <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
+                                      {ci.costCr} Cr
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={stashBusy}
+                                    onClick={() => handleSplitCoreItem(ci.id)}
+                                    title="Buy & split cost across party members"
+                                    className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0 inline-flex items-center gap-0.5"
+                                  >
+                                    <Split className="w-2.5 h-2.5" />
+                                    <span>Split</span>
+                                  </button>
+                                </div>
                               ))}
                             </div>
                           </div>
@@ -3087,8 +3277,11 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     splitPurchases={partySplitPurchases}
                     activeCharacter={activeCharacter}
                     activeCharRecordId={activeCharRecordId}
+                    prefillDraft={splitBillPrefill}
+                    onClearPrefillDraft={() => setSplitBillPrefill(null)}
                     onApplyJournalEntry={(entry) => onApplyJournalEntry?.(entry)}
                     onDeliverItemToActiveCharacter={onClaimItemToActiveCharacter}
+                    onLogActivity={(summary, detail) => onLogActivity?.('purchase', summary, detail)}
                     onNotify={onNotify}
                   />
                 )}

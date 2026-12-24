@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   AlertTriangle,
   Backpack,
+  Car,
   Check,
   Coins,
   Copy,
@@ -49,10 +50,13 @@ import {
   SavedBuild,
   SharedCharacterSnapshot,
   SplitContribution,
+  SplitDeliveryTarget,
   SplitFundingSource,
   addPartyStashItem,
+  addPartyVehicle,
   createPartyActionRequest,
   createPartySplitPurchase,
+  defaultPartyVehicleComponentDamage,
   deletePartyCarry,
   deletePartyCharacterNote,
   deletePartySplitPurchase,
@@ -66,6 +70,14 @@ import {
   upsertPartyCarry,
   upsertPartyCharacterNote,
 } from '../lib/storage';
+import {
+  SplitBillPrefillDraft,
+  extractVehicleFromCoreItem,
+  extractVehicleFromSavedBuild,
+  isCoreVehicleItem,
+  parseVehicleDraftFromSplit,
+  serializeVehicleDraftForSplit,
+} from './PartyVehiclesTab';
 
 export interface ParsedPartyMember {
   snap: SharedCharacterSnapshot;
@@ -608,8 +620,11 @@ export const PartySplitPurchasePanel: React.FC<{
   splitPurchases: PartySplitPurchase[];
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
+  prefillDraft?: SplitBillPrefillDraft | null;
+  onClearPrefillDraft?: () => void;
   onApplyJournalEntry: (entry: CharJournalEntry) => void;
   onDeliverItemToActiveCharacter: (item: CharEquipmentItem) => void;
+  onLogActivity?: (summary: string, detail?: string) => void;
   onNotify: (msg: string) => void;
 }> = ({
   user,
@@ -619,12 +634,15 @@ export const PartySplitPurchasePanel: React.FC<{
   splitPurchases,
   activeCharacter,
   activeCharRecordId,
+  prefillDraft,
+  onClearPrefillDraft,
   onApplyJournalEntry,
   onDeliverItemToActiveCharacter,
+  onLogActivity,
   onNotify,
 }) => {
   const displayName = user?.displayName || user?.email?.split('@')[0] || 'Player';
-  const [sourceMode, setSourceMode] = useState<'custom' | 'build' | 'core'>('custom');
+  const [sourceMode, setSourceMode] = useState<'custom' | 'vehicle' | 'build' | 'core'>('custom');
   const [itemName, setItemName] = useState('');
   const [totalCostCr, setTotalCostCr] = useState('10000');
   const [unitMassKg, setUnitMassKg] = useState('0');
@@ -632,13 +650,40 @@ export const PartySplitPurchasePanel: React.FC<{
   const [selectedBuildId, setSelectedBuildId] = useState('');
   const [coreQuery, setCoreQuery] = useState('');
   const [selectedCoreId, setSelectedCoreId] = useState('');
-  const [deliveryTarget, setDeliveryTarget] = useState<'stash' | 'member'>('stash');
+  const [deliveryTarget, setDeliveryTarget] = useState<SplitDeliveryTarget>('stash');
   const [recipientCharId, setRecipientCharId] = useState('');
+  const [prefilledPayload, setPrefilledPayload] = useState<{
+    category: string;
+    itemJson: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Per-contributor inputs: keyed by member charId OR '__party_pool__'
+  // Composer per-contributor inputs: keyed by member charId OR '__party_pool__'
   const [contribAmounts, setContribAmounts] = useState<Record<string, string>>({});
   const [contribSources, setContribSources] = useState<Record<string, SplitFundingSource>>({});
+
+  // Live per-bill pledge draft inputs for OPEN bills: [purchaseId][charId | '__party_pool__']
+  const [openPledgeDrafts, setOpenPledgeDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [openSourceDrafts, setOpenSourceDrafts] = useState<
+    Record<string, Record<string, SplitFundingSource>>
+  >({});
+
+  // Apply incoming prefill draft from Group Vehicles or Party Stash
+  useEffect(() => {
+    if (!prefillDraft) return;
+    setSourceMode('custom');
+    setItemName(prefillDraft.itemName);
+    setTotalCostCr(String(Math.max(0, Math.round(prefillDraft.totalCostCr || 0))));
+    setUnitMassKg(String(prefillDraft.unitMassKg || 0));
+    setItemNotes(prefillDraft.notes || '');
+    setDeliveryTarget(prefillDraft.deliveryTarget);
+    setPrefilledPayload({
+      category: prefillDraft.category,
+      itemJson: prefillDraft.itemJson,
+    });
+    setContribAmounts({});
+    onClearPrefillDraft?.();
+  }, [prefillDraft, onClearPrefillDraft]);
 
   const memberBalances = useMemo(() => {
     return members.map(({ snap, ch }) => {
@@ -652,6 +697,16 @@ export const PartySplitPurchasePanel: React.FC<{
       };
     });
   }, [members]);
+
+  const vehicleBuilds = useMemo(
+    () => allBuilds.filter((b) => b.category === 'vehicle'),
+    [allBuilds]
+  );
+
+  const coreVehicles = useMemo(
+    () => CORPS_CORE_ITEMS.filter(isCoreVehicleItem),
+    []
+  );
 
   const numericTotalCost = Math.max(0, Math.round(Number(totalCostCr) || 0));
 
@@ -702,23 +757,31 @@ export const PartySplitPurchasePanel: React.FC<{
 
   const pickForgeBuild = (buildId: string) => {
     setSelectedBuildId(buildId);
+    setPrefilledPayload(null);
     const b = allBuilds.find((x) => x.id === buildId);
     if (b) {
       setItemName(b.name);
       setTotalCostCr(String(Math.round(b.summary.costCr || 0)));
       setUnitMassKg(String(b.summary.massKg || 0));
       setItemNotes(b.summary.primaryStat || b.notes || '');
+      if (b.category === 'vehicle') {
+        setDeliveryTarget('vehicle');
+      }
     }
   };
 
   const pickCoreItem = (coreId: string) => {
     setSelectedCoreId(coreId);
+    setPrefilledPayload(null);
     const ci = CORPS_CORE_ITEMS.find((x) => x.id === coreId);
     if (ci) {
       setItemName(ci.name);
       setTotalCostCr(String(Math.round(ci.costCr || 0)));
       setUnitMassKg(String(ci.massKg || 0));
       setItemNotes(ci.notes || '');
+      if (isCoreVehicleItem(ci)) {
+        setDeliveryTarget('vehicle');
+      }
     }
   };
 
@@ -735,21 +798,106 @@ export const PartySplitPurchasePanel: React.FC<{
     setContribAmounts(next);
   };
 
-  const buildEquipmentPayload = (): { equip: CharEquipmentItem; category: string } => {
+  const buildPayloadForSplit = (): {
+    itemJson: string;
+    category: string;
+    massKg: number;
+    equip?: CharEquipmentItem;
+  } => {
+    if (prefilledPayload) {
+      return {
+        itemJson: prefilledPayload.itemJson,
+        category: prefilledPayload.category,
+        massKg: Math.max(0, Number(unitMassKg) || 0),
+      };
+    }
+    if (sourceMode === 'vehicle') {
+      const vBuild = vehicleBuilds.find((x) => x.id === selectedBuildId);
+      if (vBuild) {
+        const draft = extractVehicleFromSavedBuild(vBuild);
+        draft.name = itemName.trim() || draft.name;
+        draft.costCr = numericTotalCost;
+        draft.massKg = Math.max(0, Number(unitMassKg) || draft.massKg);
+        if (itemNotes.trim()) draft.notes = itemNotes.trim();
+        return {
+          itemJson: serializeVehicleDraftForSplit(draft),
+          category: 'vehicle',
+          massKg: draft.massKg,
+        };
+      }
+      const vCore = coreVehicles.find((x) => x.id === selectedCoreId);
+      if (vCore) {
+        const draft = extractVehicleFromCoreItem(vCore);
+        draft.name = itemName.trim() || draft.name;
+        draft.costCr = numericTotalCost;
+        draft.massKg = Math.max(0, Number(unitMassKg) || draft.massKg);
+        if (itemNotes.trim()) draft.notes = itemNotes.trim();
+        return {
+          itemJson: serializeVehicleDraftForSplit(draft),
+          category: 'vehicle',
+          massKg: draft.massKg,
+        };
+      }
+    }
     if (sourceMode === 'build') {
       const b = allBuilds.find((x) => x.id === selectedBuildId);
       if (b) {
+        if (b.category === 'vehicle' || deliveryTarget === 'vehicle') {
+          const draft = extractVehicleFromSavedBuild(b);
+          draft.name = itemName.trim() || draft.name;
+          draft.costCr = numericTotalCost;
+          return {
+            itemJson: serializeVehicleDraftForSplit(draft),
+            category: 'vehicle',
+            massKg: draft.massKg,
+          };
+        }
         const eq = savedBuildToEquipment(b, false, 'free');
         eq.imageData = '';
-        return { equip: eq, category: b.category };
+        return { itemJson: JSON.stringify(eq), category: b.category, massKg: eq.massKg || 0, equip: eq };
       }
     }
     if (sourceMode === 'core') {
       const ci = CORPS_CORE_ITEMS.find((x) => x.id === selectedCoreId);
       if (ci) {
+        if (isCoreVehicleItem(ci) || deliveryTarget === 'vehicle') {
+          const draft = extractVehicleFromCoreItem(ci);
+          draft.name = itemName.trim() || draft.name;
+          draft.costCr = numericTotalCost;
+          return {
+            itemJson: serializeVehicleDraftForSplit(draft),
+            category: 'vehicle',
+            massKg: draft.massKg,
+          };
+        }
         const eq = coreItemToEquipment(ci, false, 'free', false);
-        return { equip: eq, category: ci.category };
+        return { itemJson: JSON.stringify(eq), category: ci.category, massKg: eq.massKg || 0, equip: eq };
       }
+    }
+    if (deliveryTarget === 'vehicle') {
+      const draft = {
+        name: itemName.trim() || 'Group Vehicle',
+        kind: 'vehicle' as const,
+        tl: 10,
+        costCr: numericTotalCost,
+        massKg: Math.max(0, Number(unitMassKg) || 0),
+        speedSummary: '',
+        armorSummary: '',
+        passengers: '',
+        cargoCapacityKg: 250,
+        fuelCurrent: 60,
+        fuelMax: 60,
+        fuelUnit: 'L',
+        mountedWeapons: '',
+        notes: itemNotes.trim(),
+        sourceBuildId: '',
+        sourceLabel: 'Split Purchase',
+      };
+      return {
+        itemJson: serializeVehicleDraftForSplit(draft),
+        category: 'vehicle',
+        massKg: draft.massKg,
+      };
     }
     const eq: CharEquipmentItem = {
       id: makeSafeId('eq'),
@@ -775,12 +923,13 @@ export const PartySplitPurchasePanel: React.FC<{
       notes: itemNotes.trim(),
       chargeTo: 'free',
     };
-    return { equip: eq, category: 'split' };
+    return { itemJson: JSON.stringify(eq), category: 'split', massKg: eq.massKg || 0, equip: eq };
   };
 
   const makeDeductionJournalEntry = (
     purchaseName: string,
-    c: SplitContribution
+    c: SplitContribution,
+    isRefund = false
   ): CharJournalEntry => {
     const today = new Date().toISOString().slice(0, 10);
     const srcLabel =
@@ -789,18 +938,92 @@ export const PartySplitPurchasePanel: React.FC<{
         : c.source === 'income'
           ? 'Monthly Income'
           : 'Bank';
+    const sign = isRefund ? 1 : -1;
     return {
       id: makeSafeId('jrn'),
       date: today,
-      title: `Split Purchase: ${purchaseName}`,
-      notes: `Paid ${c.amountCr.toLocaleString()} Cr from ${srcLabel} in Party "${partyMeta.name}".`,
+      title: isRefund ? `Split Refund: ${purchaseName}` : `Split Purchase: ${purchaseName}`,
+      notes: isRefund
+        ? `Refunded ${c.amountCr.toLocaleString()} Cr to ${srcLabel} in Party "${partyMeta.name}".`
+        : `Paid ${c.amountCr.toLocaleString()} Cr from ${srcLabel} in Party "${partyMeta.name}".`,
       apDelta: 0,
       spDelta: 0,
       aspDelta: 0,
-      bankDelta: c.source === 'bank' ? -c.amountCr : 0,
-      goodsDelta: c.source === 'goods' ? -c.amountCr : 0,
-      incomeDelta: c.source === 'income' ? -c.amountCr : 0,
+      bankDelta: c.source === 'bank' ? sign * c.amountCr : 0,
+      goodsDelta: c.source === 'goods' ? sign * c.amountCr : 0,
+      incomeDelta: c.source === 'income' ? sign * c.amountCr : 0,
     };
+  };
+
+  /** Delivers a completed split purchase to Group Vehicles, Party Stash, or the active recipient character */
+  const deliverSplitPurchaseItem = async (opts: {
+    itemName: string;
+    totalCostCr: number;
+    unitMassKg: number;
+    category: string;
+    notes: string;
+    itemJson: string;
+    deliveryTarget: SplitDeliveryTarget;
+    recipientCharId: string;
+    recipientCharName: string;
+    equipFallback?: CharEquipmentItem;
+  }) => {
+    if (!user) return;
+    if (opts.deliveryTarget === 'vehicle') {
+      const draft = parseVehicleDraftFromSplit(
+        opts.itemName,
+        opts.totalCostCr,
+        opts.unitMassKg,
+        opts.notes,
+        opts.itemJson
+      );
+      await addPartyVehicle(user.uid, displayName, partyMeta.id, {
+        ...draft,
+        vehicleJson: JSON.stringify({
+          componentDamage: defaultPartyVehicleComponentDamage(),
+          assignedDriver: '',
+          cargoManifest: [],
+          sourceLabel: draft.sourceLabel || 'Split Purchase',
+        }),
+      });
+      return 'Group Vehicles';
+    }
+
+    if (
+      opts.deliveryTarget === 'member' &&
+      opts.recipientCharId &&
+      activeCharRecordId &&
+      opts.recipientCharId === activeCharRecordId
+    ) {
+      let eq: CharEquipmentItem | null = opts.equipFallback || null;
+      if (!eq) {
+        try {
+          eq = JSON.parse(opts.itemJson || '{}') as CharEquipmentItem;
+        } catch {
+          eq = null;
+        }
+      }
+      if (eq && eq.name) {
+        onDeliverItemToActiveCharacter({ ...eq, id: makeSafeId('eq'), chargeTo: 'free' });
+        return activeCharacter.name || opts.recipientCharName || 'Active Sheet';
+      }
+    }
+
+    await addPartyStashItem(user.uid, displayName, partyMeta.id, {
+      name: opts.itemName,
+      qty: 1,
+      unitCostCr: opts.totalCostCr,
+      unitMassKg: opts.unitMassKg,
+      category: opts.category || 'split',
+      notes:
+        opts.deliveryTarget === 'member' && opts.recipientCharName
+          ? `Split Purchase for ${opts.recipientCharName}${opts.notes ? ` · ${opts.notes}` : ''}`
+          : `Split Purchase${opts.notes ? ` · ${opts.notes}` : ''}`,
+      itemJson: opts.itemJson,
+    });
+    return opts.deliveryTarget === 'member' && opts.recipientCharName
+      ? `Party Stash (for ${opts.recipientCharName})`
+      : 'Party Stash';
   };
 
   const handleSubmitSplit = async (executeNow: boolean) => {
@@ -809,16 +1032,22 @@ export const PartySplitPurchasePanel: React.FC<{
       return;
     }
     if (!itemName.trim()) {
-      onNotify('Enter an item name for the split purchase.');
+      onNotify('Enter an item or vehicle name for the split bill.');
       return;
     }
     if (executeNow && remainingCr !== 0) {
-      onNotify(`Allocated contributions must match the total cost (${remainingCr > 0 ? `${remainingCr.toLocaleString()} Cr short` : `${Math.abs(remainingCr).toLocaleString()} Cr over`}).`);
+      onNotify(
+        `Allocated contributions must match the total cost (${
+          remainingCr > 0
+            ? `${remainingCr.toLocaleString()} Cr short`
+            : `${Math.abs(remainingCr).toLocaleString()} Cr over`
+        }).`
+      );
       return;
     }
     setBusy(true);
     try {
-      const { equip, category } = buildEquipmentPayload();
+      const { itemJson, category, massKg, equip } = buildPayloadForSplit();
       const targetMember =
         deliveryTarget === 'member'
           ? members.find((m) => m.snap.id === (recipientCharId || members[0]?.snap.id))
@@ -830,6 +1059,13 @@ export const PartySplitPurchasePanel: React.FC<{
         // Deduct party credits pool contribution immediately
         const poolContrib = finalContribs.find((c) => c.source === 'party_credits');
         if (poolContrib && poolContrib.amountCr > 0) {
+          if (partyMeta.partyCreditsCr < poolContrib.amountCr) {
+            onNotify(
+              `Party Credits Pool only has ${partyMeta.partyCreditsCr.toLocaleString()} Cr available.`
+            );
+            setBusy(false);
+            return;
+          }
           await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - poolContrib.amountCr);
           finalContribs = finalContribs.map((c) =>
             c.source === 'party_credits' ? { ...c, applied: true } : c
@@ -852,61 +1088,69 @@ export const PartySplitPurchasePanel: React.FC<{
           return c;
         });
 
-        // Deliver the purchased item
-        if (deliveryTarget === 'member' && targetMember && targetMember.snap.id === activeCharRecordId) {
-          onDeliverItemToActiveCharacter(equip);
-        } else {
-          await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-            name: equip.name,
-            qty: 1,
-            unitCostCr: numericTotalCost,
-            unitMassKg: equip.massKg || 0,
-            category,
-            notes:
-              deliveryTarget === 'member' && targetMember
-                ? `Split Purchase for ${targetMember.snap.name}${equip.notes ? ` · ${equip.notes}` : ''}`
-                : `Split Purchase${equip.notes ? ` · ${equip.notes}` : ''}`,
-            itemJson: JSON.stringify(equip),
-          });
-        }
+        const destinationLabel = await deliverSplitPurchaseItem({
+          itemName: itemName.trim(),
+          totalCostCr: numericTotalCost,
+          unitMassKg: massKg,
+          category,
+          notes: itemNotes.trim(),
+          itemJson,
+          deliveryTarget,
+          recipientCharId: targetMember?.snap.id || '',
+          recipientCharName: targetMember?.snap.name || '',
+          equipFallback: equip,
+        });
 
         const allApplied = finalContribs.every((c) => c.applied);
         await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
           itemName: itemName.trim(),
           totalCostCr: numericTotalCost,
-          unitMassKg: equip.massKg || 0,
+          unitMassKg: massKg,
           category,
           notes: itemNotes.trim(),
-          itemJson: JSON.stringify(equip),
+          itemJson,
           deliveryTarget,
           recipientCharId: targetMember?.snap.id || '',
           recipientCharName: targetMember?.snap.name || '',
           contributions: finalContribs,
           status: 'purchased',
         });
+        onLogActivity?.(
+          `${displayName} completed split purchase "${itemName.trim()}" (${numericTotalCost.toLocaleString()} Cr → ${destinationLabel})`
+        );
         onNotify(
-          `Split purchase "${itemName.trim()}" completed!${appliedMine ? ' Your share was deducted on your sheet.' : ''}${allApplied ? '' : ' Other contributors can click "Apply My Share" below.'}`
+          `Split purchase "${itemName.trim()}" delivered to ${destinationLabel}!${
+            appliedMine ? ' Your share was deducted on your sheet.' : ''
+          }${allApplied ? '' : ' Other contributors can click "Pay My Share" below.'}`
         );
       } else {
         await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
           itemName: itemName.trim(),
           totalCostCr: numericTotalCost,
-          unitMassKg: equip.massKg || 0,
+          unitMassKg: massKg,
           category,
           notes: itemNotes.trim(),
-          itemJson: JSON.stringify(equip),
+          itemJson,
           deliveryTarget,
           recipientCharId: targetMember?.snap.id || '',
           recipientCharName: targetMember?.snap.name || '',
           contributions: finalContribs,
           status: 'open',
         });
-        onNotify(`Saved split purchase proposal for "${itemName.trim()}".`);
+        onLogActivity?.(
+          `${displayName} opened a split bill for "${itemName.trim()}" (${numericTotalCost.toLocaleString()} Cr)`
+        );
+        onNotify(
+          `Opened live split bill for "${itemName.trim()}" — every member can now dedicate & pay their own amount below!`
+        );
       }
 
       setItemName('');
       setItemNotes('');
       setContribAmounts({});
+      setPrefilledPayload(null);
+      setSelectedBuildId('');
+      setSelectedCoreId('');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Split purchase failed.');
     } finally {
@@ -914,7 +1158,175 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  const handleApplyMyShare = async (sp: PartySplitPurchase) => {
+  /** Updates a single contributor's dedicated Cr pledge on an OPEN split bill */
+  const handleSaveMemberPledgeOnOpenBill = async (
+    sp: PartySplitPurchase,
+    targetKey: string, // charId OR '__party_pool__'
+    amountCr: number,
+    source: SplitFundingSource,
+    payNow: boolean
+  ) => {
+    if (!user || sp.status !== 'open') return;
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      list = [];
+    }
+    const cleanAmt = Math.max(0, Math.round(amountCr || 0));
+    const existingEntry = list.find((c) => c.charId === targetKey);
+    if (existingEntry?.applied && !payNow) {
+      onNotify('This share is already marked Paid. Click "Refund / Edit" first to change it.');
+      return;
+    }
+
+    let nextList = list.filter((c) => c.charId !== targetKey);
+    let createdEntry: SplitContribution | null = null;
+
+    if (cleanAmt > 0) {
+      if (targetKey === '__party_pool__') {
+        createdEntry = {
+          uid: '__party_pool__',
+          charId: '__party_pool__',
+          charName: 'Party Credits Pool',
+          source: 'party_credits',
+          amountCr: cleanAmt,
+          applied: false,
+        };
+      } else {
+        const mem = memberBalances.find((m) => m.snap.id === targetKey);
+        if (!mem) return;
+        const canPaySelf = payNow && mem.snap.ownerId === user.uid;
+        createdEntry = {
+          uid: mem.snap.ownerId,
+          charId: mem.snap.id,
+          charName: mem.snap.name,
+          source,
+          amountCr: cleanAmt,
+          applied: canPaySelf,
+        };
+      }
+      nextList = [...nextList, createdEntry];
+    }
+
+    setBusy(true);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: nextList,
+      });
+      if (createdEntry && createdEntry.applied && createdEntry.uid === user.uid) {
+        onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, createdEntry));
+        onNotify(
+          `Paid your ${cleanAmt.toLocaleString()} Cr share for "${sp.itemName}" onto ${
+            activeCharacter.name || createdEntry.charName
+          }'s Wealth Journal!`
+        );
+      } else if (cleanAmt === 0) {
+        onNotify(`Cleared dedication on "${sp.itemName}".`);
+      } else {
+        onNotify(
+          `Dedicated ${cleanAmt.toLocaleString()} Cr toward "${sp.itemName}".`
+        );
+      }
+      // Clear local draft for this key so live snapshot shows cleanly
+      setOpenPledgeDrafts((prev) => {
+        const billMap = { ...(prev[sp.id] || {}) };
+        delete billMap[targetKey];
+        return { ...prev, [sp.id]: billMap };
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update pledge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Refunds a player's already-paid share on an OPEN bill so they can edit or cancel it */
+  const handleRefundMyOpenShare = async (sp: PartySplitPurchase, entry: SplitContribution) => {
+    if (!user || sp.status !== 'open' || entry.uid !== user.uid || !entry.applied) return;
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      return;
+    }
+    const nextList = list.map((c) =>
+      c.charId === entry.charId && c.source === entry.source ? { ...c, applied: false } : c
+    );
+    setBusy(true);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: nextList,
+      });
+      onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, entry, true));
+      onNotify(
+        `Refunded ${entry.amountCr.toLocaleString()} Cr to ${
+          activeCharacter.name || entry.charName
+        }'s Wealth Journal — you can now change your dedicated amount.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not refund share.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Splits remaining unpaid cost evenly among members on an OPEN bill */
+  const handleSplitOpenBillEvenly = async (sp: PartySplitPurchase) => {
+    if (!user || sp.status !== 'open' || memberBalances.length === 0) return;
+    let existingList: SplitContribution[] = [];
+    try {
+      existingList = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      existingList = [];
+    }
+    // Preserve already-paid shares and party pool shares
+    const lockedEntries = existingList.filter((c) => c.applied || c.source === 'party_credits');
+    const lockedSum = lockedEntries.reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+    const lockedCharIds = new Set(lockedEntries.map((c) => c.charId));
+    const eligibleMembers = memberBalances.filter((m) => !lockedCharIds.has(m.snap.id));
+    const remCost = Math.max(0, sp.totalCostCr - lockedSum);
+    if (eligibleMembers.length === 0) {
+      onNotify('All party members already have locked paid shares on this bill.');
+      return;
+    }
+    const each = Math.floor(remCost / eligibleMembers.length);
+    let rem = remCost - each * eligibleMembers.length;
+    const generated: SplitContribution[] = eligibleMembers
+      .map((m) => {
+        const share = each + (rem > 0 ? 1 : 0);
+        if (rem > 0) rem -= 1;
+        const prev = existingList.find((c) => c.charId === m.snap.id);
+        return {
+          uid: m.snap.ownerId,
+          charId: m.snap.id,
+          charName: m.snap.name,
+          source: prev?.source || 'bank',
+          amountCr: share,
+          applied: false,
+        };
+      })
+      .filter((c) => c.amountCr > 0);
+
+    setBusy(true);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: [...lockedEntries, ...generated],
+      });
+      setOpenPledgeDrafts((prev) => {
+        const next = { ...prev };
+        delete next[sp.id];
+        return next;
+      });
+      onNotify(`Split remaining ${remCost.toLocaleString()} Cr evenly across ${eligibleMembers.length} member(s).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not split bill evenly.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyMyShare = async (sp: PartySplitPurchase, specificCharId?: string) => {
     if (!user) return;
     let list: SplitContribution[] = [];
     try {
@@ -923,15 +1335,22 @@ export const PartySplitPurchasePanel: React.FC<{
       return;
     }
     const mine = list.filter(
-      (c) => c.uid === user.uid && !c.applied && c.source !== 'party_credits'
+      (c) =>
+        c.uid === user.uid &&
+        !c.applied &&
+        c.source !== 'party_credits' &&
+        (!specificCharId || c.charId === specificCharId)
     );
     if (mine.length === 0) return;
 
-    // Warn if active sheet doesn't match the paying character
     const matchingActive = mine.filter(
       (c) => !activeCharRecordId || c.charId === activeCharRecordId
     );
-    const toApply = matchingActive.length > 0 ? matchingActive : [mine[0]];
+    const toApply = specificCharId
+      ? mine
+      : matchingActive.length > 0
+        ? matchingActive
+        : [mine[0]];
     for (const c of toApply) {
       onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, c));
     }
@@ -945,10 +1364,10 @@ export const PartySplitPurchasePanel: React.FC<{
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: updated,
-        status: allDone ? 'settled' : 'purchased',
+        status: sp.status === 'open' ? 'open' : allDone ? 'settled' : 'purchased',
       });
       onNotify(
-        `Applied your split share onto ${activeCharacter.name || 'active sheet'}'s Wealth Journal! Remember to save your character.`
+        `Paid your split share onto ${activeCharacter.name || 'active sheet'}'s Wealth Journal! Remember to save your character.`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update split ledger.');
@@ -965,39 +1384,81 @@ export const PartySplitPurchasePanel: React.FC<{
     }
     const sum = list.reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
     if (sum !== sp.totalCostCr) {
-      onNotify(`Contributions (${sum.toLocaleString()} Cr) do not match total cost (${sp.totalCostCr.toLocaleString()} Cr).`);
+      onNotify(
+        `Dedicated total (${sum.toLocaleString()} Cr) must match item cost (${sp.totalCostCr.toLocaleString()} Cr).`
+      );
       return;
     }
     setBusy(true);
     try {
       const poolShare = list.find((c) => c.source === 'party_credits' && !c.applied);
       if (poolShare && poolShare.amountCr > 0) {
+        if (partyMeta.partyCreditsCr < poolShare.amountCr) {
+          onNotify(
+            `Party Credits Pool only has ${partyMeta.partyCreditsCr.toLocaleString()} Cr available.`
+          );
+          setBusy(false);
+          return;
+        }
         await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - poolShare.amountCr);
         list = list.map((c) => (c.source === 'party_credits' ? { ...c, applied: true } : c));
       }
-      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-        name: sp.itemName,
-        qty: 1,
-        unitCostCr: sp.totalCostCr,
+
+      // Automatically deduct active user's own unpaid share if their active character matches
+      let appliedMine = false;
+      list = list.map((c) => {
+        if (
+          c.uid === user.uid &&
+          !c.applied &&
+          c.source !== 'party_credits' &&
+          activeCharRecordId &&
+          c.charId === activeCharRecordId
+        ) {
+          onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, c));
+          appliedMine = true;
+          return { ...c, applied: true };
+        }
+        return c;
+      });
+
+      const destinationLabel = await deliverSplitPurchaseItem({
+        itemName: sp.itemName,
+        totalCostCr: sp.totalCostCr,
         unitMassKg: sp.unitMassKg,
         category: sp.category,
-        notes: sp.recipientCharName
-          ? `Split Purchase for ${sp.recipientCharName}${sp.notes ? ` · ${sp.notes}` : ''}`
-          : `Split Purchase${sp.notes ? ` · ${sp.notes}` : ''}`,
+        notes: sp.notes,
         itemJson: sp.itemJson,
+        deliveryTarget: sp.deliveryTarget,
+        recipientCharId: sp.recipientCharId,
+        recipientCharName: sp.recipientCharName,
       });
+
       const allDone = list.every((c) => c.applied);
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: list,
         status: allDone ? 'settled' : 'purchased',
       });
-      onNotify(`Executed split purchase "${sp.itemName}" and added item to Party Stash!`);
+      onLogActivity?.(
+        `${displayName} completed split purchase "${sp.itemName}" (${sp.totalCostCr.toLocaleString()} Cr → ${destinationLabel})`
+      );
+      onNotify(
+        `Purchased "${sp.itemName}" and delivered to ${destinationLabel}!${
+          appliedMine ? ' Your share was deducted on your sheet.' : ''
+        }`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to execute split purchase.');
     } finally {
       setBusy(false);
     }
   };
+
+  const targetBadgeLabel = (sp: PartySplitPurchase) =>
+    sp.deliveryTarget === 'vehicle'
+      ? '→ Group Vehicles'
+      : sp.deliveryTarget === 'member' && sp.recipientCharName
+        ? `→ ${sp.recipientCharName}`
+        : '→ Party Stash';
 
   return (
     <div className="space-y-3">
@@ -1006,12 +1467,13 @@ export const PartySplitPurchasePanel: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
             <Split className="w-3.5 h-3.5" />
-            <span>Split-Cost Group Purchase (Ships, Vehicles, Gear)</span>
+            <span>Split-Bill Group Purchase (Group Vehicles &amp; Any Party Item)</span>
           </div>
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {(
               [
                 ['custom', 'Custom Item'],
+                ['vehicle', `Vehicles (${vehicleBuilds.length + coreVehicles.length})`],
                 ['build', `Forge Build (${allBuilds.length})`],
                 ['core', 'Core Book'],
               ] as const
@@ -1019,7 +1481,10 @@ export const PartySplitPurchasePanel: React.FC<{
               <button
                 key={m}
                 type="button"
-                onClick={() => setSourceMode(m)}
+                onClick={() => {
+                  setSourceMode(m);
+                  if (m === 'vehicle') setDeliveryTarget('vehicle');
+                }}
                 className={`px-2 py-0.5 text-[10px] border cursor-pointer ${
                   sourceMode === m
                     ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
@@ -1031,6 +1496,57 @@ export const PartySplitPurchasePanel: React.FC<{
             ))}
           </div>
         </div>
+
+        {prefilledPayload && (
+          <div className="border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2">
+            <span className="text-[var(--ink-main)]">
+              Pre-loaded <strong>{itemName}</strong> ({deliveryTarget === 'vehicle' ? 'Group Vehicle' : 'Party Item'}). Dedicate shares below or open the bill so teammates can pledge their own amounts!
+            </span>
+            <button
+              type="button"
+              onClick={() => setPrefilledPayload(null)}
+              className="text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+              title="Clear pre-loaded payload"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {sourceMode === 'vehicle' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select
+              value={selectedBuildId}
+              onChange={(e) => {
+                setSelectedCoreId('');
+                pickForgeBuild(e.target.value);
+              }}
+              className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+            >
+              <option value="">Pick from Vehicle Forge (VDS) ({vehicleBuilds.length})…</option>
+              {vehicleBuilds.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} (TL {b.tl} · {(b.summary.costCr || 0).toLocaleString()} Cr)
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedCoreId}
+              onChange={(e) => {
+                setSelectedBuildId('');
+                pickCoreItem(e.target.value);
+              }}
+              className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+            >
+              <option value="">Or pick from Core &amp; Expansion Vehicles ({coreVehicles.length})…</option>
+              {coreVehicles.map((ci) => (
+                <option key={ci.id} value={ci.id}>
+                  {ci.name} ({ci.costCr.toLocaleString()} Cr · {ci.source || 'Core'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {sourceMode === 'build' && (
           <select
@@ -1104,10 +1620,11 @@ export const PartySplitPurchasePanel: React.FC<{
           />
           <select
             value={deliveryTarget}
-            onChange={(e) => setDeliveryTarget(e.target.value as 'stash' | 'member')}
+            onChange={(e) => setDeliveryTarget(e.target.value as SplitDeliveryTarget)}
             className="col-span-2 sm:col-span-2 px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
           >
             <option value="stash">→ Party Stash</option>
+            <option value="vehicle">→ Group Vehicles</option>
             <option value="member">→ Member</option>
           </select>
         </div>
@@ -1130,15 +1647,24 @@ export const PartySplitPurchasePanel: React.FC<{
         <div className="space-y-1.5 pt-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Who Pays What? (Pick Source &amp; Amount)
+              Initial Member Pledges (Optional — or Open Bill so each player dedicates their own amount)
             </span>
-            <button
-              type="button"
-              onClick={handleSplitEvenly}
-              className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-            >
-              Split Evenly
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleSplitEvenly}
+                className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                Split Evenly
+              </button>
+              <button
+                type="button"
+                onClick={() => setContribAmounts({})}
+                className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
           </div>
 
           {/* Party Pool Row */}
@@ -1155,7 +1681,7 @@ export const PartySplitPurchasePanel: React.FC<{
             <div className="col-span-1 sm:col-span-3 text-[10px] font-mono-num text-[var(--ink-muted)]">
               Shared Pool
             </div>
-            <div className="col-span-1 sm:col-span-4">
+            <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
               <input
                 type="text"
                 inputMode="decimal"
@@ -1166,6 +1692,23 @@ export const PartySplitPurchasePanel: React.FC<{
                 placeholder="0 Cr"
                 className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
               />
+              {remainingCr > 0 && partyMeta.partyCreditsCr > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = Math.max(0, Math.round(Number(contribAmounts['__party_pool__']) || 0));
+                    const addable = Math.min(remainingCr, Math.max(0, partyMeta.partyCreditsCr - current));
+                    setContribAmounts((prev) => ({
+                      ...prev,
+                      __party_pool__: String(current + addable),
+                    }));
+                  }}
+                  title="Dedicate remaining cost from Party Pool"
+                  className="px-1.5 py-1 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+                >
+                  +Rem
+                </button>
+              )}
             </div>
           </div>
 
@@ -1206,7 +1749,7 @@ export const PartySplitPurchasePanel: React.FC<{
                     <option value="income">Monthly Income ({m.income.toLocaleString()})</option>
                   </select>
                 </div>
-                <div className="col-span-1 sm:col-span-4">
+                <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
                   <input
                     type="text"
                     inputMode="decimal"
@@ -1217,6 +1760,22 @@ export const PartySplitPurchasePanel: React.FC<{
                     placeholder="0 Cr"
                     className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
                   />
+                  {remainingCr > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
+                        setContribAmounts((prev) => ({
+                          ...prev,
+                          [m.snap.id]: String(cur + remainingCr),
+                        }));
+                      }}
+                      title="Fill remaining balance"
+                      className="px-1.5 py-1 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+                    >
+                      +Rem
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -1226,7 +1785,7 @@ export const PartySplitPurchasePanel: React.FC<{
         {/* Summary & Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-line)]">
           <div className="font-mono-num text-[11px]">
-            Allocated: <strong>{totalAllocated.toLocaleString()} Cr</strong> /{' '}
+            Dedicated: <strong>{totalAllocated.toLocaleString()} Cr</strong> /{' '}
             {numericTotalCost.toLocaleString()} Cr ·{' '}
             <span
               className={
@@ -1242,14 +1801,14 @@ export const PartySplitPurchasePanel: React.FC<{
                   : `${Math.abs(remainingCr).toLocaleString()} Cr Over`}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={busy || !user || !itemName.trim()}
               onClick={() => void handleSubmitSplit(false)}
-              className="px-2.5 py-1.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+              className="px-2.5 py-1.5 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 cursor-pointer disabled:opacity-40"
             >
-              Save Proposal
+              Open Split Bill (Let Members Pledge)
             </button>
             <button
               type="button"
@@ -1257,7 +1816,12 @@ export const PartySplitPurchasePanel: React.FC<{
               onClick={() => void handleSubmitSplit(true)}
               className="px-3 py-1.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
             >
-              Complete Split Purchase
+              Buy Now →{' '}
+              {deliveryTarget === 'vehicle'
+                ? 'Group Vehicles'
+                : deliveryTarget === 'member'
+                  ? 'Member'
+                  : 'Stash'}
             </button>
           </div>
         </div>
@@ -1265,9 +1829,9 @@ export const PartySplitPurchasePanel: React.FC<{
 
       {/* Active & Past Split Purchases Ledger */}
       {splitPurchases.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="space-y-2.5">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-            Party Split Purchase Ledger ({splitPurchases.length})
+            Party Split Bills &amp; Payment Ledger ({splitPurchases.length})
           </div>
           {splitPurchases.map((sp) => {
             let contribs: SplitContribution[] = [];
@@ -1276,6 +1840,16 @@ export const PartySplitPurchasePanel: React.FC<{
             } catch {
               contribs = [];
             }
+            const dedicatedSum = contribs.reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+            const paidSum = contribs
+              .filter((c) => c.applied)
+              .reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+            const billRemaining = sp.totalCostCr - dedicatedSum;
+            const pctCovered =
+              sp.totalCostCr > 0
+                ? Math.min(100, Math.round((dedicatedSum / sp.totalCostCr) * 100))
+                : 100;
+
             const hasMyPending = Boolean(
               user &&
                 sp.status === 'purchased' &&
@@ -1284,17 +1858,32 @@ export const PartySplitPurchasePanel: React.FC<{
             const canDelete = Boolean(
               user && (user.uid === sp.createdByUid || user.uid === partyMeta.ownerId)
             );
+            const isOwnerOrCreator = canDelete;
+            const poolContrib = contribs.find((c) => c.charId === '__party_pool__');
+            const poolDraftVal =
+              openPledgeDrafts[sp.id]?.['__party_pool__'] ??
+              (poolContrib ? String(poolContrib.amountCr) : '');
+
             return (
               <div
                 key={sp.id}
-                className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5"
+                className="border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 space-y-2"
               >
+                {/* Bill Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-[var(--ink-main)]">{sp.itemName}</span>{' '}
-                    <span className="font-mono-num text-[var(--accent)] font-semibold">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {sp.deliveryTarget === 'vehicle' ? (
+                      <Car className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    ) : (
+                      <Package className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    )}
+                    <span className="font-bold text-xs text-[var(--ink-main)]">{sp.itemName}</span>
+                    <span className="font-mono-num text-xs text-[var(--accent)] font-bold">
                       {sp.totalCostCr.toLocaleString()} Cr
-                    </span>{' '}
+                    </span>
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]">
+                      {targetBadgeLabel(sp)}
+                    </span>
                     <span
                       className={`text-[10px] font-mono-num uppercase px-1.5 py-0.5 border ${
                         sp.status === 'settled'
@@ -1307,31 +1896,48 @@ export const PartySplitPurchasePanel: React.FC<{
                       {sp.status}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {sp.status === 'open' && user && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleExecuteOpenProposal(sp)}
-                        className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer"
-                      >
-                        Buy Now → Stash
-                      </button>
+                      <>
+                        {isOwnerOrCreator && memberBalances.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSplitOpenBillEvenly(sp)}
+                            className="px-2 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+                          >
+                            Split Remaining Evenly
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy || billRemaining !== 0}
+                          onClick={() => void handleExecuteOpenProposal(sp)}
+                          title={
+                            billRemaining !== 0
+                              ? 'Dedicated member amounts must equal total cost before completing'
+                              : 'Complete purchase and deliver item'
+                          }
+                          className="px-2.5 py-1 text-[10.5px] font-semibold bg-[var(--ok)] text-white cursor-pointer disabled:opacity-40"
+                        >
+                          Complete Purchase {targetBadgeLabel(sp)}
+                        </button>
+                      </>
                     )}
                     {hasMyPending && (
                       <button
                         type="button"
                         onClick={() => void handleApplyMyShare(sp)}
-                        className="px-2 py-1 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                        className="px-2.5 py-1 text-[10.5px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
                       >
-                        Apply My Share to Sheet
+                        Pay My Share on Sheet
                       </button>
                     )}
                     {canDelete && (
                       <button
                         type="button"
                         onClick={() => void deletePartySplitPurchase(partyMeta.id, sp.id)}
-                        title="Delete record"
+                        title="Delete split bill"
                         className="p-1 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -1339,21 +1945,329 @@ export const PartySplitPurchasePanel: React.FC<{
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-1 font-mono-num text-[10px]">
-                  {contribs.map((c, idx) => (
-                    <span
-                      key={`${c.charId}-${c.source}-${idx}`}
-                      className={`px-1.5 py-0.5 border ${
-                        c.applied
-                          ? 'border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]'
-                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+
+                {/* Progress Bar & Funding Status */}
+                <div className="space-y-1">
+                  <div className="w-full h-1.5 bg-[var(--bg-well)] border border-[var(--border-line)] overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        billRemaining === 0
+                          ? 'bg-[var(--ok)]'
+                          : billRemaining < 0
+                            ? 'bg-[var(--danger)]'
+                            : 'bg-[var(--accent)]'
                       }`}
-                    >
-                      {c.charName}: {c.amountCr.toLocaleString()} Cr ({c.source.replace('_', ' ')})
-                      {c.applied ? ' ✓' : ' (pending)'}
+                      style={{ width: `${pctCovered}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                    <span>
+                      Dedicated: <strong className="text-[var(--ink-main)]">{dedicatedSum.toLocaleString()} Cr</strong> /{' '}
+                      {sp.totalCostCr.toLocaleString()} Cr ({pctCovered}%) · Already Paid:{' '}
+                      <strong className="text-[var(--ok)]">{paidSum.toLocaleString()} Cr</strong>
                     </span>
-                  ))}
+                    <span
+                      className={
+                        billRemaining === 0
+                          ? 'text-[var(--ok)] font-bold'
+                          : billRemaining < 0
+                            ? 'text-[var(--danger)] font-bold'
+                            : 'text-[var(--warn)] font-bold'
+                      }
+                    >
+                      {billRemaining === 0
+                        ? 'Fully Funded!'
+                        : billRemaining > 0
+                          ? `${billRemaining.toLocaleString()} Cr Still Needed`
+                          : `${Math.abs(billRemaining).toLocaleString()} Cr Over-Allocated`}
+                    </span>
+                  </div>
                 </div>
+
+                {/* INTERACTIVE PER-MEMBER DEDICATION CONTROLS FOR OPEN BILLS */}
+                {sp.status === 'open' && user && (
+                  <div className="space-y-1.5 pt-1 border-t border-[var(--border-line)]">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                      Each Member Dedicates &amp; Pays Their Own Amount
+                    </div>
+
+                    {/* Party Credits Pool Pledge Row */}
+                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px]">
+                      <div className="col-span-2 sm:col-span-4 min-w-0">
+                        <div className="font-semibold flex items-center gap-1">
+                          <Coins className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                          <span className="truncate">Party Credits Pool</span>
+                        </div>
+                        <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                          Avail: {partyMeta.partyCreditsCr.toLocaleString()} Cr
+                        </div>
+                      </div>
+                      <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={poolDraftVal}
+                          onChange={(e) =>
+                            setOpenPledgeDrafts((prev) => ({
+                              ...prev,
+                              [sp.id]: { ...(prev[sp.id] || {}), __party_pool__: e.target.value },
+                            }))
+                          }
+                          placeholder="0 Cr"
+                          className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                        />
+                      </div>
+                      <div className="col-span-1 sm:col-span-4 flex flex-wrap justify-end gap-1">
+                        {billRemaining > 0 && partyMeta.partyCreditsCr > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              const cur = poolContrib?.amountCr || 0;
+                              const addable = Math.min(
+                                billRemaining,
+                                Math.max(0, partyMeta.partyCreditsCr - cur)
+                              );
+                              void handleSaveMemberPledgeOnOpenBill(
+                                sp,
+                                '__party_pool__',
+                                cur + addable,
+                                'party_credits',
+                                false
+                              );
+                            }}
+                            className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            +Rem
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleSaveMemberPledgeOnOpenBill(
+                              sp,
+                              '__party_pool__',
+                              Number(poolDraftVal) || 0,
+                              'party_credits',
+                              false
+                            )
+                          }
+                          className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                        >
+                          Set Pool
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Each Party Member Row */}
+                    {memberBalances.map((m) => {
+                      const existingC = contribs.find((c) => c.charId === m.snap.id);
+                      const isMine = m.snap.ownerId === user.uid;
+                      const canEditRow = isMine || isOwnerOrCreator;
+                      const isLockedPaid = Boolean(existingC?.applied);
+                      const src: SplitFundingSource =
+                        openSourceDrafts[sp.id]?.[m.snap.id] || existingC?.source || 'bank';
+                      const avail =
+                        src === 'goods' ? m.goods : src === 'income' ? m.income : m.bank;
+                      const draftVal =
+                        openPledgeDrafts[sp.id]?.[m.snap.id] !== undefined
+                          ? openPledgeDrafts[sp.id][m.snap.id]
+                          : existingC
+                            ? String(existingC.amountCr)
+                            : '';
+                      const numericDraft = Math.max(0, Math.round(Number(draftVal) || 0));
+                      const overBudget = numericDraft > avail;
+
+                      return (
+                        <div
+                          key={m.snap.id}
+                          className={`grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border px-2 py-1.5 text-[11px] ${
+                            isLockedPaid
+                              ? 'border-[var(--ok)]/50 bg-[var(--ok)]/5'
+                              : isMine
+                                ? 'border-[var(--accent)]/50 bg-[var(--bg-surface)]'
+                                : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          <div className="col-span-2 sm:col-span-3 min-w-0">
+                            <div className="font-semibold truncate flex items-center gap-1">
+                              <span className="truncate">{m.snap.name}</span>
+                              {isMine && (
+                                <span className="text-[9px] px-1 border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                                  YOU
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              className={`text-[10px] font-mono-num ${
+                                overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              Avail: {avail.toLocaleString()} Cr
+                            </div>
+                          </div>
+
+                          <div className="col-span-1 sm:col-span-3 min-w-0">
+                            <select
+                              disabled={!canEditRow || isLockedPaid}
+                              value={src}
+                              onChange={(e) =>
+                                setOpenSourceDrafts((prev) => ({
+                                  ...prev,
+                                  [sp.id]: {
+                                    ...(prev[sp.id] || {}),
+                                    [m.snap.id]: e.target.value as SplitFundingSource,
+                                  },
+                                }))
+                              }
+                              className="w-full px-1.5 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
+                            >
+                              <option value="bank">Bank ({m.bank.toLocaleString()})</option>
+                              <option value="goods">Goods ({m.goods.toLocaleString()})</option>
+                              <option value="income">Income ({m.income.toLocaleString()})</option>
+                            </select>
+                          </div>
+
+                          <div className="col-span-1 sm:col-span-2">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              disabled={!canEditRow || isLockedPaid}
+                              value={draftVal}
+                              onChange={(e) =>
+                                setOpenPledgeDrafts((prev) => ({
+                                  ...prev,
+                                  [sp.id]: { ...(prev[sp.id] || {}), [m.snap.id]: e.target.value },
+                                }))
+                              }
+                              placeholder="0 Cr"
+                              className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
+                            />
+                          </div>
+
+                          <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center justify-end gap-1">
+                            {isLockedPaid ? (
+                              <>
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-[var(--ok)]">
+                                  <Check className="w-3 h-3" /> Paid{' '}
+                                  {existingC?.amountCr.toLocaleString()} Cr
+                                </span>
+                                {isMine && existingC && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleRefundMyOpenShare(sp, existingC)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer"
+                                    title="Refund onto your sheet to change your amount"
+                                  >
+                                    <Undo2 className="w-2.5 h-2.5" /> Refund
+                                  </button>
+                                )}
+                              </>
+                            ) : canEditRow ? (
+                              <>
+                                {billRemaining > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      const cur = existingC?.amountCr || 0;
+                                      setOpenPledgeDrafts((prev) => ({
+                                        ...prev,
+                                        [sp.id]: {
+                                          ...(prev[sp.id] || {}),
+                                          [m.snap.id]: String(cur + billRemaining),
+                                        },
+                                      }));
+                                    }}
+                                    title="Fill remaining needed Cr"
+                                    className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    +Rem
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleSaveMemberPledgeOnOpenBill(
+                                      sp,
+                                      m.snap.id,
+                                      numericDraft,
+                                      src,
+                                      false
+                                    )
+                                  }
+                                  className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                                >
+                                  Dedicate
+                                </button>
+                                {isMine && numericDraft > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleSaveMemberPledgeOnOpenBill(
+                                        sp,
+                                        m.snap.id,
+                                        numericDraft,
+                                        src,
+                                        true
+                                      )
+                                    }
+                                    title="Deduct this amount from your active character sheet right now"
+                                    className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer"
+                                  >
+                                    Pay Now
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                {existingC ? `${existingC.amountCr.toLocaleString()} Cr pledged` : '—'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Contribution Summary Chips (for purchased / settled or quick overview) */}
+                {contribs.length > 0 && (
+                  <div className="flex flex-wrap gap-1 font-mono-num text-[10px]">
+                    {contribs.map((c, idx) => (
+                      <span
+                        key={`${c.charId}-${c.source}-${idx}`}
+                        className={`px-1.5 py-0.5 border inline-flex items-center gap-1 ${
+                          c.applied
+                            ? 'border-[var(--ok)]/50 bg-[var(--ok)]/10 text-[var(--ok)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                        }`}
+                      >
+                        <span>
+                          {c.charName}: {c.amountCr.toLocaleString()} Cr ({c.source.replace('_', ' ')})
+                          {c.applied ? ' ✓ Paid' : ' (unpaid)'}
+                        </span>
+                        {sp.status === 'purchased' &&
+                          user &&
+                          c.uid === user.uid &&
+                          !c.applied &&
+                          c.source !== 'party_credits' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleApplyMyShare(sp, c.charId)}
+                              className="ml-1 px-1 py-0.25 text-[9.5px] font-bold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                            >
+                              Pay
+                            </button>
+                          )}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}

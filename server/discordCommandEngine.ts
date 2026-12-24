@@ -33,8 +33,12 @@ import {
 import {
   buildDiscordStatsReply,
   executeDiscordCombatCommand,
+  executeDiscordCombatSequence,
+  executeDiscordCombatStart,
   executeDiscordInitCommand,
   getChannelCombatSession,
+  handleCombatComponentInteraction,
+  handleCombatModalSubmit,
 } from './discordCombatEngine.ts';
 
 const PENDING_TTL_MS = 2 * 60 * 1000;
@@ -142,6 +146,7 @@ export interface DiscordBotReply {
   attachments?: Array<Record<string, unknown>>;
   components?: Array<Record<string, unknown>>;
   fileAttachment?: ResolvedImageAttachment | null;
+  ephemeral?: boolean;
 }
 
 function buildSelectMenuComponents(
@@ -304,7 +309,7 @@ function tokenizeArgs(input: string): { tokens: ParsedToken[]; error?: string } 
       if (!closed) {
         return {
           tokens: [],
-          error: 'Unclosed quotation mark. Wrap character or skill names in `"double quotes"`, e.g. `!corps "Mandy" sheet`.',
+          error: 'Unclosed quotation mark. Wrap character or skill names in `"double quotes"`, e.g. `/corps sheet character:Mandy`.',
         };
       }
       tokens.push({ value: val, quoted: true });
@@ -348,14 +353,14 @@ function parseRollTail(
     return {
       kind: 'error',
       message:
-        'Missing roll number. Use `!corps roll <Target>` (e.g. `!corps roll 5`) or `!corps ["Character"] roll <Difficulty> "<Skill or Attribute>"` (e.g. `!corps "Mandy" roll 5 "Punch"`).',
+        'Missing roll number. Use `/corps roll x:<Target>` (e.g. `/corps roll x:5`) or `/corps roll x:<Difficulty> stat:<Skill>` (e.g. `/corps roll x:5 stat:Punch`).',
     };
   }
   const rawX = tail[0].value.trim();
   if (!/^-?\d+$/.test(rawX)) {
     return {
       kind: 'error',
-      message: `Expected a number for \`X\` after \`roll\`, got \`${rawX.slice(0, 40)}\`. Example: \`!corps roll 5\` or \`!corps "Mandy" roll 5 "Punch"\`.`,
+      message: `Expected a number for \`x\` after \`roll\`, got \`${rawX.slice(0, 40)}\`. Example: \`/corps roll x:5\` or \`/corps roll x:5 stat:Punch\`.`,
     };
   }
   const x = Number(rawX);
@@ -383,7 +388,7 @@ function parseRollTail(
 
 export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
   const trimmed = (rawContent || '').trim();
-  const prefixMatch = /^!(?:corps|co)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  const prefixMatch = /^\/(?:corps|co)(?:\s+([\s\S]*))?$/i.exec(trimmed);
   if (!prefixMatch) return null;
 
   const rest = (prefixMatch[1] || '').trim();
@@ -473,7 +478,7 @@ export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
 
   return {
     kind: 'error',
-    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Use \`link\`, \`select\` (\`sel\`), \`sheet\` (\`sh\`), \`stats\`, \`combat\`, \`init\`, \`roll\` (\`r\`), \`damage\` (\`dam\`), \`heal\`, \`exertion\` (\`ex\`), \`break\`/\`unbreak\`, \`inventory\` (\`inv\`), \`forge\`, or \`!corps "Name"\` to search characters.`,
+    message: `Unknown option \`${actionTokens[0].value.slice(0, 40)}\`. Type \`/corps\` in Discord to browse all commands: \`help\`, \`link\`, \`search\`, \`select\`, \`sheet\`, \`stats\`, \`combat\`, \`init\`, \`roll\`, \`damage\`, \`heal\`, \`exertion\`, \`broken\`, \`inventory\`, \`forge\`, or \`cmd\`.`,
   };
 }
 
@@ -481,51 +486,46 @@ function buildHelpReply(): DiscordBotReply {
   return {
     embeds: [
       {
-        title: '3G3 & CORPS Discord Commands',
-        description: 'All commands start with `!corps` or `!co` (or slash `/corps` & `/co`). Character name matching inside `"quotes"` is **case-sensitive**.',
+        title: '3G3 & CORPS Discord Slash Commands',
+        description: 'Type **`/corps`** (or short alias **`/co`**) in Discord to see and pick every command with built-in option prompts. Character name matching is **case-sensitive**.',
         color: 0x0284c7,
         fields: [
           {
             name: 'Link Your Account (One-Time Setup)',
-            value: '`/corps link` — Sends you a private 1-click link to connect Discord to your Google workbench account.',
+            value: '`/corps link` — Sends you a private 1-click link to connect Discord to your Google workbench account.\n`/randomchar` — Post a random synced character (+ portrait).',
           },
           {
             name: 'Search, Select, Sheet & Stats',
             value:
-              '`!corps "Mandy"` — Case-sensitive character search.\n`!corps "Mandy" select` (`sel`) — Set channel default character.\n`!corps ["Mandy"] sheet` (`sh`) — Post character sheet.\n`!corps ["Mandy"] stats` — Live combat stats, defenses, vitals & weapons.',
+              '`/corps search name:Mandy` — Case-sensitive character search.\n`/corps select [character:Mandy]` — Set channel default character.\n`/corps sheet [character:Mandy]` — Post character sheet + portrait.\n`/corps stats [character:Mandy]` — Live combat stats, defenses, vitals & weapons.',
           },
           {
             name: 'Combat & Initiative (CORPS 2e)',
             value:
-              '`!corps combat start [private]` — Start combat & prompt skill picks.\n`!corps init "<Skill>" [wpn N] [ready|held]` — Pick opening skill & Initiative.\n`!corps combat go | next | act | ki | dodge | block | parry | hold | aim | cond <name> | add "NPC" 6 [hidden] | end`',
+              '`/corps combat start` — Start combat (links to your Campaign Party or Solo Sheet).\n`/corps init skill:Handgun [weapon_mod] [unready] [held] [arc]` — Pick opening skill & Initiative.\n`/corps combat go` · `/corps combat single` · `/corps combat combo` · `/corps combat defense` · `/corps combat next|status|log|add|private|end`',
           },
           {
             name: 'Roll Dice (CORPS 2e)',
             value:
-              '`!corps roll 5` (`r 5`) — Raw `1d10` vs target `5`.\n`!corps ["Mandy"] roll 5 "Punch"` — Roll Attribute/Skill vs Difficulty `5`.',
+              '`/corps roll x:5` — Raw `1d10` vs target `5`.\n`/corps roll x:5 stat:Punch [character:Mandy]` — Roll Attribute/Skill vs Difficulty `5`.',
           },
           {
             name: 'Damage (CORPS Only)',
             value:
-              '`!corps ["Mandy"] damage <DV> <LT|NL|Comb> <loc> [AP|HP]` (alias `dam`)\nExamples: `!corps dam 10 LT 3 ap` · `!corps dam 8 nl head` · `!corps dam 7 LT face`',
+              '`/corps damage dv:10 type:LT location:torso [special:AP|HP] [character]`\nPick body parts & called shots (`head`, `face`, `eye`, `throat`, `spine`, `groin`, etc.) right from the slash menu.',
           },
           {
-            name: 'Inventory (CORPS Only)',
+            name: 'Inventory & Forge Catalog (CORPS Only)',
             value:
-              '`!corps ["Mandy"] inventory [list|find|equip|carry|stow] [X] [item]` (alias `inv`)\nExamples: `!corps inv` · `!corps inv find sword` · `!corps inv equip 2 knife` · `!corps inv stow Kevlar`',
+              '`/corps inventory action:<list|find|equip|carry|stow> [item] [count] [character]`\n`/corps forge action:<list|find|equip|carry|stow> [item] [count] [character]` — Search or add saved Forge builds & Core/Expansion gear.',
           },
           {
-            name: 'Forge & Catalog (CORPS Only)',
+            name: 'Heal, Exertion, Broken Bones & Shorthand (CORPS Only)',
             value:
-              '`!corps ["Mandy"] forge [list|find|equip|carry|stow] [X] <item>`\nSearches your synced Forge builds & CORPS Core/Expansion gear.\nExamples: `!corps forge find Beretta` · `!corps forge equip 2 Beretta 92F`',
-          },
-          {
-            name: 'Heal, Exertion & Broken Bones (CORPS Only)',
-            value:
-              '`!corps ["Mandy"] heal <shock|1hr|1day|30days|all|amount [lt|nl] [loc]>`\n`!corps ["Mandy"] exertion <n|-n|set n|reset>` (alias `ex`)\n`!corps ["Mandy"] break <loc>` · `unbreak <loc>` · `broken [loc] [on|off|toggle]`',
+              '`/corps heal [preset:shock|1hr|1day|30days|all] [amount] [type] [location]`\n`/corps exertion [action:status|add|recover|set|reset] [amount]`\n`/corps broken [location] [mode:on|off|toggle]`\n`/corps cmd text:<shorthand>` — Run quick shorthand syntax.',
           },
         ],
-        footer: { text: '3G3 & CORPS Workbench · Alias: !co · Slash: /corps & /co' },
+        footer: { text: '3G3 & CORPS Workbench · Slash Commands: /corps · /co · /randomchar' },
       },
     ],
   };
@@ -546,7 +546,7 @@ function formatNumberedCharacterList(
   const footer =
     matches.length > 25 ? `\n*(Showing first 25 of ${matches.length} matches)*` : '';
   const hint = includeReplyHint
-    ? '\n\nSelect from the menu below or reply with a **number** (`1`–`' + sliced.length + '`), or type `cancel`.'
+    ? '\n\nChoose an option from the dropdown menu below.'
     : '';
   const components =
     includeReplyHint && discordUserId
@@ -593,7 +593,7 @@ function formatNumberedStatList(
     content:
       `Multiple Attributes/Skills on **${char.name}** matched for Difficulty **${difficulty}**:\n` +
       `${lines.join('\n')}\n\n` +
-      `Select from the menu below or reply with a **number** (\`1\`–\`${sliced.length}\`), or type \`cancel\`.`,
+      `Choose an option from the dropdown menu below.`,
     components,
   };
 }
@@ -713,7 +713,7 @@ function executeRawTargetRoll(targetX: number): DiscordBotReply {
           { name: 'Target', value: `≤ **${targetX}**`, inline: true },
           { name: 'Result', value: ok ? 'Success' : 'Failure', inline: true },
         ],
-        footer: { text: '3G3 & CORPS Workbench · !corps roll' },
+        footer: { text: '3G3 & CORPS Workbench · /corps roll' },
         timestamp: new Date().toISOString(),
       },
     ],
@@ -789,7 +789,7 @@ function executeStatRollReply(
           { name: 'Roll', value: diceValue, inline: true },
           { name: 'Outcome', value: `**${outcomeLabel}**`, inline: true },
         ],
-        footer: { text: `3G3 & CORPS Workbench · ${sysTag} · !corps roll` },
+        footer: { text: `3G3 & CORPS Workbench · ${sysTag} · /corps roll` },
         timestamp: new Date().toISOString(),
       },
     ],
@@ -798,7 +798,7 @@ function executeStatRollReply(
 
 async function buildSheetReply(char: SyncedDiscordCharacter): Promise<DiscordBotReply> {
   const attachment = await resolveCharacterAttachment(char);
-  const data = buildDiscordCharacterMessageData(char, attachment, '!corps sheet');
+  const data = buildDiscordCharacterMessageData(char, attachment, '/corps sheet');
   return {
     content: data.content,
     embeds: data.embeds,
@@ -1003,7 +1003,7 @@ function executeCorpsOnlyCommand(params: {
     }
   }
 
-  return formatCorpsActionReply(res, `!corps ${kind}`);
+  return formatCorpsActionReply(res, `/corps ${kind}`);
 }
 
 function findChannelDefaultInRoster(
@@ -1029,7 +1029,7 @@ function noCharMatchReply(query: string): DiscordBotReply {
 
 function noDefaultCharReply(actionHint: string): DiscordBotReply {
   return {
-    content: `You don't have a default character selected in this channel yet. Use \`!corps "Character Name" select\` first, or pass a character name directly (e.g. \`${actionHint}\`).`,
+    content: `You don't have a default character selected in this channel yet. Run \`/corps select\` first, or pass the \`character\` option directly (e.g. \`${actionHint}\`).`,
   };
 }
 
@@ -1043,7 +1043,7 @@ export async function handleDiscordBotMessage(params: {
   const trimmed = (content || '').trim();
   if (!trimmed) return null;
 
-  // 1. Check if the message is a fresh !corps / !co command first
+  // 1. Check if the message is a fresh /corps or /co command first
   const parsed = parseCorpsCommand(trimmed);
   if (parsed) {
     // Starting a new command clears any stale pending selection prompt for this user in this channel
@@ -1079,7 +1079,7 @@ export async function handleDiscordBotMessage(params: {
         firstWord === 'lookup'
       ) {
         const res = executeDiscordCorpsForge(null, roster.builds, parsed.args);
-        return formatCorpsActionReply(res, '!corps forge');
+        return formatCorpsActionReply(res, '/corps forge');
       }
     }
 
@@ -1087,7 +1087,7 @@ export async function handleDiscordBotMessage(params: {
       return noSyncedCharsReply(roster.linked);
     }
 
-    // Search-only: !corps "Mandy"
+    // Search-only: /corps "Mandy"
     if (parsed.kind === 'search') {
       const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
       if (matches.length === 0) return noCharMatchReply(parsed.charQuery);
@@ -1097,7 +1097,7 @@ export async function handleDiscordBotMessage(params: {
       return formatNumberedCharacterList(header, matches, false);
     }
 
-    // Select default character: !corps ["Mandy"] select
+    // Select default character: /corps ["Mandy"] select
     if (parsed.kind === 'select') {
       if (parsed.charQuery === null) {
         const current = findChannelDefaultInRoster(channelId, discordUserId, userChars);
@@ -1148,11 +1148,11 @@ export async function handleDiscordBotMessage(params: {
       );
     }
 
-    // Show character sheet: !corps ["Mandy"] sheet
+    // Show character sheet: /corps ["Mandy"] sheet
     if (parsed.kind === 'sheet') {
       if (parsed.charQuery === null) {
         const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
-        if (!def) return noDefaultCharReply('!corps "Mandy" sheet');
+        if (!def) return noDefaultCharReply('/corps sheet character:Mandy');
         return buildSheetReply(def);
       }
       const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
@@ -1173,16 +1173,16 @@ export async function handleDiscordBotMessage(params: {
       );
     }
 
-    // Roll command with stat or character: !corps ["Mandy"] roll X ["Y"]
+    // Roll command with stat or character: /corps ["Mandy"] roll X ["Y"]
     if (parsed.kind === 'roll') {
       if (parsed.statQuery === null) {
-        // User passed a character name + `roll X` with no `"Y"` (e.g. `!corps "Mandy" roll 5`) -> raw 1d10 vs X
+        // User passed a character name + `roll X` with no `"Y"` -> raw 1d10 vs X
         return executeRawTargetRoll(parsed.x);
       }
 
       if (parsed.charQuery === null) {
         const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
-        if (!def) return noDefaultCharReply(`!corps "Mandy" roll ${parsed.x} "${parsed.statQuery}"`);
+        if (!def) return noDefaultCharReply(`/corps roll x:${parsed.x} stat:${parsed.statQuery} character:Mandy`);
         return executeCharacterStatRoll(promptKey, discordUserId, def, parsed.x, parsed.statQuery);
       }
 
@@ -1206,12 +1206,12 @@ export async function handleDiscordBotMessage(params: {
       );
     }
 
-    // Character Stats inspection: !corps ["Mandy"] stats
+    // Character Stats inspection: /corps ["Mandy"] stats
     if (parsed.kind === 'stats') {
       const channelCombat = getChannelCombatSession(channelId);
       if (parsed.charQuery === null) {
         const def = findChannelDefaultInRoster(channelId, discordUserId, userChars);
-        if (!def) return noDefaultCharReply('!corps "Mandy" stats');
+        if (!def) return noDefaultCharReply('/corps stats character:Mandy');
         return buildDiscordStatsReply(def, channelCombat);
       }
       const matches = findCharactersCaseSensitive(userChars, parsed.charQuery);
@@ -1219,7 +1219,7 @@ export async function handleDiscordBotMessage(params: {
       return buildDiscordStatsReply(matches[0], channelCombat);
     }
 
-    // Combat & Initiative commands: !corps combat ... / !corps init ...
+    // Combat & Initiative commands: /corps combat ... / /corps init ...
     if (parsed.kind === 'combat' || parsed.kind === 'init') {
       let resolvedChar: SyncedDiscordCharacter | null = null;
       if (parsed.charQuery) {
@@ -1233,6 +1233,7 @@ export async function handleDiscordBotMessage(params: {
         return executeDiscordInitCommand({
           channelId,
           discordUserId,
+          linkKey: roster.linkKey,
           char: resolvedChar,
           args: parsed.args,
         });
@@ -1240,12 +1241,14 @@ export async function handleDiscordBotMessage(params: {
       return executeDiscordCombatCommand({
         channelId,
         discordUserId,
+        linkKey: roster.linkKey,
+        botToken: (process.env.DISCORD_BOT_TOKEN || '').trim(),
         char: resolvedChar,
         args: parsed.args,
       });
     }
 
-    // CORPS-Only commands: damage/dam, inventory/inv, forge, heal, exertion/ex, break/broken/unbreak/mend
+    // CORPS-Only commands: damage, inventory, forge, heal, exertion, broken
     if (
       parsed.kind === 'damage' ||
       parsed.kind === 'inventory' ||
@@ -1256,16 +1259,16 @@ export async function handleDiscordBotMessage(params: {
     ) {
       const actionHint =
         parsed.kind === 'damage'
-          ? `!corps "Mandy" dam ${parsed.args || '10 LT 3'}`
+          ? '/corps damage dv:10 type:LT location:torso character:Mandy'
           : parsed.kind === 'inventory'
-          ? `!corps "Mandy" inv ${parsed.args || 'find knife'}`
+          ? '/corps inventory action:list character:Mandy'
           : parsed.kind === 'heal'
-          ? `!corps "Mandy" heal ${parsed.args || '1day'}`
+          ? '/corps heal preset:1day character:Mandy'
           : parsed.kind === 'exertion'
-          ? `!corps "Mandy" ex ${parsed.args || '2'}`
+          ? '/corps exertion action:add amount:2 character:Mandy'
           : parsed.kind === 'broken'
-          ? `!corps "Mandy" break ${parsed.args || 'rarm'}`
-          : `!corps "Mandy" forge ${parsed.args || 'equip Beretta 92F'}`;
+          ? '/corps broken location:rarm mode:on character:Mandy'
+          : '/corps forge action:equip item:Beretta 92F character:Mandy';
 
       const brokenMode = parsed.kind === 'broken' ? parsed.mode : undefined;
 
@@ -1346,7 +1349,7 @@ export async function handleDiscordBotMessage(params: {
   if (!pending) return null;
 
   const lower = trimmed.toLowerCase();
-  if (lower === 'cancel' || lower === '!cancel') {
+  if (lower === 'cancel') {
     pendingPrompts.delete(promptKey);
     return { content: 'Selection cancelled.' };
   }
@@ -1454,19 +1457,52 @@ export async function handleDiscordBotMessage(params: {
 
 // ── User-Installable & Guild-Installable Discord Slash Commands (/corps, /co, /randomchar) ──
 
+const HIT_LOC_CHOICES = [
+  { name: 'Head (1)', value: 'head' },
+  { name: 'Face (Called Shot)', value: 'face' },
+  { name: 'Eye (Called Shot)', value: 'eye' },
+  { name: 'Throat / Neck (Called Shot)', value: 'throat' },
+  { name: 'Right Arm (2)', value: 'rarm' },
+  { name: 'Torso (3-4)', value: 'torso' },
+  { name: 'Spine (Called Shot)', value: 'spine' },
+  { name: 'Left Arm (5)', value: 'larm' },
+  { name: 'Abdomen (6)', value: 'abdomen' },
+  { name: 'Groin (Called Shot)', value: 'groin' },
+  { name: 'Upper Right Leg (7)', value: '7' },
+  { name: 'Upper Left Leg (8)', value: '8' },
+  { name: 'Lower Right Leg (9)', value: '9' },
+  { name: 'Lower Left Leg (10)', value: '10' },
+  { name: 'Whole Body (0 / All)', value: 'all' },
+];
+
+const BODY_PART_CHOICES = [
+  { name: 'Head (1)', value: 'head' },
+  { name: 'Torso (3-4)', value: 'torso' },
+  { name: 'Abdomen (6)', value: 'abdomen' },
+  { name: 'Right Arm (2)', value: 'rarm' },
+  { name: 'Left Arm (5)', value: 'larm' },
+  { name: 'Right Leg (7, 9)', value: 'rleg' },
+  { name: 'Left Leg (8, 10)', value: 'lleg' },
+];
+
 function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: boolean): Record<string, unknown> {
   const base: Record<string, unknown> = {
     name,
     description:
       name === 'corps'
-        ? 'Search, select, view sheets, and roll CORPS 2e tests for your characters'
-        : 'Short alias for /corps (search, select, sheet, roll)',
+        ? '3G3 & CORPS sheets, rolls, damage, heal, gear, forge, initiative & combat'
+        : 'Short alias for /corps (sheets, rolls, damage, heal, gear, forge & combat)',
     type: 1,
     options: [
       {
         type: 1, // SUB_COMMAND
+        name: 'help',
+        description: 'Show all /corps slash commands and examples',
+      },
+      {
+        type: 1, // SUB_COMMAND
         name: 'link',
-        description: 'Get a private 1-click link to connect Discord to your Google workbench account',
+        description: 'Get a private 1-click link to connect Discord to your workbench account',
       },
       {
         type: 1, // SUB_COMMAND
@@ -1509,6 +1545,19 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       },
       {
         type: 1,
+        name: 'stats',
+        description: 'Inspect attributes, combat defenses, vitals, wounds, skills & drawn weapons',
+        options: [
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
         name: 'roll',
         description: 'Roll 1d10 vs target X, or roll an Attribute/Skill vs Difficulty X',
         options: [
@@ -1535,7 +1584,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       {
         type: 1,
         name: 'damage',
-        description: '[CORPS Only] Apply damage to a CORPS character (armor, AP/HP, wounds & KO)',
+        description: '[CORPS] Apply damage to a character (armor, AP/HP, wounds & KO check)',
         options: [
           {
             type: 4, // INTEGER
@@ -1557,8 +1606,9 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
           {
             type: 3, // STRING
             name: 'location',
-            description: '1-10, 0/all, head, face, torso, abdomen, rarm/larm, rleg/lleg, eye, throat, groin, or spine',
+            description: 'Hit location or called shot target',
             required: true,
+            choices: HIT_LOC_CHOICES,
           },
           {
             type: 3, // STRING
@@ -1581,8 +1631,121 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       },
       {
         type: 1,
+        name: 'heal',
+        description: '[CORPS] Rest, clear shock, or heal LT/NL damage on a CORPS character',
+        options: [
+          {
+            type: 3,
+            name: 'preset',
+            description: 'Rest period or status check',
+            required: false,
+            choices: [
+              { name: 'Status / Show Wounds', value: 'status' },
+              { name: 'Clear Turn Shock (End Turn)', value: 'shock' },
+              { name: 'Rest 1 Hour (Recover Exertion)', value: '1hr' },
+              { name: 'Rest 1 Day (NL + Exertion)', value: '1day' },
+              { name: 'Rest 30 Days (LT + NL)', value: '30days' },
+              { name: 'Full Heal (Reset All Wounds)', value: 'all' },
+            ],
+          },
+          {
+            type: 4,
+            name: 'amount',
+            description: 'Direct points of LT or NL damage to heal (overrides preset)',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'type',
+            description: 'Damage type for direct healing (LT or NL)',
+            required: false,
+            choices: [
+              { name: 'Lethal (LT)', value: 'lt' },
+              { name: 'Non-Lethal (NL)', value: 'nl' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'location',
+            description: 'Body part for direct healing (omit for most injured)',
+            required: false,
+            choices: [...BODY_PART_CHOICES, { name: 'Whole Body', value: 'all' }],
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'exertion',
+        description: '[CORPS] View, add, recover, set, or reset Exertion on a CORPS character',
+        options: [
+          {
+            type: 3,
+            name: 'action',
+            description: 'Exertion action (omit to view current status)',
+            required: false,
+            choices: [
+              { name: 'Status / View Pool', value: 'status' },
+              { name: 'Add / Spend (+N)', value: 'add' },
+              { name: 'Recover (-N)', value: 'recover' },
+              { name: 'Set Exact Value', value: 'set' },
+              { name: 'Reset to 0', value: 'reset' },
+            ],
+          },
+          {
+            type: 4,
+            name: 'amount',
+            description: 'Exertion points (for Add, Recover, or Set)',
+            required: false,
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'broken',
+        description: '[CORPS] Tag, clear, or list broken bones on individual body parts',
+        options: [
+          {
+            type: 3,
+            name: 'location',
+            description: 'Body part to update (omit to list broken bones)',
+            required: false,
+            choices: BODY_PART_CHOICES,
+          },
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Mark as broken, clear tag, or toggle',
+            required: false,
+            choices: [
+              { name: 'Mark Broken (on)', value: 'on' },
+              { name: 'Clear Tag (off)', value: 'off' },
+              { name: 'Toggle', value: 'toggle' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'character',
+            description: 'Case-sensitive CORPS character name (omit to use channel default)',
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
         name: 'inventory',
-        description: '[CORPS Only] List, search, equip, carry, or stow items in your CORPS character inventory',
+        description: '[CORPS] List, search, equip, carry, or stow items in character inventory',
         options: [
           {
             type: 3,
@@ -1620,14 +1783,15 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       {
         type: 1,
         name: 'forge',
-        description: '[CORPS Only] Search or add CORPS Forge builds & Core/Expansion gear to your character',
+        description: '[CORPS] Search or add Forge builds & Core/Expansion gear to your character',
         options: [
           {
             type: 3,
             name: 'action',
-            description: 'Search Forge/Core catalog or add item directly to your CORPS character',
+            description: 'Browse/search Forge & Core catalog or add item to your character',
             required: true,
             choices: [
+              { name: 'list', value: 'list' },
               { name: 'find', value: 'find' },
               { name: 'equip', value: 'equip' },
               { name: 'carry', value: 'carry' },
@@ -1638,7 +1802,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
             type: 3,
             name: 'item',
             description: 'Forge build or CORPS catalog item name (e.g. Beretta 92F, Kevlar)',
-            required: true,
+            required: false,
           },
           {
             type: 4,
@@ -1656,94 +1820,13 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
       },
       {
         type: 1,
-        name: 'heal',
-        description: '[CORPS Only] Rest, clear shock, or heal LT/NL damage on a CORPS character',
-        options: [
-          {
-            type: 3,
-            name: 'action',
-            description: 'e.g. shock, 1hr, 1day, 30days, all, or "2 lt rarm" / "1 nl head"',
-            required: false,
-          },
-          {
-            type: 3,
-            name: 'character',
-            description: 'Case-sensitive CORPS character name (omit to use channel default)',
-            required: false,
-          },
-        ],
-      },
-      {
-        type: 1,
-        name: 'exertion',
-        description: '[CORPS Only] View, add, recover, set, or reset Exertion on a CORPS character',
-        options: [
-          {
-            type: 3,
-            name: 'value',
-            description: 'e.g. 2, +2, -1, "set 4", reset, or omit for status',
-            required: false,
-          },
-          {
-            type: 3,
-            name: 'character',
-            description: 'Case-sensitive CORPS character name (omit to use channel default)',
-            required: false,
-          },
-        ],
-      },
-      {
-        type: 1,
-        name: 'broken',
-        description: '[CORPS Only] Tag, clear, or list broken bones on individual body parts',
-        options: [
-          {
-            type: 3,
-            name: 'location',
-            description: 'Body part (head, torso, abd, rarm, larm, rleg, lleg) — omit to list broken parts',
-            required: false,
-          },
-          {
-            type: 3,
-            name: 'mode',
-            description: 'Mark as broken, clear tag, or toggle',
-            required: false,
-            choices: [
-              { name: 'Mark Broken (on)', value: 'on' },
-              { name: 'Clear Tag (off)', value: 'off' },
-              { name: 'Toggle', value: 'toggle' },
-            ],
-          },
-          {
-            type: 3,
-            name: 'character',
-            description: 'Case-sensitive CORPS character name (omit to use channel default)',
-            required: false,
-          },
-        ],
-      },
-      {
-        type: 1,
-        name: 'stats',
-        description: 'Inspect character attributes, combat defenses, vitals, wounds, skills & drawn weapons',
-        options: [
-          {
-            type: 3,
-            name: 'character',
-            description: 'Case-sensitive character name (omit to use channel default)',
-            required: false,
-          },
-        ],
-      },
-      {
-        type: 1,
         name: 'init',
-        description: '[CORPS Combat] Choose your opening skill & calculate CORPS Initiative segment',
+        description: '[CORPS Combat] Choose your opening skill & calculate CORPS Initiative',
         options: [
           {
             type: 3,
             name: 'skill',
-            description: 'Skill name or level (e.g. Handgun, Brawling, 7) — omit to view initiative order',
+            description: 'Skill name or level (e.g. Handgun, Brawling, 7) — omit for current board',
             required: false,
           },
           {
@@ -1754,12 +1837,29 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
           },
           {
             type: 5,
+            name: 'unready',
+            description: 'Drawing or readying an unready weapon (-2 Init)',
+            required: false,
+          },
+          {
+            type: 5,
             name: 'held',
             description: 'Add +2 Init bonus from a Held action last second',
             required: false,
           },
           {
             type: 3,
+            name: 'arc',
+            description: 'Facing arc toward target (default Front)',
+            required: false,
+            choices: [
+              { name: 'Front (Normal)', value: 'front' },
+              { name: 'Side / Flank', value: 'side' },
+              { name: 'Rear', value: 'rear' },
+            ],
+          },
+          {
+            type: 3,
             name: 'character',
             description: 'Case-sensitive character name (omit to use channel default)',
             required: false,
@@ -1767,56 +1867,323 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
         ],
       },
       {
-        type: 1,
+        type: 2, // SUB_COMMAND_GROUP
         name: 'combat',
-        description: '[CORPS Combat] Run combat tracker, move initiative, Ki, Dodge, Block, Hold, Conditions & GM Private Mode',
+        description: '[CORPS Combat] Start, attacks, combos, defenses, turns, NPCs & live campaign sync',
         options: [
           {
-            type: 3,
-            name: 'action',
-            description: 'Combat action to run',
-            required: true,
-            choices: [
-              { name: 'Start Combat (Choose Skills)', value: 'start' },
-              { name: 'Start GM Private Combat', value: 'start private' },
-              { name: 'Lock Skills & Begin Second 1 (Go)', value: 'go' },
-              { name: 'Status / Initiative Board', value: 'status' },
-              { name: 'Next Segment / Next Second (+1s)', value: 'next' },
-              { name: 'Record Action (2-seg spacing)', value: 'act' },
-              { name: 'Gather Ki (+1 STR / -1 Def)', value: 'ki' },
-              { name: 'Toggle Dodge', value: 'dodge' },
-              { name: 'Toggle Block / Parry', value: 'block' },
-              { name: 'Toggle Hold Action (+2 Init next sec)', value: 'hold' },
-              { name: 'Aim (+1 seg)', value: 'aim' },
-              { name: 'Toggle Condition', value: 'cond' },
-              { name: 'Add NPC', value: 'add' },
-              { name: 'Toggle GM Private Mode', value: 'private' },
-              { name: 'End Combat', value: 'end' },
+            type: 1,
+            name: 'start',
+            description: 'Start combat (prompts to link Campaign Party or Solo Sheet)',
+            options: [
+              {
+                type: 3,
+                name: 'scope',
+                description: 'Link to Campaign Party, Solo Sheet, or GM Private (omit to choose via buttons)',
+                required: false,
+                choices: [
+                  { name: 'Campaign Party (Sync Tracker)', value: 'party' },
+                  { name: 'Solo Combat (Sync Character Sheet)', value: 'solo' },
+                  { name: 'GM Private Combat', value: 'private' },
+                ],
+              },
+              {
+                type: 3,
+                name: 'party_code',
+                description: 'Optional Campaign Party code to link directly',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'character',
+                description: 'Case-sensitive character name (omit to use channel default)',
+                required: false,
+              },
             ],
           },
           {
-            type: 3,
-            name: 'detail',
-            description: 'Optional args (e.g. "Thug" 6 hidden, martial, parry, stunned, unconscious, clear)',
-            required: false,
+            type: 1,
+            name: 'go',
+            description: 'Lock declared skills and begin Second 1 (shows who acts first)',
           },
           {
-            type: 3,
-            name: 'character',
-            description: 'Case-sensitive character name (omit to use channel default)',
-            required: false,
+            type: 1,
+            name: 'single',
+            description: 'Execute one attack or action (omit target to open interactive setup popup)',
+            options: [
+              {
+                type: 3,
+                name: 'action',
+                description: 'Action or weapon (e.g. Punch, Kick, Knife, Beretta 92F, Gather Ki x2)',
+                required: true,
+              },
+              {
+                type: 3,
+                name: 'target',
+                description: 'Target name (omit to pick target, hit location & extra damage in a popup)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'location',
+                description: 'Hit location (omit for random 1d10 roll)',
+                required: false,
+                choices: HIT_LOC_CHOICES,
+              },
+              {
+                type: 4,
+                name: 'extra_diff',
+                description: 'Extra Difficulty for Increased Damage (+1 to +5, capped at penetrating DV)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'extra_type',
+                description: 'Damage type for Extra Difficulty (default Non-Lethal)',
+                required: false,
+                choices: [
+                  { name: 'Non-Lethal (NL)', value: 'non_lethal' },
+                  { name: 'Lethal (LT)', value: 'lethal' },
+                ],
+              },
+              {
+                type: 4,
+                name: 'hit_mod',
+                description: 'Custom 1d10 hit location modifier (default: -1 Punch/Knife, +1 Kick)',
+                required: false,
+              },
+              {
+                type: 5,
+                name: 'end_turn',
+                description: 'End turn and advance to next eligible segment after acting',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'character',
+                description: 'Case-sensitive character name (omit to use channel default)',
+                required: false,
+              },
+            ],
+          },
+          {
+            type: 1,
+            name: 'combo',
+            description: 'Run comma-separated actions/combos (e.g. "Combo, Punch, Punch, End turn")',
+            options: [
+              {
+                type: 3,
+                name: 'actions',
+                description: 'Comma-separated list (e.g. "Combo, Punch, Punch, End turn" or "Gather Ki x3, End")',
+                required: true,
+              },
+              {
+                type: 5,
+                name: 'combination',
+                description: 'Use CORPS Combination (+1 Diff/action, -1 seg spacing instead of +0/+2/+4)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'target',
+                description: 'Target name (omit to open interactive Target / Hit Loc / Extra Diff popup)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'location',
+                description: 'Hit location (omit for random 1d10 roll)',
+                required: false,
+                choices: HIT_LOC_CHOICES,
+              },
+              {
+                type: 4,
+                name: 'extra_diff',
+                description: 'Extra Difficulty for Increased Damage (+1 to +5)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'extra_type',
+                description: 'Damage type for Extra Difficulty (default Non-Lethal)',
+                required: false,
+                choices: [
+                  { name: 'Non-Lethal (NL)', value: 'non_lethal' },
+                  { name: 'Lethal (LT)', value: 'lethal' },
+                ],
+              },
+              {
+                type: 4,
+                name: 'hit_mod',
+                description: 'Custom 1d10 hit location modifier',
+                required: false,
+              },
+              {
+                type: 5,
+                name: 'end_turn',
+                description: 'Auto-advance turn after completing sequence',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'character',
+                description: 'Case-sensitive character name (omit to use channel default)',
+                required: false,
+              },
+            ],
+          },
+          {
+            type: 1,
+            name: 'defense',
+            description: 'Dodge, Block, Called Block, Parry, Gather Ki, Hold, Aim, Stance or Condition',
+            options: [
+              {
+                type: 3,
+                name: 'mode',
+                description: 'Defense, Ki, stance or condition mode',
+                required: true,
+                choices: [
+                  { name: 'Dodge', value: 'dodge' },
+                  { name: 'Martial Dodge', value: 'martial_dodge' },
+                  { name: 'Retreat', value: 'retreat' },
+                  { name: 'Block', value: 'block' },
+                  { name: 'Called Block (specify location in detail)', value: 'called_block' },
+                  { name: 'Parry', value: 'parry' },
+                  { name: 'Gather Ki (use count for xN)', value: 'ki' },
+                  { name: 'Hold Action (+2 Init next sec)', value: 'hold' },
+                  { name: 'Aim / Brace (+1s)', value: 'aim' },
+                  { name: 'Stance (standing/kneeling/prone/running)', value: 'stance' },
+                  { name: 'Condition (stunned/knocked_down/clear)', value: 'cond' },
+                ],
+              },
+              {
+                type: 3,
+                name: 'detail',
+                description: 'Body part for Called Block, stance name, condition, or "off"/"reset"',
+                required: false,
+              },
+              {
+                type: 4,
+                name: 'count',
+                description: 'How many segments to Gather Ki (e.g. 3 for Gather Ki x3)',
+                required: false,
+              },
+              {
+                type: 5,
+                name: 'end_turn',
+                description: 'Advance to next segment after acting',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'character',
+                description: 'Case-sensitive character name (omit to use channel default)',
+                required: false,
+              },
+            ],
+          },
+          {
+            type: 1,
+            name: 'next',
+            description: 'Advance to the next active segment or next 1-second round (+1s clock)',
+          },
+          {
+            type: 1,
+            name: 'status',
+            description: 'Show the compact Initiative Order & active defenses',
+          },
+          {
+            type: 1,
+            name: 'log',
+            description: 'Show the recent Combat Log entries on demand',
+          },
+          {
+            type: 1,
+            name: 'add',
+            description: 'Add an NPC / enemy / ally to the combat tracker',
+            options: [
+              {
+                type: 3,
+                name: 'name',
+                description: 'NPC or enemy name (e.g. Street Thug)',
+                required: true,
+              },
+              {
+                type: 4,
+                name: 'skill',
+                description: 'Opening combat skill level / Initiative (default 5)',
+                required: false,
+              },
+              {
+                type: 3,
+                name: 'role',
+                description: 'Combatant role (default Enemy)',
+                required: false,
+                choices: [
+                  { name: 'Enemy', value: 'enemy' },
+                  { name: 'Ally', value: 'ally' },
+                  { name: 'NPC', value: 'npc' },
+                ],
+              },
+              {
+                type: 4,
+                name: 'armor_soak',
+                description: 'Optional NPC armor Soak value',
+                required: false,
+              },
+              {
+                type: 4,
+                name: 'armor_bt',
+                description: 'Optional NPC armor Blunt Trauma (BT) value',
+                required: false,
+              },
+              {
+                type: 4,
+                name: 'size_mod',
+                description: 'Optional Target Size Defense Modifier (e.g. -2 large, +1 small)',
+                required: false,
+              },
+              {
+                type: 5,
+                name: 'hidden',
+                description: 'Hide this NPC from non-GM players',
+                required: false,
+              },
+            ],
+          },
+          {
+            type: 1,
+            name: 'private',
+            description: 'Toggle GM Private Combat Mode (hides tracker from non-GM players)',
+            options: [
+              {
+                type: 3,
+                name: 'mode',
+                description: 'Turn private mode on or off',
+                required: false,
+                choices: [
+                  { name: 'On (Hide from players)', value: 'on' },
+                  { name: 'Off (Reveal to players)', value: 'off' },
+                ],
+              },
+            ],
+          },
+          {
+            type: 1,
+            name: 'end',
+            description: 'End active combat and sync end state to web app',
           },
         ],
       },
       {
         type: 1,
         name: 'cmd',
-        description: 'Run exact !corps command syntax (e.g. "Mandy" dam 10 LT 3 ap)',
+        description: 'Run shorthand /corps command syntax (e.g. "Mandy" dam 10 LT 3 ap)',
         options: [
           {
             type: 3,
             name: 'text',
-            description: 'Everything after !corps (e.g. dam 10 LT 3 ap, heal 1day, ex 2, break rarm)',
+            description: 'Shorthand args (e.g. dam 10 LT 3 ap, heal 1day, ex 2, break rarm)',
             required: true,
           },
         ],
@@ -1836,7 +2203,7 @@ function buildCorpsSlashCommandBody(name: 'corps' | 'co', includeUserInstall: bo
 export function getDiscordSlashCommandDefinitions(includeUserInstall: boolean): Array<Record<string, unknown>> {
   const randomChar: Record<string, unknown> = {
     name: 'randomchar',
-    description: 'Post a random 3G3 & CORPS character (with stats & portrait) from your linked account',
+    description: 'Post a random 3G3 & CORPS character (with stats & portrait) from your account',
     type: 1,
   };
   if (includeUserInstall) {
@@ -1868,6 +2235,14 @@ export interface DiscordInteractionPayload {
     custom_id?: string;
     values?: string[];
     options?: DiscordInteractionOption[];
+    components?: Array<{
+      type?: number;
+      components?: Array<{
+        type?: number;
+        custom_id?: string;
+        value?: string;
+      }>;
+    }>;
   };
   member?: { user?: { id?: string; username?: string; global_name?: string | null } };
   user?: { id?: string; username?: string; global_name?: string | null };
@@ -1892,8 +2267,19 @@ function getIntOpt(opts: DiscordInteractionOption[] | undefined, name: string): 
   return typeof found?.value === 'number' && Number.isFinite(found.value) ? Math.round(found.value) : null;
 }
 
-function buildInteractionDataFromReply(reply: DiscordBotReply, clearComponents = false): Record<string, unknown> {
+function getBoolOpt(opts: DiscordInteractionOption[] | undefined, name: string): boolean {
+  const found = opts?.find((o) => o.name === name);
+  return found?.value === true;
+}
+
+function buildInteractionDataFromReply(
+  reply: DiscordBotReply,
+  opts?: { clearComponents?: boolean; ephemeral?: boolean },
+): Record<string, unknown> {
+  const clearComponents = Boolean(opts?.clearComponents);
+  const isEphemeral = Boolean(opts?.ephemeral || reply.ephemeral);
   const data: Record<string, unknown> = {};
+  if (isEphemeral) data.flags = 64;
   if (reply.content !== undefined) data.content = reply.content.slice(0, 2000);
   else if (clearComponents) data.content = '';
   if (reply.embeds && reply.embeds.length > 0) data.embeds = reply.embeds;
@@ -1920,7 +2306,7 @@ export async function handleDiscordInteraction(
   const discordUsername = userObj?.global_name || userObj?.username || 'DiscordUser';
   const channelId = interaction.channel_id || interaction.channel?.id || `dm_${discordUserId || 'anon'}`;
 
-  // Type 3: MESSAGE_COMPONENT (String Select Menu disambiguation)
+  // Type 3: MESSAGE_COMPONENT (String Select Menus & Buttons)
   if (interaction?.type === 3) {
     const customId = typeof interaction.data?.custom_id === 'string' ? interaction.data.custom_id : '';
     if (customId.startsWith('corps_pick:')) {
@@ -1958,9 +2344,58 @@ export async function handleDiscordInteraction(
       return {
         payload: {
           type: 7, // UPDATE_MESSAGE
-          data: buildInteractionDataFromReply(reply, true),
+          data: buildInteractionDataFromReply(reply, { clearComponents: true }),
         },
         fileAttachment: reply.fileAttachment ?? null,
+      };
+    }
+
+    if (customId.startsWith('corps_cbt_scope:') || customId.startsWith('corps_atk_')) {
+      const reply = await handleCombatComponentInteraction({
+        channelId,
+        discordUserId,
+        customId,
+        values: Array.isArray(interaction.data?.values) ? interaction.data?.values.map(String) : undefined,
+        botToken: (process.env.DISCORD_BOT_TOKEN || '').trim(),
+      });
+      if (!reply) {
+        return {
+          payload: {
+            type: 4,
+            data: { flags: 64, content: 'That combat interaction expired.' },
+          },
+          fileAttachment: null,
+        };
+      }
+      if (reply.modal) {
+        return {
+          payload: {
+            type: 9, // MODAL
+            data: reply.modal,
+          },
+          fileAttachment: null,
+        };
+      }
+      if (reply.updateMessage) {
+        return {
+          payload: {
+            type: 7, // UPDATE_MESSAGE
+            data: buildInteractionDataFromReply(reply, {
+              clearComponents: !reply.components || reply.components.length === 0,
+              ephemeral: Boolean(reply.ephemeral),
+            }),
+          },
+          fileAttachment: null,
+        };
+      }
+      return {
+        payload: {
+          type: 4, // CHANNEL_MESSAGE_WITH_SOURCE
+          data: buildInteractionDataFromReply(reply, {
+            ephemeral: Boolean(reply.ephemeral),
+          }),
+        },
+        fileAttachment: null,
       };
     }
 
@@ -1968,6 +2403,43 @@ export async function handleDiscordInteraction(
       payload: {
         type: 4,
         data: { flags: 64, content: 'Unknown interaction component.' },
+      },
+      fileAttachment: null,
+    };
+  }
+
+  // Type 5: MODAL_SUBMIT (Custom Hit Mod / Extra Diff / Misc Diff)
+  if (interaction?.type === 5) {
+    const customId = typeof interaction.data?.custom_id === 'string' ? interaction.data.custom_id : '';
+    const fields: Record<string, string> = {};
+    for (const row of interaction.data?.components || []) {
+      for (const comp of row.components || []) {
+        if (typeof comp.custom_id === 'string') {
+          fields[comp.custom_id] = typeof comp.value === 'string' ? comp.value : '';
+        }
+      }
+    }
+    const reply = handleCombatModalSubmit({
+      channelId,
+      discordUserId,
+      customId,
+      fields,
+    });
+    if (!reply) {
+      return {
+        payload: {
+          type: 4,
+          data: { flags: 64, content: 'That modal expired or is unrecognized.' },
+        },
+        fileAttachment: null,
+      };
+    }
+    return {
+      payload: {
+        type: reply.updateMessage ? 7 : 4,
+        data: buildInteractionDataFromReply(reply, {
+          ephemeral: Boolean(reply.ephemeral),
+        }),
       },
       fileAttachment: null,
     };
@@ -2008,6 +2480,16 @@ export async function handleDiscordInteraction(
       const subName = (sub?.name || '').toLowerCase();
       const subOpts = sub?.options;
 
+      if (subName === 'help') {
+        return {
+          payload: {
+            type: 4,
+            data: buildInteractionDataFromReply(buildHelpReply()),
+          },
+          fileAttachment: null,
+        };
+      }
+
       if (subName === 'link') {
         const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
         if (!botToken || !discordUserId) {
@@ -2035,7 +2517,7 @@ export async function handleDiscordInteraction(
                   description:
                     `1. **[Click here to open the Workbench & link automatically](${linkUrl})**\n` +
                     `2. Sign in with your **Google** account (if not already signed in).\n` +
-                    `3. Your characters will sync immediately for \`/corps\`, \`/co\`, \`/randomchar\`, and \`!corps\`!\n\n` +
+                    `3. Your characters will sync immediately for \`/corps\`, \`/co\`, and \`/randomchar\`!\n\n` +
                     `Or copy this link code and paste it in **Account Profile → Discord Bot**:\n` +
                     `\`\`\`\n${token}\n\`\`\``,
                   color: 0x6366f1,
@@ -2048,27 +2530,27 @@ export async function handleDiscordInteraction(
         };
       }
 
-      let syntheticCmd = '!corps';
+      let syntheticCmd = '/corps';
 
       if (subName === 'search') {
         const name = getStringOpt(subOpts, 'name') ?? '';
-        syntheticCmd = `!corps "${escapeQuotedArg(name)}"`;
+        syntheticCmd = `/corps "${escapeQuotedArg(name)}"`;
       } else if (subName === 'select') {
         const ch = getStringOpt(subOpts, 'character');
-        syntheticCmd = ch ? `!corps "${escapeQuotedArg(ch)}" select` : '!corps select';
+        syntheticCmd = ch ? `/corps "${escapeQuotedArg(ch)}" select` : '/corps select';
       } else if (subName === 'sheet') {
         const ch = getStringOpt(subOpts, 'character');
-        syntheticCmd = ch ? `!corps "${escapeQuotedArg(ch)}" sheet` : '!corps sheet';
+        syntheticCmd = ch ? `/corps "${escapeQuotedArg(ch)}" sheet` : '/corps sheet';
       } else if (subName === 'roll') {
         const x = getIntOpt(subOpts, 'x') ?? 5;
         const stat = getStringOpt(subOpts, 'stat');
         const ch = getStringOpt(subOpts, 'character');
         if (stat) {
           syntheticCmd = ch
-            ? `!corps "${escapeQuotedArg(ch)}" roll ${x} "${escapeQuotedArg(stat)}"`
-            : `!corps roll ${x} "${escapeQuotedArg(stat)}"`;
+            ? `/corps "${escapeQuotedArg(ch)}" roll ${x} "${escapeQuotedArg(stat)}"`
+            : `/corps roll ${x} "${escapeQuotedArg(stat)}"`;
         } else {
-          syntheticCmd = `!corps roll ${x}`;
+          syntheticCmd = `/corps roll ${x}`;
         }
       } else if (subName === 'damage') {
         const dv = getIntOpt(subOpts, 'dv') ?? 0;
@@ -2078,8 +2560,8 @@ export async function handleDiscordInteraction(
         const ch = getStringOpt(subOpts, 'character');
         const specPart = special && special.toLowerCase() !== 'normal' ? ` ${special}` : '';
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" damage ${dv} ${type} ${loc}${specPart}`
-          : `!corps damage ${dv} ${type} ${loc}${specPart}`;
+          ? `/corps "${escapeQuotedArg(ch)}" damage ${dv} ${type} ${loc}${specPart}`
+          : `/corps damage ${dv} ${type} ${loc}${specPart}`;
       } else if (subName === 'inventory') {
         const rawAction = getStringOpt(subOpts, 'action') ?? 'find';
         const item = (getStringOpt(subOpts, 'item') ?? '').trim();
@@ -2089,8 +2571,8 @@ export async function handleDiscordInteraction(
         const countPart = count && count > 1 && action !== 'find' && action !== 'list' ? ` ${count}` : '';
         const itemPart = item ? ` ${item}` : '';
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" inventory ${action}${countPart}${itemPart}`
-          : `!corps inventory ${action}${countPart}${itemPart}`;
+          ? `/corps "${escapeQuotedArg(ch)}" inventory ${action}${countPart}${itemPart}`
+          : `/corps inventory ${action}${countPart}${itemPart}`;
       } else if (subName === 'forge') {
         const rawAction = getStringOpt(subOpts, 'action') ?? 'find';
         const item = (getStringOpt(subOpts, 'item') ?? '').trim();
@@ -2100,56 +2582,280 @@ export async function handleDiscordInteraction(
         const countPart = count && count > 1 && action !== 'find' && action !== 'list' ? ` ${count}` : '';
         const itemPart = item ? ` ${item}` : '';
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" forge ${action}${countPart}${itemPart}`
-          : `!corps forge ${action}${countPart}${itemPart}`;
+          ? `/corps "${escapeQuotedArg(ch)}" forge ${action}${countPart}${itemPart}`
+          : `/corps forge ${action}${countPart}${itemPart}`;
       } else if (subName === 'heal') {
-        const action = (getStringOpt(subOpts, 'action') ?? '').trim();
+        const preset = (getStringOpt(subOpts, 'preset') ?? '').trim();
+        const legacyAction = (getStringOpt(subOpts, 'action') ?? '').trim();
+        const amount = getIntOpt(subOpts, 'amount');
+        const healType = (getStringOpt(subOpts, 'type') ?? '').trim();
+        const loc = (getStringOpt(subOpts, 'location') ?? '').trim();
         const ch = getStringOpt(subOpts, 'character');
+        let tail = '';
+        if (typeof amount === 'number' && amount > 0) {
+          tail = [String(amount), healType, loc].filter(Boolean).join(' ');
+        } else if (preset && preset.toLowerCase() !== 'status') {
+          tail = preset;
+        } else if (legacyAction) {
+          tail = legacyAction;
+        }
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" heal${action ? ` ${action}` : ''}`
-          : `!corps heal${action ? ` ${action}` : ''}`;
+          ? `/corps "${escapeQuotedArg(ch)}" heal${tail ? ` ${tail}` : ''}`
+          : `/corps heal${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'exertion') {
-        const value = (getStringOpt(subOpts, 'value') ?? '').trim();
+        const action = (getStringOpt(subOpts, 'action') ?? '').trim();
+        const amount = getIntOpt(subOpts, 'amount');
+        const legacyVal = (getStringOpt(subOpts, 'value') ?? '').trim();
         const ch = getStringOpt(subOpts, 'character');
+        let tail = '';
+        if (action === 'reset') {
+          tail = 'reset';
+        } else if (action === 'set' && typeof amount === 'number') {
+          tail = `set ${amount}`;
+        } else if (action === 'add' && typeof amount === 'number') {
+          tail = `add ${Math.abs(amount)}`;
+        } else if (action === 'recover' && typeof amount === 'number') {
+          tail = `recover ${Math.abs(amount)}`;
+        } else if (!action && typeof amount === 'number') {
+          tail = String(amount);
+        } else if (action && action !== 'status') {
+          tail = action;
+        } else if (legacyVal) {
+          tail = legacyVal;
+        }
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" exertion${value ? ` ${value}` : ''}`
-          : `!corps exertion${value ? ` ${value}` : ''}`;
+          ? `/corps "${escapeQuotedArg(ch)}" exertion${tail ? ` ${tail}` : ''}`
+          : `/corps exertion${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'broken') {
         const loc = (getStringOpt(subOpts, 'location') ?? '').trim();
         const mode = (getStringOpt(subOpts, 'mode') ?? '').trim();
         const ch = getStringOpt(subOpts, 'character');
         const tail = [loc, mode].filter(Boolean).join(' ');
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" broken${tail ? ` ${tail}` : ''}`
-          : `!corps broken${tail ? ` ${tail}` : ''}`;
+          ? `/corps "${escapeQuotedArg(ch)}" broken${tail ? ` ${tail}` : ''}`
+          : `/corps broken${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'stats') {
         const ch = getStringOpt(subOpts, 'character');
-        syntheticCmd = ch ? `!corps "${escapeQuotedArg(ch)}" stats` : '!corps stats';
+        syntheticCmd = ch ? `/corps "${escapeQuotedArg(ch)}" stats` : '/corps stats';
       } else if (subName === 'init') {
         const skill = (getStringOpt(subOpts, 'skill') ?? '').trim();
         const wpnMod = getIntOpt(subOpts, 'weapon_mod');
-        const heldOpt = (subOpts ?? []).find((o) => o.name === 'held');
-        const held = heldOpt && heldOpt.value === true;
+        const unready = getBoolOpt(subOpts, 'unready');
+        const held = getBoolOpt(subOpts, 'held');
+        const arc = (getStringOpt(subOpts, 'arc') ?? '').trim();
         const ch = getStringOpt(subOpts, 'character');
         const parts: string[] = [];
         if (skill) parts.push(`"${escapeQuotedArg(skill)}"`);
         if (typeof wpnMod === 'number' && wpnMod !== 0) parts.push(`wpn ${wpnMod}`);
+        if (unready) parts.push('unready');
         if (held) parts.push('held');
+        if (arc && arc !== 'front') parts.push(arc);
         const tail = parts.join(' ');
         syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" init${tail ? ` ${tail}` : ''}`
-          : `!corps init${tail ? ` ${tail}` : ''}`;
+          ? `/corps "${escapeQuotedArg(ch)}" init${tail ? ` ${tail}` : ''}`
+          : `/corps init${tail ? ` ${tail}` : ''}`;
       } else if (subName === 'combat') {
-        const action = (getStringOpt(subOpts, 'action') ?? 'status').trim();
-        const detail = (getStringOpt(subOpts, 'detail') ?? '').trim();
-        const ch = getStringOpt(subOpts, 'character');
-        const tail = [action, detail].filter(Boolean).join(' ');
-        syntheticCmd = ch
-          ? `!corps "${escapeQuotedArg(ch)}" combat ${tail}`
-          : `!corps combat ${tail}`;
+        const botToken = (process.env.DISCORD_BOT_TOKEN || '').trim();
+        const roster = discordUserId
+          ? await loadCharactersForDiscordUser(discordUserId)
+          : { linked: false, characters: [], builds: [], linkKey: undefined };
+        const userChars = roster.characters;
+
+        // Subcommand group (type 2): sub.options[0] is the nested combat subcommand!
+        const nested = sub?.type === 2 ? sub.options?.[0] : undefined;
+        const cSub = (nested?.name || getStringOpt(subOpts, 'action') || 'status').toLowerCase();
+        const cOpts = nested?.options ?? subOpts;
+        const chName = getStringOpt(cOpts, 'character');
+
+        let resolvedChar: SyncedDiscordCharacter | null = null;
+        if (chName) {
+          const matches = findCharactersCaseSensitive(userChars, chName);
+          if (matches.length === 0) {
+            return {
+              payload: {
+                type: 4,
+                data: buildInteractionDataFromReply(noCharMatchReply(chName), { ephemeral: true }),
+              },
+              fileAttachment: null,
+            };
+          }
+          resolvedChar = matches[0];
+        } else {
+          resolvedChar = findChannelDefaultInRoster(channelId, discordUserId, userChars);
+        }
+
+        let combatReply: DiscordBotReply;
+        if (cSub === 'start') {
+          combatReply = executeDiscordCombatStart({
+            channelId,
+            discordUserId,
+            linkKey: roster.linkKey,
+            char: resolvedChar,
+            scope: getStringOpt(cOpts, 'scope'),
+            partyCode: getStringOpt(cOpts, 'party_code'),
+          });
+        } else if (cSub === 'single' || cSub === 'combo') {
+          const actionsText =
+            (cSub === 'single' ? getStringOpt(cOpts, 'action') : getStringOpt(cOpts, 'actions')) ??
+            'Punch';
+          const extraTypeRaw = getStringOpt(cOpts, 'extra_type');
+          combatReply = await executeDiscordCombatSequence({
+            channelId,
+            discordUserId,
+            linkKey: roster.linkKey,
+            botToken,
+            char: resolvedChar,
+            actions: actionsText,
+            combination: cSub === 'combo' ? getBoolOpt(cOpts, 'combination') : false,
+            targetQuery: getStringOpt(cOpts, 'target'),
+            hitLocation: getStringOpt(cOpts, 'location'),
+            extraDiff: getIntOpt(cOpts, 'extra_diff'),
+            extraType: extraTypeRaw === 'lethal' ? 'lethal' : extraTypeRaw === 'non_lethal' ? 'non_lethal' : undefined,
+            hitModOverride: getIntOpt(cOpts, 'hit_mod'),
+            endTurn: getBoolOpt(cOpts, 'end_turn'),
+          });
+        } else if (cSub === 'defense') {
+          const mode = (getStringOpt(cOpts, 'mode') || 'dodge').toLowerCase();
+          const detail = (getStringOpt(cOpts, 'detail') || '').trim();
+          const count = getIntOpt(cOpts, 'count');
+          const endTurn = getBoolOpt(cOpts, 'end_turn');
+          if (mode === 'ki') {
+            const detailLower = detail.toLowerCase();
+            if (detailLower === 'reset' || detailLower === 'off' || detailLower === '0') {
+              combatReply = await executeDiscordCombatCommand({
+                channelId,
+                discordUserId,
+                linkKey: roster.linkKey,
+                botToken,
+                char: resolvedChar,
+                args: 'ki reset',
+              });
+            } else {
+              combatReply = await executeDiscordCombatSequence({
+                channelId,
+                discordUserId,
+                linkKey: roster.linkKey,
+                botToken,
+                char: resolvedChar,
+                actions: `Gather Ki x${Math.max(1, Math.min(12, count ?? 1))}`,
+                endTurn,
+                skipPopup: true,
+              });
+            }
+          } else if (mode === 'called_block') {
+            combatReply = await executeDiscordCombatSequence({
+              channelId,
+              discordUserId,
+              linkKey: roster.linkKey,
+              botToken,
+              char: resolvedChar,
+              actions: `Called Block ${detail || 'torso'}`,
+              endTurn,
+              skipPopup: true,
+            });
+          } else if (
+            !detail &&
+            (mode === 'dodge' ||
+              mode === 'martial_dodge' ||
+              mode === 'retreat' ||
+              mode === 'block' ||
+              mode === 'parry' ||
+              mode === 'hold' ||
+              mode === 'aim')
+          ) {
+            const labelMap: Record<string, string> = {
+              dodge: 'Dodge',
+              martial_dodge: 'Martial Dodge',
+              retreat: 'Retreat',
+              block: 'Block',
+              parry: 'Parry',
+              hold: 'Hold',
+              aim: 'Aim',
+            };
+            combatReply = await executeDiscordCombatSequence({
+              channelId,
+              discordUserId,
+              linkKey: roster.linkKey,
+              botToken,
+              char: resolvedChar,
+              actions: labelMap[mode] || mode,
+              endTurn,
+              skipPopup: true,
+            });
+          } else {
+            const argsStr =
+              mode === 'martial_dodge'
+                ? `dodge martial ${detail}`.trim()
+                : `${mode} ${detail}`.trim();
+            combatReply = await executeDiscordCombatCommand({
+              channelId,
+              discordUserId,
+              linkKey: roster.linkKey,
+              botToken,
+              char: resolvedChar,
+              args: argsStr,
+            });
+          }
+        } else if (cSub === 'add') {
+          const npcName = (getStringOpt(cOpts, 'name') || 'NPC').trim();
+          const skill = getIntOpt(cOpts, 'skill') ?? 5;
+          const role = getStringOpt(cOpts, 'role') || 'enemy';
+          const soak = getIntOpt(cOpts, 'armor_soak');
+          const bt = getIntOpt(cOpts, 'armor_bt');
+          const sizeMod = getIntOpt(cOpts, 'size_mod');
+          const hidden = getBoolOpt(cOpts, 'hidden');
+          const flags = [
+            role,
+            typeof soak === 'number' && soak > 0 ? `soak ${soak}` : '',
+            typeof bt === 'number' && bt > 0 ? `bt ${bt}` : '',
+            typeof sizeMod === 'number' && sizeMod !== 0 ? `size ${sizeMod}` : '',
+            hidden ? 'hidden' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          combatReply = await executeDiscordCombatCommand({
+            channelId,
+            discordUserId,
+            linkKey: roster.linkKey,
+            botToken,
+            char: resolvedChar,
+            args: `add "${escapeQuotedArg(npcName)}" ${skill} ${flags}`.trim(),
+          });
+        } else if (cSub === 'private') {
+          const mode = (getStringOpt(cOpts, 'mode') || '').trim();
+          combatReply = await executeDiscordCombatCommand({
+            channelId,
+            discordUserId,
+            linkKey: roster.linkKey,
+            botToken,
+            char: resolvedChar,
+            args: mode ? `private ${mode}` : 'private',
+          });
+        } else {
+          const detail = (getStringOpt(cOpts, 'detail') ?? '').trim();
+          combatReply = await executeDiscordCombatCommand({
+            channelId,
+            discordUserId,
+            linkKey: roster.linkKey,
+            botToken,
+            char: resolvedChar,
+            args: [cSub, detail].filter(Boolean).join(' '),
+          });
+        }
+
+        return {
+          payload: {
+            type: 4,
+            data: buildInteractionDataFromReply(combatReply, {
+              ephemeral: Boolean(combatReply.ephemeral),
+            }),
+          },
+          fileAttachment: null,
+        };
       } else if (subName === 'cmd') {
         const text = (getStringOpt(subOpts, 'text') || '').trim();
-        syntheticCmd = /^!(?:corps|co)(?:\s|$)/i.test(text) ? text : `!corps ${text}`;
+        const cleaned = text.replace(/^[!/](?:corps|co)(?:\s+|$)/i, '');
+        syntheticCmd = cleaned ? `/corps ${cleaned}` : '/corps help';
       }
 
       const reply = await handleDiscordBotMessage({
@@ -2162,7 +2868,7 @@ export async function handleDiscordInteraction(
         return {
           payload: {
             type: 4,
-            data: { flags: 64, content: 'Could not parse command. Try `/corps link`, `/corps roll`, or `/corps sheet`.' },
+            data: { flags: 64, content: 'Could not parse command. Try `/corps help`, `/corps link`, `/corps roll`, or `/corps sheet`.' },
           },
           fileAttachment: null,
         };
@@ -2171,10 +2877,9 @@ export async function handleDiscordInteraction(
       return {
         payload: {
           type: 4,
-          data: buildInteractionDataFromReply(
-            reply,
-            Boolean((reply as { ephemeral?: boolean }).ephemeral)
-          ),
+          data: buildInteractionDataFromReply(reply, {
+            ephemeral: Boolean(reply.ephemeral),
+          }),
         },
         fileAttachment: reply.fileAttachment ?? null,
       };
