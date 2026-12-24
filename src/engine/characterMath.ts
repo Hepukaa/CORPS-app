@@ -4666,12 +4666,11 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const jogMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.5, 1);
   const walkMs = maxRunMs <= 0 ? 0 : r(maxRunMs * 0.25, 2);
 
-  // CORPS Carrying & Lift/Push Capacities (pp. 83, 92–93)
+  // CORPS Carrying & Lift/Push Capacities (pp. 5, 83, 92–93)
   // Support granular Lifting STR, Arm-Only Lifting STR, and Leg-Only Lifting STR attachments
   const liftStr = Math.max(1, Math.round(str + (derived.traitMods?.STR_lift?.total ?? 0)));
   const armLiftStr = Math.max(1, Math.round(liftStr + (derived.traitMods?.STR_lift_arms?.total ?? 0)));
   const legLiftStr = Math.max(1, Math.round(liftStr + (derived.traitMods?.STR_lift_legs?.total ?? 0)));
-  const legStrApt = Math.floor((legLiftStr + 2) / 4);
 
   const fullLoadKg = liftStr * liftStr;
   const unencumberedKg = Math.round(fullLoadKg * 0.25);
@@ -4689,13 +4688,31 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
   const legPush2LegKg = r(legMaxCapKg * 4, 2);
   const legPush1LegKg = r(legMaxCapKg * 2, 2);
 
-  // CORPS Jumping (p. 92–93):
-  // standingHoriz = 2 * legStrApt m
-  // runningHoriz = standingHoriz + (maxMove / 2) m
-  // standingVert = standingHoriz / 4 m (4m horiz sacrificed per 1m up)
-  // runningVert = runningHoriz / 4 m (rounded to nearest 2 decimals, e.g. 8.5 / 4 = 2.125 -> 2.13)
-  const standingHorizJumpM = r(2 * legStrApt, 2);
-  const runningHorizJumpM = r(standingHorizJumpM + maxRunMs / 2, 2);
+  // CORPS Jumping (p. 92):
+  // - Standing horizontal = 2 × (effective Jump STR / 4) = effective Jump STR / 2 m
+  //   ("twice their STR Aptitude in meters, which may keep fractions if necessary")
+  // - Running jump adds 1m per 2m/s of movement (+ maxRunMs / 2)
+  // - Jumping up subtracts 4m horizontally per 1m vertical (Vert = Horiz / 4)
+  // - Overweight (already included in encumbrancePenalty) & encumbrance penalize effective STR;
+  //   underweight adds +1 effective STR per 10% below normal body weight (pp. 22, 92).
+  // - Also includes STR_legs ("Legs / Kicks & Jumping"), exertion, lame, and leg/body injuries.
+  const jumpLegBonus = r(Number(derived.traitMods?.STR_legs?.total ?? 0), 2);
+  const underweightJumpBonus =
+    !ch.weightDetachedFromStr && (derived.weightPctVsAvg ?? 0) < 0
+      ? Math.floor(Math.abs(derived.weightPctVsAvg) / 10)
+      : 0;
+  const rawJumpStr =
+    str +
+    jumpLegBonus +
+    underweightJumpBonus -
+    encSpeedDrop -
+    derived.exertionPenalty -
+    lamePenalty -
+    injuryMovePenalty;
+  const jumpStr = isOverMaxLift ? 0 : Math.max(0, r(rawJumpStr, 2));
+  const jumpStrApt = r(jumpStr / 4, 2);
+  const standingHorizJumpM = r(jumpStr / 2, 2);
+  const runningHorizJumpM = isOverMaxLift ? 0 : r(standingHorizJumpM + maxRunMs / 2, 2);
   const standingVertJumpM = r(standingHorizJumpM / 4, 2);
   const runningVertJumpM = r(runningHorizJumpM / 4, 2);
 
@@ -4763,6 +4780,10 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     armPushPress1ArmKg,
     legPush2LegKg,
     legPush1LegKg,
+    jumpStr,
+    jumpStrApt,
+    jumpLegBonus,
+    underweightJumpBonus,
     standingHorizJumpM,
     runningHorizJumpM,
     standingVertJumpM,

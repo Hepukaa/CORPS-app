@@ -5585,13 +5585,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         {physLimits.legPush2LegKg.toLocaleString()} / {physLimits.legPush1LegKg.toLocaleString()} kg
                       </strong>
                     </div>
-                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Stand Horiz = 2×STR Apt, Stand Vert = Stand Horiz ÷ 4">
+                    <div
+                      className="flex justify-between gap-1.5"
+                      title={`CORPS p. 92: Stand Horiz = 2 × fractional STR Apt (Eff Jump STR ${physLimits.jumpStr} ÷ 4 = ${physLimits.jumpStrApt}, ×2 = ${physLimits.standingHorizJumpM} m); Stand Vert = H ÷ 4 (4m horiz per 1m up). Includes Legs/Jumping trait${physLimits.jumpLegBonus !== 0 ? ` (${physLimits.jumpLegBonus > 0 ? '+' : ''}${physLimits.jumpLegBonus})` : ''}, underweight${physLimits.underweightJumpBonus > 0 ? ` (+${physLimits.underweightJumpBonus})` : ''}, encumbrance/overweight, exertion, and leg/body injuries.`}
+                    >
                       <span className="text-[var(--ink-muted)] font-sans">Jump, Stand (H / V)</span>
                       <strong className="text-[var(--ink-main)]">
                         {physLimits.standingHorizJumpM} / {physLimits.standingVertJumpM} m
                       </strong>
                     </div>
-                    <div className="flex justify-between gap-1.5" title="CORPS pp. 92–93: Run Horiz = Stand Horiz + MaxMove÷2, Run Vert = Run Horiz ÷ 4 (rounded to nearest 0.01 m)">
+                    <div
+                      className="flex justify-between gap-1.5"
+                      title={`CORPS p. 92: Run Horiz = Stand Horiz (${physLimits.standingHorizJumpM} m) + MaxMove÷2 (${physLimits.maxRunMs}÷2 m); Run Vert = Run Horiz ÷ 4. Jumping down adds +1m horiz per 1m dropped (up to Move).`}
+                    >
                       <span className="text-[var(--ink-muted)] font-sans">Jump, Run (H / V)</span>
                       <strong className="text-[var(--ink-main)]">
                         {physLimits.runningHorizJumpM} / {physLimits.runningVertJumpM} m

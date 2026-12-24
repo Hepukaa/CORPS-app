@@ -554,7 +554,9 @@ export const ReferenceCompendiumPanel: React.FC<ReferenceCompendiumPanelProps> =
                   <div>Stand: {limits.standingHorizJumpM}m H / {limits.standingVertJumpM}m V</div>
                   <div>Run: {limits.runningHorizJumpM}m H / {limits.runningVertJumpM}m V</div>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)]">STR Apt ({limits.strApt})×2 · +MaxMove/2 · Vert = H÷4</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  Eff Jump STR {limits.jumpStr} (Apt {limits.jumpStrApt}×2) · +Move/2 · Vert = H÷4
+                </div>
               </div>
               <div className="p-2 bg-[var(--bg-well)] border border-[var(--border-line)]">
                 <div className="text-[11px] text-[var(--ink-muted)]">Normal Carry (+2 / +0)</div>
