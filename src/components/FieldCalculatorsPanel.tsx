@@ -82,6 +82,7 @@ export interface FieldCalcInputs {
   envWet: boolean;
   envArmorCovOverride: 'auto' | 'none' | 'torso' | 'partial' | 'full';
   envWinterClothing: boolean;
+  envWinterMode?: 'auto' | 'off' | 'on';
   envWinterTl: number;
   envWinterTlOverride?: number | null;
   envWinterBtOverride?: number | null;
@@ -157,6 +158,7 @@ export function makeDefaultFieldCalcInputs(): FieldCalcInputs {
     envWet: false,
     envArmorCovOverride: 'auto',
     envWinterClothing: false,
+    envWinterMode: 'auto',
     envWinterTl: 10,
     envWinterTlOverride: null,
     envWinterBtOverride: null,
@@ -341,8 +343,8 @@ export function computeAllFieldCalcs(
   }
 
   // Separate non-winter armor from winter clothing so winter coats are NEVER double-counted!
-  // Selecting Armor Cov: "None (×0)" clears both worn armor AND auto-detected winter coat warmth
-  // (manual "Winter Insulation" checkbox can still be ticked independently).
+  // Winter mode: 'auto' follows equipped gear, 'off' disables winter insulation (treats worn coats as regular non-insulated B.T.),
+  // and 'on' forces custom winter insulation (with editable Winter B.T. & TL).
   const isOverrideNone = inp.envArmorCovOverride === 'none';
   const manualOverrideTier: 'torso' | 'partial' | 'full' | null =
     inp.envArmorCovOverride === 'torso' ||
@@ -351,27 +353,38 @@ export function computeAllFieldCalcs(
       ? inp.envArmorCovOverride
       : null;
 
+  const winterMode: 'auto' | 'off' | 'on' =
+    inp.envWinterMode ?? (inp.envWinterClothing ? 'on' : 'auto');
+  const isWinterForcedOff = winterMode === 'off';
+  const isWinterForcedOn = winterMode === 'on';
+
   const autoNonWinterTier = wornCov ? wornCov.nonWinterArmorTier : 'none';
   const autoNonWinterBt = wornCov ? wornCov.nonWinterArmorBt : 0;
-  const autoWinterTier = wornCov ? wornCov.winterCoverageTier : detectedWinter ? 'partial' : 'none';
+  const autoAllArmorTier = wornCov ? wornCov.armorCoverageTier : autoCov;
+  const autoAllArmorBt = wornCov && wornCov.weightedArmorBt > 0 ? wornCov.weightedArmorBt : maxArmorBt;
+  const autoWinterTier = wornCov ? wornCov.winterCoverageTier : detectedWinter ? 'torso' : 'none';
   const autoWinterBt = wornCov && wornCov.winterBt > 0 ? wornCov.winterBt : 1;
+
+  // When winter insulation is explicitly switched Off, any equipped winter coat behaves as a non-insulated garment of the same B.T. (CORPS p. 83)
+  const baseArmorTier = isWinterForcedOff ? autoAllArmorTier : autoNonWinterTier;
+  const baseArmorBt = isWinterForcedOff ? autoAllArmorBt : autoNonWinterBt;
 
   const effectiveArmorCoverage: 'none' | 'torso' | 'partial' | 'full' = isOverrideNone
     ? 'none'
     : manualOverrideTier
-      ? autoNonWinterBt > 0
+      ? baseArmorBt > 0
         ? manualOverrideTier
-        : !detectedWinter && !inp.envWinterClothing && maxArmorBt > 0
+        : !detectedWinter && !isWinterForcedOn && maxArmorBt > 0
           ? manualOverrideTier
           : 'none'
-      : autoNonWinterTier;
+      : baseArmorTier;
 
   const effectiveArmorBt =
     effectiveArmorCoverage === 'none'
       ? 0
-      : autoNonWinterBt > 0
-        ? autoNonWinterBt
-        : !detectedWinter && !inp.envWinterClothing
+      : baseArmorBt > 0
+        ? baseArmorBt
+        : !detectedWinter && !isWinterForcedOn
           ? maxArmorBt
           : 0;
 
@@ -385,10 +398,11 @@ export function computeAllFieldCalcs(
     Number.isFinite(inp.envWinterBtOverride) &&
     inp.envWinterBtOverride > 0;
   // Selecting None (×0) strictly zeros out worn coverage (both armor & winter) so ×0 always yields +0°C.
-  const effectiveWinterClothing = !isOverrideNone && (inp.envWinterClothing || detectedWinter);
+  const effectiveWinterClothing =
+    !isOverrideNone && !isWinterForcedOff && (isWinterForcedOn || detectedWinter);
   const effectiveWinterTl = hasWinterTlOverride
     ? inp.envWinterTlOverride!
-    : inp.envWinterClothing
+    : isWinterForcedOn
       ? inp.envWinterTl
       : autoWinterTl;
   const effectiveWinterCoverage: 'none' | 'torso' | 'partial' | 'full' = !effectiveWinterClothing
@@ -401,7 +415,7 @@ export function computeAllFieldCalcs(
   const defaultWinterBt = detectedWinter ? autoWinterBt : 1;
   const effectiveWinterBt = !effectiveWinterClothing
     ? 0
-    : hasWinterBtOverride && inp.envWinterClothing
+    : hasWinterBtOverride && isWinterForcedOn
       ? inp.envWinterBtOverride!
       : defaultWinterBt;
 
@@ -523,6 +537,8 @@ export function computeAllFieldCalcs(
     shotResult,
     fallResult,
     tempResult,
+    winterMode,
+    detectedWinter,
     autoWinterTl,
     effectiveWinterTl,
     defaultWinterBt,
@@ -728,6 +744,8 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
     shotResult,
     fallResult,
     tempResult,
+    winterMode,
+    detectedWinter,
     autoWinterTl,
     effectiveWinterTl,
     defaultWinterBt,
@@ -1363,6 +1381,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                       ? 'auto'
                       : prev.envArmorCovOverride,
                   envWinterClothing: pr.winterClothing,
+                  envWinterMode: pr.winterClothing ? 'on' : 'auto',
                   envWinterTl: prev.envWinterTlOverride ?? Math.max(1, Number(character.campaignTl) || pr.winterTl),
                   envWinterBtOverride: pr.winterClothing ? prev.envWinterBtOverride : null,
                 }))
@@ -1415,24 +1434,28 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <input type="checkbox" checked={inputs.envWet} onChange={(e) => set('envWet', e.target.checked)} className="accent-[var(--accent)]" />
             <span>Wet (Wind ×3)</span>
           </label>
-          <label className="flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={inputs.envWinterClothing}
+          <label className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[var(--ink-muted)]">Winter Insulation</span>
+            <select
+              value={winterMode}
               onChange={(e) => {
-                const checked = e.target.checked;
+                const nextMode = e.target.value as 'auto' | 'off' | 'on';
                 setInputs((prev) => ({
                   ...prev,
-                  envWinterClothing: checked,
+                  envWinterMode: nextMode,
+                  envWinterClothing: nextMode === 'on',
                   envWinterTl: prev.envWinterTlOverride ?? autoWinterTl,
-                  envWinterBtOverride: checked ? prev.envWinterBtOverride ?? defaultWinterBt : null,
+                  envWinterBtOverride: nextMode === 'on' ? prev.envWinterBtOverride ?? defaultWinterBt : null,
                 }));
               }}
-              className="accent-[var(--accent)]"
-            />
-            <span>Winter Insulation (Override)</span>
+              className="px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-xs text-[var(--ink-main)]"
+            >
+              <option value="auto">Auto ({detectedWinter ? 'Equipped' : 'None'})</option>
+              <option value="off">Off (Non-Insulated)</option>
+              <option value="on">On (Custom)</option>
+            </select>
           </label>
-          {inputs.envWinterClothing && (
+          {winterMode === 'on' && (
             <label className="flex items-center gap-1">
               <span className="text-[11px] text-[var(--ink-muted)]">Winter B.T.</span>
               <CompactNumInput
@@ -1451,40 +1474,42 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               />
             </label>
           )}
-          <label className="flex items-center gap-1">
-            <span className="text-[11px] text-[var(--ink-muted)]">Winter TL</span>
-            <CompactNumInput
-              ariaLabel="Winter clothing tech level"
-              min={1}
-              max={19}
-              value={effectiveWinterTl}
-              onChange={(v) => {
-                const nextTl = Math.max(1, Math.min(19, Math.round(v) || 1));
-                setInputs((prev) => ({
-                  ...prev,
-                  envWinterTl: nextTl,
-                  envWinterTlOverride: nextTl,
-                }));
-              }}
-              className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
-            />
-            {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl && (
-              <button
-                type="button"
-                onClick={() =>
+          {winterMode !== 'off' && (
+            <label className="flex items-center gap-1">
+              <span className="text-[11px] text-[var(--ink-muted)]">Winter TL</span>
+              <CompactNumInput
+                ariaLabel="Winter clothing tech level"
+                min={1}
+                max={19}
+                value={effectiveWinterTl}
+                onChange={(v) => {
+                  const nextTl = Math.max(1, Math.min(19, Math.round(v) || 1));
                   setInputs((prev) => ({
                     ...prev,
-                    envWinterTl: autoWinterTl,
-                    envWinterTlOverride: null,
-                  }))
-                }
-                title={`Reset to sheet/gear TL (${autoWinterTl})`}
-                className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
-              >
-                Auto (TL {autoWinterTl})
-              </button>
-            )}
-          </label>
+                    envWinterTl: nextTl,
+                    envWinterTlOverride: nextTl,
+                  }));
+                }}
+                className="w-12 px-1 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-xs text-[var(--ink-main)]"
+              />
+              {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInputs((prev) => ({
+                      ...prev,
+                      envWinterTl: autoWinterTl,
+                      envWinterTlOverride: null,
+                    }))
+                  }
+                  title={`Reset to sheet/gear TL (${autoWinterTl})`}
+                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Auto (TL {autoWinterTl})
+                </button>
+              )}
+            </label>
+          )}
         </div>
 
         <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] space-y-1">
@@ -1506,9 +1531,11 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
             <div className="text-[10px] text-[var(--accent-sec)]">
               Auto-equipped gear: {detectedGearTags.slice(0, 4).join(' · ')}
               {detectedSealed ? ' · Sealed Suit' : ''}
-              {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl
-                ? ` · Using TL ${effectiveWinterTl}`
-                : ''}
+              {winterMode === 'off' && inputs.envArmorCovOverride !== 'none'
+                ? ' · Winter insulation OFF (counted as regular B.T.)'
+                : inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl
+                  ? ` · Using TL ${effectiveWinterTl}`
+                  : ''}
               {inputs.envMedium === 'water' && !detectedSealed && inputs.envArmorCovOverride !== 'none'
                 ? ' (soaked in water)'
                 : ''}
