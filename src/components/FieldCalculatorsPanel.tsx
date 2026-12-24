@@ -34,6 +34,8 @@ import {
   calcTrainingAndAdvancement,
   corpsRollTarget,
   getCharacterSkillOptions,
+  getItemCoveredLimbs,
+  isItemEffectivelyStowed,
   isWinterClothingItem,
   parseBaseDvFromSummary,
   resolveItemTechLevel,
@@ -282,8 +284,9 @@ export function computeAllFieldCalcs(
 
   // Auto-detect worn/carried armor, winter clothing, civilian clothing, blankets, and climate suits
   const campaignTl = Math.max(1, Number(character.campaignTl) || 10);
-  const activeGear = (character.equipment || []).filter(
-    (it) => it.equipped && it.readiness !== 'stowed' && it.slot !== 'stowed' && !it.containerId
+  const allEquip = character.equipment || [];
+  const activeGear = allEquip.filter(
+    (it) => !isItemEffectivelyStowed(it, allEquip) && !it.containerId && !it.isShield
   );
   let detectedWinter = false;
   let detectedWinterTl = 0;
@@ -295,6 +298,10 @@ export function computeAllFieldCalcs(
   for (const it of activeGear) {
     const nm = `${it.name || ''} ${it.notes || ''}`.toLowerCase();
     const isWinterItem = isWinterClothingItem(it);
+    const coveredLimbs = getItemCoveredLimbs(it);
+    const locMaxBt = it.locArmor
+      ? Object.values(it.locArmor).reduce((mx, z) => Math.max(mx, Number(z?.bt) || 0), 0)
+      : 0;
     const hasArmorProtection =
       (Number(it.bt) || 0) > 0 ||
       (Number(it.soak) || 0) > 0 ||
@@ -304,12 +311,19 @@ export function computeAllFieldCalcs(
       (Boolean(it.clothingLayer) || /\b(blanket|sleeping bag|thermal underwear|heavy clothes)\b/.test(nm));
 
     if (isWinterItem) {
-      detectedWinter = true;
-      const itemTl = resolveItemTechLevel(it, campaignTl);
-      detectedWinterTl = Math.max(detectedWinterTl, itemTl);
-      const itemBt = Math.max(1, Number(it.bt) || 0);
-      detectedGearTags.push(`${it.name} (Winter TL${itemTl} · B.T. ${itemBt})`);
-    } else if (typeof it.thermalShiftC === 'number' && Number.isFinite(it.thermalShiftC) && it.thermalShiftC !== 0) {
+      if (coveredLimbs.length > 0) {
+        detectedWinter = true;
+        const itemTl = resolveItemTechLevel(it, campaignTl);
+        detectedWinterTl = Math.max(detectedWinterTl, itemTl);
+        const itemBt = Math.max(1, locMaxBt || Number(it.bt) || 0);
+        detectedGearTags.push(`${it.name} (Winter TL${itemTl} · B.T. ${itemBt})`);
+      }
+    } else if (
+      typeof it.thermalShiftC === 'number' &&
+      Number.isFinite(it.thermalShiftC) &&
+      it.thermalShiftC !== 0 &&
+      (!hasArmorProtection || it.thermalShiftC < 0)
+    ) {
       detectedClothingWarmthC += it.thermalShiftC;
       detectedGearTags.push(`${it.name} (${it.thermalShiftC > 0 ? '+' : ''}${it.thermalShiftC}°C)`);
     } else if (isUnarmoredCloth) {
@@ -1344,8 +1358,13 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                   envMedium: pr.medium,
                   envWindMs: pr.windMs,
                   envWet: pr.wet,
+                  envArmorCovOverride:
+                    pr.winterClothing && prev.envArmorCovOverride === 'none'
+                      ? 'auto'
+                      : prev.envArmorCovOverride,
                   envWinterClothing: pr.winterClothing,
-                  envWinterTl: Math.max(1, Number(character.campaignTl) || pr.winterTl),
+                  envWinterTl: prev.envWinterTlOverride ?? Math.max(1, Number(character.campaignTl) || pr.winterTl),
+                  envWinterBtOverride: pr.winterClothing ? prev.envWinterBtOverride : null,
                 }))
               }
               className="px-1.5 py-0.5 text-[11px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
@@ -1477,7 +1496,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
                 ? ` (B.T. ${effectiveArmorBt} ×${effectiveArmorCoverage === 'full' ? 3 : effectiveArmorCoverage === 'partial' ? 2 : 1})`
                 : ''}
               {tempResult.winterBonusC > 0
-                ? ` · Winter +${tempResult.winterBonusC}°C (B.T. ${effectiveWinterBt} ×${effectiveWinterCoverage === 'full' ? 3 : effectiveWinterCoverage === 'partial' ? 2 : 1} × TL${effectiveWinterTl}/2)`
+                ? ` · Winter +${tempResult.winterBonusC}°C (B.T. ${effectiveWinterBt} ×${effectiveWinterCoverage === 'full' ? 3 : effectiveWinterCoverage === 'partial' ? 2 : 1} × ${effectiveWinterTl < 2 ? `1 min, TL${effectiveWinterTl}` : `TL${effectiveWinterTl}/2`})`
                 : ''}
               {tempResult.clothingWarmthC !== 0 ? ` · Cloth ${signed(tempResult.clothingWarmthC)}°C` : ''}
               {tempResult.climateShiftC !== 0 ? ` · Climate ${signed(tempResult.climateShiftC)}°C` : ''}
@@ -1490,6 +1509,9 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
               {inputs.envWinterTlOverride != null && inputs.envWinterTlOverride !== autoWinterTl
                 ? ` · Using TL ${effectiveWinterTl}`
                 : ''}
+              {inputs.envMedium === 'water' && !detectedSealed && inputs.envArmorCovOverride !== 'none'
+                ? ' (soaked in water)'
+                : ''}
               {inputs.envArmorCovOverride === 'none' ? ' (ignored: None ×0)' : ''}
             </div>
           )}
@@ -1498,7 +1520,13 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
         {/* Hunger / Thirst / Sleep Mini-Tracker (CORPS pp. 93-94) */}
         <div className="border-t border-[var(--border-line)] pt-2 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="font-bold text-[var(--ink-main)]">Hunger, Thirst &amp; Sleep (HLT {derived.effectiveAttrs.HLT})</span>
+            <span className="font-bold text-[var(--ink-main)]">
+              Hunger, Thirst &amp; Sleep (HLT {derived.effectiveAttrs.HLT}
+              {derived.exertionBaseHlt !== derived.effectiveAttrs.HLT
+                ? ` · Exertion HLT ${derived.exertionBaseHlt}, ${derived.exertionMax} pts`
+                : ''}
+              )
+            </span>
             <div className="flex items-center gap-2">
               <label className="flex items-center gap-1 cursor-pointer">
                 <input type="checkbox" checked={inputs.htsResting} onChange={(e) => set('htsResting', e.target.checked)} className="accent-[var(--accent)]" />
