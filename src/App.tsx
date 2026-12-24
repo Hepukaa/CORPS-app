@@ -3046,7 +3046,71 @@ function WorkbenchApp() {
 
     pullPendingDiscordUpdatesRef.current = pullPendingDiscordUpdates;
     void pullPendingDiscordUpdates();
-    const interval = window.setInterval(() => void pullPendingDiscordUpdates(), 3_000);
+
+    // Real-time SSE push stream (<100ms updates when Discord commands or combat run)
+    let streamConnected = false;
+    let streamAbort: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectDelayMs = 1_500;
+
+    const connectStream = async () => {
+      if (cancelled) return;
+      try {
+        const cfg = await loadUserDiscordConfig(user.uid);
+        if (!cfg || cancelled) return;
+        const idToken = await user.getIdToken().catch(() => '');
+        if (!idToken || cancelled) return;
+
+        streamAbort = new AbortController();
+        const params = new URLSearchParams({
+          discordId: cfg.discordId,
+          linkKey: cfg.linkKey,
+        });
+        const resp = await fetch(`/api/discord/stream?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+          signal: streamAbort.signal,
+        });
+        if (!resp.ok || !resp.body || cancelled) {
+          throw new Error(`Stream ${resp.status}`);
+        }
+        streamConnected = true;
+        reconnectDelayMs = 1_500;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!cancelled) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const chunks = buffer.split('\n\n');
+          buffer = chunks.pop() || '';
+          for (const chunk of chunks) {
+            if (chunk.includes('"type":"update"')) {
+              void pullPendingDiscordUpdates();
+            }
+          }
+        }
+      } catch {
+        // fallback poll handles brief drops
+      } finally {
+        streamConnected = false;
+        if (!cancelled) {
+          const delay = reconnectDelayMs;
+          reconnectDelayMs = Math.min(15_000, Math.round(reconnectDelayMs * 1.6));
+          reconnectTimer = window.setTimeout(() => void connectStream(), delay);
+        }
+      }
+    };
+    void connectStream();
+
+    // Safety-net fallback poll (12s when SSE stream is active, 3s if disconnected)
+    let pollTick = 0;
+    const interval = window.setInterval(() => {
+      pollTick++;
+      if (!streamConnected || pollTick % 4 === 0) {
+        void pullPendingDiscordUpdates();
+      }
+    }, 3_000);
     const onFocus = () => void pullPendingDiscordUpdates();
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -3060,6 +3124,12 @@ function WorkbenchApp() {
     return () => {
       cancelled = true;
       pullPendingDiscordUpdatesRef.current = null;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      try {
+        streamAbort?.abort();
+      } catch {
+        // ignore
+      }
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
       if (typeof document !== 'undefined') {

@@ -179,6 +179,25 @@ export interface PendingCombatSync {
   sessionJson: string;
 }
 
+export interface WilStunOption {
+  label: string;
+  wilValue: number;
+  delta: number;
+  source: string;
+}
+
+export interface PendingStunChoice {
+  stunDiff: number;
+  maxDmg: number;
+  locLabel: string;
+  baseWil: number;
+  minWil: number;
+  wilOptions: WilStunOption[];
+  isLimb: boolean;
+  koLocMod: number;
+  nlTurnShock: number;
+}
+
 export interface DiscordDamageMeta {
   loc: CorpsHitLocKey;
   locLabel: string;
@@ -194,6 +213,7 @@ export interface DiscordDamageMeta {
   painIgnored: number;
   lethalTaken: number;
   nlEffective: number;
+  nlTurnShock?: number;
   hitLastingImp: number;
   hitTurnImp: number;
   totalImp: number;
@@ -206,6 +226,7 @@ export interface DiscordDamageMeta {
   brokenBone: boolean;
   stunLine?: string;
   bleedLine?: string;
+  pendingStunChoice?: PendingStunChoice;
 }
 
 export interface DiscordCorpsActionResult {
@@ -415,6 +436,7 @@ export function recordCorpsOverlayMutation(params: {
     pendingUpdatesStore.set(params.linkKey, filtered.slice(-MAX_PENDING_PER_LINK));
   }
   persistOverlay();
+  if (params.linkKey) emitDiscordUpdateEvent(params.linkKey, 'sheet');
   return update;
 }
 
@@ -515,7 +537,44 @@ export function queuePendingCombatSync(
   filtered.push(sync);
   pendingCombatSyncsStore.set(linkKey, filtered.slice(-20));
   persistOverlay();
+  emitDiscordUpdateEvent(linkKey, 'combat');
   return sync;
+}
+
+// ── Real-time SSE Pub/Sub Emitter for zero-delay sheet & combat sync ──────────
+type DiscordUpdateListener = (kind: 'sheet' | 'combat') => void;
+const updateSubscribers: Map<string, Set<DiscordUpdateListener>> =
+  (globalThis as unknown as { __corpsDiscordUpdateSubs?: Map<string, Set<DiscordUpdateListener>> })
+    .__corpsDiscordUpdateSubs ??
+  ((globalThis as unknown as { __corpsDiscordUpdateSubs?: Map<string, Set<DiscordUpdateListener>> })
+    .__corpsDiscordUpdateSubs = new Map());
+
+export function subscribeDiscordUpdates(linkKey: string, listener: DiscordUpdateListener): () => void {
+  if (!linkKey) return () => {};
+  let set = updateSubscribers.get(linkKey);
+  if (!set) {
+    set = new Set();
+    updateSubscribers.set(linkKey, set);
+  }
+  set.add(listener);
+  return () => {
+    const cur = updateSubscribers.get(linkKey);
+    if (!cur) return;
+    cur.delete(listener);
+    if (cur.size === 0) updateSubscribers.delete(linkKey);
+  };
+}
+
+function emitDiscordUpdateEvent(linkKey: string, kind: 'sheet' | 'combat'): void {
+  const set = updateSubscribers.get(linkKey);
+  if (!set || set.size === 0) return;
+  for (const fn of set) {
+    try {
+      fn(kind);
+    } catch {
+      // ignore closed subscriber
+    }
+  }
 }
 
 export function getPendingCombatSyncsForLinkKey(linkKey: string): PendingCombatSync[] {
@@ -681,6 +740,94 @@ function parseCorpsCombatTraits(state: CorpsBotState): {
 
   const toughnessMult = Math.max(0.1, Math.round((1.0 + multDelta) * 10) / 10);
   return { toughnessMult, hasPainTolerance, stunWilMod, stunWilModSource };
+}
+
+/**
+ * Extract candidate WIL values for Stun/KO/Shock checks when a character has
+ * Physical Advantages, Physical Limitations, or explicit WIL/Stun modifiers.
+ * Always includes Normal WIL; if any Physical Adv/Lim or WIL trait is found,
+ * returns distinct selectable choices plus the lowest effective WIL so the bot
+ * only prompts the user when the lowest level doesn't auto-succeed.
+ */
+export function extractWilStunCandidates(state: CorpsBotState): {
+  baseWil: number;
+  minWil: number;
+  hasChoice: boolean;
+  options: WilStunOption[];
+} {
+  const baseWil = Math.max(1, Math.round(safeParseNum(state.attrs?.WIL, 5)));
+  const options: WilStunOption[] = [
+    { label: `Normal WIL (${baseWil})`, wilValue: baseWil, delta: 0, source: 'Base WIL' },
+  ];
+  const seenValues = new Set<number>([baseWil]);
+
+  const addOption = (rawLabel: string, delta: number) => {
+    if (!delta || !Number.isFinite(delta)) return;
+    const wilValue = Math.max(1, baseWil + Math.round(delta));
+    if (seenValues.has(wilValue)) return;
+    seenValues.add(wilValue);
+    const sign = delta > 0 ? `+${delta}` : `−${Math.abs(delta)}`;
+    const clean = rawLabel.trim().slice(0, 42) || (delta > 0 ? 'Physical Adv' : 'Physical Lim');
+    options.push({
+      label: `${clean} (${sign} → WIL ${wilValue})`.slice(0, 80),
+      wilValue,
+      delta: Math.round(delta),
+      source: clean,
+    });
+  };
+
+  for (const trait of state.advDisads || []) {
+    const rawName = String(trait?.name || '').trim();
+    if (!rawName) continue;
+    const n = rawName.toLowerCase();
+    const notes = String(trait?.notes || '').toLowerCase();
+    const combined = `${n} ${notes}`;
+    // Skip Pain Tolerance (applied to NL damage BEFORE stun!) and Toughness/Frailness (damage multiplier)
+    if (/pain\s*tol|\btough(?:ness)?\b|\bfrail(?:ness)?\b/.test(n)) continue;
+
+    // 1. Explicit Physical Advantage (CORPS p. 23: default +2 to one aspect of an Attribute)
+    if (/physical\s*ad(?:vantage)?|\bphys\.?\s*ad\b/.test(n)) {
+      const explicitMod = combined.match(/([+-]\s*\d+)/);
+      const bonus = explicitMod ? Math.min(6, Math.max(1, Math.abs(parseInt(explicitMod[1].replace(/\s+/g, ''), 10)))) : 2;
+      addOption(rawName, bonus);
+      continue;
+    }
+
+    // 2. Explicit Physical Limitation (e.g. "Physical Limitation-2" or notes mentioning -N)
+    if (/physical\s*lim(?:itation)?|\bphys\.?\s*lim\b/.test(n)) {
+      const explicitMod = combined.match(/(?:[-−]\s*(\d+))|(?:lim(?:itation)?\s*[-−]?\s*(\d+))/i);
+      const rawNum = explicitMod ? parseInt(explicitMod[1] || explicitMod[2], 10) : 2;
+      const pen = Math.min(6, Math.max(1, Number.isFinite(rawNum) ? rawNum : 2));
+      addOption(rawName, -pen);
+      continue;
+    }
+
+    // 3. Explicit Stun / KO / WIL modifier traits
+    if (
+      /\b(?:stun|ko|knockout|shock)\s*(?:wil|will|resist|bonus|check|penalty)\b/.test(n) ||
+      /\bwil(?:l)?\s*(?:vs\.?|for)\s*(?:stun|ko|knockout|shock)\b/.test(n) ||
+      /([+-]\s*\d+)\s*wil\b/.test(combined)
+    ) {
+      const m =
+        combined.match(/([+-]\s*\d+)\s*wil\b/) ||
+        n.match(/([+-]\s*\d+)/) ||
+        notes.match(/([+-]\s*\d+)\s*(?:wil|stun|ko)/);
+      if (m) {
+        const val = parseInt(m[1].replace(/\s+/g, ''), 10);
+        if (Number.isFinite(val) && val !== 0) {
+          addOption(rawName, Math.max(-6, Math.min(6, val)));
+        }
+      }
+    }
+  }
+
+  const minWil = options.reduce((mn, o) => Math.min(mn, o.wilValue), baseWil);
+  return {
+    baseWil,
+    minWil,
+    hasChoice: options.length > 1,
+    options: options.slice(0, 5), // Discord allows max 5 buttons per ActionRow
+  };
 }
 
 function resolveReadiness(it: CharEquipmentState): CorpsEquipReadiness {
@@ -1323,7 +1470,7 @@ function formatKoDuration(koSec: number): string {
   return `${koSec} sec`;
 }
 
-function resolveStunCheckRoll(params: {
+export function resolveStunCheckRoll(params: {
   effWil: number;
   baseWil: number;
   stunWilMod: number;
@@ -1405,11 +1552,17 @@ export interface DamageRollOverrides {
   efRollOverride?: number;
   stunRollOverride?: number;
   stunRoll2Override?: number;
+  /** When true, pause stun roll & return damageMeta.pendingStunChoice if character has Physical Adv/Lim modifying WIL and lowest WIL does not auto-succeed */
+  deferStunIfChoice?: boolean;
+  /** Player-selected WIL override for resolving a deferred stun check */
+  stunWilOverride?: { value: number; label: string };
   /** CORPS p. 62 Increased Damage from Extra Difficulty — capped at armor-penetrating DV! */
   extraDamage?: {
     amount: number;
     type: 'non_lethal' | 'lethal';
   };
+  /** CORPS v1.0 p. 40 Graze: checks armor against full DV, then deals 1 point of damage if armor is penetrated */
+  isGraze?: boolean;
 }
 
 export function executeDiscordCorpsDamage(
@@ -1456,9 +1609,11 @@ export function executeDiscordCorpsDamage(
 
   let rawLethal = 0;
   let rawNonLethal = 0;
-  const afterSoak = Math.max(0, parsed.dv - effSoak);
+  const rawAfterSoak = Math.max(0, parsed.dv - effSoak);
+  // CORPS v1.0 p. 40: Grazing hit does 1 point of damage, if armor is penetrated
+  const afterSoak = overrides?.isGraze ? (rawAfterSoak > 0 ? 1 : 0) : rawAfterSoak;
   // CORPS p. 62 Increased Damage: extra damage cannot exceed the DV that penetrated armor!
-  const extraReq = Math.max(0, Math.round(Number(overrides?.extraDamage?.amount) || 0));
+  const extraReq = overrides?.isGraze ? 0 : Math.max(0, Math.round(Number(overrides?.extraDamage?.amount) || 0));
   const extraApplied = Math.min(extraReq, afterSoak);
   const extraType = overrides?.extraDamage?.type;
 
@@ -1717,10 +1872,12 @@ export function executeDiscordCorpsDamage(
   state.bleedingWounds = bleeds;
   state.injuries = injuries;
 
-  // Stun / Knockout Check (CORPS pp. 50, 23-24)
+  // Stun / Shock / Knockout Check (CORPS pp. 50, 23-24)
+  // Note: Pain Tolerance already lowered nlEffective BEFORE computing largestDamage & stunDiff!
   let stunPenalty = 0;
   let koDurationLabel: string | null = null;
   let stunLine: string | undefined;
+  let pendingStunChoice: PendingStunChoice | undefined;
   const largestDamage = Math.max(lethalTaken, nlEffective);
   if (largestDamage > 0) {
     const koLocMod = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 1 : isLimb ? -1 : 0;
@@ -1728,20 +1885,77 @@ export function executeDiscordCorpsDamage(
     const koAtkMod = lethalTaken >= nlEffective && lethalTaken > 0 ? atkEfMod : 0;
     const stunDiff = Math.min(koStunCap, 2 * Math.max(0, largestDamage + koLocMod + koAtkMod));
     if (stunDiff > 0) {
-      const stunResult = resolveStunCheckRoll({
-        effWil,
-        baseWil,
-        stunWilMod: traits.stunWilMod,
-        stunWilModSource: traits.stunWilModSource,
-        stunDiff,
-        r1Override: overrides?.stunRollOverride,
-        r2Override: overrides?.stunRoll2Override,
-      });
-      stunPenalty = stunResult.stunPenalty;
-      koDurationLabel = stunResult.koDurationLabel;
-      stunLine = stunResult.line;
-      details.push(stunResult.line);
+      const wilCandidates = extractWilStunCandidates(state);
+      if (overrides?.stunWilOverride) {
+        const chosenVal = Math.max(1, Math.round(overrides.stunWilOverride.value));
+        const stunResult = resolveStunCheckRoll({
+          effWil: chosenVal,
+          baseWil,
+          stunWilMod: chosenVal - baseWil,
+          stunWilModSource: overrides.stunWilOverride.label,
+          stunDiff,
+          r1Override: overrides?.stunRollOverride,
+          r2Override: overrides?.stunRoll2Override,
+        });
+        stunPenalty = stunResult.stunPenalty;
+        koDurationLabel = stunResult.koDurationLabel;
+        stunLine = stunResult.line;
+        details.push(stunResult.line);
+      } else if (wilCandidates.hasChoice) {
+        if (wilCandidates.minWil >= stunDiff) {
+          stunLine = `✅ **No stun taken:** Lowest WIL (**${wilCandidates.minWil}**) ≥ Stun Diff **${stunDiff}** — auto-succeeds!`;
+          details.push(stunLine);
+        } else if (overrides?.deferStunIfChoice) {
+          pendingStunChoice = {
+            stunDiff,
+            maxDmg: largestDamage,
+            locLabel: parsed.locLabel,
+            baseWil: wilCandidates.baseWil,
+            minWil: wilCandidates.minWil,
+            wilOptions: wilCandidates.options,
+            isLimb,
+            koLocMod,
+            nlTurnShock,
+          };
+          stunLine = `⏳ **Stun Check Pending (Diff ${stunDiff}):** Choose normal WIL or Physical Adv/Lim WIL below.`;
+          details.push(stunLine);
+        } else {
+          const stunResult = resolveStunCheckRoll({
+            effWil,
+            baseWil,
+            stunWilMod: traits.stunWilMod,
+            stunWilModSource: traits.stunWilModSource,
+            stunDiff,
+            r1Override: overrides?.stunRollOverride,
+            r2Override: overrides?.stunRoll2Override,
+          });
+          stunPenalty = stunResult.stunPenalty;
+          koDurationLabel = stunResult.koDurationLabel;
+          stunLine = stunResult.line;
+          details.push(stunResult.line);
+        }
+      } else {
+        const stunResult = resolveStunCheckRoll({
+          effWil,
+          baseWil,
+          stunWilMod: traits.stunWilMod,
+          stunWilModSource: traits.stunWilModSource,
+          stunDiff,
+          r1Override: overrides?.stunRollOverride,
+          r2Override: overrides?.stunRoll2Override,
+        });
+        stunPenalty = stunResult.stunPenalty;
+        koDurationLabel = stunResult.koDurationLabel;
+        stunLine = stunResult.line;
+        details.push(stunResult.line);
+      }
+    } else if (painIgnored > 0) {
+      stunLine = `✅ **No stun taken:** Pain Tolerance reduced NL damage before Stun check.`;
+      details.push(stunLine);
     }
+  } else if (painIgnored > 0) {
+    stunLine = `✅ **No stun taken:** Pain Tolerance absorbed all **${painIgnored}** NL damage!`;
+    details.push(stunLine);
   }
 
   const vitals = computeCarriedMassAndEnc(state);
@@ -1780,6 +1994,7 @@ export function executeDiscordCorpsDamage(
       painIgnored,
       lethalTaken,
       nlEffective,
+      nlTurnShock,
       hitLastingImp,
       hitTurnImp,
       totalImp: vitals.totalImp,
@@ -1792,6 +2007,7 @@ export function executeDiscordCorpsDamage(
       brokenBone,
       stunLine,
       bleedLine,
+      pendingStunChoice,
     },
   };
 }

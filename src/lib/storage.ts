@@ -7871,6 +7871,7 @@ export interface PartyCombatTrackerState {
   announceInChat: boolean;
   combatants: PartyCombatant[];
   log: CorpsCombatLogEntry[];
+  fightMode?: 'real' | 'competitive';
   updatedByUid: string;
   updatedByName: string;
   updatedAtMs: number;

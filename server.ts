@@ -54,6 +54,7 @@ import {
   getPendingCombatSyncsForLinkKey,
   getPendingCorpsUpdatesForLinkKey,
   setDiscordPartyContextForLinkKey,
+  subscribeDiscordUpdates,
 } from './server/discordCorpsActions.ts';
 import {
   checkMediaImportRateLimit,
@@ -148,7 +149,7 @@ async function startServer() {
     const botInviteUrl = cfg.clientId
       ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(
           cfg.clientId,
-        )}&scope=bot%20applications.commands&permissions=117760`
+        )}&scope=bot%20applications.commands&permissions=125952`
       : null;
     res.json({
       botConfigured: Boolean(cfg.botToken && cfg.clientId),
@@ -276,6 +277,67 @@ async function startServer() {
     const channelDefaults = getPendingChannelDefaultsForLinkKey(linkKey);
     const combatUpdates = getPendingCombatSyncsForLinkKey(linkKey);
     res.json({ ok: true, updates, channelDefaults, combatUpdates });
+  });
+
+  // Real-time Server-Sent Events stream: notifies open web sheets immediately (<100ms) on Discord actions
+  app.get('/api/discord/stream', async (req: Request, res: Response) => {
+    const fbUser = await requireFirebaseUser(req, res);
+    if (!fbUser) return;
+
+    const cfg = getDiscordConfig();
+    const discordId = typeof req.query.discordId === 'string' ? req.query.discordId.trim() : '';
+    const linkKey = typeof req.query.linkKey === 'string' ? req.query.linkKey.trim() : '';
+    if (!verifyLinkKeyMatchesDiscordId(discordId, linkKey, cfg.botToken)) {
+      res.status(403).json({ error: 'Link key verification failed.' });
+      return;
+    }
+
+    const roster = await fetchDiscordCharactersFromFirestore(discordId, cfg.botToken, true);
+    if (roster.linked && roster.ownerId && roster.ownerId !== fbUser.uid) {
+      res.status(403).json({ error: 'This Discord link belongs to another account.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      try {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // ignore write errors on closed socket
+      }
+    };
+
+    sendEvent({ type: 'ready' });
+    // Immediately signal if anything is already queued
+    if (
+      getPendingCorpsUpdatesForLinkKey(linkKey).length > 0 ||
+      getPendingCombatSyncsForLinkKey(linkKey).length > 0 ||
+      getPendingChannelDefaultsForLinkKey(linkKey).length > 0
+    ) {
+      sendEvent({ type: 'update', kind: 'initial' });
+    }
+
+    const unsubscribe = subscribeDiscordUpdates(linkKey, (kind) => {
+      sendEvent({ type: 'update', kind });
+    });
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        // ignore
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
   });
 
   app.post('/api/discord/party-context', async (req: Request, res: Response) => {

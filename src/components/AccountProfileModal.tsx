@@ -629,7 +629,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       });
       setDiscordLinkCodeInput('');
       onClearPendingDiscordLinkToken?.();
-      const msg = `Linked Discord @${discordUsername} and synced ${syncedCount} character${syncedCount === 1 ? '' : 's'}! You can now run /corps, /co, and /randomchar in Discord.`;
+      const msg = `Linked Discord @${discordUsername} and synced ${syncedCount} character${syncedCount === 1 ? '' : 's'}! You can now run /corps, /combat, and /randomchar in Discord.`;
       setDiscordMsg(msg);
       onNotify(`Linked Discord @${discordUsername}!`);
     } catch (err) {
@@ -690,7 +690,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       );
       if (!silent) {
         setDiscordMsg(
-          `Synced ${syncedCount} character${syncedCount === 1 ? '' : 's'} to Cloud Firestore for /corps, /co, and /randomchar.`
+          `Synced ${syncedCount} character${syncedCount === 1 ? '' : 's'} to Cloud Firestore for /corps, /combat, and /randomchar.`
         );
       }
     } catch (err) {
@@ -726,7 +726,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       }
       await refreshDiscordStatus();
       setDiscordMsg(
-        `Registered ${data?.count ?? 3} commands (/corps, /co, /randomchar) — ${data?.scope || 'global (User + Server Install)'}!`,
+        `Registered ${data?.count ?? 3} commands (/corps, /combat, /randomchar) — ${data?.scope || 'global (User + Server Install)'}!`,
       );
     } catch (err) {
       setDiscordMsg(err instanceof Error ? err.message : 'Command registration failed.');
@@ -813,7 +813,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         return;
       }
       if (!data?.matched || !data.reply) {
-        setDiscordCmdOutput('(No bot reply — start with /corps, /co, or /randomchar, or reply with a number when prompted.)');
+        setDiscordCmdOutput('(No bot reply — start with /corps, /combat, or /randomchar, or reply with a number when prompted.)');
         return;
       }
       const parts: string[] = [];
@@ -1870,7 +1870,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                     <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2">
                       <div className="font-semibold text-[var(--ink-main)] flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                        Slash Commands (/corps, /co, /randomchar)
+                        Slash Commands (/corps, /combat, /randomchar)
                       </div>
                       <p className="text-[11px] text-[var(--ink-muted)]">
                         Auto-registered on startup for User Install &amp; Server Install. Leave blank to refresh globally, or enter a Server ID to push immediately to one server.
@@ -1902,7 +1902,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                             Install &amp; Share Discord App
                           </div>
                           <div className="text-[11px] text-[var(--ink-muted)]">
-                            Anyone who adds the app to their Discord account can type <code>/corps</code>, <code>/co</code>, or <code>/randomchar</code> in any server or DM to see and use every command directly from Discord&apos;s slash menu.
+                            Anyone who adds the app to their Discord account can type <code>/corps</code>, <code>/combat</code>, or <code>/randomchar</code> in any server or DM to see and use every command directly from Discord&apos;s slash menu.
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -2009,7 +2009,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                   <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold text-[var(--ink-main)]">
-                        Slash Commands (/corps, /co &amp; /randomchar)
+                        Slash Commands (/corps, /combat &amp; /randomchar)
                       </div>
                       {(discordStatus?.gateway?.lastError || discordStatus?.gateway?.lastReplyError) && (
                         <span className="text-[11px] text-[var(--warn)]">
@@ -2051,7 +2051,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         type="text"
                         value={discordCmdInput}
                         onChange={(e) => setDiscordCmdInput(e.target.value)}
-                        placeholder='Try /corps help  or  /corps "Mandy" select  or  /co roll 5 "Punch"'
+                        placeholder='Try /corps help  or  /corps "Mandy" select  or  /corps roll 5 "Punch"'
                         className="flex-1 min-w-[200px] px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] font-mono-num"
                       />
                       <button

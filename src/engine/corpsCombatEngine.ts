@@ -48,6 +48,7 @@ export interface CorpsCombatSkillOption {
   weaponName?: string;
   weaponInitMod?: number;
   dvSummary?: string;
+  isCompetitiveSkill?: boolean;
 }
 
 export interface CorpsCombatantState {
@@ -151,6 +152,28 @@ export interface CorpsCombatantState {
   deferredImp?: number | null;
   /** Quick cached skill list for choosing opening skill in combat UI / Discord */
   availableSkills?: CorpsCombatSkillOption[];
+  /** Queued CORPS Combination Maneuver waiting to execute on targetSeg */
+  pendingCombo?: CorpsPendingCombo | null;
+  /** Competitive/Sport fight override (CORPS v1.0 p. 7: -2 to competitive skills in real combat) */
+  fightMode?: 'real' | 'competitive';
+}
+
+export interface CorpsPendingCombo {
+  targetSeg: number;
+  queuedAtSeg: number;
+  actions: string;
+  targetQuery?: string | null;
+  hitLocation?: string | null;
+  extraDiff?: number | null;
+  extraType?: 'non_lethal' | 'lethal' | null;
+  hitModOverride?: number | null;
+  miscDiff?: number | null;
+  endTurn?: boolean;
+  forcedTargetId?: string | null;
+  ownerDiscordId: string;
+  linkKey?: string;
+  slowestLabel: string;
+  fightMode?: 'real' | 'competitive';
 }
 
 export interface CorpsCombatLogEntry {
@@ -199,6 +222,8 @@ export interface CorpsCombatSession {
   linkedPartyName?: string;
   /** Optional Solo Character ID when started from Discord as Solo combat */
   soloCharId?: string;
+  /** Combat stakes mode (CORPS v1.0 p. 7): 'real' applies -2 to Competitive/Sport skills; 'competitive' uses full skill */
+  fightMode?: 'real' | 'competitive';
   updatedByUid: string;
   updatedByName: string;
   updatedAtMs: number;
@@ -291,12 +316,11 @@ export function computeGatheringKiCap(
  *   1st action (0 taken) => +0 Diff
  *   2nd action (1 taken) => +2 Diff
  *   3rd action (2 taken) => +4 Diff
- *   4th+ action (3+ taken) => +6 Diff
+ *   4th action (3 taken) => +6 Diff (continues +2 per additional action, CORPS p. 43 & 54)
  */
 export function computeMultiActionDiffPenalty(actionsTakenThisTurn: number): number {
   const n = Math.max(0, Math.floor(Number(actionsTakenThisTurn) || 0));
-  if (n === 0) return 0;
-  return Math.min(8, n * 2);
+  return n * 2;
 }
 
 /**
@@ -404,7 +428,7 @@ export function rollCorpsHitLocation(
  *  - Dodge adds up to AGL Apt to Base Def (same penalty to attacks)
  *  - Martial Dodge adds up to Dodge Skill to Base Def (same penalty to attacks)
  *  - Retreat uses full AGL as Base Def (AGL Apt penalty to attacks)
- *  - Block adds +Block Skill; Parry adds +(Block Skill - weaponInitMod, min 0)
+ *  - Block adds +Block Skill; Parry adds +(Block Skill + min(-1, weaponInitMod), min 0) (CORPS p. 57)
  *  - Called Block (p. 58): +CalledShotMod to the protected location, -CalledShotMod everywhere else
  *  - Carryover Defense applies if higher until the combatant takes their first action
  */
@@ -473,8 +497,8 @@ export function computeCombatantDefenses(
       calledBlockNote = `Called Block [${protectedLoc} +${calledMod}/−${calledMod}]`;
     }
   } else if (c.weaponDefense === 'parry') {
-    // CORPS p. 57: Parry bonus = Skill + min(0, weaponInitMod)
-    weaponDefBonus = Math.max(0, blockSkill + Math.min(0, c.weaponInitMod));
+    // CORPS v1.0 p. 57: Parry penalty is weapon's Initiative modifier with a minimum of -1
+    weaponDefBonus = Math.max(0, blockSkill + Math.min(-1, c.weaponInitMod));
   }
 
   let modifiedDef = effectiveBaseDef + weaponDefBonus;
@@ -625,6 +649,7 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     deferredStatus: partial.deferredStatus ?? null,
     deferredImp: partial.deferredImp ?? null,
     availableSkills: Array.isArray(partial.availableSkills) ? partial.availableSkills : undefined,
+    pendingCombo: partial.pendingCombo ?? null,
   };
 }
 
@@ -662,6 +687,7 @@ export function startCorpsCombatRound(
       holdingAction: false,
       combinationActive: false,
       feintActive: false,
+      pendingCombo: null,
     };
   });
   const sorted = sortCorpsCombatants(computed);
@@ -757,7 +783,10 @@ export function recordCombatantAction(
         nextActionSegment: null,
       };
     }
-    const nextActions = c.actionsTakenThisTurn + 1;
+    // Ending/passing a turn does NOT count as an action (no multi-action difficulty penalty).
+    const nextActions = options?.doneForSecond
+      ? c.actionsTakenThisTurn
+      : c.actionsTakenThisTurn + 1;
     const nextSeg = options?.doneForSecond || seg - 2 < 0 ? null : seg - 2;
     return {
       ...c,
@@ -769,6 +798,7 @@ export function recordCombatantAction(
       freeCarryOverBlock: false,
       gatheringKiSegments: options?.releaseKi ? 0 : c.gatheringKiSegments,
       carryoverDefense: 0,
+      ...(options?.doneForSecond ? { pendingCombo: null } : {}),
     };
   });
 
@@ -901,16 +931,17 @@ export function advanceCorpsSegmentOrRound(
       nextStatus = 'active';
     }
 
+    // CORPS v1.0 p. 54: "You can have an offensive held action, or defensive carryover, not both."
+    // Defensive carryover (Block/Parry/Dodge) does NOT grant the +2 Initiative held-action bonus.
     const endedWithBlock =
       nextStatus === 'active' && (c.lastActionKind === 'block' || c.weaponDefense !== 'none');
     const endedWithHoldableAction =
       nextStatus === 'active' &&
+      !endedWithBlock &&
       (c.holdingAction ||
-        endedWithBlock ||
         c.lastActionKind === 'hold' ||
         c.lastActionKind === 'gather_ki' ||
         c.lastActionKind === 'aim' ||
-        c.lastActionKind === 'dodge' ||
         c.gatheringKiSegments > 0);
 
     const updated: CorpsCombatantState = {
@@ -928,6 +959,7 @@ export function advanceCorpsSegmentOrRound(
       calledBlockLocation: '',
       combinationActive: false,
       feintActive: false,
+      pendingCombo: null,
       conditions: nextConditions,
       status: nextStatus,
       imp: flushedImp,
@@ -1089,7 +1121,11 @@ export interface CorpsCheckResult {
  *      gap = 5 -> roll <= 1
  *      gap >= 6 -> Impossible (unless Long Shot: 10 + 10)
  *  - Formula: target = 11 - 2 * gap
- *  - Attack Graze (CORPS p. 46): Missing by 1 on 1d10 (roll === target + 1) can Graze (1/4 DV) or Half DV on exact target.
+ *  - Attack Graze (CORPS v1.0 p. 40):
+ *      - Made exactly (gap === 0 or roll === target) => Graze (1 dmg if armor penetrated)
+ *      - Made by 1 (gap === -1 or roll === target - 1) => Half damage (rounded up)
+ *      - Made by 2+ (gap <= -2 or roll <= target - 2) => Full damage
+ *      - Any roll > target => Miss (not a graze)
  */
 export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
   const breakdown: string[] = [];
@@ -1160,6 +1196,24 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
 
   const gap = effDiff - effSkill;
   if (gap <= 0) {
+    // CORPS v1.0 p. 40: auto-success by 0 => Graze, by 1 => Half DV, by 2+ => Full DV
+    const autoTier: CorpsCheckResult['damageTier'] = input.isAttack
+      ? gap === 0
+        ? 'graze'
+        : gap === -1
+          ? 'half'
+          : 'full'
+      : undefined;
+    const autoOutcome: CorpsCheckResult['outcome'] =
+      input.isAttack && gap === 0 ? 'graze' : 'auto_success';
+    const autoTag =
+      input.isAttack
+        ? autoTier === 'graze'
+          ? ' · Graze (1 dmg if armor penetrated)'
+          : autoTier === 'half'
+            ? ' · Half Hit (½ DV, round up)'
+            : ' · Full Hit'
+        : '';
     return {
       label: input.label,
       effectiveSkill: effSkill,
@@ -1167,10 +1221,10 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
       diffGap: gap,
       targetRoll: null,
       roll: null,
-      outcome: 'auto_success',
-      damageTier: input.isAttack ? 'full' : undefined,
+      outcome: autoOutcome,
+      damageTier: autoTier,
       breakdown,
-      summaryText: `${input.label}: AUTO SUCCESS (Eff Skill ${effSkill} ≥ Diff ${effDiff})`,
+      summaryText: `${input.label}: AUTO SUCCESS${autoTag} (Eff Skill ${effSkill} ≥ Diff ${effDiff})`,
     };
   }
 
@@ -1197,7 +1251,17 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
       : Math.floor(Math.random() * 10) + 1;
 
   if (roll <= target) {
-    const exactHit = input.isAttack && roll === target;
+    // CORPS v1.0 p. 40: roll === target => Graze (1 dmg if penetrated); roll === target - 1 => Half DV; else Full
+    const margin = target - roll;
+    const hitTier: CorpsCheckResult['damageTier'] = input.isAttack
+      ? margin === 0
+        ? 'graze'
+        : margin === 1
+          ? 'half'
+          : 'full'
+      : undefined;
+    const outcome: CorpsCheckResult['outcome'] =
+      input.isAttack && margin === 0 ? 'graze' : 'success';
     return {
       label: input.label,
       effectiveSkill: effSkill,
@@ -1205,27 +1269,18 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
       diffGap: gap,
       targetRoll: target,
       roll,
-      outcome: 'success',
-      damageTier: input.isAttack ? (exactHit ? 'half' : 'full') : undefined,
+      outcome,
+      damageTier: hitTier,
       breakdown,
-      summaryText: `${input.label}: SUCCESS — Rolled ${roll} vs ≤${target} (Eff Skill ${effSkill} vs Diff ${effDiff})${
-        input.isAttack ? (exactHit ? ' · Exact hit (½ DV / Graze edge)' : ' · Full Hit') : ''
+      summaryText: `${input.label}: ${hitTier === 'graze' ? 'GRAZE' : 'SUCCESS'} — Rolled ${roll} vs ≤${target} (Eff Skill ${effSkill} vs Diff ${effDiff})${
+        input.isAttack
+          ? hitTier === 'graze'
+            ? ' · Exact hit (1 dmg if armor penetrated)'
+            : hitTier === 'half'
+              ? ' · Made by 1 (½ DV, round up)'
+              : ' · Full Hit'
+          : ''
       }`,
-    };
-  }
-
-  if (input.isAttack && roll === target + 1 && roll !== 10) {
-    return {
-      label: input.label,
-      effectiveSkill: effSkill,
-      effectiveDifficulty: effDiff,
-      diffGap: gap,
-      targetRoll: target,
-      roll,
-      outcome: 'graze',
-      damageTier: 'graze',
-      breakdown,
-      summaryText: `${input.label}: GRAZE — Rolled ${roll} (1 over ≤${target}) · Glancing hit`,
     };
   }
 

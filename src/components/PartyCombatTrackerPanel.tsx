@@ -208,7 +208,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   // Add Awareness & Agility Aptitude defaults (CORPS p. 42)
   const awrEff = derived.effectiveAttrs.AWR ?? ch.attrs.AWR ?? 5;
   const aglEff = derived.effectiveAttrs.AGL ?? ch.attrs.AGL ?? 5;
-  const aglApt = derived.attrApt.AGL ?? Math.round(aglEff / 2);
+  const aglApt = derived.attrApt.AGL ?? Math.round(aglEff / 4);
   skills.push({ name: 'Agility Aptitude (Move / Default)', level: aglApt, attr: 'AGL', tier: 'default' });
   skills.push({ name: 'Awareness (Alert / Paranormal)', level: awrEff, attr: 'AWR', tier: 'default' });
 
@@ -437,6 +437,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
             announceInChat: next.announceInChat,
             combatants: next.combatants,
             log: next.log,
+            fightMode: next.fightMode,
             updatedByUid: user.uid,
             updatedByName: user.displayName || user.email?.split('@')[0] || 'GM',
           },
@@ -722,7 +723,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
       const mode: CorpsCombatWeaponDefense = c.weaponDefense !== 'none' ? c.weaponDefense : 'block';
       summary = c.freeCarryOverBlock
         ? `Used FREE carry-over ${mode.replace('_', ' ')} on Seg ${rawState.currentSegment} (0 penalty, no multi-action penalty)`
-        : `Blocked (${mode.replace('_', ' ')}) on Seg ${rawState.currentSegment}${multiPen > 0 ? ` (+${multiPen} Diff)` : ''} — carries over +2 Init & free Block if last action`;
+        : `Blocked (${mode.replace('_', ' ')}) on Seg ${rawState.currentSegment}${multiPen > 0 ? ` (+${multiPen} Diff)` : ''} — carries over free Block if last action`;
     } else if (kind === 'ki') {
       const nextKi = Math.min(kiCap, c.gatheringKiSegments + 1);
       summary = `Gathered Ki (${nextKi}/${kiCap}: +${nextKi} STR dmg / −${nextKi} Base Def) — counts as held if last action`;
@@ -968,6 +969,23 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
               Campaign Logs
             </label>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              void commitState((prev) => ({
+                ...prev,
+                fightMode: prev.fightMode === 'competitive' ? 'real' : 'competitive',
+              }))
+            }
+            title="CORPS v1.0 p. 7: Real Fight applies −2 to Competitive/Sport combat skills (and MA damage); Competitive/Sport Fight uses full skill."
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border cursor-pointer ${
+              rawState.fightMode === 'competitive'
+                ? 'border-emerald-600 bg-emerald-600 text-white'
+                : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)] hover:border-emerald-500'
+            }`}
+          >
+            {rawState.fightMode === 'competitive' ? 'Sport / Comp' : 'Real Fight'}
+          </button>
           {isGmOwner && effectiveSource === 'party' && (
             <button
               type="button"
