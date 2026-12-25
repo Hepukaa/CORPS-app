@@ -341,7 +341,7 @@ type ParsedCommand =
   | { kind: 'search'; charQuery: string }
   | { kind: 'select'; charQuery: string | null }
   | { kind: 'sheet'; charQuery: string | null }
-  | { kind: 'roll'; charQuery: string | null; x: number; statQuery: string | null }
+  | { kind: 'roll'; charQuery: string | null; x: number; statQuery: string | null; customLevel: number | null }
   | { kind: 'damage'; charQuery: string | null; args: string }
   | { kind: 'inventory'; charQuery: string | null; args: string }
   | { kind: 'forge'; charQuery: string | null; args: string }
@@ -360,7 +360,7 @@ function parseRollTail(
     return {
       kind: 'error',
       message:
-        'Missing roll number. Use `/corps roll x:<Target>` (e.g. `/corps roll x:5`) or `/corps roll x:<Difficulty> stat:<Skill>` (e.g. `/corps roll x:5 stat:Punch`).',
+        'Missing roll number. Use `/corps roll x:<Difficulty>` (e.g. `/corps roll x:3`), `/corps roll x:<Difficulty> level:<Lv> [name:<Label>]`, or `/corps roll x:<Difficulty> stat:<Skill>` (e.g. `/corps roll x:5 stat:Punch`).',
     };
   }
   const rawX = tail[0].value.trim();
@@ -378,8 +378,42 @@ function parseRollTail(
     };
   }
   if (tail.length === 1) {
-    return { kind: 'roll', charQuery, x, statQuery: null };
+    return { kind: 'roll', charQuery, x, statQuery: null, customLevel: null };
   }
+
+  // Optional custom skill/stat level: `roll X level:L [label]`, `roll X level L [label]`, or `roll X L [label]`
+  const cleanCustomLabel = (tokens: ParsedToken[]): string | null => {
+    const raw = (tokens[0]?.quoted && tokens.length === 1
+      ? tokens[0].value
+      : tokens.map((t) => t.value).join(' ')
+    ).trim();
+    const cleaned = raw.replace(/^(?:name|label)[:=]\s*/i, '').trim();
+    return cleaned || null;
+  };
+  const second = tail[1].value.trim();
+  const levelPrefixMatch = /^(?:level|lv|val)[:=](-?\d+)$/i.exec(second);
+  if (levelPrefixMatch) {
+    const customLevel = Number(levelPrefixMatch[1]);
+    if (!Number.isFinite(customLevel) || customLevel < -100 || customLevel > 1000) {
+      return { kind: 'error', message: 'Custom `level` must be between -100 and 1000.' };
+    }
+    return { kind: 'roll', charQuery, x, statQuery: cleanCustomLabel(tail.slice(2)), customLevel };
+  }
+  if (/^(?:level|lv)$/i.test(second) && tail[2] && /^-?\d+$/.test(tail[2].value.trim())) {
+    const customLevel = Number(tail[2].value.trim());
+    if (!Number.isFinite(customLevel) || customLevel < -100 || customLevel > 1000) {
+      return { kind: 'error', message: 'Custom `level` must be between -100 and 1000.' };
+    }
+    return { kind: 'roll', charQuery, x, statQuery: cleanCustomLabel(tail.slice(3)), customLevel };
+  }
+  if (/^-?\d+$/.test(second)) {
+    const customLevel = Number(second);
+    if (!Number.isFinite(customLevel) || customLevel < -100 || customLevel > 1000) {
+      return { kind: 'error', message: 'Custom `level` must be between -100 and 1000.' };
+    }
+    return { kind: 'roll', charQuery, x, statQuery: cleanCustomLabel(tail.slice(2)), customLevel };
+  }
+
   const statQuery = tail[1].quoted
     ? tail[1].value.trim()
     : tail
@@ -388,9 +422,9 @@ function parseRollTail(
         .join(' ')
         .trim();
   if (!statQuery) {
-    return { kind: 'roll', charQuery, x, statQuery: null };
+    return { kind: 'roll', charQuery, x, statQuery: null, customLevel: null };
   }
-  return { kind: 'roll', charQuery, x, statQuery };
+  return { kind: 'roll', charQuery, x, statQuery, customLevel: null };
 }
 
 export function parseCorpsCommand(rawContent: string): ParsedCommand | null {
@@ -514,7 +548,7 @@ function buildHelpReply(): DiscordBotReply {
           {
             name: 'Roll Dice (CORPS 2e)',
             value:
-              '`/corps roll x:5` — Raw `1d10` vs target `5`.\n`/corps roll x:5 stat:Punch [character:Mandy]` — Roll Attribute/Skill vs Difficulty `5`.',
+              '`/corps roll x:3` — Roll Difficulty `3` (vs base Lv `0`).\n`/corps roll x:5 level:4 [name:Punch]` — Roll custom level vs Difficulty `5`.\n`/corps roll x:5 stat:Punch [character:Mandy]` — Roll Attribute/Skill vs Difficulty `5`.',
           },
           {
             name: 'Damage (CORPS Only)',
@@ -702,23 +736,142 @@ function evaluateCorpsRollTarget(skill: number, difficulty: number): {
   };
 }
 
-function executeRawTargetRoll(targetX: number): DiscordBotReply {
-  const r = rollDie(10);
-  const ok = r <= targetX;
-  const margin = ok ? targetX - r : r - targetX;
-  const statusText = ok
-    ? `SUCCESS (by ${margin})`
-    : `FAILURE (missed by ${margin})`;
+function executeDifficultyRollReply(difficulty: number): DiscordBotReply {
+  const effectiveDiff = Math.max(0, difficulty);
+  const calc = evaluateCorpsRollTarget(0, effectiveDiff);
+
+  let outcomeLabel = 'FAILURE';
+  let color = 0xef4444;
+  let rollSummary = '';
+  let diceValue = '—';
+
+  if (calc.oddsPct >= 100) {
+    outcomeLabel = 'AUTO SUCCESS';
+    color = 0x10b981;
+    diceValue = 'No roll needed';
+    rollSummary = `Difficulty **${effectiveDiff}** vs base Lv **0** → **AUTOMATIC SUCCESS**!`;
+  } else if (calc.oddsPct <= 0 || calc.target === null) {
+    outcomeLabel = 'IMPOSSIBLE';
+    color = 0xef4444;
+    diceValue = '0% chance';
+    rollSummary = `Difficulty **${effectiveDiff}** vs base Lv **0** (Δ +${calc.diffDelta}) → **IMPOSSIBLE** (Difficulty exceeds Level by more than 10).`;
+  } else if (calc.isLongShot && calc.longShotSecondTarget !== null) {
+    const r1 = rollDie(10);
+    if (r1 !== 1) {
+      outcomeLabel = 'FAILURE';
+      color = 0xef4444;
+      diceValue = `${r1} (needed 1)`;
+      rollSummary = `Long Shot (**1**, then **≤ ${calc.longShotSecondTarget}**, ${calc.oddsPct}%) → Die 1 rolled **${r1}** → **FAILURE**.`;
+    } else {
+      const r2 = rollDie(10);
+      const ok = r2 <= calc.longShotSecondTarget;
+      outcomeLabel = ok ? 'LONG SHOT SUCCESS' : 'CONFIRMATION FAIL';
+      color = ok ? 0x10b981 : 0xef4444;
+      diceValue = `[1, ${r2}]`;
+      const margin = Math.abs(calc.longShotSecondTarget - r2);
+      rollSummary = `Long Shot (**1**, then **≤ ${calc.longShotSecondTarget}**, ${calc.oddsPct}%) → Rolled **[1, ${r2}]** → **${
+        ok ? `LONG SHOT SUCCESS (by ${margin})` : `FAILURE (missed by ${margin})`
+      }**!`;
+    }
+  } else {
+    const r1 = rollDie(10);
+    const ok = r1 <= calc.target;
+    const margin = Math.abs(calc.target - r1);
+    outcomeLabel = ok ? 'SUCCESS' : 'FAILURE';
+    color = ok ? 0x10b981 : 0xef4444;
+    diceValue = `**${r1}**`;
+    rollSummary = `Target **≤ ${calc.target}** (${calc.oddsPct}%) on \`1d10\` → Rolled **${r1}** → **${
+      ok ? `SUCCESS (by ${margin})` : `FAILURE (missed by ${margin})`
+    }**!`;
+  }
+
   return {
     embeds: [
       {
-        title: `1d10 Roll vs Target ${targetX}`,
-        description: `Rolled **${r}** on \`1d10\` (needed **≤ ${targetX}**) → **${statusText}**`,
-        color: ok ? 0x10b981 : 0xef4444,
+        title: `CORPS Difficulty ${effectiveDiff} Roll`,
+        description: rollSummary,
+        color,
         fields: [
-          { name: 'Roll (1d10)', value: `**${r}**`, inline: true },
-          { name: 'Target', value: `≤ **${targetX}**`, inline: true },
-          { name: 'Result', value: ok ? 'Success' : 'Failure', inline: true },
+          { name: 'Base Level', value: 'Lv **0**', inline: true },
+          { name: 'Difficulty', value: `**${effectiveDiff}**`, inline: true },
+          { name: 'Target', value: calc.label, inline: true },
+          { name: 'Roll', value: diceValue, inline: true },
+          { name: 'Outcome', value: `**${outcomeLabel}**`, inline: true },
+        ],
+        footer: { text: '3G3 & CORPS Workbench · /corps roll' },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+function executeCustomValueRollReply(
+  level: number,
+  difficulty: number,
+  label: string | null,
+): DiscordBotReply {
+  const effectiveDiff = Math.max(0, difficulty);
+  const calc = evaluateCorpsRollTarget(level, effectiveDiff);
+  const hasCustomName = Boolean(label && label.trim());
+  const titleLabel = hasCustomName ? label!.trim().slice(0, 64) : 'Custom Value';
+
+  let outcomeLabel = 'FAILURE';
+  let color = 0xef4444;
+  let rollSummary = '';
+  let diceValue = '—';
+
+  if (calc.oddsPct >= 100) {
+    outcomeLabel = 'AUTO SUCCESS';
+    color = 0x10b981;
+    diceValue = 'No roll needed';
+    rollSummary = `**${titleLabel}** (Lv **${level}**) meets or exceeds Difficulty **${effectiveDiff}** → **AUTOMATIC SUCCESS**!`;
+  } else if (calc.oddsPct <= 0 || calc.target === null) {
+    outcomeLabel = 'IMPOSSIBLE';
+    color = 0xef4444;
+    diceValue = '0% chance';
+    rollSummary = `**${titleLabel}** (Lv **${level}**) vs Difficulty **${effectiveDiff}** (Δ +${calc.diffDelta}) → **IMPOSSIBLE** (Difficulty exceeds Level by more than 10).`;
+  } else if (calc.isLongShot && calc.longShotSecondTarget !== null) {
+    const r1 = rollDie(10);
+    if (r1 !== 1) {
+      outcomeLabel = 'FAILURE';
+      color = 0xef4444;
+      diceValue = `${r1} (needed 1)`;
+      rollSummary = `Long Shot (**1**, then **≤ ${calc.longShotSecondTarget}**, ${calc.oddsPct}%) → Die 1 rolled **${r1}** → **FAILURE**.`;
+    } else {
+      const r2 = rollDie(10);
+      const ok = r2 <= calc.longShotSecondTarget;
+      outcomeLabel = ok ? 'LONG SHOT SUCCESS' : 'CONFIRMATION FAIL';
+      color = ok ? 0x10b981 : 0xef4444;
+      diceValue = `[1, ${r2}]`;
+      const margin = Math.abs(calc.longShotSecondTarget - r2);
+      rollSummary = `Long Shot (**1**, then **≤ ${calc.longShotSecondTarget}**, ${calc.oddsPct}%) → Rolled **[1, ${r2}]** → **${
+        ok ? `LONG SHOT SUCCESS (by ${margin})` : `FAILURE (missed by ${margin})`
+      }**!`;
+    }
+  } else {
+    const r1 = rollDie(10);
+    const ok = r1 <= calc.target;
+    const margin = Math.abs(calc.target - r1);
+    outcomeLabel = ok ? 'SUCCESS' : 'FAILURE';
+    color = ok ? 0x10b981 : 0xef4444;
+    diceValue = `**${r1}**`;
+    rollSummary = `Target **≤ ${calc.target}** (${calc.oddsPct}%) on \`1d10\` → Rolled **${r1}** → **${
+      ok ? `SUCCESS (by ${margin})` : `FAILURE (missed by ${margin})`
+    }**!`;
+  }
+
+  return {
+    embeds: [
+      {
+        title: `${titleLabel} Roll (Lv ${level})`,
+        description: rollSummary,
+        color,
+        fields: [
+          { name: hasCustomName ? titleLabel : 'Skill / Value', value: `Lv **${level}**`, inline: true },
+          { name: 'Difficulty', value: `**${effectiveDiff}**`, inline: true },
+          { name: 'Target', value: calc.label, inline: true },
+          { name: 'Roll', value: diceValue, inline: true },
+          { name: 'Outcome', value: `**${outcomeLabel}**`, inline: true },
         ],
         footer: { text: '3G3 & CORPS Workbench · /corps roll' },
         timestamp: new Date().toISOString(),
@@ -1065,9 +1218,14 @@ export async function handleDiscordBotMessage(params: {
     }
     if (parsed.kind === 'error') return { content: parsed.message };
 
-    // Raw 1d10 roll vs target X requires no synced character at all!
-    if (parsed.kind === 'roll' && parsed.statQuery === null && parsed.charQuery === null) {
-      return executeRawTargetRoll(parsed.x);
+    // Difficulty-only or custom value/skill roll requires no synced character at all!
+    if (parsed.kind === 'roll') {
+      if (parsed.customLevel !== null) {
+        return executeCustomValueRollReply(parsed.customLevel, parsed.x, parsed.statQuery);
+      }
+      if (parsed.statQuery === null && parsed.charQuery === null) {
+        return executeDifficultyRollReply(parsed.x);
+      }
     }
 
     const roster = await loadCharactersForDiscordUser(discordUserId);
@@ -1183,8 +1341,8 @@ export async function handleDiscordBotMessage(params: {
     // Roll command with stat or character: /corps ["Mandy"] roll X ["Y"]
     if (parsed.kind === 'roll') {
       if (parsed.statQuery === null) {
-        // User passed a character name + `roll X` with no `"Y"` -> raw 1d10 vs X
-        return executeRawTargetRoll(parsed.x);
+        // User passed a character name + `roll X` with no stat -> CORPS Difficulty X vs base Lv 0
+        return executeDifficultyRollReply(parsed.x);
       }
 
       if (parsed.charQuery === null) {
@@ -1527,10 +1685,12 @@ function buildCorpsSlashCommandBody(includeUserInstall: boolean): Record<string,
       {
         type: 1,
         name: 'roll',
-        description: 'Roll 1d10 or Stat vs Diff X',
+        description: 'Roll Difficulty, Stat, or custom',
         options: [
-          { type: 4, name: 'x', description: 'Target or Difficulty', required: true },
-          { type: 3, name: 'stat', description: 'Attribute or Skill', required: false },
+          { type: 4, name: 'x', description: 'Task Difficulty', required: true },
+          { type: 4, name: 'level', description: 'Custom value/skill level', required: false },
+          { type: 3, name: 'name', description: 'Name for custom roll (e.g. Punch)', required: false },
+          { type: 3, name: 'stat', description: 'Character Attr or Skill', required: false },
           { type: 3, name: 'character', description: 'Character name', required: false },
         ],
       },
@@ -2354,9 +2514,16 @@ export async function handleDiscordInteraction(
         syntheticCmd = ch ? `/corps "${escapeQuotedArg(ch)}" sheet` : '/corps sheet';
       } else if (subName === 'roll') {
         const x = getIntOpt(subOpts, 'x') ?? 5;
+        const level = getIntOpt(subOpts, 'level');
+        const customName = getStringOpt(subOpts, 'name');
         const stat = getStringOpt(subOpts, 'stat');
         const ch = getStringOpt(subOpts, 'character');
-        if (stat) {
+        if (level !== null && level !== undefined) {
+          const label = (customName || stat || '').trim();
+          syntheticCmd = label
+            ? `/corps roll ${x} level:${level} "${escapeQuotedArg(label)}"`
+            : `/corps roll ${x} level:${level}`;
+        } else if (stat) {
           syntheticCmd = ch
             ? `/corps "${escapeQuotedArg(ch)}" roll ${x} "${escapeQuotedArg(stat)}"`
             : `/corps roll ${x} "${escapeQuotedArg(stat)}"`;

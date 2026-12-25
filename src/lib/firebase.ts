@@ -26,7 +26,8 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -160,7 +161,7 @@ export async function testConnection(): Promise<void> {
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       // Retry once after a brief pause in case the initial handshake stalled
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 2500));
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
