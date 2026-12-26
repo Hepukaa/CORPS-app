@@ -1,5 +1,5 @@
-import { OutputRow, r, signed } from './weaponMath';
-import { buildCraftingBugRows } from './craftingSummary';
+import { type OutputRow, r, signed } from './weaponMath.ts';
+import { buildCraftingBugRows } from './craftingSummary.ts';
 
 export type VdsShapeKey =
   | 'sphere'

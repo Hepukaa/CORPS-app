@@ -1,17 +1,17 @@
-import { CalcResult, OutputRow, r, signed, massFmt } from './weaponMath';
-import { calcArmorClothingSize, calcShieldDualSize } from './itemSizeMath';
+import { type CalcResult, type OutputRow, r, signed, massFmt } from './weaponMath.ts';
+import { calcArmorClothingSize, calcShieldDualSize } from './itemSizeMath.ts';
 import {
   PLANT_TIERS,
   FUEL_TYPES,
   SPECIAL_PLANT_OPTS,
   MATERIAL_CLASSES,
-  PlantTierKey,
-  FuelTypeKey,
-  SpecialPlantKey,
-  MaterialClassKey,
+  type PlantTierKey,
+  type FuelTypeKey,
+  type SpecialPlantKey,
+  type MaterialClassKey,
   vdsArmorAv10mm,
   vdsStructAv10mm,
-} from './vehicleMath';
+} from './vehicleMath.ts';
 
 import {
   TIME_MOD_OPTS,
@@ -21,19 +21,19 @@ import {
   PRECISION_OPTS,
   QA_OPTS,
   BUG_SEV_OPTS,
-  TimeModKey,
-  ToolsQualityKey,
-  WorkEnvKey,
-  SourcingModeKey,
-  CraftPrecisionKey,
-  TestingRigorKey,
-  BugSeverityKey,
+  type TimeModKey,
+  type ToolsQualityKey,
+  type WorkEnvKey,
+  type SourcingModeKey,
+  type CraftPrecisionKey,
+  type TestingRigorKey,
+  type BugSeverityKey,
   sizeToDiffDays,
   diffToBaseDays,
   teamTimeMult,
   fmtDurationDays,
   buildCraftingBugRows,
-} from './craftingSummary';
+} from './craftingSummary.ts';
 
 export type {
   TimeModKey,

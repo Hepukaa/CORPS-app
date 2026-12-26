@@ -380,7 +380,7 @@
         "payloadJson": {
           "type": "string",
           "maxLength": 800000,
-          "description": "Serialized CorpsCharacter JSON payload including photos (<=90KB each) and owned item thumbnails (<=50KB each)."
+          "description": "Serialized CorpsCharacter JSON payload including handedness, weatherState, photos (<=90KB each), and owned item thumbnails (<=50KB each)."
         },
         "createdAt": {
           "type": "string",
@@ -2286,6 +2286,7 @@
         "elapsedSeconds": { "type": "number" },
         "syncClock": { "type": "boolean" },
         "announceInChat": { "type": "boolean" },
+        "fightMode": { "type": "string", "enum": ["real", "competitive"] },
         "combatants": { "type": "array" },
         "log": { "type": "array" },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

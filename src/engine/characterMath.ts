@@ -1,36 +1,36 @@
-import type { SavedBuild } from '../lib/storage';
-import type { CorpsCombatCondition, CorpsCombatSession } from './corpsCombatEngine';
+import type { SavedBuild } from '../lib/storage.ts';
+import type { CorpsCombatCondition, CorpsCombatSession } from './corpsCombatEngine.ts';
 import {
-  ArmorInput,
+  type ArmorInput,
   DEFAULT_ARMOR,
   calcArmor,
   calcBuilding,
   DEFAULT_BUILDING,
-  BuildingInput,
+  type BuildingInput,
   calcVehicleWeapon,
   DEFAULT_VEH_WEAPON,
-  VehicleWeaponInput,
+  type VehicleWeaponInput,
   resolveArmorMaterialDef,
-} from './systemsMath';
-import { vdsArmorAv10mm, calcVehicle, DEFAULT_VEHICLE, VehicleInput } from './vehicleMath';
+} from './systemsMath.ts';
+import { vdsArmorAv10mm, calcVehicle, DEFAULT_VEHICLE, type VehicleInput } from './vehicleMath.ts';
 import {
   r,
   calcConventional,
   DEFAULT_CONV,
-  ConventionalInput,
+  type ConventionalInput,
   calcEnergy,
   DEFAULT_ENERGY,
-  EnergyInput,
+  type EnergyInput,
   calcMelee,
   DEFAULT_MELEE,
-  MeleeInput,
+  type MeleeInput,
   calcSpecial,
   DEFAULT_SPECIAL,
-  SpecialInput,
+  type SpecialInput,
   calcReverse,
   DEFAULT_REVERSE,
-  ReverseInput,
-} from './weaponMath';
+  type ReverseInput,
+} from './weaponMath.ts';
 
 export type CharAttrKey = 'STR' | 'AGL' | 'AWR' | 'WIL' | 'HLT' | 'POW';
 
@@ -439,6 +439,7 @@ export interface CorpsTraitPreset {
   defaultAp: number;
   defaultSp: number;
   summary: string;
+  defaultMods?: Array<{ target: TraitModTarget; value: number; note?: string }>;
 }
 
 /**
@@ -480,6 +481,17 @@ export const CORPS_TRAITS_CATALOG: CorpsTraitPreset[] = [
   { id: 'tr_pain_tol', name: 'Pain Tolerance', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: 'Single flat advantage (+5 AP). Ignore non-lethal damage/impairment per hit up to WIL Aptitude.' },
   { id: 'tr_papers', name: 'False Papers / Permits', kind: 'advantage', category: 'core', group: 'Social & Duty', defaultAp: 0, defaultSp: 4, summary: 'Forged ID/passport/permit costing Influence level in SP.' },
   { id: 'tr_phys_ad', name: 'Physical Advantage', kind: 'advantage', category: 'core', group: 'Physical & Health', defaultAp: 5, defaultSp: 0, summary: '+2 bonus in one specific aspect of an Attribute (+5 AP).' },
+  {
+    id: 'tr_phys_ambidext',
+    name: 'Physical Ad: Ambidexterity',
+    kind: 'advantage',
+    category: 'core',
+    group: 'Physical & Health',
+    defaultAp: 5,
+    defaultSp: 0,
+    summary: 'Basic p.24: Physical Advantage (+5 AP). Negates up to +2 off-hand Diff (melee/ranged), +1 unarmed/block Diff, −2 STR off-hand throw, & dominant-side longarm side-arc penalty.',
+    defaultMods: [{ target: 'AGL_offhand', value: 2, note: 'Ambidexterity (CORPS p. 24)' }],
+  },
   { id: 'tr_phys_lim_2', name: 'Physical Limitation-2', kind: 'disadvantage', category: 'core', group: 'Physical & Health', defaultAp: -4, defaultSp: 0, summary: 'Partial impairment subtracting from specific tasks (−2 AP or SP/lvl).' },
   { id: 'tr_psych_1', name: 'Psych Lim-1 (Personality)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -2, summary: 'Minor quirk (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
   { id: 'tr_psych_2', name: 'Psych Lim-2 (Bias)', kind: 'disadvantage', category: 'core', group: 'Psychological', defaultAp: 0, defaultSp: -4, summary: 'Strong bias/compulsion (−2 AP/SP per lvl). Expansion p.6: resist with WIL test at Diff WIL + Level; Phobias add +1 Fear Rating.' },
@@ -1913,10 +1925,28 @@ export interface SurvivalTrackerState {
   secondWindActive?: boolean;
 }
 
+export interface CorpsWeatherState {
+  ambientC: number;
+  medium: 'air' | 'water';
+  windMs: number;
+  wet: boolean;
+  humid: boolean;
+  winterClothing?: boolean;
+  winterTl?: number;
+  winterBt?: number;
+  winterCoverage?: 'none' | 'torso' | 'partial' | 'full';
+  clothingWarmthC?: number;
+  climateControlC?: number;
+  sealedSuit?: boolean;
+  waterInsulated?: boolean;
+  useFahrenheit?: boolean;
+}
+
 export interface CorpsCharacter {
   id: string;
   name: string;
   occupation: string;
+  handedness?: 'right' | 'left' | '';
   folder?: string;
   campaignTl?: number;
   presencePrivacy?: PresencePrivacy;
@@ -1973,6 +2003,7 @@ export interface CorpsCharacter {
   cumulativeLethalTaken?: number;
   permanentInjuries?: PermanentInjuryEntry[];
   survivalState?: SurvivalTrackerState;
+  weatherState?: CorpsWeatherState;
   injuries: string[];
   advDisads: CharAdvDisad[];
   powers?: CharPowerEntry[];
@@ -2658,7 +2689,12 @@ export interface CharDerived {
   kickDamageDisplay: string;
   punchFormulaText: string;
   kickFormulaText: string;
+  ambidexterityOffset: number;
   exertionBaseHlt: number;
+  exertionCurrentHlt: number;
+  exertionHltLost: number;
+  exertionKoRemaining: number;
+  recoveryHlt: number;
   exertionMax: number;
   survivalExertion: number;
   totalExertionUsed: number;
@@ -2667,6 +2703,7 @@ export interface CharDerived {
   exertionPenalty: number;
   sleepPenalty: number;
   survivalSummary: ReturnType<typeof calcSurvivalDeprivation>;
+  weatherExposure: ReturnType<typeof calcFeltTemperature>;
   bleedHltLost: number;
   activeBleedersCount: number;
   bleedKoHltBudget: number;
@@ -3365,11 +3402,21 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const punchFormulaText = punchFmt.formulaText;
   const kickFormulaText = kickFmt.formulaText;
 
+  // Ambidexterity Physical Advantage offset (CORPS p. 24: +2 AGL_offhand removes up to +2 off-hand Diff & -2 STR throw)
+  const explicitOffhandMod = Math.round(getMod('AGL_offhand'));
+  const hasNamedAmbidexTrait = (ch.advDisads || []).some(
+    (ad) => /ambidext/i.test(ad.name || '') && !(ad.modifiers || []).some((m) => m.target === 'AGL_offhand')
+  );
+  const ambidexterityOffset = Math.max(
+    0,
+    Math.min(2, explicitOffhandMod + (hasNamedAmbidexTrait ? 2 : 0))
+  );
+
   // Exertion Max = sum(1..exertionBaseHlt) + flat Exertion Pool mod (CORPS p. 82)
-  // HLT_exertion aspect adds directly to HLT for the Exertion pool calculation.
-  // CORPS Core pp. 93-94: Unrecoverable exertion from Hunger & Thirst is cumulative with manual exertion
-  // and directly reduces Exertion Remaining & Current HLT.
+  // HLT_exertion aspect (High Stamina / Oxygen Extractor) shifts Exertion HLT & KO threshold WITHOUT altering baseline/death/healing HLT.
+  // HLT_healing aspect (Healthy) shifts Recovery HLT ONLY — never exertion pool or KO threshold.
   const hltExertionDelta = Math.round(getMod('HLT_exertion'));
+  const hltHealingDelta = Math.round(getMod('HLT_healing'));
   const exertionBaseHlt = Math.max(1, hlt + hltExertionDelta);
   const exertionMax = Math.max(
     1,
@@ -3406,8 +3453,14 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const bleedHltLost = autoDamageDisabled ? 0 : Math.min(hlt, rawBleedHltLost);
   const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
   const activeBleedersCount = activeBleeders.length;
-  const currentHlt = Math.max(0, hlt - exertionHltLost - bleedHltLost);
-  const exertionPenalty = Math.max(0, hlt - currentHlt);
+  // Decoupled HLT tracks:
+  // - exertionKoRemaining: shifted Exertion HLT remaining after bleeding (KO at 0)
+  // - currentHlt: baseline HLT reduced by bleeding and by exertion only once exertionCurrentHlt drops below baseline hlt
+  // - recoveryHlt: baseline HLT minus bleeding plus HLT_healing aspect (Healthy applies strictly to healing/recovery)
+  const exertionKoRemaining = Math.max(0, exertionCurrentHlt - bleedHltLost);
+  const currentHlt = Math.max(0, hlt - bleedHltLost - Math.max(0, hlt - exertionCurrentHlt));
+  const recoveryHlt = Math.max(0, hlt - bleedHltLost + hltHealingDelta);
+  const exertionPenalty = Math.max(0, exertionBaseHlt - exertionKoRemaining);
   const survivalSummary = calcSurvivalDeprivation({
     hlt,
     exertionMax,
@@ -3427,7 +3480,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   const wholeBodyNl = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.nl) || 0)));
   const wholeBodyLt = Math.max(0, Math.min(10, Math.round(Number(ch.hitLocs?.wholeBody?.lt) || 0)));
-  const bleedKoHltBudget = Math.max(0, Math.max(0, hlt - exertionHltLost) - wholeBodyNl);
+  const bleedKoHltBudget = Math.max(0, exertionCurrentHlt - wholeBodyNl);
   const bleedDeathHltBudget = Math.max(0, hlt - wholeBodyLt);
 
   let bleedUnconsciousMin: number | null = null;
@@ -3652,6 +3705,27 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
 
   const wornCoverage = calcWornCoverageSummary(equip, excludedSet);
 
+  // Weather & Thermal Exposure (CORPS p. 83) synced with worn armor BT & winter gear
+  const ws = ch.weatherState;
+  const hasWornWinterGear = wornCoverage.winterCoverageTier !== 'none';
+  const weatherExposure = calcFeltTemperature({
+    ambientC: Number.isFinite(Number(ws?.ambientC)) ? Number(ws!.ambientC) : 22,
+    medium: ws?.medium === 'water' ? 'water' : 'air',
+    windMs: Math.max(0, Number(ws?.windMs) || 0),
+    wet: Boolean(ws?.wet),
+    humid: Boolean(ws?.humid),
+    armorBt: wornCoverage.nonWinterArmorBt,
+    armorCoverage: wornCoverage.nonWinterArmorTier,
+    winterClothing: ws?.winterClothing !== undefined ? Boolean(ws.winterClothing) : hasWornWinterGear,
+    winterTl: Number.isFinite(Number(ws?.winterTl)) ? Number(ws!.winterTl) : (Number.isFinite(Number(ch.campaignTl)) ? Number(ch.campaignTl) : 10),
+    winterBt: Number.isFinite(Number(ws?.winterBt)) ? Number(ws!.winterBt) : (hasWornWinterGear ? Math.max(1, wornCoverage.winterBt) : 1),
+    winterCoverage: ws?.winterCoverage ?? (hasWornWinterGear ? wornCoverage.winterCoverageTier : 'full'),
+    clothingWarmthC: Number(ws?.clothingWarmthC) || 0,
+    climateControlC: Number(ws?.climateControlC) || 0,
+    sealedSuit: Boolean(ws?.sealedSuit),
+    waterInsulated: Boolean(ws?.waterInsulated),
+  });
+
   // Own Fear Rating (Expansion pp. 28–29): Size Mod base (7 − sizeToHitMod) vs unarmed DV,
   // plus Expansion p. 29 Weapon Fear Rating Modifier for drawn weapons (melee +DV adds STR).
   const campTl = Number.isFinite(Number(ch.campaignTl)) ? Number(ch.campaignTl) : 11;
@@ -3790,7 +3864,12 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     kickDamageDisplay,
     punchFormulaText,
     kickFormulaText,
+    ambidexterityOffset,
     exertionBaseHlt,
+    exertionCurrentHlt,
+    exertionHltLost,
+    exertionKoRemaining,
+    recoveryHlt,
     exertionMax,
     survivalExertion,
     totalExertionUsed,
@@ -3799,6 +3878,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionPenalty,
     sleepPenalty,
     survivalSummary,
+    weatherExposure,
     bleedHltLost,
     activeBleedersCount,
     bleedKoHltBudget,
@@ -7246,4 +7326,188 @@ export function calcSurvivalDeprivation(inp: {
     survivalDeathImminent,
   };
 }
+
+export type WeaponAttackModusId = 'swing' | 'thrust' | 'blunt' | 'default';
+
+export interface WeaponAttackModeOption {
+  id: WeaponAttackModusId;
+  label: string;
+  dv: number;
+  dvTag: string;
+  dmgClass: 'L' | 'C' | 'N';
+  initMod: number;
+  skillMod: number;
+  /** CORPS p. 47: Thrusting/puncturing attacks suffer -1 Impairment modifier on hits */
+  isThrusting: boolean;
+  /** CORPS p. 46: Thrusting/puncturing weapons gain AP vs soft/fabric/chain armor */
+  apVsSoftArmor: boolean;
+  /** CORPS p. 127: Two-handed melee/longarm capability */
+  twoHandedCapable: boolean;
+  weaponAv: number;
+}
+
+/**
+ * Parses a CORPS weapon's `dvSummary` / `initSummary` / `damageType` into selectable attack modes
+ * (e.g. Broadsword `+3/+2` with Init `-2/-1` -> Swing/Cut vs Thrust/Puncture; Knife `+1/+1` -> Cut vs Thrust).
+ * CORPS p. 45: Melee +DV adds to pure STR Aptitude `Math.round(STR / 4)`, NOT Martial Arts punch bonus unless MA is used.
+ */
+export function parseWeaponAttackModes(
+  item: Partial<
+    Pick<
+      CharEquipmentItem,
+      'name' | 'dvSummary' | 'initMod' | 'initSummary' | 'meleeHands' | 'meleeSkillMod' | 'damageType' | 'sourceCategory' | 'weaponAv' | 'av'
+    >
+  >,
+  meleeBaseDamage: number,
+  extraDamageBonus = 0
+): WeaponAttackModeOption[] {
+  const rawDv = String(item.dvSummary || '').trim();
+  const rawInit = String(item.initSummary || '').trim();
+  const dmgTypeStr = String(item.damageType || '').trim();
+  const handsStr = String(item.meleeHands || '').trim();
+  const twoHandedCapable =
+    /2|1\.5|both|two/i.test(handsStr) ||
+    /\b(rifle|carbine|shotgun|smg|lmg|mg|bow|crossbow|spear|halberd|polearm|staff|greatsword|claymore|katana|battleaxe|warhammer|lance|pike)\b/i.test(
+      item.name || ''
+    );
+  const skillMod = Number.isFinite(Number(item.meleeSkillMod)) ? Math.round(Number(item.meleeSkillMod)) : 0;
+  const baseInit = Number.isFinite(Number(item.initMod)) ? Math.round(Number(item.initMod)) : 0;
+  const weaponAv = Math.max(0, Math.round(Number(item.weaponAv ?? item.av) || 0));
+
+  const inferDmgClass = (token: string, fallback: 'L' | 'C' | 'N' = 'L'): 'L' | 'C' | 'N' => {
+    const t = token.toUpperCase();
+    if (/\bNL\b|\bNON[-\s]?LETHAL\b|\d+\s*N\b/.test(t)) return 'N';
+    if (/\bCOMB\b|\bCOMBINATION\b|\bBLUNT\b|\d+\s*C\b/.test(t)) return 'C';
+    if (/\bLETHAL\b|\bCUT\b|\bTHRUST\b|\bPIERC|\bPUNCTUR|\bSLASH|\d+\s*L\b/.test(t)) return 'L';
+    return fallback;
+  };
+  const defaultDmgClass = inferDmgClass(
+    `${rawDv} ${dmgTypeStr} ${item.name || ''}`,
+    /\b(club|baton|staff|mace|hammer|blackjack|sap|tonfa|nunchaku|flail|cane|stick|blunt)\b/i.test(item.name || '')
+      ? 'C'
+      : 'L'
+  );
+
+  // Split dual/triple mode summaries like "+3/+2", "Sw +3 / Th +2", "Sw 5L / Th 4L", "5C / 6L", "Cut +2, Thrust +1"
+  const dvSlashMatch = rawDv.match(
+    /([+-]?\d+\s*[LCN]?)\s*\/\s*(?:[A-Za-z.:\s]{0,18})?([+-]?\d+\s*[LCN]?)/i
+  );
+  const initSlashMatch = rawInit.match(/([+-]?\d+)\s*\/\s*([+-]?\d+)/);
+  const isRelativeMelee =
+    /(?:^|[\s/,(])\+?\s*\d/.test(rawDv) &&
+    (rawDv.includes('+') || item.sourceCategory === 'core:melee' || /STR/i.test(rawDv));
+
+  const calcTokenDv = (tok: string): number => {
+    const m = tok.match(/([+-]?\d+)/);
+    const val = m ? parseInt(m[1], 10) : 0;
+    const rel = tok.includes('+') || (item.sourceCategory === 'core:melee' && !/\d+\s*E\b/i.test(tok));
+    return Math.max(1, (rel ? meleeBaseDamage + val : val) + extraDamageBonus);
+  };
+
+  if (dvSlashMatch) {
+    const tok1 = dvSlashMatch[1].trim();
+    const tok2 = dvSlashMatch[2].trim();
+    const init1 = initSlashMatch ? parseInt(initSlashMatch[1], 10) : baseInit;
+    const init2 = initSlashMatch ? parseInt(initSlashMatch[2], 10) : Math.min(0, baseInit + 1);
+    const dc1 = inferDmgClass(tok1, defaultDmgClass);
+    const dc2 = inferDmgClass(tok2, 'L');
+    const isBluntFirst = dc1 === 'C' && /\b(hammer|axe|halberd|pole|staff|spear|mace)\b/i.test(item.name || '');
+    const dv1 = calcTokenDv(tok1);
+    const dv2 = calcTokenDv(tok2);
+    return [
+      {
+        id: isBluntFirst ? 'blunt' : 'swing',
+        label: isBluntFirst ? 'Swing / Blunt' : 'Swing / Cut',
+        dv: dv1,
+        dvTag: `${dv1}${dc1}`,
+        dmgClass: dc1,
+        initMod: init1,
+        skillMod,
+        isThrusting: false,
+        apVsSoftArmor: false,
+        twoHandedCapable,
+        weaponAv,
+      },
+      {
+        id: 'thrust',
+        label: 'Thrust / Puncture',
+        dv: dv2,
+        dvTag: `${dv2}${dc2}`,
+        dmgClass: dc2,
+        initMod: init2,
+        skillMod,
+        isThrusting: true,
+        apVsSoftArmor: true,
+        twoHandedCapable,
+        weaponAv,
+      },
+    ];
+  }
+
+  // Named thrust-only or dual-capable melee weapons without explicit slash notation
+  const lowerName = `${item.name || ''} ${dmgTypeStr}`.toLowerCase();
+  const parsedBase = parseBaseDvFromSummary(rawDv);
+  const singleDv = Math.max(
+    1,
+    (isRelativeMelee ? meleeBaseDamage + parsedBase : parsedBase || meleeBaseDamage) + extraDamageBonus
+  );
+
+  // Classic CORPS dual-mode blades (knives, daggers, swords, bayonets, spears, halberds) without slash string
+  const isDualBlade =
+    /\b(sword|blade|dagger|knife|katana|wakizashi|gladius|rapier|saber|sabre|bayonet|halberd|glaive|trident)\b/i.test(
+      lowerName
+    ) && !/\b(foil|stiletto|epee|lance|pike|arrow|bolt)\b/i.test(lowerName);
+  if (isDualBlade) {
+    const thrustDv = Math.max(1, singleDv - (/\b(knife|dagger|bayonet|gladius|rapier)\b/i.test(lowerName) ? 0 : 1));
+    const thrustInit = baseInit < 0 ? baseInit + 1 : baseInit;
+    return [
+      {
+        id: 'swing',
+        label: 'Swing / Cut',
+        dv: singleDv,
+        dvTag: `${singleDv}${defaultDmgClass}`,
+        dmgClass: defaultDmgClass,
+        initMod: baseInit,
+        skillMod,
+        isThrusting: false,
+        apVsSoftArmor: false,
+        twoHandedCapable,
+        weaponAv,
+      },
+      {
+        id: 'thrust',
+        label: 'Thrust / Puncture',
+        dv: thrustDv,
+        dvTag: `${thrustDv}L`,
+        dmgClass: 'L',
+        initMod: thrustInit,
+        skillMod,
+        isThrusting: true,
+        apVsSoftArmor: true,
+        twoHandedCapable,
+        weaponAv,
+      },
+    ];
+  }
+
+  const isPureThrust = /\b(spear|pike|lance|foil|stiletto|epee|icepick|pick|thrust|pierc|punctur|stab)\b/i.test(lowerName);
+  const isPureBlunt = defaultDmgClass === 'C' || defaultDmgClass === 'N';
+
+  return [
+    {
+      id: isPureThrust ? 'thrust' : isPureBlunt ? 'blunt' : 'default',
+      label: isPureThrust ? 'Thrust / Puncture' : isPureBlunt ? 'Strike / Blunt' : 'Standard Attack',
+      dv: singleDv,
+      dvTag: `${singleDv}${defaultDmgClass}`,
+      dmgClass: defaultDmgClass,
+      initMod: baseInit,
+      skillMod,
+      isThrusting: isPureThrust,
+      apVsSoftArmor: isPureThrust,
+      twoHandedCapable,
+      weaponAv,
+    },
+  ];
+}
+
 

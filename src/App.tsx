@@ -1601,7 +1601,6 @@ function WorkbenchApp() {
       .catch((err) => {
         showToast(err instanceof Error ? err.message : 'Google Sign-In redirect failed.');
       });
-    void loadCloudLimitsConfig().then(setCloudLimits);
     const unsubActiveAnnouncements = subscribeActiveAnnouncements(setActiveAnnouncements);
     const unsubLegacyAnnouncement = subscribeLegacyAnnouncementConfig(setAnnouncement);
     const unsubAuth = subscribeAuth((u) => {

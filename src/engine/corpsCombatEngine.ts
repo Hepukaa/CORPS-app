@@ -11,10 +11,76 @@
  */
 
 export type CorpsCombatStance = 'standing' | 'kneeling' | 'prone' | 'running';
-export type CorpsCombatArc = 'front' | 'side' | 'side_right_longarm' | 'rear';
+export type CorpsCombatArc = 'front' | 'side' | 'side_right_longarm' | 'side_left_longarm' | 'rear';
 export type CorpsCombatDefenseMode = 'none' | 'dodge' | 'martial_dodge' | 'retreat';
 export type CorpsCombatWeaponDefense = 'none' | 'block' | 'parry' | 'called_block';
 export type CorpsCombatStatus = 'active' | 'stunned' | 'unconscious' | 'down' | 'dead' | 'fled';
+
+export type CorpsLocImpKey = 'head' | 'torso' | 'abdomen' | 'rArm' | 'lArm' | 'rLeg' | 'lLeg' | 'wholeBody';
+export interface CorpsLocImpBucket {
+  highest: number;
+  count: number;
+  total: number;
+}
+export type CorpsLocImpEntry = number | CorpsLocImpBucket;
+
+export type CorpsLimbChoice = 'rArm' | 'lArm' | 'both_arms' | 'rLeg' | 'lLeg' | 'head' | 'torso' | 'none';
+export type CorpsActionLimbCategory =
+  | 'punch_melee_1h'
+  | 'weapon_2h'
+  | 'ranged_1h'
+  | 'ranged_2h'
+  | 'kick_leg'
+  | 'block_unarmed'
+  | 'block_weapon_1h'
+  | 'block_weapon_2h'
+  | 'head_awr'
+  | 'run_exert'
+  | 'general';
+
+export interface CorpsActiveDefenseEntry {
+  id: string;
+  kind: 'block' | 'parry' | 'called_block' | 'called_parry';
+  label?: string;
+  skillName: string;
+  skillLevel: number;
+  weaponName?: string;
+  weaponInitMod?: number;
+  weaponDv?: number;
+  weaponDmgClass?: 'L' | 'C' | 'N';
+  weaponAv?: number;
+  shieldAv?: number;
+  shieldBlockBonus?: number;
+  isWeaponOrShield?: boolean;
+  calledLocation?: string;
+  limb?: 'rArm' | 'lArm' | 'both_arms';
+  /** Optional off-hand difficulty penalty applied to this Block/Parry */
+  offHandPenalty?: number;
+  /** CORPS p. 58: Combination maneuver adds +1 Diff (-1 Modified Def) to combined blocks/parries */
+  comboPenalty?: boolean;
+  /** CORPS p. 54: Unused block/parry carried over from prior second (0 prior-turn consecutive penalty) */
+  carriedOver?: boolean;
+  /** Marked true once this defense entry has been spent in the current second */
+  used?: boolean;
+  expiresAtSegment?: number | null;
+}
+
+export interface CorpsComboActionSlot {
+  slotIndex: 0 | 1;
+  kind: 'attack' | 'block' | 'parry' | 'called_block' | 'action';
+  actionText: string;
+  skillName?: string;
+  weaponName?: string;
+  weaponMode?: 'swing' | 'thrust' | 'blunt' | 'default';
+  targetQuery?: string | null;
+  targetId?: string | null;
+  hitLocation?: string | null;
+  calledLocation?: string | null;
+  limb?: CorpsLimbChoice | null;
+  miscDiff?: number | null;
+  extraDiff?: number | null;
+  extraType?: 'non_lethal' | 'lethal' | null;
+}
 
 export type CorpsConditionKind =
   | 'stunned'
@@ -47,8 +113,13 @@ export interface CorpsCombatSkillOption {
   parentSkill?: string;
   weaponName?: string;
   weaponInitMod?: number;
+  weaponSkillMod?: number;
+  weaponAv?: number;
+  twoHandedCapable?: boolean;
   dvSummary?: string;
   isCompetitiveSkill?: boolean;
+  /** True when defaulting to raw Attribute Aptitude with 0 SP & no Familiarity (CORPS p. 37: never auto-succeeds) */
+  isUntrainedAptitude?: boolean;
 }
 
 export interface CorpsCombatantState {
@@ -65,6 +136,8 @@ export interface CorpsCombatantState {
   openingSkillName: string;
   /** Effective level of chosen opening skill (or AGL Apt / AWR) */
   openingSkillLevel: number;
+  /** True when the combatant's opening skill is an untrained Attribute Aptitude default (CORPS p. 37) */
+  isUntrainedAptitude?: boolean;
   /** Weapon/item Initiative modifier (+ or -) */
   weaponInitMod: number;
   /** Whether the combatant has declared their skill for the current second/round */
@@ -156,12 +229,39 @@ export interface CorpsCombatantState {
   pendingCombo?: CorpsPendingCombo | null;
   /** Competitive/Sport fight override (CORPS v1.0 p. 7: -2 to competitive skills in real combat) */
   fightMode?: 'real' | 'competitive';
+  /** Optional handedness from sheet ('right' | 'left' | '') */
+  handedness?: 'right' | 'left' | '';
+  /** Ambidexterity off-hand offset (0..2 from AGL_offhand / Physical Ad: Ambidexterity) */
+  ambidexterityOffset?: number;
+  /** Weapon-inherent skill modifier applied before Initiative (CORPS p. 127) */
+  weaponSkillMod?: number;
+  /** Per-location impairment snapshot supporting accumulating { highest, count, total } or legacy numbers */
+  locImp?: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>>;
+  /** Stack of active Blocks, Parries, and Called Blocks (defender chooses which to spend) */
+  activeDefenses?: CorpsActiveDefenseEntry[];
+  /** Allocated Variable Dodge points (0..AGL Apt or 0..Martial Dodge skill, CORPS p. 56) */
+  dodgeAllocated?: number;
+  /** Retreat active flag (CORPS p. 56) */
+  retreatActive?: boolean;
+  /** True when Dodge/Retreat carried over from prior second until dodgeExpirySegment */
+  dodgeCarriedOver?: boolean;
+  /** Segment on which carried-over Dodge/Retreat expires unless re-declared (AGL / MA skill / AGL Apt) */
+  dodgeExpirySegment?: number | null;
+  /** Martial Arts skill level for Martial Dodge carryover expiry */
+  martialArtsSkill?: number;
+  /** Accumulating turn shock tracker (CORPS p. 50: highest + (count - 1)) */
+  turnShockHighest?: number;
+  turnShockHitCount?: number;
+  turnShockValue?: number;
+  /** Pain Tolerance WIL Aptitude value (0 if character lacks Pain Tolerance) */
+  painTolerance?: number;
 }
 
 export interface CorpsPendingCombo {
   targetSeg: number;
   queuedAtSeg: number;
   actions: string;
+  slots?: CorpsComboActionSlot[];
   targetQuery?: string | null;
   hitLocation?: string | null;
   extraDiff?: number | null;
@@ -232,9 +332,333 @@ export interface CorpsCombatSession {
 export const CORPS_ARC_MODS: Record<CorpsCombatArc, { label: string; initMod: number; short: string }> = {
   front: { label: 'Front Arc (+0)', initMod: 0, short: 'Front' },
   side: { label: 'Side Arc (−1 Init)', initMod: -1, short: 'Side −1' },
-  side_right_longarm: { label: 'Right-Side Longarm (−2 Init)', initMod: -2, short: 'R.Longarm −2' },
+  side_right_longarm: { label: 'Right-Side Longarm (−2 Init / +1 Diff)', initMod: -2, short: 'R.Longarm −2' },
+  side_left_longarm: { label: 'Left-Side Longarm (−2 Init / +1 Diff)', initMod: -2, short: 'L.Longarm −2' },
   rear: { label: 'Rear Arc (−3 Init)', initMod: -3, short: 'Rear −3' },
 };
+
+/**
+ * CORPS pp. 42, 45: Firing a 2H longarm into the dominant-side arc incurs -2 Init & +1 Diff
+ * (Right arc for right-handed shooters; Left arc for left-handed shooters).
+ * Ambidexterity (+2 AGL_offhand) negates this extra longarm shoulder penalty back to standard Side Arc (-1 Init / +0 Diff).
+ */
+export function getLongarmSideArcMod(
+  arc: CorpsCombatArc,
+  handedness: 'right' | 'left' | '' | undefined,
+  ambidexterityOffset = 0
+): { initMod: number; diffMod: number; note: string } {
+  const ambi = Math.max(0, Math.min(2, Math.round(Number(ambidexterityOffset) || 0)));
+  if (arc === 'front') return { initMod: 0, diffMod: 0, note: '' };
+  if (arc === 'rear') return { initMod: -3, diffMod: 0, note: 'Rear Arc (−3 Init)' };
+  if (arc === 'side') return { initMod: -1, diffMod: 0, note: 'Side Arc (−1 Init)' };
+
+  const isDominantSideLongarm =
+    (arc === 'side_right_longarm' && handedness !== 'left') ||
+    (arc === 'side_left_longarm' && handedness === 'left');
+
+  if (!isDominantSideLongarm) {
+    return { initMod: -1, diffMod: 0, note: 'Off-Side Arc (−1 Init)' };
+  }
+  if (ambi >= 1) {
+    return {
+      initMod: -1,
+      diffMod: 0,
+      note: 'Side Arc (−1 Init · Ambidexterity negates dominant-side longarm penalty)',
+    };
+  }
+  return {
+    initMod: -2,
+    diffMod: 1,
+    note: `${arc === 'side_left_longarm' ? 'Left' : 'Right'}-Side Longarm (−2 Init, +1 Diff)`,
+  };
+}
+
+/**
+ * Normalize legacy numeric or structured accumulating location impairment entry.
+ */
+export function normalizeLocImpEntry(raw: CorpsLocImpEntry | undefined | null): CorpsLocImpBucket {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const n = Math.max(0, Math.round(raw));
+    return { highest: n, count: n > 0 ? 1 : 0, total: n };
+  }
+  if (raw && typeof raw === 'object') {
+    const highest = Math.max(0, Math.round(Number(raw.highest) || 0));
+    const count = highest > 0 ? Math.max(1, Math.round(Number(raw.count) || 1)) : 0;
+    const computedTotal = highest > 0 ? highest + Math.max(0, count - 1) : 0;
+    const total = Number.isFinite(Number(raw.total)) ? Math.max(computedTotal, Math.round(Number(raw.total))) : computedTotal;
+    return { highest, count, total };
+  }
+  return { highest: 0, count: 0, total: 0 };
+}
+
+/**
+ * CORPS pp. 48, 50 & Expansion p. 14 accumulating severity rule:
+ * Multiple hits on the same turn/location accumulate as `highest + (count - 1)`.
+ */
+export function accumulateCorpsSeverity(
+  currentHighest: number,
+  currentCount: number,
+  incoming: number,
+  maxCap?: number
+): { highest: number; count: number; total: number; delta: number } {
+  const clamp = (v: number) => (typeof maxCap === 'number' && Number.isFinite(maxCap) ? Math.min(maxCap, v) : v);
+  const inc = Math.max(0, Math.round(Number(incoming) || 0));
+  const prevH = Math.max(0, Math.round(Number(currentHighest) || 0));
+  const prevC = prevH > 0 ? Math.max(1, Math.round(Number(currentCount) || 1)) : 0;
+  const prevTotal = prevH > 0 ? clamp(prevH + Math.max(0, prevC - 1)) : 0;
+  if (inc <= 0) {
+    return { highest: prevH, count: prevC, total: prevTotal, delta: 0 };
+  }
+  const nextH = Math.max(prevH, inc);
+  const nextC = prevC + 1;
+  const nextTotal = clamp(nextH + Math.max(0, nextC - 1));
+  return {
+    highest: nextH,
+    count: nextC,
+    total: nextTotal,
+    delta: Math.max(0, nextTotal - prevTotal),
+  };
+}
+
+/**
+ * CORPS pp. 24, 60, 65, 92 Off-Hand Penalty & Ambidexterity (5 AP Physical Advantage) offset.
+ *  - Melee / Ranged weapon off-hand: +2 Diff (offset by Ambidexterity up to 2)
+ *  - Unarmed attack / Block off-hand: +1 Diff (offset by Ambidexterity up to 2)
+ *  - Throwing off-hand: -2 STR (offset by Ambidexterity up to 2)
+ */
+export function computeOffHandPenalty(
+  kind: 'weapon' | 'unarmed' | 'throw' | 'block',
+  isOffHand: boolean,
+  ambidexterityOffset = 0
+): { diffPenalty: number; strPenalty: number; offsetApplied: number; note: string } {
+  if (!isOffHand) return { diffPenalty: 0, strPenalty: 0, offsetApplied: 0, note: '' };
+  const ambi = Math.max(0, Math.min(2, Math.round(Number(ambidexterityOffset) || 0)));
+  if (kind === 'throw') {
+    const strPenalty = Math.max(0, 2 - ambi);
+    const offsetApplied = Math.min(2, ambi);
+    return {
+      diffPenalty: 0,
+      strPenalty,
+      offsetApplied,
+      note: strPenalty > 0 ? `Off-hand throw (−${strPenalty} STR)` : 'Off-hand throw (negated by Ambidexterity)',
+    };
+  }
+  const baseDiff = kind === 'weapon' ? 2 : 1;
+  const diffPenalty = Math.max(0, baseDiff - ambi);
+  const offsetApplied = Math.min(baseDiff, ambi);
+  return {
+    diffPenalty,
+    strPenalty: 0,
+    offsetApplied,
+    note:
+      diffPenalty > 0
+        ? `Off-hand (+${diffPenalty} Diff${offsetApplied > 0 ? `, −${offsetApplied} Ambi` : ''})`
+        : 'Off-hand (negated by Ambidexterity)',
+  };
+}
+
+export function isOffHandLimb(
+  limb: CorpsLimbChoice | undefined | null,
+  handedness: 'right' | 'left' | '' | undefined
+): boolean {
+  if (!handedness || !limb || limb === 'both_arms' || limb === 'none') return false;
+  if (handedness === 'right') return limb === 'lArm';
+  if (handedness === 'left') return limb === 'rArm';
+  return false;
+}
+
+export function getAvailableLimbsForAction(
+  category: CorpsActionLimbCategory
+): Array<{ limb: CorpsLimbChoice; label: string }> {
+  if (category === 'weapon_2h' || category === 'ranged_2h' || category === 'block_weapon_2h') {
+    return [
+      { limb: 'rArm', label: 'Right Arm (1H)' },
+      { limb: 'lArm', label: 'Left Arm (1H)' },
+      { limb: 'both_arms', label: 'Both Arms (2H)' },
+    ];
+  }
+  if (
+    category === 'punch_melee_1h' ||
+    category === 'ranged_1h' ||
+    category === 'block_unarmed' ||
+    category === 'block_weapon_1h'
+  ) {
+    return [
+      { limb: 'rArm', label: 'Right Arm' },
+      { limb: 'lArm', label: 'Left Arm' },
+    ];
+  }
+  if (category === 'kick_leg') {
+    return [
+      { limb: 'rLeg', label: 'Right Leg' },
+      { limb: 'lLeg', label: 'Left Leg' },
+    ];
+  }
+  if (category === 'head_awr') {
+    return [{ limb: 'head', label: 'Head' }];
+  }
+  return [{ limb: 'torso', label: 'Body' }];
+}
+
+/**
+ * CORPS pp. 42, 47–48 Limb-specific Impairment for Initiative & Actions:
+ * Only impairment on the limb/attribute actually used (+ half round-down adjacent torso/abdomen + wholeBody) applies.
+ * For 2H actions ('both_arms'), uses Math.floor((rArm + lArm) / 2).
+ */
+export function computeLimbImpairment(
+  locImp: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> | undefined | null,
+  category: CorpsActionLimbCategory,
+  chosenLimb?: CorpsLimbChoice | null,
+  fallbackImp = 0
+): { total: number; breakdown: string } {
+  if (!locImp || Object.keys(locImp).length === 0) {
+    const fb = Math.max(0, Math.round(Number(fallbackImp) || 0));
+    return { total: fb, breakdown: fb > 0 ? `Imp ${fb}` : 'Imp 0' };
+  }
+  const get = (k: CorpsLocImpKey) => normalizeLocImpEntry(locImp[k]).total;
+  const wb = get('wholeBody');
+  const torsoSpill = Math.floor(get('torso') / 2);
+  const abdSpill = Math.floor(get('abdomen') / 2);
+  const rArm = get('rArm');
+  const lArm = get('lArm');
+  const rLeg = get('rLeg');
+  const lLeg = get('lLeg');
+  const head = get('head');
+
+  const parts: string[] = [];
+  let limbPart = 0;
+  let spillPart = 0;
+
+  const effLimb: CorpsLimbChoice =
+    chosenLimb && chosenLimb !== 'none'
+      ? chosenLimb
+      : category === 'kick_leg'
+        ? rLeg <= lLeg
+          ? 'rLeg'
+          : 'lLeg'
+        : category === 'weapon_2h' || category === 'ranged_2h' || category === 'block_weapon_2h'
+          ? 'both_arms'
+          : category === 'punch_melee_1h' ||
+              category === 'ranged_1h' ||
+              category === 'block_unarmed' ||
+              category === 'block_weapon_1h'
+            ? rArm <= lArm
+              ? 'rArm'
+              : 'lArm'
+            : category === 'head_awr'
+              ? 'head'
+              : 'torso';
+
+  if (effLimb === 'rArm') {
+    limbPart = rArm;
+    spillPart = torsoSpill;
+    if (rArm > 0) parts.push(`R.Arm ${rArm}`);
+    if (torsoSpill > 0) parts.push(`Torso spill ${torsoSpill}`);
+  } else if (effLimb === 'lArm') {
+    limbPart = lArm;
+    spillPart = torsoSpill;
+    if (lArm > 0) parts.push(`L.Arm ${lArm}`);
+    if (torsoSpill > 0) parts.push(`Torso spill ${torsoSpill}`);
+  } else if (effLimb === 'both_arms') {
+    limbPart = Math.floor((rArm + lArm) / 2);
+    spillPart = torsoSpill;
+    if (limbPart > 0) parts.push(`2H Arms avg(${rArm},${lArm})=${limbPart}`);
+    if (torsoSpill > 0) parts.push(`Torso spill ${torsoSpill}`);
+  } else if (effLimb === 'rLeg') {
+    limbPart = rLeg;
+    spillPart = abdSpill;
+    if (rLeg > 0) parts.push(`R.Leg ${rLeg}`);
+    if (abdSpill > 0) parts.push(`Abd spill ${abdSpill}`);
+  } else if (effLimb === 'lLeg') {
+    limbPart = lLeg;
+    spillPart = abdSpill;
+    if (lLeg > 0) parts.push(`L.Leg ${lLeg}`);
+    if (abdSpill > 0) parts.push(`Abd spill ${abdSpill}`);
+  } else if (effLimb === 'head') {
+    limbPart = head;
+    spillPart = torsoSpill;
+    if (head > 0) parts.push(`Head ${head}`);
+    if (torsoSpill > 0) parts.push(`Torso spill ${torsoSpill}`);
+  } else if (category === 'run_exert') {
+    limbPart = Math.max(rLeg, lLeg);
+    spillPart = torsoSpill + abdSpill;
+    if (limbPart > 0) parts.push(`Legs ${limbPart}`);
+    if (torsoSpill > 0) parts.push(`Torso ${torsoSpill}`);
+    if (abdSpill > 0) parts.push(`Abd ${abdSpill}`);
+  } else {
+    // General action: torso/abdomen/wholeBody only (not uninvolved arms/legs)
+    limbPart = Math.max(get('torso'), get('abdomen'));
+    if (limbPart > 0) parts.push(`Torso/Abd ${limbPart}`);
+  }
+
+  if (wb > 0) parts.push(`Whole Body ${wb}`);
+  const total = Math.max(0, limbPart + spillPart + wb);
+  return { total, breakdown: parts.length > 0 ? parts.join(' + ') : 'Imp 0' };
+}
+
+export function shouldPromptHurtLimb(
+  locImp: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> | undefined | null,
+  category: CorpsActionLimbCategory
+): boolean {
+  if (!locImp) return false;
+  const get = (k: CorpsLocImpKey) => normalizeLocImpEntry(locImp[k]).total;
+  if (
+    category === 'punch_melee_1h' ||
+    category === 'weapon_2h' ||
+    category === 'ranged_1h' ||
+    category === 'ranged_2h' ||
+    category === 'block_unarmed' ||
+    category === 'block_weapon_1h' ||
+    category === 'block_weapon_2h'
+  ) {
+    return get('rArm') > 0 || get('lArm') > 0;
+  }
+  if (category === 'kick_leg') {
+    return get('rLeg') > 0 || get('lLeg') > 0;
+  }
+  return false;
+}
+
+/**
+ * Exact CORPS v1.0 p. 50 Stun Check Difficulty:
+ *  - Computed from damage AFTER Pain Tolerance + eventually fatal location modifier (returns 0 if dmgAfterPain <= 0):
+ *    - Head / Groin: min(12, (dmgAfterPain + 1) * 2)
+ *    - Torso / Abdomen / Whole Body: min(10, dmgAfterPain * 2)
+ *    - Arm / Leg: min(8, max(0, (dmgAfterPain - 1) * 2))
+ */
+export function computeCorpsStunDifficulty(
+  dmgAfterPain: number,
+  locKey: string | undefined
+): { difficulty: number; locMod: number; cap: number; note: string } {
+  const dmg = Math.max(0, Math.round(Number(dmgAfterPain) || 0));
+  if (dmg <= 0) {
+    return { difficulty: 0, locMod: 0, cap: 0, note: '0 dmg after Pain Tolerance — no Stun check' };
+  }
+  const k = String(locKey || 'torso').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (k === 'head' || k === 'face' || k === 'eye' || k === 'eyes' || k === 'throat' || k === 'neck' || k === 'groin') {
+    const difficulty = Math.min(12, (dmg + 1) * 2);
+    return { difficulty, locMod: 1, cap: 12, note: `Head/Groin: min(12, (${dmg}+1)×2) = ${difficulty}` };
+  }
+  if (
+    k === 'rarm' ||
+    k === 'larm' ||
+    k === 'rightarm' ||
+    k === 'leftarm' ||
+    k === 'arm' ||
+    k === 'hand' ||
+    k === 'rleg' ||
+    k === 'lleg' ||
+    k === 'rightleg' ||
+    k === 'leftleg' ||
+    k === 'leg' ||
+    k === 'foot'
+  ) {
+    const difficulty = Math.min(8, Math.max(0, (dmg - 1) * 2));
+    return { difficulty, locMod: -1, cap: 8, note: `Limb: min(8, max(0, (${dmg}−1)×2)) = ${difficulty}` };
+  }
+  const difficulty = Math.min(10, dmg * 2);
+  return { difficulty, locMod: 0, cap: 10, note: `Torso/Body: min(10, ${dmg}×2) = ${difficulty}` };
+}
 
 export const CORPS_STANCE_META: Record<
   CorpsCombatStance,
@@ -280,18 +704,21 @@ export function computeCorpsInitiative(c: Pick<
   CorpsCombatantState,
   | 'openingSkillLevel'
   | 'weaponInitMod'
+  | 'weaponSkillMod'
   | 'impairmentPenalty'
   | 'readying'
   | 'heldBonus'
   | 'arc'
   | 'miscInitMod'
+  | 'handedness'
+  | 'ambidexterityOffset'
 >): number {
-  const skill = Math.round(Number(c.openingSkillLevel) || 0);
+  const skill = Math.round(Number(c.openingSkillLevel) || 0) + Math.round(Number(c.weaponSkillMod) || 0);
   const wMod = Math.round(Number(c.weaponInitMod) || 0);
   const imp = Math.max(0, Math.round(Number(c.impairmentPenalty) || 0));
   const readyMod = c.readying ? -2 : 0;
   const heldMod = c.heldBonus ? 2 : 0;
-  const arcMod = CORPS_ARC_MODS[c.arc]?.initMod ?? 0;
+  const arcMod = getLongarmSideArcMod(c.arc, c.handedness, c.ambidexterityOffset ?? 0).initMod;
   const misc = Math.round(Number(c.miscInitMod) || 0);
   return Math.max(0, skill + wMod - imp + readyMod + heldMod + arcMod + misc);
 }
@@ -344,6 +771,8 @@ export interface CorpsDefenseBreakdown {
   attackPenaltyFromDefense: number;
   kiDamageStrBonus: number;
   kiDefPenalty: number;
+  dodgeEffectiveBonus: number;
+  selectedDefense: CorpsActiveDefenseEntry | null;
   summary: string;
 }
 
@@ -432,9 +861,86 @@ export function rollCorpsHitLocation(
  *  - Called Block (p. 58): +CalledShotMod to the protected location, -CalledShotMod everywhere else
  *  - Carryover Defense applies if higher until the combatant takes their first action
  */
+export function computeActiveDefenseBonus(
+  def: CorpsActiveDefenseEntry,
+  incomingHitLocation?: string
+): { bonus: number; note: string } {
+  const comboPen = def.comboPenalty ? 1 : 0;
+  const offHandPen = Math.max(0, Math.round(Number(def.offHandPenalty) || 0));
+  const baseSkill = Math.max(0, Math.round(Number(def.skillLevel) || 0));
+  if (def.kind === 'parry' || def.kind === 'called_parry') {
+    // CORPS v1.0 p. 57: Parry reduction is Math.max(1, -weaponInitMod) (minimum -1 even for +0/+1 Init weapons)
+    const parryReduction = Math.max(1, -(Math.round(Number(def.weaponInitMod) || 0)));
+    if (def.kind === 'called_parry') {
+      const protectedLoc = def.calledLocation || 'torso';
+      const calledMod = Math.max(1, getCorpsCalledShotMod(protectedLoc));
+      if (incomingHitLocation) {
+        const protectedBucket = normalizeHitLocBucket(protectedLoc);
+        const hitBucket = normalizeHitLocBucket(incomingHitLocation);
+        if (protectedBucket === hitBucket) {
+          const bonus = Math.max(0, baseSkill - parryReduction + calledMod - comboPen - offHandPen);
+          return {
+            bonus,
+            note: `Called Parry (${protectedLoc} +${calledMod}, −${parryReduction}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+          };
+        }
+        const bonus = Math.max(0, baseSkill - parryReduction - calledMod - comboPen - offHandPen);
+        return {
+          bonus,
+          note: `Called Parry miss (${protectedLoc} −${calledMod}, −${parryReduction}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+        };
+      }
+      const bonus = Math.max(0, baseSkill - parryReduction - comboPen - offHandPen);
+      return {
+        bonus,
+        note: `Called Parry [${protectedLoc} +${calledMod}/−${calledMod}, −${parryReduction}${comboPen ? ', Combo −1' : ''}] +${bonus}`,
+      };
+    }
+    const bonus = Math.max(0, baseSkill - parryReduction - comboPen - offHandPen);
+    return {
+      bonus,
+      note: `Parry (${def.weaponName || def.skillName}, −${parryReduction}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+    };
+  }
+  if (def.kind === 'called_block') {
+    const protectedLoc = def.calledLocation || 'torso';
+    const calledMod = Math.max(1, getCorpsCalledShotMod(protectedLoc));
+    const shieldBonus = Math.max(0, Math.round(Number(def.shieldBlockBonus) || 0));
+    if (incomingHitLocation) {
+      const protectedBucket = normalizeHitLocBucket(protectedLoc);
+      const hitBucket = normalizeHitLocBucket(incomingHitLocation);
+      if (protectedBucket === hitBucket) {
+        const bonus = Math.max(0, baseSkill + shieldBonus + calledMod - comboPen - offHandPen);
+        return {
+          bonus,
+          note: `Called Block (${protectedLoc} +${calledMod}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+        };
+      }
+      const bonus = Math.max(0, baseSkill + shieldBonus - calledMod - comboPen - offHandPen);
+      return {
+        bonus,
+        note: `Called Block miss (${protectedLoc} −${calledMod}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+      };
+    }
+    const bonus = Math.max(0, baseSkill + shieldBonus - comboPen - offHandPen);
+    return {
+      bonus,
+      note: `Called Block [${protectedLoc} +${calledMod}/−${calledMod}${comboPen ? ', Combo −1' : ''}] +${bonus}`,
+    };
+  }
+  // Standard Block (unarmed or shield/weapon block)
+  const shieldBonus = Math.max(0, Math.round(Number(def.shieldBlockBonus) || 0));
+  const bonus = Math.max(0, baseSkill + shieldBonus - comboPen - offHandPen);
+  return {
+    bonus,
+    note: `Block (${def.weaponName || def.skillName}${shieldBonus > 0 ? ` +${shieldBonus} shield` : ''}${comboPen ? ', Combo −1' : ''}${offHandPen ? `, Off-hand −${offHandPen}` : ''}) +${bonus}`,
+  };
+}
+
 export function computeCombatantDefenses(
   c: CorpsCombatantState,
-  incomingHitLocation?: string
+  incomingHitLocation?: string,
+  options?: { isRanged?: boolean; selectedDefenseId?: string | null }
 ): CorpsDefenseBreakdown {
   const sizeMod = Math.round(Number(c.sizeDefMod) || 0);
   if (c.status === 'unconscious' || c.status === 'dead') {
@@ -445,6 +951,8 @@ export function computeCombatantDefenses(
       attackPenaltyFromDefense: 0,
       kiDamageStrBonus: 0,
       kiDefPenalty: 0,
+      dodgeEffectiveBonus: 0,
+      selectedDefense: null,
       summary: c.status === 'dead' ? `Dead (${helplessDef} Def)` : `Unconscious / Helpless (${helplessDef} Def)`,
     };
   }
@@ -455,19 +963,34 @@ export function computeCombatantDefenses(
   const blockSkill = Math.max(0, Math.round(Number(c.blockSkill) || 0));
   const kiSegs = Math.max(0, Math.round(Number(c.gatheringKiSegments) || 0));
   const pronePenalty = c.stance === 'prone' ? 2 : 0;
+  const consecPen = c.dodgeCarriedOver ? 0 : computeMultiActionDiffPenalty(c.actionsTakenThisTurn);
+  const isRetreating = c.defenseMode === 'retreat' || Boolean(c.retreatActive);
 
-  let baseDef = c.defenseMode === 'retreat' ? fullAgl : baseAglApt;
-  let attackPenaltyFromDefense = 0;
+  let baseDef = isRetreating ? fullAgl : baseAglApt;
+  let attackPenaltyFromDefense = isRetreating ? baseAglApt : 0;
+  let dodgeEffectiveBonus = 0;
 
   if (c.defenseMode === 'dodge') {
-    baseDef += baseAglApt;
-    attackPenaltyFromDefense += baseAglApt;
+    const rawAlloc =
+      c.dodgeAllocated !== undefined && Number.isFinite(Number(c.dodgeAllocated))
+        ? Math.max(0, Math.min(baseAglApt, Math.round(Number(c.dodgeAllocated))))
+        : baseAglApt;
+    const reducedCap = Math.max(0, baseAglApt - consecPen);
+    dodgeEffectiveBonus = Math.min(rawAlloc, reducedCap);
+    baseDef += dodgeEffectiveBonus;
+    attackPenaltyFromDefense += dodgeEffectiveBonus;
   } else if (c.defenseMode === 'martial_dodge') {
-    const bonus = Math.max(baseAglApt, dodgeSkill);
-    baseDef += bonus;
-    attackPenaltyFromDefense += bonus;
-  } else if (c.defenseMode === 'retreat') {
-    attackPenaltyFromDefense += baseAglApt;
+    const maxMartial = Math.max(baseAglApt, dodgeSkill);
+    const rawAlloc =
+      c.dodgeAllocated !== undefined && Number.isFinite(Number(c.dodgeAllocated))
+        ? Math.max(0, Math.min(maxMartial, Math.round(Number(c.dodgeAllocated))))
+        : maxMartial;
+    const reducedCap = Math.max(0, maxMartial - consecPen);
+    const meleeDodge = Math.min(rawAlloc, reducedCap);
+    // CORPS p. 56: Against ranged attacks, Martial Dodge caps at AGL Aptitude
+    dodgeEffectiveBonus = options?.isRanged ? Math.min(meleeDodge, baseAglApt) : meleeDodge;
+    baseDef += dodgeEffectiveBonus;
+    attackPenaltyFromDefense += meleeDodge;
   }
 
   const kiDefPenalty = kiSegs;
@@ -475,42 +998,70 @@ export function computeCombatantDefenses(
   const flooredBase = Math.max(0, baseDef - kiDefPenalty - pronePenalty);
   const effectiveBaseDef = flooredBase + sizeMod;
 
+  const activeList = Array.isArray(c.activeDefenses) ? c.activeDefenses : [];
+  let selectedDefense: CorpsActiveDefenseEntry | null = null;
   let weaponDefBonus = 0;
-  let calledBlockNote = '';
-  if (c.weaponDefense === 'block') {
-    weaponDefBonus = blockSkill;
-  } else if (c.weaponDefense === 'called_block') {
-    const protectedLoc = c.calledBlockLocation || 'torso';
-    const calledMod = Math.max(1, getCorpsCalledShotMod(protectedLoc));
-    if (incomingHitLocation) {
-      const protectedBucket = normalizeHitLocBucket(protectedLoc);
-      const hitBucket = normalizeHitLocBucket(incomingHitLocation);
-      if (protectedBucket === hitBucket) {
-        weaponDefBonus = blockSkill + calledMod;
-        calledBlockNote = `Called Block (${protectedLoc} +${calledMod})`;
-      } else {
-        weaponDefBonus = Math.max(0, blockSkill - calledMod);
-        calledBlockNote = `Called Block miss (${protectedLoc} −${calledMod})`;
+  let defNote = '';
+
+  if (options?.selectedDefenseId !== 'none') {
+    if (options?.selectedDefenseId) {
+      selectedDefense = activeList.find((d) => d.id === options.selectedDefenseId) || null;
+    } else if (activeList.length > 0) {
+      // Pick best applicable defense by default when caller didn't explicitly pick one
+      let bestBonus = -1;
+      for (const d of activeList) {
+        const res = computeActiveDefenseBonus(d, incomingHitLocation);
+        if (res.bonus > bestBonus) {
+          bestBonus = res.bonus;
+          selectedDefense = d;
+        }
       }
-    } else {
-      weaponDefBonus = blockSkill;
-      calledBlockNote = `Called Block [${protectedLoc} +${calledMod}/−${calledMod}]`;
     }
-  } else if (c.weaponDefense === 'parry') {
-    // CORPS v1.0 p. 57: Parry penalty is weapon's Initiative modifier with a minimum of -1
-    weaponDefBonus = Math.max(0, blockSkill + Math.min(-1, c.weaponInitMod));
+
+    if (selectedDefense) {
+      const res = computeActiveDefenseBonus(selectedDefense, incomingHitLocation);
+      weaponDefBonus = res.bonus;
+      defNote = res.note;
+    } else if (c.weaponDefense !== 'none') {
+      // Legacy fallback when activeDefenses[] is empty
+      const legacyEntry: CorpsActiveDefenseEntry = {
+        id: 'legacy_def',
+        kind: c.weaponDefense,
+        skillName: c.weaponDefense === 'parry' ? 'Parry' : 'Block',
+        skillLevel: blockSkill,
+        weaponInitMod: c.weaponInitMod,
+        calledLocation: c.calledBlockLocation,
+        comboPenalty: Boolean(c.combinationActive),
+      };
+      selectedDefense = legacyEntry;
+      const res = computeActiveDefenseBonus(legacyEntry, incomingHitLocation);
+      weaponDefBonus = res.bonus;
+      defNote = res.note;
+    }
   }
 
   let modifiedDef = effectiveBaseDef + weaponDefBonus;
-  // Carryover defense applies until first action this second (p. 54)
-  if (c.actionsTakenThisTurn === 0 && c.carryoverDefense > modifiedDef) {
+  // Legacy carryoverDefense fallback if activeDefenses[] doesn't already include carried-over entry
+  if (
+    options?.selectedDefenseId !== 'none' &&
+    activeList.length === 0 &&
+    c.actionsTakenThisTurn === 0 &&
+    c.carryoverDefense > modifiedDef
+  ) {
     modifiedDef = c.carryoverDefense;
   }
 
-  const parts: string[] = [`Base ${effectiveBaseDef}${sizeMod !== 0 ? ` (Size ${sizeMod > 0 ? `+${sizeMod}` : sizeMod})` : ''}`];
-  if (calledBlockNote) parts.push(`${calledBlockNote} +${weaponDefBonus}`);
-  else if (weaponDefBonus > 0) parts.push(`${c.weaponDefense.replace('_', ' ')} +${weaponDefBonus}`);
-  if (c.actionsTakenThisTurn === 0 && c.carryoverDefense > 0) parts.push(`Carryover ${c.carryoverDefense}`);
+  const parts: string[] = [
+    `Base ${effectiveBaseDef}${sizeMod !== 0 ? ` (Size ${sizeMod > 0 ? `+${sizeMod}` : sizeMod})` : ''}`,
+  ];
+  if (dodgeEffectiveBonus > 0) {
+    parts.push(`${c.defenseMode === 'martial_dodge' ? 'Martial Dodge' : 'Dodge'} +${dodgeEffectiveBonus}${c.dodgeCarriedOver ? ' (Carry)' : ''}`);
+  }
+  if (isRetreating) parts.push(`Retreat (AGL ${fullAgl})`);
+  if (defNote) parts.push(defNote);
+  else if (activeList.length === 0 && c.actionsTakenThisTurn === 0 && c.carryoverDefense > 0) {
+    parts.push(`Carryover ${c.carryoverDefense}`);
+  }
   if (kiSegs > 0) parts.push(`Ki +${kiSegs} STR / −${kiSegs} Def`);
   if (attackPenaltyFromDefense > 0) parts.push(`Atk −${attackPenaltyFromDefense}`);
 
@@ -520,7 +1071,260 @@ export function computeCombatantDefenses(
     attackPenaltyFromDefense,
     kiDamageStrBonus: kiSegs,
     kiDefPenalty,
+    dodgeEffectiveBonus,
+    selectedDefense,
     summary: parts.join(' · '),
+  };
+}
+
+export interface CorpsBlockParryResolutionInput {
+  /** Incoming attack effective skill vs target defenses */
+  attackEffSkill: number;
+  /** Roll on 1d10 if rolled (null if auto-success) */
+  attackRoll: number | null;
+  /** Defender's Base Defense (before Block/Parry bonus) */
+  baseDefense: number;
+  /** Defender's Modified Defense (with chosen Block/Parry) */
+  modifiedDefense: number;
+  /** Incoming attack DV & damage class */
+  incomingDv: number;
+  incomingDmgClass: 'L' | 'C' | 'N';
+  /** True if attacker's strike is unarmed (triggers CORPS p. 57 "Ow!" rule vs weapon Block/Parry) */
+  isIncomingUnarmed: boolean;
+  /** Chosen active defense (null if none used) */
+  defense: CorpsActiveDefenseEntry | null;
+  /** Armor Soak on defender's primary hit location */
+  targetLocArmor: number;
+  /** Armor Soak on defender's blocking limb (for Unarmed Block or penetrated Shield) */
+  blockingLimbArmor: number;
+  /** Defender's Pain Tolerance (WIL Apt if conscious & aware, else 0) */
+  defenderPainTolerance?: number;
+  /** Attacker's limb armor (for "Ow!" inverse-graze weapon damage) */
+  attackerLimbArmor?: number;
+}
+
+export interface CorpsBlockParryResolution {
+  outcome:
+    | 'miss_base'
+    | 'hit_bypassed'
+    | 'parried_clean'
+    | 'shield_or_weapon_blocked'
+    | 'unarmed_block_limb_hit';
+  /** Damage tier applied to the recipient */
+  damageTier: 'miss' | 'graze' | 'half' | 'full';
+  /** Penetrating damage dealt to defender's hit location (if bypassed) or blocking limb (if unarmed block / penetrated shield) */
+  defenderDamage: number;
+  /** Damage remaining after Pain Tolerance for defender (applies to NL portion) */
+  defenderDamageAfterPain: number;
+  /** Where defender damage applies ('target' | 'blocking_limb' | 'none') */
+  defenderDamageTarget: 'target' | 'blocking_limb' | 'none';
+  /** Shield/Weapon AV check result (Breaking Things p. 79) */
+  shieldDamaged?: boolean;
+  shieldPenetratedBy?: number;
+  /** CORPS p. 57 "Ow!" weapon damage back to an unarmed attacker */
+  owTriggered: boolean;
+  owOptional?: boolean;
+  owTier?: 'full' | 'half' | 'graze';
+  owDamageToAttacker: number;
+  summary: string;
+}
+
+function scalePenDamageByTier(penDv: number, tier: 'miss' | 'graze' | 'half' | 'full'): number {
+  const pen = Math.max(0, Math.round(penDv));
+  if (pen <= 0 || tier === 'miss') return 0;
+  if (tier === 'graze') return 1;
+  if (tier === 'half') return Math.ceil(pen / 2);
+  return pen;
+}
+
+function evalMarginOverDef(
+  effSkill: number,
+  def: number,
+  roll: number | null
+): { hit: boolean; margin: number; failGap: number; onATen: boolean } {
+  const gap = def - effSkill;
+  const onATen = roll === 10;
+  if (roll === null) {
+    if (gap <= 0) return { hit: true, margin: -gap, failGap: 0, onATen: false };
+    return { hit: false, margin: -1, failGap: gap, onATen: false };
+  }
+  if (gap <= 0) {
+    // Risk roll or forced roll (target <= 9)
+    const target = 9;
+    if (roll <= target) return { hit: true, margin: target - roll, failGap: 0, onATen };
+    return { hit: false, margin: -1, failGap: roll - target, onATen };
+  }
+  const target = 11 - 2 * gap;
+  if (target < 1) return { hit: false, margin: -1, failGap: gap, onATen };
+  if (roll <= target) return { hit: true, margin: target - roll, failGap: 0, onATen };
+  return { hit: false, margin: -1, failGap: roll - target, onATen };
+}
+
+function tierFromMargin(margin: number): 'graze' | 'half' | 'full' {
+  if (margin <= 0) return 'graze';
+  if (margin === 1) return 'half';
+  return 'full';
+}
+
+/**
+ * Canonical CORPS v1.0 Block, Shield/Weapon Block, Parry & "Ow!" Inverse-Graze Resolver (pp. 40, 54, 57, 59, 67–68, 79).
+ */
+export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): CorpsBlockParryResolution {
+  const baseEval = evalMarginOverDef(inp.attackEffSkill, inp.baseDefense, inp.attackRoll);
+  const modEval = inp.defense
+    ? evalMarginOverDef(inp.attackEffSkill, inp.modifiedDefense, inp.attackRoll)
+    : baseEval;
+  const painTol = Math.max(0, Math.round(Number(inp.defenderPainTolerance) || 0));
+  const atkArmor = Math.max(0, Math.round(Number(inp.attackerLimbArmor) || 0));
+
+  const applyPain = (dmg: number): number => {
+    if (dmg <= 0) return 0;
+    if (inp.incomingDmgClass === 'N') return Math.max(0, dmg - painTol);
+    return dmg;
+  };
+
+  // Helper: CORPS p. 57 "Ow!" weapon damage when unarmed attack meets a weapon Block/Parry
+  const computeOw = (
+    missedBaseOrTen: boolean,
+    interceptFailGap: number
+  ): { triggered: boolean; optional: boolean; tier: 'full' | 'half' | 'graze'; dmg: number; note: string } => {
+    if (!inp.isIncomingUnarmed || !inp.defense || !inp.defense.isWeaponOrShield) {
+      return { triggered: false, optional: false, tier: 'graze', dmg: 0, note: '' };
+    }
+    const wDv = Math.max(0, Math.round(Number(inp.defense.weaponDv) || 0));
+    if (wDv <= 0) return { triggered: false, optional: false, tier: 'graze', dmg: 0, note: '' };
+    const pen = Math.max(0, wDv - atkArmor);
+    if (missedBaseOrTen) {
+      const dmg = pen;
+      return {
+        triggered: true,
+        optional: true,
+        tier: 'full',
+        dmg,
+        note: `Ow! (Missed Base Def / 10): Defender may spend ${inp.defense.kind} to deal Full ${wDv}${inp.defense.weaponDmgClass || 'L'} (−${atkArmor} AV = ${dmg} dmg) to attacking limb`,
+      };
+    }
+    if (interceptFailGap >= 1 && interceptFailGap <= 2) {
+      const dmg = scalePenDamageByTier(pen, 'half');
+      return {
+        triggered: true,
+        optional: false,
+        tier: 'half',
+        dmg,
+        note: `Ow! (Intercepted by ${interceptFailGap}): Attacker takes Half weapon DV (${dmg} dmg after ${atkArmor} AV)`,
+      };
+    }
+    const dmg = scalePenDamageByTier(pen, 'graze');
+    return {
+      triggered: true,
+      optional: false,
+      tier: 'graze',
+      dmg,
+      note: `Ow! (Intercepted): Attacker takes 1 pt weapon DV (${dmg} dmg after ${atkArmor} AV)`,
+    };
+  };
+
+  // 1. Attack bypassed Modified Defense (or no defense used) -> Standard Graze rules over Modified Defense
+  if (modEval.hit) {
+    const tier = tierFromMargin(modEval.margin);
+    const pen = Math.max(0, Math.round(inp.incomingDv) - Math.max(0, Math.round(inp.targetLocArmor)));
+    const dmg = scalePenDamageByTier(pen, tier);
+    const afterPain = applyPain(dmg);
+    return {
+      outcome: 'hit_bypassed',
+      damageTier: tier,
+      defenderDamage: dmg,
+      defenderDamageAfterPain: afterPain,
+      defenderDamageTarget: 'target',
+      owTriggered: false,
+      owDamageToAttacker: 0,
+      summary: `${tier === 'full' ? 'Full Hit' : tier === 'half' ? 'Half Hit (ceil ½ after AV)' : 'Graze (1 dmg if pen)'} — ${dmg} dmg${inp.incomingDmgClass === 'N' && painTol > 0 ? ` (${afterPain} after PT ${painTol})` : ''}`,
+    };
+  }
+
+  // 2. Attack missed Base Defense entirely (or rolled 10)
+  if (!baseEval.hit || baseEval.onATen) {
+    const ow = computeOw(true, modEval.failGap);
+    return {
+      outcome: 'miss_base',
+      damageTier: 'miss',
+      defenderDamage: 0,
+      defenderDamageAfterPain: 0,
+      defenderDamageTarget: 'none',
+      owTriggered: ow.triggered,
+      owOptional: ow.optional,
+      owTier: ow.triggered ? ow.tier : undefined,
+      owDamageToAttacker: ow.dmg,
+      summary: ow.triggered ? `Missed Base Def — ${ow.note}` : 'Missed Base Defense (0 dmg, defense not needed)',
+    };
+  }
+
+  // 3. Attack beat Base Defense, but was INTERCEPTED by the chosen Block / Parry!
+  const def = inp.defense!;
+  const ow = computeOw(false, modEval.failGap);
+
+  // 3a. Weapon Parry / Called Parry: deflects cleanly for 0 damage!
+  if (def.kind === 'parry' || def.kind === 'called_parry') {
+    return {
+      outcome: 'parried_clean',
+      damageTier: 'miss',
+      defenderDamage: 0,
+      defenderDamageAfterPain: 0,
+      defenderDamageTarget: 'none',
+      owTriggered: ow.triggered,
+      owOptional: false,
+      owTier: ow.triggered ? ow.tier : undefined,
+      owDamageToAttacker: ow.dmg,
+      summary: `Parried cleanly (0 dmg to defender)${ow.triggered ? ` · ${ow.note}` : ''}`,
+    };
+  }
+
+  // 3b. Shield / Weapon Block: shield/weapon absorbs hit vs AV first (Breaking Things p. 79; overflow hits shield arm p. 59)
+  if (def.isWeaponOrShield || (def.shieldAv && def.shieldAv > 0)) {
+    const objAv = Math.max(0, Math.round(Number(def.shieldAv ?? def.weaponAv) || 0));
+    const baseTier = tierFromMargin(baseEval.margin);
+    const shieldPen = Math.max(0, Math.round(inp.incomingDv) - objAv);
+    const shieldDamaged = shieldPen > 0;
+    let limbDmg = 0;
+    if (shieldPen > 0) {
+      // Remaining damage after shield AV strikes shield arm minus arm armor, scaled by Graze over Base Defense
+      const armPen = Math.max(0, shieldPen - Math.max(0, Math.round(inp.blockingLimbArmor)));
+      limbDmg = scalePenDamageByTier(armPen, baseTier);
+    }
+    const afterPain = applyPain(limbDmg);
+    return {
+      outcome: 'shield_or_weapon_blocked',
+      damageTier: limbDmg > 0 ? baseTier : 'miss',
+      defenderDamage: limbDmg,
+      defenderDamageAfterPain: afterPain,
+      defenderDamageTarget: limbDmg > 0 ? 'blocking_limb' : 'none',
+      shieldDamaged,
+      shieldPenetratedBy: shieldPen,
+      owTriggered: ow.triggered,
+      owOptional: false,
+      owTier: ow.triggered ? ow.tier : undefined,
+      owDamageToAttacker: ow.dmg,
+      summary:
+        limbDmg > 0
+          ? `Blocked by ${def.weaponName || 'Shield/Weapon'} (AV ${objAv} penetrated by ${shieldPen}) -> Shield arm takes ${limbDmg} dmg (${baseTier})${ow.triggered ? ` · ${ow.note}` : ''}`
+          : `Blocked by ${def.weaponName || 'Shield/Weapon'} (AV ${objAv} absorbed hit, 0 dmg to defender)${ow.triggered ? ` · ${ow.note}` : ''}`,
+    };
+  }
+
+  // 3c. Unarmed Block: blocking limb takes incoming DV minus limb armor scaled by Graze over Base Defense (p. 54, 67-68)
+  const baseTier = tierFromMargin(baseEval.margin);
+  const limbPen = Math.max(0, Math.round(inp.incomingDv) - Math.max(0, Math.round(inp.blockingLimbArmor)));
+  const limbDmg = scalePenDamageByTier(limbPen, baseTier);
+  const afterPain = applyPain(limbDmg);
+  return {
+    outcome: 'unarmed_block_limb_hit',
+    damageTier: limbDmg > 0 ? baseTier : 'miss',
+    defenderDamage: limbDmg,
+    defenderDamageAfterPain: afterPain,
+    defenderDamageTarget: limbDmg > 0 ? 'blocking_limb' : 'none',
+    owTriggered: false,
+    owDamageToAttacker: 0,
+    summary: `Unarmed Block intercepted (${baseTier} vs Base Def ${inp.baseDefense}) -> Blocking limb takes ${limbDmg} dmg after ${inp.blockingLimbArmor} AV${inp.incomingDmgClass === 'N' && painTol > 0 ? ` (${afterPain} after PT ${painTol})` : ''}`,
   };
 }
 
@@ -650,7 +1454,62 @@ export function createDefaultCombatant(partial: Partial<CorpsCombatantState> & {
     deferredImp: partial.deferredImp ?? null,
     availableSkills: Array.isArray(partial.availableSkills) ? partial.availableSkills : undefined,
     pendingCombo: partial.pendingCombo ?? null,
+    handedness: partial.handedness ?? '',
+    ambidexterityOffset: Math.max(0, Math.min(2, Math.round(Number(partial.ambidexterityOffset) || 0))),
+    weaponSkillMod: Math.round(Number(partial.weaponSkillMod) || 0),
+    locImp: partial.locImp ? { ...partial.locImp } : undefined,
+    activeDefenses: Array.isArray(partial.activeDefenses) ? partial.activeDefenses : [],
+    dodgeAllocated: partial.dodgeAllocated !== undefined ? Math.max(0, Math.round(Number(partial.dodgeAllocated) || 0)) : undefined,
+    retreatActive: Boolean(partial.retreatActive),
+    dodgeCarriedOver: Boolean(partial.dodgeCarriedOver),
+    dodgeExpirySegment: partial.dodgeExpirySegment ?? null,
+    martialArtsSkill: partial.martialArtsSkill !== undefined ? Math.max(0, Math.round(Number(partial.martialArtsSkill) || 0)) : undefined,
+    turnShockHighest: Math.max(0, Math.round(Number(partial.turnShockHighest) || 0)),
+    turnShockHitCount: Math.max(0, Math.round(Number(partial.turnShockHitCount) || 0)),
+    turnShockValue: Math.max(0, Math.round(Number(partial.turnShockValue) || 0)),
+    painTolerance: Math.max(0, Math.round(Number(partial.painTolerance) || 0)),
   };
+}
+
+/**
+ * Sync legacy weaponDefense / calledBlockLocation summary fields from activeDefenses[].
+ */
+export function syncLegacyDefenseSummary(c: CorpsCombatantState): CorpsCombatantState {
+  const list = Array.isArray(c.activeDefenses) ? c.activeDefenses : [];
+  const unused = list.filter((d) => !d.used);
+  if (unused.length === 0) {
+    return { ...c, activeDefenses: list, weaponDefense: 'none', calledBlockLocation: '' };
+  }
+  const top = unused[unused.length - 1];
+  const legacyKind: CorpsCombatWeaponDefense =
+    top.kind === 'called_parry' ? 'parry' : top.kind;
+  return {
+    ...c,
+    activeDefenses: list,
+    weaponDefense: legacyKind,
+    calledBlockLocation:
+      top.kind === 'called_block' || top.kind === 'called_parry'
+        ? top.calledLocation || 'torso'
+        : '',
+  };
+}
+
+/**
+ * CORPS p. 54: Expire any carried-over Block/Parry when the combatant begins/acts on their first eligible action segment.
+ * Calling this on the combatant's own turn preserves protection against equal-Initiative ties acting earlier on that segment.
+ */
+export function expireCarryOverBlocksOnTurnStart(c: CorpsCombatantState): CorpsCombatantState {
+  const list = Array.isArray(c.activeDefenses) ? c.activeDefenses : [];
+  const filtered = list.filter((d) => !d.carriedOver);
+  if (filtered.length === list.length && !c.freeCarryOverBlock && c.carryoverDefense === 0) {
+    return c;
+  }
+  return syncLegacyDefenseSummary({
+    ...c,
+    activeDefenses: filtered,
+    freeCarryOverBlock: false,
+    carryoverDefense: 0,
+  });
 }
 
 /**
@@ -763,40 +1622,52 @@ export function recordCombatantAction(
         : seg - 2 < 0
           ? null
           : seg - 2;
-      return {
+      const newEntry: CorpsActiveDefenseEntry = {
+        id: `def_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: mode,
+        skillName: mode === 'parry' ? 'Parry' : mode === 'called_block' ? 'Called Block' : 'Block',
+        skillLevel: Math.max(0, c.blockSkill),
+        weaponInitMod: c.weaponInitMod,
+        calledLocation: mode === 'called_block' ? (c.calledBlockLocation || 'torso') : undefined,
+        comboPenalty: Boolean(c.combinationActive),
+        carriedOver: false,
+      };
+      const existing = (Array.isArray(c.activeDefenses) ? c.activeDefenses : []).filter((d) => !d.carriedOver);
+      return syncLegacyDefenseSummary({
         ...c,
-        weaponDefense: mode,
+        activeDefenses: [...existing, newEntry],
         actionsTakenThisTurn: nextActions,
         nextActionSegment: nextSeg,
         freeCarryOverBlock: false,
         holdingAction: true,
         lastActionKind: 'block' as const,
         turnShock: false,
-      };
+      });
     }
     if (options?.aim) {
-      return {
+      return expireCarryOverBlocksOnTurnStart({
         ...c,
         aimSeconds: c.aimSeconds + 1,
         holdingAction: true,
         lastActionKind: 'aim' as const,
         nextActionSegment: null,
-      };
+      });
     }
     // Ending/passing a turn does NOT count as an action (no multi-action difficulty penalty).
     const nextActions = options?.doneForSecond
       ? c.actionsTakenThisTurn
       : c.actionsTakenThisTurn + 1;
     const nextSeg = options?.doneForSecond || seg - 2 < 0 ? null : seg - 2;
+    const baseUpdated = options?.doneForSecond ? c : expireCarryOverBlocksOnTurnStart(c);
     return {
-      ...c,
+      ...baseUpdated,
       actionsTakenThisTurn: nextActions,
       nextActionSegment: nextSeg,
       turnShock: false,
       holdingAction: false,
-      lastActionKind: options?.doneForSecond ? c.lastActionKind : ('act' as const),
+      lastActionKind: options?.doneForSecond ? baseUpdated.lastActionKind : ('act' as const),
       freeCarryOverBlock: false,
-      gatheringKiSegments: options?.releaseKi ? 0 : c.gatheringKiSegments,
+      gatheringKiSegments: options?.releaseKi ? 0 : baseUpdated.gatheringKiSegments,
       carryoverDefense: 0,
       ...(options?.doneForSecond ? { pendingCombo: null } : {}),
     };
@@ -832,7 +1703,7 @@ export function recordCombatantAction(
  */
 export function advanceCorpsSegmentOrRound(
   session: CorpsCombatSession,
-  options?: { jumpToNextActiveSegment?: boolean; promptSkillsOnNewRound?: boolean }
+  options?: { jumpToNextActiveSegment?: boolean; promptSkillsOnNewRound?: boolean; forceEndTurn?: boolean }
 ): {
   session: CorpsCombatSession;
   wrappedNewSecond: boolean;
@@ -841,20 +1712,34 @@ export function advanceCorpsSegmentOrRound(
 } {
   const expiredConditions: Array<{ combatantName: string; conditionLabel: string }> = [];
 
-  if (session.currentSegment > 0) {
+  if (!options?.forceEndTurn && session.currentSegment > 0) {
     let targetSeg = session.currentSegment - 1;
     if (options?.jumpToNextActiveSegment) {
       const nextOccupied = session.combatants.reduce((best, c) => {
-        if (
-          c.status !== 'dead' &&
-          c.status !== 'unconscious' &&
-          c.status !== 'fled' &&
-          c.nextActionSegment !== null &&
-          c.nextActionSegment < session.currentSegment
-        ) {
-          return Math.max(best, c.nextActionSegment);
+        if (c.status === 'dead' || c.status === 'unconscious' || c.status === 'fled') return best;
+        let candidate = best;
+        if (c.nextActionSegment !== null && c.nextActionSegment < session.currentSegment) {
+          candidate = Math.max(candidate, c.nextActionSegment);
         }
-        return best;
+        // CRITICAL: Never skip past a queued Combination target segment!
+        if (
+          c.pendingCombo &&
+          typeof c.pendingCombo.targetSeg === 'number' &&
+          c.pendingCombo.targetSeg >= 0 &&
+          c.pendingCombo.targetSeg < session.currentSegment
+        ) {
+          candidate = Math.max(candidate, c.pendingCombo.targetSeg);
+        }
+        // Also land on carried-over Dodge expiry segments so Dodge drops cleanly at AGL/MA/AGL Apt
+        if (
+          c.dodgeCarriedOver &&
+          typeof c.dodgeExpirySegment === 'number' &&
+          c.dodgeExpirySegment >= 0 &&
+          c.dodgeExpirySegment < session.currentSegment
+        ) {
+          candidate = Math.max(candidate, c.dodgeExpirySegment);
+        }
+        return candidate;
       }, -1);
       if (nextOccupied >= 0) {
         targetSeg = nextOccupied;
@@ -869,6 +1754,12 @@ export function advanceCorpsSegmentOrRound(
         const nextStatus = c.deferredStatus || c.status;
         const nextImp = typeof c.deferredImp === 'number' ? c.deferredImp : c.imp;
         const stillConscious = nextStatus !== 'dead' && nextStatus !== 'unconscious' && nextStatus !== 'fled';
+        // CORPS p. 56: Carried-over Dodge/Retreat expires once combatant reaches their AGL / MA / AGL Apt segment
+        const expireCarriedDodge =
+          Boolean(c.dodgeCarriedOver) &&
+          typeof c.dodgeExpirySegment === 'number' &&
+          targetSeg <= c.dodgeExpirySegment;
+
         return {
           ...c,
           status: nextStatus,
@@ -879,6 +1770,15 @@ export function advanceCorpsSegmentOrRound(
           segmentStartStatus: nextStatus,
           deferredStatus: null,
           deferredImp: null,
+          ...(expireCarriedDodge
+            ? {
+                defenseMode: 'none' as const,
+                dodgeAllocated: 0,
+                retreatActive: false,
+                dodgeCarriedOver: false,
+                dodgeExpirySegment: null,
+              }
+            : {}),
         };
       });
       const nextSession: CorpsCombatSession = {
@@ -902,10 +1802,6 @@ export function advanceCorpsSegmentOrRound(
   const nextElapsed = (session.elapsedSeconds || 0) + 1;
 
   const updatedCombatants = session.combatants.map((c) => {
-    const defInfo = computeCombatantDefenses(c);
-    const carryover =
-      c.weaponDefense !== 'none' && c.status === 'active' ? defInfo.modifiedDef : 0;
-
     // Tick timed conditions down by 1 second
     const nextConditions: CorpsCombatCondition[] = [];
     for (const cond of c.conditions || []) {
@@ -932,31 +1828,91 @@ export function advanceCorpsSegmentOrRound(
     }
 
     // CORPS v1.0 p. 54: "You can have an offensive held action, or defensive carryover, not both."
-    // Defensive carryover (Block/Parry/Dodge) does NOT grant the +2 Initiative held-action bonus.
-    const endedWithBlock =
-      nextStatus === 'active' && (c.lastActionKind === 'block' || c.weaponDefense !== 'none');
-    const endedWithHoldableAction =
+    const heldOffensive =
       nextStatus === 'active' &&
-      !endedWithBlock &&
-      (c.holdingAction ||
-        c.lastActionKind === 'hold' ||
+      (c.lastActionKind === 'hold' ||
         c.lastActionKind === 'gather_ki' ||
         c.lastActionKind === 'aim' ||
-        c.gatheringKiSegments > 0);
+        c.gatheringKiSegments > 0 ||
+        (c.holdingAction && c.lastActionKind !== 'block'));
 
-    const updated: CorpsCombatantState = {
+    // Carry over AT MOST 1 unused Block/Parry (most recent/best, NONE if an offensive action was held), at 0 prior-turn consecutive penalty
+    const existingDefs = Array.isArray(c.activeDefenses) ? c.activeDefenses : [];
+    const nonCarriedDefs = existingDefs.filter((d) => !d.carriedOver);
+    let carriedDefList: CorpsActiveDefenseEntry[] = [];
+    if (nextStatus === 'active' && !heldOffensive) {
+      if (nonCarriedDefs.length > 0) {
+        const best = nonCarriedDefs[nonCarriedDefs.length - 1];
+        carriedDefList = [{ ...best, comboPenalty: false, carriedOver: true }];
+      } else if (c.weaponDefense !== 'none') {
+        carriedDefList = [
+          {
+            id: `carry_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            kind: c.weaponDefense,
+            skillName: c.weaponDefense === 'parry' ? 'Parry' : c.weaponDefense === 'called_block' ? 'Called Block' : 'Block',
+            skillLevel: Math.max(0, c.blockSkill),
+            weaponInitMod: c.weaponInitMod,
+            calledLocation: c.calledBlockLocation || undefined,
+            comboPenalty: false,
+            carriedOver: true,
+          },
+        ];
+      }
+    }
+
+    // CORPS p. 56: Dodge / Martial Dodge / Retreat carries into next round until AGL / MA skill / AGL Apt segment
+    const hadActiveDodge =
+      nextStatus === 'active' &&
+      !c.dodgeCarriedOver &&
+      (c.defenseMode !== 'none' || Boolean(c.retreatActive));
+    let nextDefMode: CorpsCombatDefenseMode = 'none';
+    let nextDodgeAlloc = 0;
+    let nextRetreat = false;
+    let nextDodgeCarried = false;
+    let nextDodgeExpiry: number | null = null;
+    if (hadActiveDodge) {
+      nextDefMode = c.defenseMode;
+      nextRetreat = Boolean(c.retreatActive) || c.defenseMode === 'retreat';
+      nextDodgeAlloc =
+        c.dodgeAllocated !== undefined
+          ? Math.max(0, Math.round(Number(c.dodgeAllocated)))
+          : c.defenseMode === 'martial_dodge'
+            ? Math.max(c.baseDefense, c.dodgeSkill)
+            : c.defenseMode === 'dodge'
+              ? c.baseDefense
+              : 0;
+      nextDodgeCarried = true;
+      nextDodgeExpiry =
+        c.defenseMode === 'martial_dodge'
+          ? Math.max(c.aglAttr, c.martialArtsSkill ?? c.dodgeSkill)
+          : nextRetreat && c.defenseMode !== 'dodge'
+            ? c.baseDefense
+            : c.aglAttr;
+    }
+
+    const endedWithBlock = carriedDefList.length > 0;
+    const defInfo = computeCombatantDefenses(c);
+    const carryover = endedWithBlock ? defInfo.modifiedDef : 0;
+
+    const updatedBase: CorpsCombatantState = syncLegacyDefenseSummary({
       ...c,
-      heldBonus: endedWithHoldableAction,
+      heldBonus: heldOffensive,
       freeCarryOverBlock: endedWithBlock,
       holdingAction: false,
       lastActionKind: null,
       readying: false,
       turnShock: false,
+      turnShockHighest: 0,
+      turnShockHitCount: 0,
+      turnShockValue: 0,
       actionsTakenThisTurn: 0,
       carryoverDefense: carryover,
-      defenseMode: 'none',
-      weaponDefense: 'none',
-      calledBlockLocation: '',
+      activeDefenses: carriedDefList,
+      defenseMode: nextDefMode,
+      dodgeAllocated: nextDodgeAlloc,
+      retreatActive: nextRetreat,
+      dodgeCarriedOver: nextDodgeCarried,
+      dodgeExpirySegment: nextDodgeExpiry,
       combinationActive: false,
       feintActive: false,
       pendingCombo: null,
@@ -969,15 +1925,15 @@ export function advanceCorpsSegmentOrRound(
       deferredStatus: null,
       deferredImp: null,
       skillDeclared: !options?.promptSkillsOnNewRound,
-    };
+    });
 
-    const nextInit = computeCorpsInitiative(updated);
+    const nextInit = computeCorpsInitiative(updatedBase);
     const conscious =
-      updated.status !== 'dead' && updated.status !== 'unconscious' && updated.status !== 'fled';
+      updatedBase.status !== 'dead' && updatedBase.status !== 'unconscious' && updatedBase.status !== 'fled';
     return {
-      ...updated,
+      ...updatedBase,
       initiative: nextInit,
-      initMod: updated.openingSkillLevel,
+      initMod: updatedBase.openingSkillLevel,
       nextActionSegment: conscious ? nextInit : null,
     };
   });
@@ -1005,7 +1961,7 @@ export function advanceCorpsSegmentOrRound(
         segment: highestSegment,
         timestampMs: Date.now(),
         actorName: 'Clock',
-        text: `Second ${nextRound} begins (Elapsed: ${formatCombatClock(nextElapsed)} · Top Seg ${highestSegment})`,
+        text: `${options?.forceEndTurn ? 'Turn ended (+1s) → ' : ''}Second ${nextRound} begins (Elapsed: ${formatCombatClock(nextElapsed)} · Top Seg ${highestSegment})`,
       },
       ...(session.log || []),
     ].slice(0, 60),
@@ -1017,6 +1973,19 @@ export function advanceCorpsSegmentOrRound(
     expiredConditions,
     activeActors: getActiveSegmentActors(nextSession),
   };
+}
+
+/**
+ * End the current 1-second combat turn immediately and advance cleanly to Second N+1 (+1s).
+ */
+export function endCorpsCombatTurn(
+  session: CorpsCombatSession,
+  options?: { promptSkillsOnNewRound?: boolean }
+) {
+  return advanceCorpsSegmentOrRound(session, {
+    ...options,
+    forceEndTurn: true,
+  });
 }
 
 /**
@@ -1090,6 +2059,10 @@ export interface CorpsCheckInput {
   miscDiffMod?: number; // +/- to difficulty
   /** Combat graze / hit quality check */
   isAttack?: boolean;
+  /** CORPS p. 37: Untrained Aptitude (no Familiarity/SP) NEVER auto-succeeds; 1d10 roll always required & 10 always fails */
+  isUntrainedAptitude?: boolean;
+  /** CORPS p. 40: Voluntarily roll 1d10 at Diff = effSkill + 1 (target <= 9) to risk a Solid Full Hit instead of Auto-Graze/Half */
+  riskRollForSolidHit?: boolean;
   /** Force a specific 1d10 roll (for deterministic testing) */
   forcedRoll?: number;
 }
@@ -1106,27 +2079,13 @@ export interface CorpsCheckResult {
   damageTier?: 'full' | 'half' | 'graze' | 'miss';
   onATen?: boolean;
   longShot?: boolean;
+  /** True when trained/Familiarity attack auto-succeeded by 0 or 1 and may opt into Risk Roll (<=9) */
+  canRiskSolidHit?: boolean;
+  riskRollUsed?: boolean;
   breakdown: string[];
   summaryText: string;
 }
 
-/**
- * Evaluate a CORPS v1.0 1d10 check (pp. 13–15, 45–46):
- *  - If Effective Skill >= Effective Difficulty => Automatic Success!
- *  - Otherwise gap = Diff - Skill:
- *      gap = 1 -> roll <= 9
- *      gap = 2 -> roll <= 7
- *      gap = 3 -> roll <= 5
- *      gap = 4 -> roll <= 3
- *      gap = 5 -> roll <= 1
- *      gap >= 6 -> Impossible (unless Long Shot: 10 + 10)
- *  - Formula: target = 11 - 2 * gap
- *  - Attack Graze (CORPS v1.0 p. 40):
- *      - Made exactly (gap === 0 or roll === target) => Graze (1 dmg if armor penetrated)
- *      - Made by 1 (gap === -1 or roll === target - 1) => Half damage (rounded up)
- *      - Made by 2+ (gap <= -2 or roll <= target - 2) => Full damage
- *      - Any roll > target => Miss (not a graze)
- */
 export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
   const breakdown: string[] = [];
   let effSkill = Math.round(Number(input.baseSkill) || 0);
@@ -1194,40 +2153,61 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
     breakdown.push(`Misc Diff ${miscDiff > 0 ? `+${miscDiff}` : miscDiff}`);
   }
 
-  const gap = effDiff - effSkill;
-  if (gap <= 0) {
+  const rawGap = effDiff - effSkill;
+  const isAptitudeOnly = Boolean(input.isUntrainedAptitude);
+
+  // CORPS p. 37 Aptitude Guard: Untrained Aptitude NEVER auto-succeeds (always rolls 1d10, 10 always fails)
+  // CORPS p. 40 Risk Roll: Trained marginal auto-hit (gap === 0 or -1) may opt to roll at Diff = effSkill + 1 (target <= 9)
+  const useRiskRoll =
+    Boolean(input.riskRollForSolidHit) &&
+    Boolean(input.isAttack) &&
+    !isAptitudeOnly &&
+    (rawGap === 0 || rawGap === -1);
+
+  if (rawGap <= 0 && !isAptitudeOnly && !useRiskRoll) {
     // CORPS v1.0 p. 40: auto-success by 0 => Graze, by 1 => Half DV, by 2+ => Full DV
     const autoTier: CorpsCheckResult['damageTier'] = input.isAttack
-      ? gap === 0
+      ? rawGap === 0
         ? 'graze'
-        : gap === -1
+        : rawGap === -1
           ? 'half'
           : 'full'
       : undefined;
+    const canRiskSolidHit = Boolean(input.isAttack && (rawGap === 0 || rawGap === -1));
     const autoOutcome: CorpsCheckResult['outcome'] =
-      input.isAttack && gap === 0 ? 'graze' : 'auto_success';
+      input.isAttack && rawGap === 0 ? 'graze' : 'auto_success';
     const autoTag =
       input.isAttack
         ? autoTier === 'graze'
           ? ' · Graze (1 dmg if armor penetrated)'
           : autoTier === 'half'
-            ? ' · Half Hit (½ DV, round up)'
+            ? ' · Half Hit (½ DV, round up after AV)'
             : ' · Full Hit'
         : '';
     return {
       label: input.label,
       effectiveSkill: effSkill,
       effectiveDifficulty: effDiff,
-      diffGap: gap,
+      diffGap: rawGap,
       targetRoll: null,
       roll: null,
       outcome: autoOutcome,
       damageTier: autoTier,
+      canRiskSolidHit,
+      riskRollUsed: false,
       breakdown,
       summaryText: `${input.label}: AUTO SUCCESS${autoTag} (Eff Skill ${effSkill} ≥ Diff ${effDiff})`,
     };
   }
 
+  if (useRiskRoll) {
+    effDiff = effSkill + 1;
+    breakdown.push(`Risk Solid Hit (Diff set to ${effDiff} -> roll ≤9)`);
+  } else if (isAptitudeOnly && rawGap <= 0) {
+    breakdown.push('Untrained Aptitude (CORPS p. 37: no auto-success, 10 always fails -> roll ≤9)');
+  }
+
+  const gap = useRiskRoll || (isAptitudeOnly && rawGap <= 0) ? 1 : rawGap;
   const target = 11 - 2 * gap;
   if (target < 1) {
     return {
@@ -1271,14 +2251,16 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
       roll,
       outcome,
       damageTier: hitTier,
+      canRiskSolidHit: false,
+      riskRollUsed: useRiskRoll,
       breakdown,
-      summaryText: `${input.label}: ${hitTier === 'graze' ? 'GRAZE' : 'SUCCESS'} — Rolled ${roll} vs ≤${target} (Eff Skill ${effSkill} vs Diff ${effDiff})${
+      summaryText: `${input.label}: ${hitTier === 'graze' ? 'GRAZE' : 'SUCCESS'}${useRiskRoll ? ' [RISK ROLL]' : ''} — Rolled ${roll} vs ≤${target} (Eff Skill ${effSkill} vs Diff ${effDiff})${
         input.isAttack
           ? hitTier === 'graze'
             ? ' · Exact hit (1 dmg if armor penetrated)'
             : hitTier === 'half'
-              ? ' · Made by 1 (½ DV, round up)'
-              : ' · Full Hit'
+              ? ' · Made by 1 (½ DV, round up after AV)'
+              : ' · Solid Full Hit'
           : ''
       }`,
     };
@@ -1295,7 +2277,9 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
     outcome: 'failure',
     damageTier: input.isAttack ? 'miss' : undefined,
     onATen,
+    canRiskSolidHit: false,
+    riskRollUsed: useRiskRoll,
     breakdown,
-    summaryText: `${input.label}: FAIL — Rolled ${roll} vs ≤${target}${onATen ? ' (ON A 10 — Complication/Botch!)' : ''} (Eff Skill ${effSkill} vs Diff ${effDiff})`,
+    summaryText: `${input.label}: FAIL${useRiskRoll ? ' [RISK ROLL]' : ''} — Rolled ${roll} vs ≤${target}${onATen ? ' (ON A 10 — Complication/Botch!)' : ''} (Eff Skill ${effSkill} vs Diff ${effDiff})`,
   };
 }

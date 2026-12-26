@@ -829,11 +829,18 @@ service cloud.firestore {
 
     function isValidPartyCombatState(data, partyCode, docId) {
       return (docId == 'current' || docId == 'gm_private') &&
-      hasExactKeys(data, [
+      data.keys().hasAll([
         'id', 'partyId', 'active', 'phase', 'scope', 'includedCharIds',
         'gmPrivateMode', 'hideEntireCombatFromPlayers', 'gmUid',
         'round', 'currentSegment', 'maxSegment', 'turnIndex',
         'elapsedSeconds', 'syncClock', 'announceInChat', 'combatants', 'log',
+        'updatedByUid', 'updatedByName', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'partyId', 'active', 'phase', 'scope', 'includedCharIds',
+        'gmPrivateMode', 'hideEntireCombatFromPlayers', 'gmUid',
+        'round', 'currentSegment', 'maxSegment', 'turnIndex',
+        'elapsedSeconds', 'syncClock', 'announceInChat', 'fightMode', 'combatants', 'log',
         'updatedByUid', 'updatedByName', 'updatedAt'
       ]) &&
       data.id == docId &&
@@ -853,6 +860,7 @@ service cloud.firestore {
       data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 100000000 &&
       data.syncClock is bool &&
       data.announceInChat is bool &&
+      (!('fightMode' in data) || (data.fightMode is string && data.fightMode in ['real', 'competitive'])) &&
       data.combatants is list && data.combatants.size() <= 60 &&
       (data.combatants.size() == 0 || data.combatants[0] is map) &&
       data.log is list && data.log.size() <= 60 &&
@@ -3209,7 +3217,7 @@ service cloud.firestore {
               'active', 'phase', 'scope', 'includedCharIds',
               'gmPrivateMode', 'hideEntireCombatFromPlayers', 'gmUid',
               'round', 'currentSegment', 'maxSegment', 'turnIndex',
-              'elapsedSeconds', 'syncClock', 'announceInChat', 'combatants', 'log',
+              'elapsedSeconds', 'syncClock', 'announceInChat', 'fightMode', 'combatants', 'log',
               'updatedByUid', 'updatedByName', 'updatedAt'
             ])
           );

@@ -16,25 +16,11 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = (() => {
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: { timeoutSeconds: 20 },
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-})();
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export function withFirestoreTimeout<T>(
   promise: Promise<T>,

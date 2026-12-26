@@ -20,31 +20,54 @@ import {
 import {
   CORPS_CONDITION_PRESETS,
   CORPS_STANCE_META,
+  accumulateCorpsSeverity,
   advanceCorpsSegmentOrRound,
+  computeActiveDefenseBonus,
   computeAimBonus,
   computeCombatantDefenses,
   computeCorpsInitiative,
+  computeCorpsStunDifficulty,
   computeGatheringKiCap,
+  computeLimbImpairment,
   computeMultiActionDiffPenalty,
+  computeOffHandPenalty,
   createDefaultCombatant,
+  endCorpsCombatTurn,
   evaluateCorpsCheck,
   filterCombatSessionForViewer,
   formatCombatClock,
   getActiveSegmentActors,
+  getAvailableLimbsForAction,
   getCorpsCalledShotMod,
+  getLongarmSideArcMod,
+  isOffHandLimb,
+  normalizeLocImpEntry,
   recordCombatantAction,
+  resolveBlockParryOutcome,
   rollCorpsHitLocation,
+  shouldPromptHurtLimb,
   sortCorpsCombatants,
   startCorpsCombatRound,
+  syncLegacyDefenseSummary,
+  type CorpsActionLimbCategory,
+  type CorpsActiveDefenseEntry,
   type CorpsCombatArc,
   type CorpsCombatCondition,
   type CorpsCombatDefenseMode,
   type CorpsCombatLogEntry,
   type CorpsCombatSession,
+  type CorpsCombatSkillOption,
   type CorpsCombatStance,
   type CorpsCombatWeaponDefense,
   type CorpsCombatantState,
+  type CorpsLimbChoice,
+  type CorpsLocImpEntry,
+  type CorpsLocImpKey,
 } from '../src/engine/corpsCombatEngine.ts';
+import {
+  parseWeaponAttackModes,
+  type WeaponAttackModusId,
+} from '../src/engine/characterMath.ts';
 
 export interface DiscordCombatReply {
   content?: string;
@@ -91,9 +114,89 @@ interface PendingAttackDraft {
   extraType: 'non_lethal' | 'lethal';
   hitModOverride: number | null;
   miscDiff: number;
+  skillOverride?: string | null;
+  attackModus?: WeaponAttackModusId | null;
+  limbChoice?: CorpsLimbChoice | null;
   fightMode?: 'real' | 'competitive';
   createdAt: number;
   resolved: boolean;
+}
+
+interface PendingLimbPrompt {
+  id: string;
+  channelId: string;
+  ownerDiscordId: string;
+  linkKey?: string;
+  attackerChar: SyncedDiscordCharacter | null;
+  category: CorpsActionLimbCategory;
+  sequenceOpts: ExecuteSequenceResumePayload;
+  createdAt: number;
+  resolved: boolean;
+}
+
+interface PendingDefensePickPrompt {
+  id: string;
+  channelId: string;
+  attackerDiscordId: string;
+  defenderOwnerUid: string;
+  defenderCombatantId: string;
+  defenderName: string;
+  linkKey?: string;
+  attackerChar: SyncedDiscordCharacter | null;
+  sequenceOpts: ExecuteSequenceResumePayload;
+  createdAt: number;
+  resolved: boolean;
+}
+
+interface PendingRiskRollPrompt {
+  id: string;
+  channelId: string;
+  ownerDiscordId: string;
+  linkKey?: string;
+  attackerChar: SyncedDiscordCharacter | null;
+  autoTier: 'graze' | 'half';
+  effSkill: number;
+  effDiff: number;
+  label: string;
+  targetName: string;
+  sequenceOpts: ExecuteSequenceResumePayload;
+  createdAt: number;
+  resolved: boolean;
+}
+
+interface PendingStunApplyPrompt {
+  id: string;
+  channelId: string;
+  ownerDiscordId: string;
+  linkKey?: string;
+  targetCombatantId: string;
+  targetName: string;
+  stunPenalty: number;
+  koDurationLabel: string | null;
+  rollSummary: string;
+  createdAt: number;
+  resolved: boolean;
+}
+
+interface ExecuteSequenceResumePayload {
+  actions: string;
+  combination?: boolean;
+  targetQuery?: string | null;
+  hitLocation?: string | null;
+  extraDiff?: number | null;
+  extraType?: 'non_lethal' | 'lethal' | null;
+  hitModOverride?: number | null;
+  miscDiff?: number | null;
+  endTurn?: boolean;
+  forcedTargetId?: string | null;
+  actorNameOverride?: string | null;
+  executingPendingCombo?: boolean;
+  fightMode?: 'real' | 'competitive';
+  skillOverride?: string | null;
+  attackModus?: WeaponAttackModusId | null;
+  limbChoice?: CorpsLimbChoice | null;
+  selectedDefenseId?: string | null;
+  riskDecision?: 'accept' | 'risk' | null;
 }
 
 interface CombatSheetMutationUndo {
@@ -163,6 +266,14 @@ declare global {
   // eslint-disable-next-line no-var
   var __corpsDiscordAttackDrafts: Map<string, PendingAttackDraft> | undefined;
   // eslint-disable-next-line no-var
+  var __corpsDiscordLimbPrompts: Map<string, PendingLimbPrompt> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordDefensePickPrompts: Map<string, PendingDefensePickPrompt> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordRiskRollPrompts: Map<string, PendingRiskRollPrompt> | undefined;
+  // eslint-disable-next-line no-var
+  var __corpsDiscordStunApplyPrompts: Map<string, PendingStunApplyPrompt> | undefined;
+  // eslint-disable-next-line no-var
   var __corpsDiscordUndoStacks: Map<string, CombatHistoryEntry[]> | undefined;
   // eslint-disable-next-line no-var
   var __corpsDiscordRedoStacks: Map<string, CombatHistoryEntry[]> | undefined;
@@ -186,6 +297,16 @@ const stunPrompts: Map<string, PendingStunWilPrompt> =
   globalThis.__corpsDiscordStunPrompts ?? (globalThis.__corpsDiscordStunPrompts = new Map());
 const attackDrafts: Map<string, PendingAttackDraft> =
   globalThis.__corpsDiscordAttackDrafts ?? (globalThis.__corpsDiscordAttackDrafts = new Map());
+const limbPrompts: Map<string, PendingLimbPrompt> =
+  globalThis.__corpsDiscordLimbPrompts ?? (globalThis.__corpsDiscordLimbPrompts = new Map());
+const defensePickPrompts: Map<string, PendingDefensePickPrompt> =
+  globalThis.__corpsDiscordDefensePickPrompts ??
+  (globalThis.__corpsDiscordDefensePickPrompts = new Map());
+const riskRollPrompts: Map<string, PendingRiskRollPrompt> =
+  globalThis.__corpsDiscordRiskRollPrompts ?? (globalThis.__corpsDiscordRiskRollPrompts = new Map());
+const stunApplyPrompts: Map<string, PendingStunApplyPrompt> =
+  globalThis.__corpsDiscordStunApplyPrompts ??
+  (globalThis.__corpsDiscordStunApplyPrompts = new Map());
 const undoStacks: Map<string, CombatHistoryEntry[]> =
   globalThis.__corpsDiscordUndoStacks ?? (globalThis.__corpsDiscordUndoStacks = new Map());
 const redoStacks: Map<string, CombatHistoryEntry[]> =
@@ -323,10 +444,14 @@ export async function postAndPinCombatBoard(opts: {
     }
 
     const embed = buildLiveBoardEmbedForPin(session, !session.active);
+    const boardComps =
+      session.active && session.phase === 'in_progress' && !(session.gmPrivateMode && session.hideEntireCombatFromPlayers)
+        ? buildBoardActionRowComponents()
+        : [];
     const posted = await discordBotRestCall(
       'POST',
       `/channels/${channelId}/messages`,
-      { embeds: [embed] },
+      { embeds: [embed], components: boardComps },
       botToken
     );
     if (!posted.ok || typeof posted.json?.id !== 'string') {
@@ -380,10 +505,14 @@ function schedulePinnedBoardSync(
     if (!current || current.messageId !== msgId) return;
 
     const embed = buildLiveBoardEmbedForPin(session, ended);
+    const boardComps =
+      !ended && session.active && session.phase === 'in_progress' && !(session.gmPrivateMode && session.hideEntireCombatFromPlayers)
+        ? buildBoardActionRowComponents()
+        : [];
     const patched = await discordBotRestCall(
       'PATCH',
       `/channels/${channelId}/messages/${msgId}`,
-      { embeds: [embed] },
+      { embeds: [embed], components: boardComps },
       botToken
     );
     if (patched.status === 404) {
@@ -448,26 +577,49 @@ function pruneInteractiveDrafts(): void {
   for (const [k, v] of attackDrafts.entries()) {
     if (now - v.createdAt > DRAFT_TTL_MS || v.resolved) attackDrafts.delete(k);
   }
-  while (startPrompts.size > MAX_DRAFTS) {
-    const first = startPrompts.keys().next().value;
-    if (!first) break;
-    startPrompts.delete(first);
+  for (const [k, v] of limbPrompts.entries()) {
+    if (now - v.createdAt > DRAFT_TTL_MS || v.resolved) limbPrompts.delete(k);
   }
-  while (endPrompts.size > MAX_DRAFTS) {
-    const first = endPrompts.keys().next().value;
-    if (!first) break;
-    endPrompts.delete(first);
+  for (const [k, v] of defensePickPrompts.entries()) {
+    if (now - v.createdAt > DRAFT_TTL_MS || v.resolved) defensePickPrompts.delete(k);
   }
-  while (stunPrompts.size > MAX_DRAFTS) {
-    const first = stunPrompts.keys().next().value;
-    if (!first) break;
-    stunPrompts.delete(first);
+  for (const [k, v] of riskRollPrompts.entries()) {
+    if (now - v.createdAt > DRAFT_TTL_MS || v.resolved) riskRollPrompts.delete(k);
   }
-  while (attackDrafts.size > MAX_DRAFTS) {
-    const first = attackDrafts.keys().next().value;
-    if (!first) break;
-    attackDrafts.delete(first);
+  for (const [k, v] of stunApplyPrompts.entries()) {
+    if (now - v.createdAt > DRAFT_TTL_MS || v.resolved) stunApplyPrompts.delete(k);
   }
+  const trimMap = <T,>(m: Map<string, T>) => {
+    while (m.size > MAX_DRAFTS) {
+      const first = m.keys().next().value;
+      if (!first) break;
+      m.delete(first);
+    }
+  };
+  trimMap(startPrompts);
+  trimMap(endPrompts);
+  trimMap(stunPrompts);
+  trimMap(attackDrafts);
+  trimMap(limbPrompts);
+  trimMap(defensePickPrompts);
+  trimMap(riskRollPrompts);
+  trimMap(stunApplyPrompts);
+}
+
+function buildBoardActionRowComponents(): Array<Record<string, unknown>> {
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 2,
+          custom_id: 'corps_cbt_end_turn',
+          label: '⏭️ End Combat Turn (+1s)',
+        },
+      ],
+    },
+  ];
 }
 
 function registerChannelLinkKey(channelId: string, linkKey?: string): void {
@@ -797,6 +949,10 @@ interface ParsedEquipItem {
   soak?: number;
   bt?: number;
   av?: number;
+  weaponAv?: number;
+  isShield?: boolean;
+  meleeHands?: string;
+  meleeSkillMod?: number;
   damageType?: string;
   sourceCategory?: string;
   notes?: string;
@@ -805,9 +961,16 @@ interface ParsedEquipItem {
 
 interface ParsedCorpsStateSnippet {
   attrs?: Record<string, number>;
+  handedness?: 'right' | 'left' | '';
+  advDisads?: Array<{
+    name?: string;
+    ap?: number;
+    sp?: number;
+    mods?: Array<{ target?: string; value?: number }>;
+  }>;
   hitLocs?: Record<
     string,
-    { nl?: number; lt?: number; imp?: number; brokenBone?: boolean }
+    { nl?: number; lt?: number; imp?: number; brokenBone?: boolean; turnShock?: number }
   >;
   exertion?: number;
   exertionUsed?: number;
@@ -854,6 +1017,11 @@ function extractCharVitals(char: SyncedDiscordCharacter): {
   unarmedSkill: number;
   unarmedCompetitive: boolean;
   equipItems: ParsedEquipItem[];
+  handedness: 'right' | 'left' | '';
+  ambidexterityOffset: number;
+  painTolerance: number;
+  locImp: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>>;
+  availableSkills: CorpsCombatSkillOption[];
 } {
   const st = parseCorpsState(char);
   const attrMap = new Map<string, number>();
@@ -950,13 +1118,28 @@ function extractCharVitals(char: SyncedDiscordCharacter): {
   let totalNl = 0;
   let totalLt = 0;
   const brokenParts: string[] = [];
+  const locImp: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> = {};
+  const validLocKeys = new Set<CorpsLocImpKey>([
+    'head',
+    'torso',
+    'abdomen',
+    'rArm',
+    'lArm',
+    'rLeg',
+    'lLeg',
+    'wholeBody',
+  ]);
   if (st?.hitLocs) {
     for (const [loc, v] of Object.entries(st.hitLocs)) {
       if (!v) continue;
       totalNl += Number(v.nl) || 0;
       totalLt += Number(v.lt) || 0;
-      worstImp = Math.max(worstImp, Number(v.imp) || 0);
+      const impVal = Math.max(0, Number(v.imp) || 0);
+      worstImp = Math.max(worstImp, impVal);
       if (v.brokenBone) brokenParts.push(loc);
+      if (validLocKeys.has(loc as CorpsLocImpKey) && impVal > 0) {
+        locImp[loc as CorpsLocImpKey] = { highest: impVal, count: 1, total: impVal };
+      }
     }
   }
   const activeBleeds = (st?.bleedingWounds || []).filter((b) => b.status === 'bleeding').length;
@@ -978,11 +1161,47 @@ function extractCharVitals(char: SyncedDiscordCharacter): {
     }
   }
 
+  const wil = getAttr('WIL', 5);
+  const handedness: 'right' | 'left' | '' =
+    st?.handedness === 'right' || st?.handedness === 'left' ? st.handedness : '';
+  let ambidexterityOffset = 0;
+  let hasPainTol = false;
+  for (const ad of st?.advDisads || []) {
+    const nm = String(ad?.name || '');
+    if (/pain\s*tol/i.test(nm)) hasPainTol = true;
+    let foundExplicitMod = false;
+    for (const m of ad?.mods || []) {
+      if (String(m?.target || '') === 'AGL_offhand' && Number(m?.value) > 0) {
+        ambidexterityOffset += Math.round(Number(m.value));
+        foundExplicitMod = true;
+      }
+    }
+    if (!foundExplicitMod && /ambidext/i.test(nm)) {
+      ambidexterityOffset += 2;
+    }
+  }
+  ambidexterityOffset = Math.max(0, Math.min(2, ambidexterityOffset));
+  const painTolerance = hasPainTol ? Math.max(0, Math.round(wil / 4)) : 0;
+
+  const availableSkills: CorpsCombatSkillOption[] = (char.rollables || [])
+    .filter((r) => r.kind === 'skill' || r.kind === 'subskill')
+    .map((r) => {
+      const tier: CorpsCombatSkillOption['tier'] =
+        r.kind === 'skill' ? 'primary' : r.name.split('↳').length >= 3 ? 'tertiary' : 'secondary';
+      return {
+        name: r.name,
+        level: r.level,
+        tier,
+        isUntrainedAptitude: /\(apt(?:itude)?\)|\buntrained\b/i.test(r.name),
+      };
+    })
+    .slice(0, 60);
+
   return {
     str: getAttr('STR', 5),
     agl: getAttr('AGL', 5),
     awr: getAttr('AWR', 5),
-    wil: getAttr('WIL', 5),
+    wil,
     hlt: getAttr('HLT', 5),
     pwr: getAttr('PWR', 0),
     worstImp,
@@ -1007,6 +1226,11 @@ function extractCharVitals(char: SyncedDiscordCharacter): {
     unarmedSkill,
     unarmedCompetitive,
     equipItems,
+    handedness,
+    ambidexterityOffset,
+    painTolerance,
+    locImp,
+    availableSkills,
   };
 }
 
@@ -1220,6 +1444,9 @@ function formatCompactActionReply(
         footer: { text: statusBar.slice(0, 200) },
       },
     ],
+    ...(session.active && session.phase === 'in_progress'
+      ? { components: buildBoardActionRowComponents() }
+      : {}),
   };
 }
 
@@ -1290,13 +1517,27 @@ function formatCombatBoardEmbed(
     if (c.holdingAction) tags.push('✋ Hold');
     if (c.gatheringKiSegments > 0) tags.push(`🔥 Ki+${c.gatheringKiSegments}`);
     if (c.aimSeconds > 0) tags.push(`🎯 Aim ${c.aimSeconds}s`);
-    if (c.defenseMode !== 'none') tags.push(`🛡️ ${c.defenseMode.replace('_', ' ')}`);
-    if (c.weaponDefense !== 'none') {
+    if (c.defenseMode !== 'none') {
+      const dAmt = typeof c.dodgeAllocated === 'number' && c.dodgeAllocated > 0 ? `(${c.dodgeAllocated})` : '';
+      tags.push(`🛡️ ${c.defenseMode.replace('_', ' ')}${dAmt}`);
+    }
+    const unusedDefs = (c.activeDefenses || []).filter((d) => !d.used);
+    if (unusedDefs.length > 0) {
+      tags.push(
+        `⚔️ Def×${unusedDefs.length} (${unusedDefs
+          .slice(0, 2)
+          .map((d) => `${d.label}${d.comboPenalty ? '[-1]' : ''}`)
+          .join(', ')})`
+      );
+    } else if (c.weaponDefense !== 'none') {
       tags.push(
         c.weaponDefense === 'called_block' && c.calledBlockLocation
           ? `⚔️ C.Blk(${c.calledBlockLocation})`
           : `⚔️ ${c.weaponDefense.replace('_', ' ')}`
       );
+    }
+    if ((c.turnShockValue ?? 0) > 0) {
+      tags.push(`⚡ Shock ${c.turnShockValue}`);
     }
     if (c.pendingCombo) {
       tags.push(`⚡ Combo@Seg${c.pendingCombo.targetSeg}`);
@@ -1331,10 +1572,13 @@ function formatCombatBoardEmbed(
         ].join('\n'),
         color: visibleSession.phase === 'awaiting_skills' ? 0xd97706 : 0xdc2626,
         footer: {
-          text: '/combat single | combo | defense | end_turn | next | skip | board | undo | end_combat',
+          text: '/combat single | combo | defense | stun | shock | end_turn | next | skip | board | undo',
         },
       },
     ],
+    ...(visibleSession.active && visibleSession.phase === 'in_progress'
+      ? { components: buildBoardActionRowComponents() }
+      : {}),
   };
 }
 
@@ -1556,11 +1800,20 @@ export function executeDiscordInitCommand(opts: {
   const heldBonus = /\bheld\b/i.test(lower);
   let arc: CorpsCombatArc = 'front';
   if (/\brear\b/i.test(lower)) arc = 'rear';
+  else if (/\bside[_\s]?left\b/i.test(lower)) arc = 'side_left_longarm';
+  else if (/\bside[_\s]?right\b/i.test(lower)) arc = 'side_right_longarm';
   else if (/\bside\b|\bflank\b/i.test(lower)) arc = 'side';
+
+  let explicitLimb: CorpsLimbChoice | null = null;
+  if (/\b(?:rarm|right\s*arm)\b/i.test(lower)) explicitLimb = 'rArm';
+  else if (/\b(?:larm|left\s*arm)\b/i.test(lower)) explicitLimb = 'lArm';
+  else if (/\b(?:2h|both\s*arms?)\b/i.test(lower)) explicitLimb = 'both_arms';
+  else if (/\b(?:rleg|right\s*leg)\b/i.test(lower)) explicitLimb = 'rLeg';
+  else if (/\b(?:lleg|left\s*leg)\b/i.test(lower)) explicitLimb = 'lLeg';
 
   const skillQuery = trimmed
     .replace(/\bwpn\s*[+-]?\d+\b/gi, '')
-    .replace(/\b(?:ready|unready|readying|draw|held|front|side|flank|rear)\b/gi, '')
+    .replace(/\b(?:ready|unready|readying|draw|held|front|side[_\s]?left|side[_\s]?right|side|flank|rear|rarm|larm|rleg|lleg|right\s*arm|left\s*arm|right\s*leg|left\s*leg|both\s*arms?|2h)\b/gi, '')
     .replace(/^["']|["']$/g, '')
     .trim();
 
@@ -1569,13 +1822,36 @@ export function executeDiscordInitCommand(opts: {
   const openingSkillName = matched?.name || skillQuery || 'Unarmed / Default';
   const openingSkillLevel = matched?.level ?? Math.max(1, Math.round(vitals.agl / 2));
 
+  // CORPS pp. 42, 47-48: Impairment only reduces Initiative of skills attached to the hurt limb/attribute!
+  const skLower = openingSkillName.toLowerCase();
+  const initLimbCat: CorpsActionLimbCategory = /\bkick|\bfoot|\bleg|\bknee/.test(skLower)
+    ? 'kick_leg'
+    : /\brifle|\bshotgun|\bcarbine|\blongarm|\bspear|\bpole|\bstaff|\b2h|\bbow/.test(skLower)
+      ? 'weapon_2h'
+      : /\bawareness|\bpercept|\bspot|\bmental|\bpsi|\bspell|\bwil\b|\bawr\b/.test(skLower)
+        ? 'head_awr'
+        : /\brun|\bsprint|\bdodge|\bathlet/.test(skLower)
+          ? 'run_exert'
+          : 'punch_melee_1h';
+  const defaultDomLimb: CorpsLimbChoice | null =
+    explicitLimb ??
+    (initLimbCat === 'punch_melee_1h'
+      ? vitals.handedness === 'left'
+        ? 'lArm'
+        : 'rArm'
+      : null);
+  const limbImpRes = computeLimbImpairment(vitals.locImp, initLimbCat, defaultDomLimb, vitals.worstImp);
+  const longarmArc = getLongarmSideArcMod(arc, vitals.handedness, vitals.ambidexterityOffset);
+
   const initVal = computeCorpsInitiative({
     openingSkillLevel,
     weaponInitMod,
-    impairmentPenalty: vitals.worstImp,
+    impairmentPenalty: limbImpRes.total,
     readying,
     heldBonus,
     arc,
+    handedness: vitals.handedness,
+    ambidexterityOffset: vitals.ambidexterityOffset,
     miscInitMod: 0,
   });
 
@@ -1598,6 +1874,12 @@ export function executeDiscordInitCommand(opts: {
             baseDefense: baseDef,
             dodgeSkill: vitals.dodgeSkill,
             blockSkill: Math.max(vitals.blockSkill, openingSkillLevel),
+            martialArtsSkill: vitals.martialArtsSkill,
+            handedness: vitals.handedness,
+            ambidexterityOffset: vitals.ambidexterityOffset,
+            painTolerance: vitals.painTolerance,
+            locImp: vitals.locImp,
+            availableSkills: vitals.availableSkills,
             openingSkillName,
             openingSkillLevel,
             skillDeclared: true,
@@ -1605,11 +1887,11 @@ export function executeDiscordInitCommand(opts: {
             readying,
             heldBonus,
             arc,
-            impairmentPenalty: vitals.worstImp,
+            impairmentPenalty: limbImpRes.total,
             nl: vitals.totalNl,
             lt: vitals.totalLt,
             imp: vitals.worstImp,
-            segmentStartImp: vitals.worstImp,
+            segmentStartImp: limbImpRes.total,
             initiative: initVal,
             nextActionSegment: initVal,
           }
@@ -1629,6 +1911,12 @@ export function executeDiscordInitCommand(opts: {
       baseDefense: baseDef,
       dodgeSkill: vitals.dodgeSkill,
       blockSkill: Math.max(vitals.blockSkill, openingSkillLevel),
+      martialArtsSkill: vitals.martialArtsSkill,
+      handedness: vitals.handedness,
+      ambidexterityOffset: vitals.ambidexterityOffset,
+      painTolerance: vitals.painTolerance,
+      locImp: vitals.locImp,
+      availableSkills: vitals.availableSkills,
       openingSkillName,
       openingSkillLevel,
       skillDeclared: true,
@@ -1636,7 +1924,7 @@ export function executeDiscordInitCommand(opts: {
       readying,
       heldBonus,
       arc,
-      impairmentPenalty: vitals.worstImp,
+      impairmentPenalty: limbImpRes.total,
       nl: vitals.totalNl,
       lt: vitals.totalLt,
       imp: vitals.worstImp,
@@ -1656,7 +1944,7 @@ export function executeDiscordInitCommand(opts: {
       makeLogEntry(
         session,
         char.name,
-        `Chose ${openingSkillName} (Lv ${openingSkillLevel}) → Initiative ${initVal}`
+        `Chose ${openingSkillName} (Lv ${openingSkillLevel}) → Initiative ${initVal}${limbImpRes.total > 0 ? ` (${limbImpRes.breakdown})` : ''}`
       ),
       ...(session.log || []),
     ].slice(0, 60),
@@ -1672,7 +1960,7 @@ export function executeDiscordInitCommand(opts: {
       ? `⚡ ${char.name} — Init ${initVal} (Fastest!)`
       : `✅ ${char.name} — Init ${initVal}`,
     [
-      `**${openingSkillName}** (Lv ${openingSkillLevel})${weaponInitMod ? ` · Wpn ${weaponInitMod > 0 ? `+${weaponInitMod}` : weaponInitMod}` : ''}${readying ? ' · Unready (−2)' : ''}${heldBonus ? ' · Held (+2)' : ''}${vitals.worstImp > 0 ? ` · Imp −${vitals.worstImp}` : ''} → **Init ${initVal}** (Def **${baseDef}**)`,
+      `**${openingSkillName}** (Lv ${openingSkillLevel})${weaponInitMod ? ` · Wpn ${weaponInitMod > 0 ? `+${weaponInitMod}` : weaponInitMod}` : ''}${readying ? ' · Unready (−2)' : ''}${heldBonus ? ' · Held (+2)' : ''}${longarmArc.note ? ` · ${longarmArc.note}` : ''}${limbImpRes.total > 0 ? ` · Limb Imp −${limbImpRes.total} (${limbImpRes.breakdown})` : vitals.worstImp > 0 ? ' · Hurt limb not used (Imp 0)' : ''} → **Init ${initVal}** (Def **${baseDef}**)`,
     ],
     isFastest ? 0xd97706 : 0x0284c7
   );
@@ -1710,6 +1998,12 @@ async function createCombatSessionFromChoice(opts: {
         baseDefense: Math.max(0, Math.round(vitals.agl / 4)),
         dodgeSkill: vitals.dodgeSkill,
         blockSkill: vitals.blockSkill,
+        martialArtsSkill: vitals.martialArtsSkill,
+        handedness: vitals.handedness,
+        ambidexterityOffset: vitals.ambidexterityOffset,
+        painTolerance: vitals.painTolerance,
+        locImp: vitals.locImp,
+        availableSkills: vitals.availableSkills,
         impairmentPenalty: vitals.worstImp,
         nl: vitals.totalNl,
         lt: vitals.totalLt,
@@ -2301,6 +2595,7 @@ interface ParsedCombatStep {
     | 'block'
     | 'called_block'
     | 'parry'
+    | 'called_parry'
     | 'hold'
     | 'aim'
     | 'stance'
@@ -2310,6 +2605,16 @@ interface ParsedCombatStep {
   label: string;
   count: number;
   detail?: string;
+  /** Per-slot target override (e.g. "Punch @Goblin head") */
+  targetQuery?: string | null;
+  /** Per-slot called shot location override */
+  hitLocation?: string | null;
+  /** Per-slot weapon attack modus override (swing/thrust/blunt) */
+  attackModus?: WeaponAttackModusId | null;
+  /** Per-slot limb override */
+  limb?: CorpsLimbChoice | null;
+  /** Optional weapon/maneuver init modifier (negative slows step) */
+  initMod?: number;
 }
 
 export function computeAglApt(aglAttr: number): number {
@@ -2317,17 +2622,15 @@ export function computeAglApt(aglAttr: number): number {
 }
 
 /**
- * CORPS v1.0 pp. 43 & 57 timing calculator:
+ * CORPS v1.0 pp. 43 & 57–58 timing calculator:
  * - Standard single action: delay of 2 segments (`curSeg - 2`).
  * - Single Move action: occurs at AGL Aptitude (`round(AGL / 4)`), or `curSeg - 2` if already at/below it.
- * - Combo (combination maneuver): slowest constituent action's next segment + 1!
- *   - Example: Init 6, Combo (Punch + Punch) -> slowest next is 4, +1 = 5.
- *   - Example: Init 6, Combo (Punch + Move, AGL 6 / Apt 2) -> slowest next is 2, +1 = 3.
- *   Never returns a segment >= curSeg (prevents infinite same-segment loops), and returns null if < 0.
+ * - Combo (combination maneuver): slowest constituent action's next segment + 1 (including weapon/maneuver Init mods).
+ *   Never returns a segment >= curSeg, and returns null if < 0.
  */
 export function computeActionNextSegment(
   curSeg: number,
-  steps: Array<{ kind: ParsedCombatStep['kind'] }>,
+  steps: Array<{ kind: ParsedCombatStep['kind']; initMod?: number }>,
   isCombo: boolean,
   aglAttr: number
 ): { nextSeg: number | null; slowestSeg: number; slowestIsMove: boolean; aglApt: number } {
@@ -2364,19 +2667,20 @@ export function computeActionNextSegment(
     return { nextSeg: target < 0 ? null : target, slowestSeg: target, slowestIsMove: false, aglApt };
   }
 
-  // CORPS Combination Maneuver (p. 57): slowest action's next segment + 1
+  // CORPS Combination Maneuver (p. 58): slowest constituent action's next segment + 1
   let slowestSeg = Number.POSITIVE_INFINITY;
   let slowestIsMove = false;
   for (const st of timedSteps) {
     let candidate: number;
     let isMove = false;
+    const wpnSlow = Math.min(0, Math.round(Number(st.initMod) || 0));
     if (st.kind === 'move') {
       candidate = aglApt;
       isMove = true;
     } else if (st.kind === 'hold' || st.kind === 'ki') {
       candidate = curSeg - 1;
     } else {
-      candidate = curSeg - 2;
+      candidate = curSeg - 2 + wpnSlow;
     }
     if (candidate < slowestSeg) {
       slowestSeg = candidate;
@@ -2392,6 +2696,95 @@ export function computeActionNextSegment(
   }
   const clamped = Math.min(Math.max(0, curSeg - 1), rawComboNext);
   return { nextSeg: clamped, slowestSeg, slowestIsMove, aglApt };
+}
+
+const INLINE_LOC_TOKEN_MAP: Record<string, string> = {
+  head: 'head',
+  face: 'face',
+  eye: 'eye',
+  eyes: 'eye',
+  throat: 'throat',
+  neck: 'throat',
+  torso: 'torso',
+  chest: 'torso',
+  spine: 'spine',
+  abdomen: 'abdomen',
+  gut: 'abdomen',
+  groin: 'groin',
+  rarm: 'rArm',
+  'r.arm': 'rArm',
+  larm: 'lArm',
+  'l.arm': 'lArm',
+  rleg: 'rLeg',
+  'r.leg': 'rLeg',
+  lleg: 'lLeg',
+  'l.leg': 'lLeg',
+  arm: 'rArm',
+  leg: 'rLeg',
+};
+
+function extractInlineStepDecorators(rawPart: string): {
+  clean: string;
+  targetQuery: string | null;
+  hitLocation: string | null;
+  attackModus: WeaponAttackModusId | null;
+  limb: CorpsLimbChoice | null;
+} {
+  let working = rawPart.trim();
+  let targetQuery: string | null = null;
+  let hitLocation: string | null = null;
+  let attackModus: WeaponAttackModusId | null = null;
+  let limb: CorpsLimbChoice | null = null;
+
+  // Extract inline @Target or @"Multi Word Target"
+  const atQuoted = /@"([^"]+)"/.exec(working);
+  if (atQuoted) {
+    targetQuery = atQuoted[1].trim();
+    working = working.replace(atQuoted[0], ' ').replace(/\s+/g, ' ').trim();
+  } else {
+    const atSimple = /@([A-Za-z0-9_.-]+)/.exec(working);
+    if (atSimple) {
+      targetQuery = atSimple[1].trim();
+      working = working.replace(atSimple[0], ' ').replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  // Extract parenthetical limb tag: (R), (L), (2H), (rArm), (lArm), (rLeg), (lLeg)
+  const limbParen = /\((r|l|2h|rarm|larm|rleg|lleg|right|left|both)\)/i.exec(working);
+  if (limbParen) {
+    const tok = limbParen[1].toLowerCase();
+    if (tok === 'r' || tok === 'right' || tok === 'rarm') limb = 'rArm';
+    else if (tok === 'l' || tok === 'left' || tok === 'larm') limb = 'lArm';
+    else if (tok === '2h' || tok === 'both') limb = 'both_arms';
+    else if (tok === 'rleg') limb = 'rLeg';
+    else if (tok === 'lleg') limb = 'lLeg';
+    working = working.replace(limbParen[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Extract leading modus: Swing / Thrust / Blunt
+  const modusLead = /^(swing|cut|slash|thrust|stab|puncture|pierce|blunt|pommel|bash)\s+(.+)$/i.exec(working);
+  if (modusLead) {
+    const mTok = modusLead[1].toLowerCase();
+    attackModus =
+      mTok === 'thrust' || mTok === 'stab' || mTok === 'puncture' || mTok === 'pierce'
+        ? 'thrust'
+        : mTok === 'blunt' || mTok === 'pommel' || mTok === 'bash'
+          ? 'blunt'
+          : 'swing';
+    working = modusLead[2].trim();
+  }
+
+  // Extract trailing hit location token if there is at least 1 word before it
+  const words = working.split(/\s+/);
+  if (words.length >= 2) {
+    const lastTok = words[words.length - 1].toLowerCase().replace(/[()]/g, '');
+    if (INLINE_LOC_TOKEN_MAP[lastTok] && !/^called$/i.test(words[0])) {
+      hitLocation = INLINE_LOC_TOKEN_MAP[lastTok];
+      working = words.slice(0, -1).join(' ').trim();
+    }
+  }
+
+  return { clean: working, targetQuery, hitLocation, attackModus, limb };
 }
 
 function parseCombatActionSequence(
@@ -2418,12 +2811,15 @@ function parseCombatActionSequence(
       endTurn = true;
       continue;
     }
-    // Check leading "combo <action>"
+    // Gracefully strip leading "combo <action>" if typed even on /combat combo
     let working = part;
     if (/^(?:combo|combination)\s+/.test(lower)) {
       combination = true;
       working = part.replace(/^(?:combo|combination)\s+/i, '').trim();
     }
+
+    const deco = extractInlineStepDecorators(working);
+    working = deco.clean;
     const wLower = working.toLowerCase();
 
     // Gather Ki xN / Ki 3 / Gather Ki
@@ -2437,29 +2833,100 @@ function parseCombatActionSequence(
     // Called Block <Location>
     const cbMatch = /^called\s*block(?:\s+(.+))?$/i.exec(working);
     if (cbMatch) {
-      const loc = (cbMatch[1] || 'torso').trim();
-      steps.push({ kind: 'called_block', raw: working, label: `Called Block (${loc})`, count: 1, detail: loc });
+      const rawLoc = (cbMatch[1] || deco.hitLocation || 'torso').trim();
+      const normLoc = INLINE_LOC_TOKEN_MAP[rawLoc.toLowerCase()] || rawLoc;
+      steps.push({
+        kind: 'called_block',
+        raw: working,
+        label: `Called Block (${normLoc})`,
+        count: 1,
+        detail: normLoc,
+        limb: deco.limb,
+      });
       continue;
     }
 
-    if (/^martial\s*dodge$/i.test(wLower)) {
-      steps.push({ kind: 'martial_dodge', raw: working, label: 'Martial Dodge', count: 1 });
+    // Called Parry <Location>
+    const cpMatch = /^called\s*parry(?:\s+(.+))?$/i.exec(working);
+    if (cpMatch) {
+      const rawLoc = (cpMatch[1] || deco.hitLocation || 'torso').trim();
+      const normLoc = INLINE_LOC_TOKEN_MAP[rawLoc.toLowerCase()] || rawLoc;
+      steps.push({
+        kind: 'called_parry',
+        raw: working,
+        label: `Called Parry (${normLoc})`,
+        count: 1,
+        detail: normLoc,
+        limb: deco.limb,
+      });
       continue;
     }
-    if (/^dodge$/i.test(wLower)) {
-      steps.push({ kind: 'dodge', raw: working, label: 'Dodge', count: 1 });
+
+    // Block x2 / Parry x2 support for Combination Blocks
+    const defMultMatch = /^(block|parry)\s*[x×*]\s*(\d+)$/i.exec(working);
+    if (defMultMatch) {
+      const defKind = defMultMatch[1].toLowerCase() === 'parry' ? 'parry' : 'block';
+      const repeat = Math.max(1, Math.min(2, parseInt(defMultMatch[2], 10)));
+      for (let i = 0; i < repeat; i++) {
+        steps.push({
+          kind: defKind,
+          raw: defMultMatch[1],
+          label: defKind === 'parry' ? 'Parry' : 'Block',
+          count: 1,
+          limb: deco.limb,
+        });
+      }
+      continue;
+    }
+
+    if (/^martial\s*dodge(?:\s+(\d+))?$/i.test(wLower)) {
+      const m = /^martial\s*dodge(?:\s+(\d+))?$/i.exec(wLower);
+      steps.push({
+        kind: 'martial_dodge',
+        raw: working,
+        label: m?.[1] ? `Martial Dodge (${m[1]})` : 'Martial Dodge',
+        count: 1,
+        detail: m?.[1] || undefined,
+      });
+      continue;
+    }
+    if (/^dodge(?:\s+(\d+))?$/i.test(wLower)) {
+      const m = /^dodge(?:\s+(\d+))?$/i.exec(wLower);
+      steps.push({
+        kind: 'dodge',
+        raw: working,
+        label: m?.[1] ? `Dodge (${m[1]})` : 'Dodge',
+        count: 1,
+        detail: m?.[1] || undefined,
+      });
       continue;
     }
     if (/^retreat$/i.test(wLower)) {
       steps.push({ kind: 'retreat', raw: working, label: 'Retreat', count: 1 });
       continue;
     }
-    if (/^block$/i.test(wLower)) {
-      steps.push({ kind: 'block', raw: working, label: 'Block', count: 1 });
+    if (/^block(?:\s+(.+))?$/i.test(wLower)) {
+      const m = /^block(?:\s+(.+))?$/i.exec(working);
+      steps.push({
+        kind: 'block',
+        raw: working,
+        label: m?.[1] ? `Block (${m[1].trim()})` : 'Block',
+        count: 1,
+        detail: m?.[1]?.trim() || undefined,
+        limb: deco.limb,
+      });
       continue;
     }
-    if (/^parry$/i.test(wLower)) {
-      steps.push({ kind: 'parry', raw: working, label: 'Parry', count: 1 });
+    if (/^parry(?:\s+(.+))?$/i.test(wLower)) {
+      const m = /^parry(?:\s+(.+))?$/i.exec(working);
+      steps.push({
+        kind: 'parry',
+        raw: working,
+        label: m?.[1] ? `Parry (${m[1].trim()})` : 'Parry',
+        count: 1,
+        detail: m?.[1]?.trim() || undefined,
+        limb: deco.limb,
+      });
       continue;
     }
     if (/^hold(?:\s+action)?$/i.test(wLower)) {
@@ -2492,13 +2959,31 @@ function parseCombatActionSequence(
       const baseAct = multMatch[1].trim();
       const repeat = Math.max(1, Math.min(4, parseInt(multMatch[2], 10)));
       for (let i = 0; i < repeat; i++) {
-        steps.push({ kind: 'attack', raw: baseAct, label: baseAct, count: 1 });
+        steps.push({
+          kind: 'attack',
+          raw: baseAct,
+          label: baseAct,
+          count: 1,
+          targetQuery: deco.targetQuery,
+          hitLocation: deco.hitLocation,
+          attackModus: deco.attackModus,
+          limb: deco.limb,
+        });
       }
       continue;
     }
 
     // Default: treat as an attack (Punch, Kick, Knife, Beretta, Shoot, Strike, etc.)
-    steps.push({ kind: 'attack', raw: working, label: working, count: 1 });
+    steps.push({
+      kind: 'attack',
+      raw: working,
+      label: working,
+      count: 1,
+      targetQuery: deco.targetQuery,
+      hitLocation: deco.hitLocation,
+      attackModus: deco.attackModus,
+      limb: deco.limb,
+    });
   }
 
   return { combination, endTurn, steps };
@@ -2517,6 +3002,14 @@ interface DerivedAttackProfile {
   /** Optional damage/mode note (e.g. "MA +6" or "Sport −2 Real Fight") */
   modeNote?: string;
   usesKi: boolean;
+  isUnarmed: boolean;
+  limbCategory: CorpsActionLimbCategory;
+  weaponInitMod: number;
+  weaponSkillMod: number;
+  isThrusting: boolean;
+  apVsSoftArmor: boolean;
+  twoHandedCapable: boolean;
+  isUntrainedAptitude: boolean;
 }
 
 function parseDvSummaryFormula(
@@ -2548,17 +3041,72 @@ function parseDvSummaryFormula(
   return { dv, dmgType, special };
 }
 
+function findSkillFromCharOrCombatant(
+  attackerChar: SyncedDiscordCharacter | null,
+  attacker: CorpsCombatantState,
+  query: string | null | undefined
+): { name: string; level: number; isUntrainedAptitude: boolean } | null {
+  const q = String(query || '').trim();
+  if (!q) return null;
+  if (/^\d+$/.test(q)) {
+    return {
+      name: `Custom (${q})`,
+      level: Math.max(0, Math.min(30, parseInt(q, 10))),
+      isUntrainedAptitude: false,
+    };
+  }
+  if (attackerChar) {
+    const m = findMatchingSkill(attackerChar, q);
+    if (m) {
+      return {
+        name: m.name,
+        level: m.level,
+        isUntrainedAptitude: /\(apt(?:itude)?\)|\buntrained\b/i.test(m.name),
+      };
+    }
+  }
+  const lower = q.toLowerCase();
+  const avail = attacker.availableSkills || [];
+  const exact = avail.find((s) => s.name.toLowerCase() === lower);
+  if (exact) {
+    return {
+      name: exact.name,
+      level: exact.level,
+      isUntrainedAptitude: Boolean(exact.isUntrainedAptitude),
+    };
+  }
+  const partial = avail.find((s) => s.name.toLowerCase().includes(lower));
+  if (partial) {
+    return {
+      name: partial.name,
+      level: partial.level,
+      isUntrainedAptitude: Boolean(partial.isUntrainedAptitude),
+    };
+  }
+  return null;
+}
+
 function deriveAttackProfile(
   actionText: string,
   attacker: CorpsCombatantState,
   attackerChar: SyncedDiscordCharacter | null,
   kiBonus: number,
-  fightMode: 'real' | 'competitive' = 'real'
+  fightMode: 'real' | 'competitive' = 'real',
+  extraOpts?: {
+    skillOverride?: string | null;
+    attackModus?: WeaponAttackModusId | null;
+  }
 ): DerivedAttackProfile {
   const lower = actionText.trim().toLowerCase();
   const vitals = attackerChar ? extractCharVitals(attackerChar) : null;
   const baseStr = vitals?.str ?? attacker.strAttr ?? 5;
   const effStr = baseStr + kiBonus;
+  const explicitSkill = findSkillFromCharOrCombatant(
+    attackerChar,
+    attacker,
+    extraOpts?.skillOverride
+  );
+  const requestedModus = extraOpts?.attackModus || null;
 
   const isKick = /\bkick|\bknee\b/.test(lower);
   const isBite = /\bbite\b|\bchomp\b|\bfang|\bjaw\b/.test(lower);
@@ -2567,6 +3115,83 @@ function deriveAttackProfile(
     /\bpunch\b|\bfist\b|\bjab\b|\bhook\b|\buppercut\b|\belbow\b|\bunarmed\b|\bbrawl\b|\bstrike\b|\bslap\b/.test(
       lower
     );
+
+  // Helper to resolve weapon item using parseWeaponAttackModes (Swing/Thrust/Blunt + weaponSkillMod + 2H)
+  const buildWeaponProfile = (
+    matchedItem: ParsedEquipItem,
+    labelText: string
+  ): DerivedAttackProfile => {
+    const meleeBaseDamage = Math.max(1, Math.round(effStr / 4));
+    const modes = parseWeaponAttackModes(
+      {
+        ...matchedItem,
+        name: String(matchedItem.name || labelText || 'Weapon'),
+        av: Number(matchedItem.av ?? matchedItem.weaponAv ?? 0),
+      },
+      meleeBaseDamage,
+      0
+    );
+    const chosenMode =
+      (requestedModus ? modes.find((m) => m.id === requestedModus) : undefined) || modes[0];
+    const isKnife = /\bknife\b|\bdagger\b|\bstiletto\b|\bshiv\b/.test(
+      String(matchedItem.name || '').toLowerCase()
+    );
+    const isRanged =
+      /\b(pistol|revolver|rifle|carbine|shotgun|smg|gun|bow|crossbow|glock|beretta|ak|m16|ar-15|sniper|firearm|laser|blaster)\b/i.test(
+        `${matchedItem.name || ''} ${matchedItem.sourceCategory || ''}`
+      ) || Boolean(matchedItem.ammo?.enabled);
+    const isMelee = !isRanged;
+    const autoSkill =
+      explicitSkill ||
+      (attackerChar ? findMatchingSkill(attackerChar, String(matchedItem.name || '')) : null);
+    const skillName = autoSkill?.name || attacker.openingSkillName || 'Weapon';
+    const rawSkillLevel = autoSkill?.level ?? attacker.openingSkillLevel;
+    const isUntrainedAptitude =
+      (autoSkill && 'isUntrainedAptitude' in autoSkill && Boolean(autoSkill.isUntrainedAptitude)) ||
+      Boolean(attacker.isUntrainedAptitude);
+    const weaponSkillMod = chosenMode?.skillMod ?? (Number(matchedItem.meleeSkillMod) || 0);
+    const effSkillLevel = Math.max(0, rawSkillLevel + weaponSkillMod);
+
+    const dmgType: 'LT' | 'NL' | 'Comb' =
+      chosenMode?.dmgClass === 'N' ? 'NL' : chosenMode?.dmgClass === 'C' ? 'Comb' : 'LT';
+    const special: 'normal' | 'ap' | 'hp' = /\bAP\b/i.test(String(matchedItem.dvSummary || ''))
+      ? 'ap'
+      : /\bHP\b/i.test(String(matchedItem.dvSummary || ''))
+        ? 'hp'
+        : 'normal';
+    const notes: string[] = [];
+    if (chosenMode && chosenMode.id !== 'default') notes.push(chosenMode.label);
+    if (chosenMode?.isThrusting) notes.push('Thrust −1 Imp');
+    if (weaponSkillMod !== 0) notes.push(`Wpn Sk ${weaponSkillMod > 0 ? `+${weaponSkillMod}` : weaponSkillMod}`);
+
+    const limbCategory: CorpsActionLimbCategory = isRanged
+      ? chosenMode?.twoHandedCapable
+        ? 'ranged_2h'
+        : 'ranged_1h'
+      : chosenMode?.twoHandedCapable
+        ? 'weapon_2h'
+        : 'punch_melee_1h';
+
+    return {
+      label: labelText,
+      skillName,
+      skillLevel: effSkillLevel,
+      dv: chosenMode?.dv ?? parseDvSummaryFormula(String(matchedItem.dvSummary || ''), effStr).dv,
+      dmgType,
+      special,
+      defaultHitMod: isKnife ? -1 : 0,
+      modeNote: notes.length > 0 ? notes.join(' · ') : undefined,
+      usesKi: isMelee && kiBonus > 0,
+      isUnarmed: false,
+      limbCategory,
+      weaponInitMod: chosenMode?.initMod ?? (Number(matchedItem.initMod) || 0),
+      weaponSkillMod,
+      isThrusting: Boolean(chosenMode?.isThrusting),
+      apVsSoftArmor: Boolean(chosenMode?.apVsSoftArmor),
+      twoHandedCapable: Boolean(chosenMode?.twoHandedCapable),
+      isUntrainedAptitude,
+    };
+  };
 
   // 1) Try matching drawn or carried equipment on character sheet (unless explicitly Punch/Kick/Bite/Slam)
   if (!isPunch && !isKick && !isBite && !isSlam && vitals && vitals.equipItems.length > 0) {
@@ -2580,25 +3205,7 @@ function deriveAttackProfile(
       return n === lower || n.includes(lower) || lower.includes(n);
     });
     if (matchedItem) {
-      const parsedDv = parseDvSummaryFormula(String(matchedItem.dvSummary || ''), effStr);
-      const isKnife = /\bknife\b|\bdagger\b|\bstiletto\b|\bshiv\b/.test(String(matchedItem.name || '').toLowerCase());
-      const isMelee =
-        isKnife ||
-        /STR\s*\//i.test(String(matchedItem.dvSummary || '')) ||
-        /\bmelee\b|\bsword\b|\bclub\b|\bbat\b|\baxe\b|\bspear\b|\bstaff\b/.test(
-          `${matchedItem.name || ''} ${matchedItem.sourceCategory || ''}`.toLowerCase()
-        );
-      const skillMatch = attackerChar ? findMatchingSkill(attackerChar, String(matchedItem.name || '')) : null;
-      return {
-        label: String(matchedItem.name),
-        skillName: skillMatch?.name || attacker.openingSkillName || 'Weapon',
-        skillLevel: skillMatch?.level ?? attacker.openingSkillLevel,
-        dv: parsedDv.dv,
-        dmgType: parsedDv.dmgType,
-        special: parsedDv.special,
-        defaultHitMod: isKnife ? -1 : 0,
-        usesKi: isMelee && kiBonus > 0,
-      };
+      return buildWeaponProfile(matchedItem, String(matchedItem.name));
     }
   }
 
@@ -2614,25 +3221,35 @@ function deriveAttackProfile(
     dmgType: 'NL' | 'Comb';
     defaultHitMod: number;
     attackDiffMod: number;
+    limbCategory: CorpsActionLimbCategory;
+    initMod?: number;
   }): DerivedAttackProfile => {
     const rawUnarmedHit = vitals ? vitals.unarmedSkill : 0;
     const isUsingOpeningComp = /\b(competitive|competition|sport|tournament|sparring|olympic|point\s*spar|kata)\b/i.test(
-      attacker.openingSkillName || ''
+      explicitSkill?.name || attacker.openingSkillName || ''
     );
+    const usingExplicitMa = explicitSkill ? /\bmartial\b/i.test(explicitSkill.name) : false;
+    const effRawMa = explicitSkill
+      ? usingExplicitMa
+        ? explicitSkill.level
+        : 0
+      : opts.rawMaSkill;
     const skillCompetitive =
-      opts.rawMaSkill > 0
-        ? opts.maCompetitive
+      effRawMa > 0
+        ? explicitSkill
+          ? isUsingOpeningComp
+          : opts.maCompetitive
         : Boolean(vitals?.unarmedCompetitive) || isUsingOpeningComp;
 
-    // Effective hit skill (keep Unarmed Combat eligible for to-hit, never for damage!)
-    const baseHitSkill = Math.max(opts.rawMaSkill, rawUnarmedHit, attacker.openingSkillLevel);
+    const baseHitSkill = explicitSkill
+      ? explicitSkill.level
+      : Math.max(opts.rawMaSkill, rawUnarmedHit, attacker.openingSkillLevel);
     const compPenalty = skillCompetitive && fightMode === 'real' ? 2 : 0;
     const effHitSkill = Math.max(0, baseHitSkill - compPenalty);
 
-    // Effective Martial Arts bonus added to STR (0 if no Martial Arts skill!)
     const effMaDmgBonus =
-      opts.rawMaSkill > 0
-        ? Math.max(0, opts.rawMaSkill - (opts.maCompetitive && fightMode === 'real' ? 2 : 0))
+      effRawMa > 0
+        ? Math.max(0, effRawMa - (skillCompetitive && fightMode === 'real' ? 2 : 0))
         : 0;
 
     const totalStr = effStr + effMaDmgBonus + opts.strBonus;
@@ -2641,8 +3258,8 @@ function deriveAttackProfile(
     const noteParts: string[] = [];
     if (effMaDmgBonus > 0) {
       noteParts.push(
-        opts.maCompetitive && fightMode === 'real'
-          ? `Sport MA ${opts.rawMaSkill}−2=${effMaDmgBonus}`
+        skillCompetitive && fightMode === 'real'
+          ? `Sport MA ${effRawMa}−2=${effMaDmgBonus}`
           : `MA +${effMaDmgBonus}`
       );
     } else if (compPenalty > 0) {
@@ -2654,7 +3271,7 @@ function deriveAttackProfile(
 
     return {
       label: opts.label,
-      skillName: opts.rawMaSkill > 0 ? opts.maLabel : attacker.openingSkillName || 'Unarmed',
+      skillName: explicitSkill?.name || (effRawMa > 0 ? opts.maLabel : attacker.openingSkillName || 'Unarmed'),
       skillLevel: effHitSkill,
       dv,
       dmgType: opts.dmgType,
@@ -2663,6 +3280,14 @@ function deriveAttackProfile(
       attackDiffMod: opts.attackDiffMod,
       modeNote: noteParts.length > 0 ? noteParts.join(' · ') : undefined,
       usesKi: kiBonus > 0,
+      isUnarmed: true,
+      limbCategory: opts.limbCategory,
+      weaponInitMod: opts.initMod ?? 0,
+      weaponSkillMod: 0,
+      isThrusting: false,
+      apVsSoftArmor: false,
+      twoHandedCapable: false,
+      isUntrainedAptitude: Boolean(explicitSkill?.isUntrainedAptitude ?? attacker.isUntrainedAptitude),
     };
   };
 
@@ -2678,6 +3303,7 @@ function deriveAttackProfile(
       dmgType: 'Comb',
       defaultHitMod: 0,
       attackDiffMod: 0,
+      limbCategory: 'general',
     });
   }
 
@@ -2693,10 +3319,11 @@ function deriveAttackProfile(
       dmgType: 'Comb',
       defaultHitMod: 0,
       attackDiffMod: 0,
+      limbCategory: 'head_awr',
     });
   }
 
-  // 4) Kick ((STR + MA) / 3 NL, +1 Attack Diff, +1 Hit Loc mod)
+  // 4) Kick ((STR + MA) / 3 NL, +1 Attack Diff, +1 Hit Loc mod, -1 Init)
   if (isKick) {
     return resolveUnarmedStrike({
       label: actionText.trim() || 'Kick',
@@ -2708,6 +3335,8 @@ function deriveAttackProfile(
       dmgType: 'NL',
       defaultHitMod: 1,
       attackDiffMod: 1,
+      limbCategory: 'kick_leg',
+      initMod: -1,
     });
   }
 
@@ -2723,22 +3352,33 @@ function deriveAttackProfile(
       dmgType: 'NL',
       defaultHitMod: -1,
       attackDiffMod: 0,
+      limbCategory: 'punch_melee_1h',
     });
   }
 
-  // 4) Fallback custom weapon/attack (check if character has a single drawn weapon, or inline DV like "Shoot 10 LT")
+  // 6) Fallback custom weapon/attack (inline DV like "Shoot 10 LT" or first drawn weapon)
   const inlineDv = /\b(\d+)\s*(LT|NL|COMB)\b/i.exec(actionText);
   if (inlineDv) {
     const parsedDv = parseDvSummaryFormula(actionText, effStr);
+    const isThrust = requestedModus === 'thrust' || /\bthrust|\bstab|\bpunctur/i.test(lower);
     return {
       label: actionText.trim(),
-      skillName: attacker.openingSkillName || 'Attack',
-      skillLevel: attacker.openingSkillLevel,
+      skillName: explicitSkill?.name || attacker.openingSkillName || 'Attack',
+      skillLevel: explicitSkill?.level ?? attacker.openingSkillLevel,
       dv: parsedDv.dv,
       dmgType: parsedDv.dmgType,
       special: parsedDv.special,
       defaultHitMod: /\bknife\b|\bdagger\b/.test(lower) ? -1 : 0,
+      modeNote: isThrust ? 'Thrust −1 Imp' : undefined,
       usesKi: kiBonus > 0,
+      isUnarmed: false,
+      limbCategory: /\brifle|\bshotgun|\bspear|\b2h|\bpole|\bstaff/.test(lower) ? 'weapon_2h' : 'punch_melee_1h',
+      weaponInitMod: attacker.weaponInitMod || 0,
+      weaponSkillMod: 0,
+      isThrusting: isThrust,
+      apVsSoftArmor: isThrust,
+      twoHandedCapable: /\brifle|\bshotgun|\bspear|\b2h|\bpole|\bstaff/.test(lower),
+      isUntrainedAptitude: Boolean(explicitSkill?.isUntrainedAptitude ?? attacker.isUntrainedAptitude),
     };
   }
 
@@ -2746,29 +3386,26 @@ function deriveAttackProfile(
     (it) => (it.readiness === 'drawn' || (!it.readiness && it.equipped)) && it.dvSummary
   );
   if (firstDrawn) {
-    const parsedDv = parseDvSummaryFormula(String(firstDrawn.dvSummary || ''), effStr);
-    const isKnife = /\bknife\b|\bdagger\b/.test(String(firstDrawn.name || '').toLowerCase());
-    return {
-      label: `${actionText.trim()} (${firstDrawn.name})`,
-      skillName: attacker.openingSkillName || 'Weapon',
-      skillLevel: attacker.openingSkillLevel,
-      dv: parsedDv.dv,
-      dmgType: parsedDv.dmgType,
-      special: parsedDv.special,
-      defaultHitMod: isKnife ? -1 : 0,
-      usesKi: kiBonus > 0,
-    };
+    return buildWeaponProfile(firstDrawn, `${actionText.trim()} (${firstDrawn.name})`);
   }
 
   return {
     label: actionText.trim() || 'Attack',
-    skillName: attacker.openingSkillName || 'Attack',
-    skillLevel: attacker.openingSkillLevel,
+    skillName: explicitSkill?.name || attacker.openingSkillName || 'Attack',
+    skillLevel: explicitSkill?.level ?? attacker.openingSkillLevel,
     dv: Math.max(1, Math.round(effStr / 4)),
     dmgType: 'NL',
     special: 'normal',
     defaultHitMod: /\bknife\b|\bdagger\b/.test(lower) ? -1 : 0,
     usesKi: kiBonus > 0,
+    isUnarmed: !/\bknife|\bsword|\bgun|\bshoot|\bclub|\baxe|\bbat/.test(lower),
+    limbCategory: 'punch_melee_1h',
+    weaponInitMod: attacker.weaponInitMod || 0,
+    weaponSkillMod: 0,
+    isThrusting: requestedModus === 'thrust',
+    apVsSoftArmor: requestedModus === 'thrust',
+    twoHandedCapable: false,
+    isUntrainedAptitude: Boolean(explicitSkill?.isUntrainedAptitude ?? attacker.isUntrainedAptitude),
   };
 }
 
@@ -2778,7 +3415,6 @@ function findOtherFasterActor(
   fromSeg: number,
   toSeg: number
 ): CorpsCombatantState | null {
-  // Finds any OTHER active combatant scheduled on a segment strictly above `toSeg` and <= `fromSeg`
   let best: CorpsCombatantState | null = null;
   for (const c of session.combatants) {
     if (c.id === actorId) continue;
@@ -2821,6 +3457,32 @@ async function loadPcSheetForCombatant(
   return null;
 }
 
+function mapLocKeyToLocImpKey(locKey: string): CorpsLocImpKey {
+  const lk = String(locKey || 'torso').toLowerCase().replace(/[\s_.-]+/g, '');
+  if (lk === 'head' || lk === 'face' || lk === 'eye' || lk === 'eyes' || lk === 'throat' || lk === 'neck') return 'head';
+  if (lk === 'rarm' || lk === 'rightarm') return 'rArm';
+  if (lk === 'larm' || lk === 'leftarm') return 'lArm';
+  if (lk === 'rleg' || lk === 'rightleg') return 'rLeg';
+  if (lk === 'lleg' || lk === 'leftleg') return 'lLeg';
+  if (lk === 'abdomen' || lk === 'groin' || lk === 'gut') return 'abdomen';
+  if (lk === 'wholebody') return 'wholeBody';
+  return 'torso';
+}
+
+function mergeCombatantLocImp(
+  existing: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> | undefined,
+  locKey: string,
+  addedImp: number
+): Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> {
+  const out: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>> = { ...(existing || {}) };
+  if (addedImp <= 0) return out;
+  const bucketKey = mapLocKeyToLocImpKey(locKey);
+  const prev = normalizeLocImpEntry(out[bucketKey]);
+  const acc = accumulateCorpsSeverity(prev.highest, prev.count, addedImp, 10);
+  out[bucketKey] = { highest: acc.highest, count: acc.count, total: acc.total };
+  return out;
+}
+
 /**
  * Apply CORPS damage to an NPC/non-sheet combatant when attacked in Discord.
  */
@@ -2832,12 +3494,19 @@ function resolveNpcCombatDamage(
   locLabel: string,
   special: 'normal' | 'ap' | 'hp',
   extraDamage?: { amount: number; type: 'non_lethal' | 'lethal' },
-  isGraze?: boolean
+  isGraze?: boolean,
+  isHalfHit?: boolean,
+  isThrusting?: boolean
 ): {
   nextNl: number;
   nextLt: number;
   hitImp: number;
   newWorstImp: number;
+  nextLocImp: Partial<Record<CorpsLocImpKey, CorpsLocImpEntry>>;
+  shockHighest: number;
+  shockCount: number;
+  shockTotal: number;
+  shockDelta: number;
   stunned: boolean;
   ko: boolean;
   summaryLine: string;
@@ -2848,10 +3517,17 @@ function resolveNpcCombatDamage(
   const effBt = special === 'ap' ? Math.floor(rawBt / 2) : special === 'hp' ? Math.ceil(rawBt * 1.5) : rawBt;
 
   const rawAfterSoak = Math.max(0, dv - effSoak);
-  // CORPS v1.0 p. 40: Grazing hit does 1 point of damage if armor is penetrated
-  const afterSoak = isGraze ? (rawAfterSoak > 0 ? 1 : 0) : rawAfterSoak;
+  // CORPS v1.0 p. 40: Graze = 1 pt if armor penetrated; Half Hit = ceil(penDV / 2) AFTER armor soak
+  const afterSoak = isGraze
+    ? rawAfterSoak > 0
+      ? 1
+      : 0
+    : isHalfHit
+      ? rawAfterSoak > 0
+        ? Math.ceil(rawAfterSoak / 2)
+        : 0
+      : rawAfterSoak;
   const extraReq = isGraze ? 0 : Math.max(0, extraDamage?.amount ?? 0);
-  // CORPS p. 62: extra damage cannot exceed penetrating DV!
   const extraApplied = Math.min(extraReq, afterSoak);
 
   let lt = 0;
@@ -2878,34 +3554,62 @@ function resolveNpcCombatDamage(
     }
   }
 
+  const painCap = Math.max(0, target.painTolerance ?? 0);
+  const painIgnored = Math.min(nl, painCap);
+  nl = Math.max(0, nl - painIgnored);
+
   const lk = locKey.toLowerCase();
   const isHeadOrFace = lk === 'head' || lk === 'face' || lk === 'eye' || lk === 'eyes' || lk === 'throat' || lk === 'neck';
   const isLimb = lk === 'rarm' || lk === 'larm' || lk === 'rleg' || lk === 'lleg';
-  // CORPS v1.0 p. 49: Head/Face has -1 Impairment & +1 Eventually Fatal; Limbs have +1 Impairment & -1 Eventually Fatal!
   const locImpMod = isHeadOrFace ? -1 : isLimb ? 1 : 0;
   const maxImpCap = isHeadOrFace ? 10 : 5;
-  const atkImpMod = special === 'ap' ? -2 : special === 'hp' ? 1 : 0;
+  const atkImpMod = (special === 'ap' ? -2 : special === 'hp' ? 1 : 0) + (isThrusting ? -1 : 0);
   const ltImp = lt > 0 ? Math.max(1, Math.min(maxImpCap, lt + locImpMod + atkImpMod)) : 0;
   const nlLastingImp = nl > 0 ? Math.min(maxImpCap, Math.ceil(nl / 10)) : 0;
   const nlTurnShock = nl > 0 ? Math.max(0, Math.min(maxImpCap, nl + locImpMod)) : 0;
   const hitImp = Math.min(maxImpCap, ltImp + nlLastingImp);
   const nextNl = target.nl + nl;
   const nextLt = target.lt + lt;
-  const newWorstImp = Math.min(10, Math.max(target.imp, target.imp + hitImp));
+  const nextLocImp = mergeCombatantLocImp(target.locImp, locKey, hitImp);
+  const newWorstImp = Math.min(
+    10,
+    Math.max(
+      target.imp,
+      ...Object.values(nextLocImp).map((e) => normalizeLocImpEntry(e).total)
+    )
+  );
 
-  // Stun / Shock / KO WIL check (CORPS v1.0 p. 50)
+  // Accumulate turn shock via highest + (count - 1)
+  const shockAcc =
+    nlTurnShock > 0
+      ? accumulateCorpsSeverity(
+          target.turnShockHighest ?? target.turnShockValue ?? 0,
+          target.turnShockHitCount ?? ((target.turnShockValue ?? 0) > 0 ? 1 : 0),
+          nlTurnShock,
+          10
+        )
+      : {
+          highest: target.turnShockHighest ?? target.turnShockValue ?? 0,
+          count: target.turnShockHitCount ?? ((target.turnShockValue ?? 0) > 0 ? 1 : 0),
+          total: target.turnShockValue ?? 0,
+          delta: 0,
+        };
+
+  // Stun / Shock / KO WIL check (CORPS v1.0 p. 50 canonical formula)
   let stunned = false;
   let ko = false;
   let stunNote = '';
   const maxDmg = Math.max(lt, nl);
   if (maxDmg > 0) {
-    const koLocMod = isHeadOrFace || lk === 'groin' ? 1 : isLimb ? -1 : 0;
-    const koCap = isHeadOrFace || lk === 'groin' ? 12 : isLimb ? 8 : 10;
+    const baseStun = computeCorpsStunDifficulty(maxDmg, lk);
     const koAtkMod = lt >= nl && lt > 0 ? (special === 'ap' ? -1 : special === 'hp' ? 1 : 0) : 0;
-    const stunDiff = Math.min(koCap, 2 * Math.max(0, maxDmg + koLocMod + koAtkMod));
+    const stunDiff =
+      koAtkMod !== 0
+        ? Math.min(baseStun.cap || 10, 2 * Math.max(0, maxDmg + baseStun.locMod + koAtkMod))
+        : baseStun.difficulty;
     const wil = Math.max(1, target.wilAttr ?? 5);
-    if (stunDiff <= wil) {
-      stunNote = ` · ✅ **No stun** (WIL ${wil} ≥ Diff ${stunDiff})`;
+    if (stunDiff <= 0 || stunDiff <= wil) {
+      stunNote = stunDiff > 0 ? ` · ✅ **No stun** (WIL ${wil} ≥ Diff ${stunDiff})` : '';
     } else {
       const stunRes = resolveStunCheckRoll({
         effWil: wil,
@@ -2926,14 +3630,31 @@ function resolveNpcCombatDamage(
     }
   }
 
-  const shockNote = nlTurnShock > 0 ? ` · ⚡ Shock +${nlTurnShock} (this sec)` : '';
+  const shockNote =
+    nlTurnShock > 0
+      ? ` · ⚡ Shock +${shockAcc.delta} → Total ${shockAcc.total}`
+      : '';
+  const painTxt = painIgnored > 0 ? ` · 🛡️ Pain Tol −${painIgnored} NL` : '';
   const extraTxt = extraApplied > 0 ? ` (+${extraApplied} ${extraDamage?.type === 'lethal' ? 'LT' : 'NL'} extra)` : '';
   const summaryLine =
     afterSoak === 0
       ? `**${locLabel}** — Stopped by armor (Soak ${effSoak}).`
-      : `**${locLabel}** → **${lt} LT / ${nl} NL**${extraTxt} (Imp **-${newWorstImp}**)${shockNote}${stunNote}`;
+      : `**${locLabel}** → **${lt} LT / ${nl} NL**${extraTxt}${painTxt} (Imp **-${newWorstImp}**)${shockNote}${stunNote}`;
 
-  return { nextNl, nextLt, hitImp, newWorstImp, stunned, ko, summaryLine };
+  return {
+    nextNl,
+    nextLt,
+    hitImp,
+    newWorstImp,
+    nextLocImp,
+    shockHighest: shockAcc.highest,
+    shockCount: shockAcc.count,
+    shockTotal: shockAcc.total,
+    shockDelta: shockAcc.delta,
+    stunned,
+    ko,
+    summaryLine,
+  };
 }
 
 const POPUP_HIT_LOC_OPTIONS = [
@@ -2980,10 +3701,11 @@ function buildAttackPopupReply(
     .slice(0, 24)
     .map((c) => {
       const defs = computeCombatantDefenses(c);
+      const unusedCnt = (c.activeDefenses || []).filter((d) => !d.used).length;
       return {
         label: c.name.slice(0, 100),
         value: c.id,
-        description: `Def ${defs.modifiedDef}${c.weaponDefense !== 'none' ? ` (${c.weaponDefense.replace('_', ' ')})` : ''} · Imp ${c.imp}`,
+        description: `Def ${defs.modifiedDef}${unusedCnt > 0 ? ` (${unusedCnt} blk/parry)` : c.weaponDefense !== 'none' ? ` (${c.weaponDefense.replace('_', ' ')})` : ''} · Imp ${c.imp}`,
         default: draft.targetId === c.id,
       };
     });
@@ -3016,6 +3738,10 @@ function buildAttackPopupReply(
       : 'None (+0)';
 
   const miscDisplay = draft.miscDiff !== 0 ? ` · Misc Diff **${draft.miscDiff > 0 ? `+${draft.miscDiff}` : draft.miscDiff}**` : '';
+  const extraLines: string[] = [];
+  if (draft.skillOverride) extraLines.push(`**Skill:** ${draft.skillOverride}`);
+  if (draft.attackModus) extraLines.push(`**Modus:** ${draft.attackModus.toUpperCase()}`);
+  if (draft.limbChoice) extraLines.push(`**Limb:** ${draft.limbChoice}`);
 
   return {
     ephemeral: true,
@@ -3024,10 +3750,11 @@ function buildAttackPopupReply(
       {
         title: `⚔️ Attack Setup — ${attacker?.name || 'Attacker'}`,
         description: [
-          `**Sequence:** \`${draft.rawActions}\`${draft.combination ? ' *(CORPS Combo: +1 Diff/action, −1 seg)*' : ''}${draft.endTurn ? ' · *Ends turn*' : ''}`,
+          `**Sequence:** \`${draft.rawActions}\`${draft.combination ? ' *(CORPS Combo: +1 Diff/action, simultaneous)*' : ''}${draft.endTurn ? ' · *Ends turn*' : ''}`,
           `**Target:** **${draft.targetName}**`,
           `**Hit Location:** ${locDisplay}`,
           `**Extra Damage:** ${extDisplay}${miscDisplay}`,
+          ...(extraLines.length > 0 ? [extraLines.join(' · ')] : []),
         ].join('\n'),
         color: 0xd97706,
         footer: { text: 'Adjust dropdowns or Custom Mod/Diff, then click Resolve Attack(s).' },
@@ -3097,6 +3824,118 @@ function buildAttackPopupReply(
 /**
  * Resolve a single or multi-action / combo sequence (with full CORPS 2e rules & live sheet sync).
  */
+function buildActiveDefenseEntryForActor(opts: {
+  actor: CorpsCombatantState;
+  char: SyncedDiscordCharacter | null;
+  kind: 'block' | 'called_block' | 'parry' | 'called_parry';
+  weaponQuery?: string | null;
+  calledLocation?: string | null;
+  limb?: CorpsLimbChoice | null;
+  comboPenalty?: boolean;
+  carryOver?: boolean;
+}): CorpsActiveDefenseEntry {
+  const { actor, char, kind, weaponQuery, calledLocation, comboPenalty, carryOver } = opts;
+  const vitals = char ? extractCharVitals(char) : null;
+  const q = String(weaponQuery || '').trim().toLowerCase();
+  const drawnEquip = (vitals?.equipItems || []).filter(
+    (it) => it.readiness === 'drawn' || (!it.readiness && it.equipped)
+  );
+  const matchedEquip = q
+    ? (vitals?.equipItems || []).find((it) => String(it.name || '').toLowerCase().includes(q))
+    : drawnEquip.find((it) => it.isShield) || drawnEquip.find((it) => it.dvSummary);
+
+  const isParry = kind === 'parry' || kind === 'called_parry';
+  const isShield = Boolean(
+    matchedEquip &&
+      (matchedEquip.isShield || /\bshield\b|\bbuckler\b/i.test(String(matchedEquip.name || '')))
+  );
+  const hasWeapon = Boolean(matchedEquip && (matchedEquip.dvSummary || isShield));
+  const isWeaponOrShield = isShield || (hasWeapon && (isParry || Boolean(q)));
+  const entryKind: CorpsActiveDefenseEntry['kind'] =
+    kind === 'called_block'
+      ? 'called_block'
+      : kind === 'called_parry'
+        ? 'called_parry'
+        : isParry
+          ? 'parry'
+          : 'block';
+
+  const rawLimb = opts.limb ?? (actor.handedness === 'left' ? 'lArm' : 'rArm');
+  const defaultLimb: 'rArm' | 'lArm' | 'both_arms' =
+    rawLimb === 'lArm' || rawLimb === 'both_arms' ? rawLimb : 'rArm';
+  const offHandRes = computeOffHandPenalty(
+    'block',
+    isOffHandLimb(defaultLimb, actor.handedness),
+    actor.ambidexterityOffset ?? 0
+  );
+
+  let weaponDv = 0;
+  let weaponDmgClass: 'L' | 'C' | 'N' = 'L';
+  let weaponInitMod = Number(matchedEquip?.initMod ?? actor.weaponInitMod ?? 0);
+  let weaponAv = Math.max(0, Math.round(Number(matchedEquip?.weaponAv ?? matchedEquip?.av ?? 0)));
+  if (matchedEquip && matchedEquip.dvSummary) {
+    const modes = parseWeaponAttackModes(
+      {
+        ...matchedEquip,
+        name: String(matchedEquip.name || 'Weapon'),
+        av: Number(matchedEquip.av ?? matchedEquip.weaponAv ?? 0),
+      },
+      Math.max(1, Math.round((actor.strAttr || 5) / 4)),
+      0
+    );
+    const m0 = modes[0];
+    if (m0) {
+      weaponDv = m0.dv;
+      weaponDmgClass = m0.dmgClass;
+      weaponInitMod = m0.initMod;
+      weaponAv = Math.max(weaponAv, m0.weaponAv);
+    }
+  } else if (isShield && weaponAv === 0) {
+    weaponAv = Math.max(2, Math.round(Number(matchedEquip?.soak || 4)));
+  }
+
+  const skillLevel = Math.max(
+    1,
+    actor.blockSkill || actor.openingSkillLevel || Math.round((actor.aglAttr || 5) / 2)
+  );
+  const baseLabel =
+    entryKind === 'called_block'
+      ? `Called Block (${calledLocation || 'torso'})`
+      : entryKind === 'called_parry'
+        ? `Called Parry (${calledLocation || 'torso'})`
+        : entryKind === 'parry'
+          ? `Parry${matchedEquip?.name ? ` (${matchedEquip.name})` : ''}`
+          : isShield
+            ? `Shield Block (${matchedEquip?.name || 'Shield'})`
+            : isWeaponOrShield
+              ? `Weapon Block (${matchedEquip?.name || 'Weapon'})`
+              : 'Unarmed Block';
+
+  return {
+    id: `def_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    kind: entryKind,
+    label: baseLabel,
+    skillName: actor.openingSkillName || 'Block',
+    skillLevel,
+    weaponName: matchedEquip?.name,
+    weaponInitMod,
+    weaponDv,
+    weaponDmgClass,
+    weaponAv,
+    shieldAv: isShield ? weaponAv : undefined,
+    isWeaponOrShield,
+    limb: defaultLimb,
+    calledLocation: calledLocation || undefined,
+    offHandPenalty: offHandRes.diffPenalty,
+    comboPenalty: Boolean(comboPenalty),
+    carriedOver: Boolean(carryOver),
+    used: false,
+  };
+}
+
+/**
+ * Resolve a single or multi-action / combo sequence (with full CORPS v1.0 rules & live sheet sync).
+ */
 export async function executeDiscordCombatSequence(opts: {
   channelId: string;
   discordUserId: string;
@@ -3117,8 +3956,13 @@ export async function executeDiscordCombatSequence(opts: {
   actorNameOverride?: string | null;
   executingPendingCombo?: boolean;
   fightMode?: 'real' | 'competitive';
+  skillOverride?: string | null;
+  attackModus?: WeaponAttackModusId | null;
+  limbChoice?: CorpsLimbChoice | null;
+  selectedDefenseId?: string | null;
+  riskDecision?: 'accept' | 'risk' | null;
 }): Promise<DiscordCombatReply> {
-  const { channelId, discordUserId, linkKey, char } = opts;
+  const { channelId, discordUserId, linkKey } = opts;
   const botToken = (opts.botToken ?? process.env.DISCORD_BOT_TOKEN ?? '').trim();
   const initialSession = getChannelCombatSession(channelId);
   if (!initialSession || !initialSession.active) {
@@ -3133,11 +3977,18 @@ export async function executeDiscordCombatSequence(opts: {
   }
   let session: CorpsCombatSession = initialSession;
 
-  const attacker = findMyCombatant(session, discordUserId, char, opts.actorNameOverride);
+  let attacker = findMyCombatant(session, discordUserId, opts.char, opts.actorNameOverride);
   if (!attacker) {
     return {
       content: 'You are not in this combat yet. Join first with `/corps init`!',
     };
+  }
+
+  // Ensure attacker's full PC sheet is available even when resuming queued combos!
+  let char = opts.char;
+  if (!char && attacker.role === 'pc' && attacker.ownerUid && attacker.charId) {
+    const loadedAttacker = await loadPcSheetForCombatant(attacker, botToken);
+    if (loadedAttacker) char = loadedAttacker.char;
   }
 
   const parsed = parseCombatActionSequence(
@@ -3147,7 +3998,7 @@ export async function executeDiscordCombatSequence(opts: {
   );
   if (parsed.steps.length === 0 && !parsed.endTurn) {
     return {
-      content: 'Provide at least one action (e.g. `Punch`, `Combo, Punch, Punch, End turn`, or `Gather Ki x3, End turn`).',
+      content: 'Provide at least one action (e.g. `Punch`, `Punch @Goblin head, Kick @Orc leg`, or `Block, Parry`).',
     };
   }
   if (parsed.steps.length === 0 && parsed.endTurn) {
@@ -3173,7 +4024,8 @@ export async function executeDiscordCombatSequence(opts: {
     parsed.steps.length === 1 &&
     (parsed.steps[0].kind === 'block' ||
       parsed.steps[0].kind === 'parry' ||
-      parsed.steps[0].kind === 'called_block') &&
+      parsed.steps[0].kind === 'called_block' ||
+      parsed.steps[0].kind === 'called_parry') &&
     Boolean(attacker.freeCarryOverBlock);
   const turnBlock = checkCombatantTurnEligibility(session, attacker, {
     allowHeldInterrupt: true,
@@ -3182,34 +4034,44 @@ export async function executeDiscordCombatSequence(opts: {
   if (turnBlock) return turnBlock;
 
   const hasAttack = parsed.steps.some((s) => s.kind === 'attack');
+  const allAttacksHaveInlineTarget =
+    hasAttack && parsed.steps.filter((s) => s.kind === 'attack').every((s) => Boolean(s.targetQuery));
   const isGm = Boolean(session.gmUid && session.gmUid === discordUserId);
   const filtered = filterCombatSessionForViewer(session, discordUserId, isGm);
 
-  // Resolve target if provided, or open interactive Attack Popup when attack has no target!
-  let targetCombatant: CorpsCombatantState | null = null;
+  const resolveTargetByQuery = (query: string | null | undefined): CorpsCombatantState | null => {
+    const tq = String(query || '').trim().toLowerCase();
+    if (!tq || tq === 'custom') return null;
+    return (
+      filtered.visibleCombatants.find((c) => c.id !== attacker!.id && c.name.toLowerCase() === tq) ??
+      filtered.visibleCombatants.find((c) => c.id !== attacker!.id && c.name.toLowerCase().includes(tq)) ??
+      session.combatants.find((c) => c.id !== attacker!.id && c.name.toLowerCase() === tq) ??
+      session.combatants.find((c) => c.id !== attacker!.id && c.name.toLowerCase().includes(tq)) ??
+      null
+    );
+  };
+
+  // Resolve default target if provided, or open interactive Attack Popup when attack has no target!
+  let defaultTargetCombatant: CorpsCombatantState | null = null;
   let customTargetMode = false;
 
-  if (hasAttack) {
+  if (hasAttack && !allAttacksHaveInlineTarget) {
     if (opts.forcedTargetId === '__custom__') {
       customTargetMode = true;
     } else if (opts.forcedTargetId) {
-      targetCombatant = session.combatants.find((c) => c.id === opts.forcedTargetId) ?? null;
+      defaultTargetCombatant = session.combatants.find((c) => c.id === opts.forcedTargetId) ?? null;
     } else if (opts.targetQuery && opts.targetQuery.trim()) {
       const tq = opts.targetQuery.trim().toLowerCase();
-      targetCombatant =
-        filtered.visibleCombatants.find((c) => c.id !== attacker.id && c.name.toLowerCase() === tq) ??
-        filtered.visibleCombatants.find((c) => c.id !== attacker.id && c.name.toLowerCase().includes(tq)) ??
-        null;
-      if (!targetCombatant && tq === 'custom') {
+      defaultTargetCombatant = resolveTargetByQuery(opts.targetQuery);
+      if (!defaultTargetCombatant && tq === 'custom') {
         customTargetMode = true;
-      } else if (!targetCombatant) {
+      } else if (!defaultTargetCombatant) {
         return {
           ephemeral: true,
           content: `Could not find target **"${opts.targetQuery}"** in combat. Omit \`target\` to pick from the interactive menu!`,
         };
       }
     } else if (!opts.skipPopup) {
-      // Open ephemeral interactive Attack Setup popup!
       pruneInteractiveDrafts();
       const firstOpponent = filtered.visibleCombatants.find(
         (c) => c.id !== attacker.id && c.status !== 'dead' && c.status !== 'fled'
@@ -3232,6 +4094,10 @@ export async function executeDiscordCombatSequence(opts: {
         extraType: opts.extraType === 'lethal' ? 'lethal' : 'non_lethal',
         hitModOverride: typeof opts.hitModOverride === 'number' ? opts.hitModOverride : null,
         miscDiff: Math.round(Number(opts.miscDiff) || 0),
+        skillOverride: opts.skillOverride ?? null,
+        attackModus: opts.attackModus ?? null,
+        limbChoice: opts.limbChoice ?? null,
+        fightMode: opts.fightMode,
         createdAt: Date.now(),
         resolved: false,
       };
@@ -3242,14 +4108,212 @@ export async function executeDiscordCombatSequence(opts: {
     }
   }
 
-  // Execute steps!
-  // For CORPS Combination Maneuvers (p. 57), the combined actions execute ON the combo segment
+  // Interactive Hurt-Limb Prompt (CORPS pp. 42, 47-48): ask which limb to use when a multi-limb action encounters a hurt limb!
+  const effectiveFightModeGlobal: 'real' | 'competitive' =
+    opts.fightMode ?? attacker.fightMode ?? session.fightMode ?? 'real';
+  if (
+    !opts.limbChoice &&
+    !opts.executingPendingCombo &&
+    parsed.steps.length === 1 &&
+    !parsed.steps[0].limb &&
+    (parsed.steps[0].kind === 'attack' ||
+      parsed.steps[0].kind === 'block' ||
+      parsed.steps[0].kind === 'called_block' ||
+      parsed.steps[0].kind === 'parry' ||
+      parsed.steps[0].kind === 'called_parry')
+  ) {
+    const singleStep = parsed.steps[0];
+    let limbCat: CorpsActionLimbCategory = 'punch_melee_1h';
+    let offHandKind: 'weapon' | 'unarmed' | 'block' = 'unarmed';
+    if (singleStep.kind === 'attack') {
+      const previewProf = deriveAttackProfile(
+        singleStep.label,
+        attacker,
+        char,
+        attacker.gatheringKiSegments,
+        effectiveFightModeGlobal,
+        {
+          skillOverride: opts.skillOverride,
+          attackModus: singleStep.attackModus ?? opts.attackModus,
+        }
+      );
+      limbCat = previewProf.limbCategory;
+      offHandKind = previewProf.isUnarmed ? 'unarmed' : 'weapon';
+    } else {
+      limbCat =
+        singleStep.kind === 'block' || singleStep.kind === 'called_block'
+          ? 'block_unarmed'
+          : 'block_weapon_1h';
+      offHandKind = 'block';
+    }
+
+    if (shouldPromptHurtLimb(attacker.locImp, limbCat)) {
+      pruneInteractiveDrafts();
+      const promptId = crypto.randomBytes(5).toString('hex');
+      const availLimbs = getAvailableLimbsForAction(limbCat);
+      const resumePayload: ExecuteSequenceResumePayload = {
+        actions: opts.actions,
+        combination: parsed.combination,
+        targetQuery: opts.targetQuery,
+        hitLocation: opts.hitLocation,
+        extraDiff: opts.extraDiff,
+        extraType: opts.extraType,
+        hitModOverride: opts.hitModOverride,
+        miscDiff: opts.miscDiff,
+        endTurn: parsed.endTurn,
+        forcedTargetId: opts.forcedTargetId,
+        actorNameOverride: opts.actorNameOverride,
+        executingPendingCombo: opts.executingPendingCombo,
+        fightMode: opts.fightMode,
+        skillOverride: opts.skillOverride,
+        attackModus: opts.attackModus,
+        selectedDefenseId: opts.selectedDefenseId,
+        riskDecision: opts.riskDecision,
+      };
+      limbPrompts.set(promptId, {
+        id: promptId,
+        channelId,
+        ownerDiscordId: discordUserId,
+        linkKey,
+        attackerChar: char,
+        category: limbCat,
+        sequenceOpts: resumePayload,
+        createdAt: Date.now(),
+        resolved: false,
+      });
+
+      const buttons = availLimbs.slice(0, 5).map((opt) => {
+        const impInfo = computeLimbImpairment(attacker!.locImp, limbCat, opt.limb, attacker!.imp);
+        const ohInfo = computeOffHandPenalty(
+          offHandKind,
+          isOffHandLimb(opt.limb, attacker!.handedness),
+          attacker!.ambidexterityOffset ?? 0
+        );
+        const penBits = [
+          impInfo.total > 0 ? `Imp -${impInfo.total}` : 'Imp 0',
+          ohInfo.diffPenalty > 0 ? `Off +${ohInfo.diffPenalty}D` : '',
+        ].filter(Boolean);
+        return {
+          type: 2,
+          style: impInfo.total > 0 ? 4 : 1,
+          custom_id: `corps_limb_pick:${promptId}:${opt.limb}`,
+          label: `${opt.label} (${penBits.join(', ')})`.slice(0, 80),
+        };
+      });
+
+      return {
+        ephemeral: true,
+        embeds: [
+          {
+            title: `🩹 Choose Limb — ${attacker.name} (${singleStep.label})`,
+            description:
+              'One or more limbs usable for this action are impaired. Pick which limb to use (impairment & off-hand penalties apply only to the chosen limb):',
+            color: 0xd97706,
+          },
+        ],
+        components: [{ type: 1, components: buttons }],
+      };
+    }
+  }
+
+  // Interactive Defender Block / Parry Picker: when attacking a target who has unused Active Defenses!
+  if (
+    hasAttack &&
+    !opts.selectedDefenseId &&
+    !opts.executingPendingCombo &&
+    parsed.steps.length === 1 &&
+    parsed.steps[0].kind === 'attack'
+  ) {
+    const singleStep = parsed.steps[0];
+    const singleTarget = singleStep.targetQuery
+      ? resolveTargetByQuery(singleStep.targetQuery)
+      : defaultTargetCombatant;
+    const unusedDefs = (singleTarget?.activeDefenses || []).filter((d) => !d.used);
+    if (singleTarget && unusedDefs.length > 0) {
+      pruneInteractiveDrafts();
+      const promptId = crypto.randomBytes(5).toString('hex');
+      const resumePayload: ExecuteSequenceResumePayload = {
+        actions: opts.actions,
+        combination: parsed.combination,
+        targetQuery: opts.targetQuery,
+        hitLocation: opts.hitLocation,
+        extraDiff: opts.extraDiff,
+        extraType: opts.extraType,
+        hitModOverride: opts.hitModOverride,
+        miscDiff: opts.miscDiff,
+        endTurn: parsed.endTurn,
+        forcedTargetId: opts.forcedTargetId ?? singleTarget.id,
+        actorNameOverride: opts.actorNameOverride,
+        executingPendingCombo: opts.executingPendingCombo,
+        fightMode: opts.fightMode,
+        skillOverride: opts.skillOverride,
+        attackModus: opts.attackModus,
+        limbChoice: opts.limbChoice,
+        riskDecision: opts.riskDecision,
+      };
+      defensePickPrompts.set(promptId, {
+        id: promptId,
+        channelId,
+        attackerDiscordId: discordUserId,
+        defenderOwnerUid: singleTarget.ownerUid || '',
+        defenderCombatantId: singleTarget.id,
+        defenderName: singleTarget.name,
+        linkKey,
+        attackerChar: char,
+        sequenceOpts: resumePayload,
+        createdAt: Date.now(),
+        resolved: false,
+      });
+
+      const defButtons: Array<Record<string, unknown>> = unusedDefs.slice(0, 4).map((def) => {
+        const bonusInfo = computeActiveDefenseBonus(def);
+        return {
+          type: 2,
+          style: def.kind === 'parry' || def.kind === 'called_parry' ? 3 : 1,
+          custom_id: `corps_def_pick:${promptId}:${def.id}`,
+          label: `${def.label || def.kind} (+${bonusInfo.bonus}${def.comboPenalty ? ', Combo -1' : ''})`.slice(0, 80),
+        };
+      });
+      defButtons.push({
+        type: 2,
+        style: 2,
+        custom_id: `corps_def_pick:${promptId}:__none__`,
+        label: 'No Block/Parry (Base Def)',
+      });
+
+      const mention = singleTarget.ownerUid ? `<@${singleTarget.ownerUid}> ` : '';
+      return {
+        ephemeral: false,
+        content: `${mention}🛡️ **${attacker.name}** attacks **${singleTarget.name}** with **${singleStep.label}** — choose which Block/Parry to spend:`,
+        components: [{ type: 1, components: defButtons }],
+      };
+    }
+  }
+
+  // Enrich attack steps with weapon/maneuver initMod so Combo slowest-segment timing is rules-accurate!
+  const stepsWithInitMod = parsed.steps.map((st) => {
+    if (st.kind !== 'attack') return st;
+    const prof = deriveAttackProfile(
+      st.label,
+      attacker!,
+      char,
+      attacker!.gatheringKiSegments,
+      effectiveFightModeGlobal,
+      {
+        skillOverride: opts.skillOverride,
+        attackModus: st.attackModus ?? opts.attackModus,
+      }
+    );
+    return { ...st, initMod: prof.weaponInitMod };
+  });
+
+  // For CORPS Combination Maneuvers (p. 58), the combined actions execute simultaneously ON the combo segment
   // (slowest constituent action's next segment + 1), NOT immediately on the declaration segment.
   const sequenceStartSeg = session.currentSegment;
   const actionsBeforeSequence = attacker.actionsTakenThisTurn;
   const isDeferredComboDecl = Boolean(parsed.combination && !opts.executingPendingCombo);
   const declComboTiming = isDeferredComboDecl
-    ? computeActionNextSegment(sequenceStartSeg, parsed.steps, true, attacker.aglAttr)
+    ? computeActionNextSegment(sequenceStartSeg, stepsWithInitMod, true, attacker.aglAttr)
     : null;
   const resultLines: string[] = [];
   const logSummaryParts: string[] = [];
@@ -3257,6 +4321,255 @@ export async function executeDiscordCombatSequence(opts: {
   let pendingStunPrompt: PendingStunWilPrompt | null = null;
   let interruptedBy: { name: string; seg: number; remainingLabel: string } | null = null;
   let actionsInCombo = 0;
+
+  // Helper to apply damage to a PC sheet or NPC combatant (reused for normal hits, unarmed block limb damage, shield overflow, and "Ow!")
+  const applyDamageToRecipient = async (params: {
+    recipient: CorpsCombatantState;
+    dv: number;
+    dmgType: 'LT' | 'NL' | 'Comb';
+    locKey: string;
+    locLabel: string;
+    special: 'normal' | 'ap' | 'hp';
+    extraDamage?: { amount: number; type: 'non_lethal' | 'lethal' };
+    isGraze?: boolean;
+    isHalfHit?: boolean;
+    isThrusting?: boolean;
+    activeSeg: number;
+    locRollNote?: string;
+    sourceLabel: string;
+  }): Promise<string> => {
+    const {
+      recipient,
+      dv,
+      dmgType,
+      locKey,
+      locLabel,
+      special,
+      extraDamage,
+      isGraze,
+      isHalfHit,
+      isThrusting,
+      activeSeg,
+      locRollNote = '',
+      sourceLabel,
+    } = params;
+    const sameSegment = recipient.nextActionSegment === activeSeg;
+    const pcLoaded =
+      recipient.role === 'pc' && recipient.ownerUid && recipient.charId
+        ? await loadPcSheetForCombatant(recipient, botToken)
+        : null;
+
+    if (pcLoaded && pcLoaded.char.corpsStateJson) {
+      try {
+        const pcState = JSON.parse(pcLoaded.char.corpsStateJson) as CorpsBotState;
+        const specFlag = special !== 'normal' ? ` ${special}` : '';
+        const dmgArgs = `${dv} ${dmgType} ${locKey}${specFlag}`;
+        const dmgRes = executeDiscordCorpsDamage(
+          pcState,
+          dmgArgs,
+          pcLoaded.char.embed,
+          pcLoaded.char.discordText,
+          { extraDamage, deferStunIfChoice: true, isGraze, isHalfHit, isThrusting }
+        );
+        if (dmgRes.ok && dmgRes.mutated && dmgRes.nextState) {
+          const targetLinkKey = pcLoaded.linkKey || recipient.discordLinkKey || '';
+          const nextStateStr = JSON.stringify(dmgRes.nextState);
+          sequenceSheetMutations.push({
+            discordUserId: recipient.ownerUid!,
+            linkKey: targetLinkKey,
+            charId: pcLoaded.char.id,
+            charName: pcLoaded.char.name,
+            prevStateJson: pcLoaded.char.corpsStateJson,
+            nextStateJson: nextStateStr,
+            prevEmbed: pcLoaded.char.embed,
+            nextEmbed: dmgRes.nextEmbed,
+            prevDiscordText: pcLoaded.char.discordText,
+            nextDiscordText: dmgRes.nextDiscordText,
+          });
+          recordCorpsOverlayMutation({
+            discordUserId: recipient.ownerUid!,
+            linkKey: targetLinkKey,
+            charId: pcLoaded.char.id,
+            charName: pcLoaded.char.name,
+            summary: `${sourceLabel} → ${pcLoaded.char.name}: ${dv} ${dmgType} (${locLabel})`,
+            nextState: dmgRes.nextState,
+            nextEmbed: dmgRes.nextEmbed,
+            nextDiscordText: dmgRes.nextDiscordText,
+          });
+          if (targetLinkKey) {
+            void persistCorpsMutationToFirestoreAdmin({
+              linkKey: targetLinkKey,
+              charId: pcLoaded.char.id,
+              corpsStateJson: nextStateStr,
+              embed: dmgRes.nextEmbed,
+              discordText: dmgRes.nextDiscordText,
+            });
+          }
+
+          const meta = dmgRes.damageMeta;
+          const newWorstImp = meta ? meta.totalImp : recipient.imp;
+          const newStatus: CorpsCombatantState['status'] = meta?.instantAutokill
+            ? 'dead'
+            : meta?.koDurationLabel
+              ? 'unconscious'
+              : (meta?.stunPenalty ?? 0) > 0
+                ? 'stunned'
+                : recipient.status;
+
+          const updatedNl = (recipient.nl || 0) + (meta?.nlEffective ?? 0);
+          const updatedLt = (recipient.lt || 0) + (meta?.lethalTaken ?? 0);
+          const shockAcc =
+            (meta?.nlTurnShock ?? 0) > 0
+              ? accumulateCorpsSeverity(
+                  recipient.turnShockHighest ?? recipient.turnShockValue ?? 0,
+                  recipient.turnShockHitCount ?? ((recipient.turnShockValue ?? 0) > 0 ? 1 : 0),
+                  meta!.nlTurnShock!,
+                  10
+                )
+              : null;
+
+          if (meta?.pendingStunChoice) {
+            pruneInteractiveDrafts();
+            const sId = crypto.randomBytes(5).toString('hex');
+            pendingStunPrompt = {
+              id: sId,
+              channelId,
+              targetCombatantId: recipient.id,
+              targetName: recipient.name,
+              targetOwnerUid: recipient.ownerUid || '',
+              targetLinkKey,
+              sameSegment,
+              choice: meta.pendingStunChoice,
+              createdAt: Date.now(),
+              resolved: false,
+            };
+            stunPrompts.set(sId, pendingStunPrompt);
+          }
+
+          session = {
+            ...session,
+            combatants: session.combatants.map((c) =>
+              c.id === recipient.id
+                ? {
+                    ...c,
+                    nl: updatedNl,
+                    lt: updatedLt,
+                    locImp: mergeCombatantLocImp(c.locImp, locKey, meta?.hitLastingImp ?? 0),
+                    turnShock: c.turnShock || Boolean((meta?.nlTurnShock ?? 0) > 0),
+                    ...(shockAcc
+                      ? {
+                          turnShockHighest: shockAcc.highest,
+                          turnShockHitCount: shockAcc.count,
+                          turnShockValue: shockAcc.total,
+                        }
+                      : {}),
+                    bleeding: c.bleeding || Boolean(meta?.bleedStarted),
+                    ...(sameSegment
+                      ? {
+                          deferredImp: newWorstImp,
+                          deferredStatus: newStatus !== c.status ? newStatus : c.deferredStatus,
+                        }
+                      : {
+                          imp: newWorstImp,
+                          impairmentPenalty: Math.max(c.impairmentPenalty, newWorstImp),
+                          status: newStatus,
+                          nextActionSegment:
+                            newStatus === 'dead' || newStatus === 'unconscious'
+                              ? null
+                              : c.nextActionSegment,
+                        }),
+                  }
+                : c
+            ),
+          };
+
+          if (meta) {
+            const exTxt =
+              meta.extraDamageApplied > 0
+                ? ` (+${meta.extraDamageApplied} ${meta.extraDamageType === 'lethal' ? 'LT' : 'NL'} extra)`
+                : '';
+            const painTxt =
+              meta.painIgnored > 0 ? ` · 🛡️ Pain Tol −${meta.painIgnored} NL` : '';
+            const shockTxt =
+              (meta.nlTurnShock ?? 0) > 0 && shockAcc
+                ? ` · ⚡ Shock +${shockAcc.delta} → Total ${shockAcc.total}`
+                : '';
+            const stunBadge = meta.pendingStunChoice
+              ? `⏳ **Choose WIL for Stun (Diff ${meta.pendingStunChoice.stunDiff}) below!**`
+              : meta.koDurationLabel
+                ? `💫 **KO (${meta.koDurationLabel})**`
+                : meta.stunPenalty > 0
+                  ? `⚡ **Stunned (−${meta.stunPenalty})**`
+                  : meta.stunLine && /no stun taken|auto-pass|pass \(conscious\)/i.test(meta.stunLine)
+                    ? '✅ **No stun**'
+                    : '';
+            const statusBits = [
+              meta.instantAutokill ? '☠️ **AUTOKILL**' : '',
+              stunBadge,
+              meta.bleedStarted ? '🩸 **Bleed**' : '',
+              meta.brokenBone ? '🦴 **Broken**' : '',
+              sameSegment && (newWorstImp > recipient.imp || newStatus !== recipient.status)
+                ? '*(Simul. Seg: takes effect after seg)*'
+                : '',
+            ].filter(Boolean);
+
+            return meta.penetratingDv === 0
+              ? `**${locLabel}**${locRollNote} — Stopped by armor (Soak ${meta.effSoak}) · Sheet synced`
+              : `**${locLabel}**${locRollNote} → **${meta.lethalTaken} LT / ${meta.nlEffective} NL**${exTxt}${painTxt}${shockTxt} (Imp **-${meta.totalImp}**, HLT **${meta.currentHlt}/${meta.baseHlt}**)${statusBits.length > 0 ? ` · ${statusBits.join(' ')}` : ''} · *Sheet synced*`;
+          }
+        }
+      } catch {
+        // fall through to NPC resolver
+      }
+    }
+
+    const npcDmg = resolveNpcCombatDamage(
+      recipient,
+      dv,
+      dmgType,
+      locKey,
+      locLabel,
+      special,
+      extraDamage,
+      isGraze,
+      isHalfHit,
+      isThrusting
+    );
+    const newStatus: CorpsCombatantState['status'] = npcDmg.ko
+      ? 'unconscious'
+      : npcDmg.stunned
+        ? 'stunned'
+        : recipient.status;
+    session = {
+      ...session,
+      combatants: session.combatants.map((c) =>
+        c.id === recipient.id
+          ? {
+              ...c,
+              nl: npcDmg.nextNl,
+              lt: npcDmg.nextLt,
+              locImp: npcDmg.nextLocImp,
+              turnShock: c.turnShock || npcDmg.shockTotal > 0,
+              turnShockHighest: npcDmg.shockHighest,
+              turnShockHitCount: npcDmg.shockCount,
+              turnShockValue: npcDmg.shockTotal,
+              ...(sameSegment
+                ? {
+                    deferredImp: npcDmg.newWorstImp,
+                    deferredStatus: newStatus !== c.status ? newStatus : c.deferredStatus,
+                  }
+                : {
+                    imp: npcDmg.newWorstImp,
+                    impairmentPenalty: Math.max(c.impairmentPenalty, npcDmg.newWorstImp),
+                    status: newStatus,
+                    nextActionSegment: newStatus === 'unconscious' ? null : c.nextActionSegment,
+                  }),
+            }
+          : c
+      ),
+    };
+    return `${npcDmg.summaryLine}${sameSegment && (npcDmg.newWorstImp > recipient.imp || newStatus !== recipient.status) ? ' *(Simul. Seg)*' : ''}`;
+  };
 
   if (isDeferredComboDecl && declComboTiming) {
     const targetComboSeg = declComboTiming.nextSeg;
@@ -3270,17 +4583,16 @@ export async function executeDiscordCombatSequence(opts: {
       };
     }
 
-    const otherActorsOnCurrentSeg = getActiveSegmentActors(session).filter((c) => c.id !== attacker.id);
+    const otherActorsOnCurrentSeg = getActiveSegmentActors(session).filter((c) => c.id !== attacker!.id);
     const interveningActor = findOtherFasterActor(session, attacker.id, sequenceStartSeg, targetComboSeg);
 
     if (otherActorsOnCurrentSeg.length > 0 || interveningActor) {
-      // Queue the combo on targetComboSeg — do NOT roll or add action penalties until it fires!
       const comboStepLabels = parsed.steps.map((s) => s.label).join(' + ');
       session = {
         ...session,
         combatants: sortCorpsCombatants(
           session.combatants.map((c) =>
-            c.id === attacker.id
+            c.id === attacker!.id
               ? {
                   ...c,
                   nextActionSegment: targetComboSeg,
@@ -3299,7 +4611,7 @@ export async function executeDiscordCombatSequence(opts: {
                     ownerDiscordId: discordUserId,
                     linkKey,
                     slowestLabel: slowLabel,
-                    fightMode: opts.fightMode ?? attacker.fightMode ?? session.fightMode ?? 'real',
+                    fightMode: effectiveFightModeGlobal,
                   },
                 }
               : c
@@ -3318,7 +4630,7 @@ export async function executeDiscordCombatSequence(opts: {
 
       const qLines = [
         `⚡ **Combo Queued for Seg ${targetComboSeg}:** ${comboStepLabels}`,
-        `*(Slowest: ${slowLabel} + 1 → resolves automatically when combat reaches **Seg ${targetComboSeg}**, counting as **${Math.max(2, parsed.steps.filter((s) => s.kind !== 'stance' && s.kind !== 'end_turn').length)} actions**)*`,
+        `*(Slowest: ${slowLabel} + 1 → executes simultaneously when combat reaches **Seg ${targetComboSeg}**, counting as **${Math.max(2, parsed.steps.filter((s) => s.kind !== 'stance' && s.kind !== 'end_turn').length)} actions** at **+1 Diff** each)*`,
         `⏳ Waiting on ${waitNames} first.`,
       ];
 
@@ -3343,19 +4655,19 @@ export async function executeDiscordCombatSequence(opts: {
     }
 
     // Nobody else is on sequenceStartSeg or strictly between sequenceStartSeg and targetComboSeg:
-    // step straight down to targetComboSeg and execute the combo RIGHT ON targetComboSeg!
+    // step straight down to targetComboSeg and execute the combo simultaneously RIGHT ON targetComboSeg!
     const flushedCombatants = session.combatants.map((c) => {
       const nextStatus = c.deferredStatus || c.status;
       const nextImp = typeof c.deferredImp === 'number' ? c.deferredImp : c.imp;
       const stillConscious = nextStatus !== 'dead' && nextStatus !== 'unconscious' && nextStatus !== 'fled';
-      const baseSeg = c.id === attacker.id ? targetComboSeg : c.nextActionSegment;
+      const baseSeg = c.id === attacker!.id ? targetComboSeg : c.nextActionSegment;
       return {
         ...c,
         status: nextStatus,
         imp: nextImp,
         impairmentPenalty: Math.max(c.impairmentPenalty, nextImp),
         nextActionSegment: stillConscious ? baseSeg : null,
-        pendingCombo: c.id === attacker.id ? null : c.pendingCombo,
+        pendingCombo: c.id === attacker!.id ? null : c.pendingCombo,
         segmentStartImp: nextImp,
         segmentStartStatus: nextStatus,
         deferredStatus: null,
@@ -3368,12 +4680,10 @@ export async function executeDiscordCombatSequence(opts: {
       combatants: sortCorpsCombatants(flushedCombatants),
     };
     resultLines.push(
-      `⚡ **Combo executes on Seg ${targetComboSeg}** *(from Seg ${sequenceStartSeg} · Slowest: ${slowLabel} + 1)*`
+      `⚡ **Combo executes simultaneously on Seg ${targetComboSeg}** *(from Seg ${sequenceStartSeg} · Slowest: ${slowLabel} + 1 · +1 Diff each)*`
     );
   }
 
-  // Once a combo executes on its target segment (either shifted right now or dequeued on arrival),
-  // its post-execution next eligible segment is standard delay from the execution segment (`execSeg - 2`).
   const execSeg = session.currentSegment;
   const postComboNextSeg: number | null = parsed.combination
     ? execSeg - 2 < 0
@@ -3383,19 +4693,18 @@ export async function executeDiscordCombatSequence(opts: {
 
   for (let i = 0; i < parsed.steps.length; i++) {
     const step = parsed.steps[i];
-    const currentAttacker = session.combatants.find((c) => c.id === attacker.id);
+    const currentAttacker = session.combatants.find((c) => c.id === attacker!.id);
     if (!currentAttacker) break;
 
     const currentSeg = session.currentSegment;
 
-    // Multi-action segment check for 2nd+ step (skipped for Combos, which resolve simultaneously on execSeg!)
+    // Multi-action segment check for 2nd+ step (NEVER pauses for Combos, which execute simultaneously on execSeg!)
     if (i > 0 && !parsed.combination) {
       const nextElig = currentAttacker.nextActionSegment;
       if (nextElig === null || nextElig < 0) {
         resultLines.push(`⏹️ Out of segments in Second ${session.round} before **${step.label}**.`);
         break;
       }
-      // Check if another combatant acts faster on an intervening segment!
       const faster = findOtherFasterActor(session, attacker.id, currentSeg, nextElig);
       if (faster) {
         interruptedBy = {
@@ -3403,7 +4712,6 @@ export async function executeDiscordCombatSequence(opts: {
           seg: faster.nextActionSegment ?? currentSeg,
           remainingLabel: step.label,
         };
-        // Advance segment to the interrupting combatant
         const adv = advanceCorpsSegmentOrRound(session, { jumpToNextActiveSegment: true });
         session = adv.session;
         resultLines.push(
@@ -3411,7 +4719,6 @@ export async function executeDiscordCombatSequence(opts: {
         );
         break;
       }
-      // Step session down to the combatant's next eligible segment
       if (nextElig < currentSeg) {
         session = {
           ...session,
@@ -3427,7 +4734,7 @@ export async function executeDiscordCombatSequence(opts: {
       let gathered = 0;
       const cap = computeGatheringKiCap(currentAttacker);
       for (let k = 0; k < step.count; k++) {
-        const me = session.combatants.find((c) => c.id === attacker.id);
+        const me = session.combatants.find((c) => c.id === attacker!.id);
         if (!me) break;
         if (me.gatheringKiSegments >= cap) {
           resultLines.push(`🔥 **Gather Ki** reached cap (**${cap}/${cap}**).`);
@@ -3459,7 +4766,7 @@ export async function executeDiscordCombatSequence(opts: {
         });
         gathered++;
       }
-      const afterMe = session.combatants.find((c) => c.id === attacker.id);
+      const afterMe = session.combatants.find((c) => c.id === attacker!.id);
       const kiTotal = afterMe?.gatheringKiSegments ?? 0;
       if (gathered > 0) {
         resultLines.push(
@@ -3484,7 +4791,7 @@ export async function executeDiscordCombatSequence(opts: {
         ...session,
         combatants: sortCorpsCombatants(
           session.combatants.map((c) =>
-            c.id === attacker.id
+            c.id === attacker!.id
               ? {
                   ...c,
                   actionsTakenThisTurn: c.actionsTakenThisTurn + 1,
@@ -3511,7 +4818,7 @@ export async function executeDiscordCombatSequence(opts: {
       continue;
     }
 
-    // ── DEFENSIVE & UTILITY STEPS ──
+    // ── DEFENSIVE & UTILITY STEPS (Variable Dodge & Active Defenses Stack!) ──
     if (step.kind === 'dodge' || step.kind === 'martial_dodge' || step.kind === 'retreat') {
       const mode: CorpsCombatDefenseMode = step.kind;
       const nextSeg = parsed.combination
@@ -3519,14 +4826,28 @@ export async function executeDiscordCombatSequence(opts: {
         : activeSeg - 2 < 0
           ? null
           : activeSeg - 2;
+      const parsedDodgeAmt = step.detail ? parseInt(step.detail, 10) : NaN;
+      const maxDodge =
+        mode === 'martial_dodge'
+          ? Math.max(computeAglApt(currentAttacker.aglAttr), Math.round((currentAttacker.dodgeSkill || 0) / 2))
+          : computeAglApt(currentAttacker.aglAttr);
+      const dodgeAllocated =
+        mode === 'retreat'
+          ? currentAttacker.dodgeAllocated ?? 0
+          : Number.isFinite(parsedDodgeAmt)
+            ? Math.max(0, Math.min(maxDodge, parsedDodgeAmt))
+            : maxDodge;
       session = {
         ...session,
         combatants: sortCorpsCombatants(
           session.combatants.map((c) =>
-            c.id === attacker.id
+            c.id === attacker!.id
               ? {
                   ...c,
                   defenseMode: mode,
+                  dodgeAllocated,
+                  retreatActive: mode === 'retreat' ? true : c.retreatActive,
+                  dodgeCarriedOver: false,
                   holdingAction: true,
                   lastActionKind: 'dodge' as const,
                   actionsTakenThisTurn: c.actionsTakenThisTurn + 1,
@@ -3541,7 +4862,7 @@ export async function executeDiscordCombatSequence(opts: {
           ...(session.log || []),
         ].slice(0, 60),
       };
-      const afterMe = session.combatants.find((c) => c.id === attacker.id)!;
+      const afterMe = session.combatants.find((c) => c.id === attacker!.id)!;
       const defs = computeCombatantDefenses(afterMe);
       resultLines.push(`🛡️ **${step.label}** → Mod Def **${defs.modifiedDef}** (Atk −${defs.attackPenaltyFromDefense})`);
       logSummaryParts.push(step.label);
@@ -3549,10 +4870,28 @@ export async function executeDiscordCombatSequence(opts: {
       continue;
     }
 
-    if (step.kind === 'block' || step.kind === 'parry' || step.kind === 'called_block') {
-      const mode: CorpsCombatWeaponDefense = step.kind;
-      const calledLoc = step.kind === 'called_block' ? step.detail || 'torso' : '';
-      const usedFree = Boolean(currentAttacker.freeCarryOverBlock);
+    if (
+      step.kind === 'block' ||
+      step.kind === 'parry' ||
+      step.kind === 'called_block' ||
+      step.kind === 'called_parry'
+    ) {
+      const usedFree = Boolean(currentAttacker.freeCarryOverBlock && !parsed.combination);
+      const calledLoc =
+        step.kind === 'called_block' || step.kind === 'called_parry'
+          ? step.detail || 'torso'
+          : '';
+      const defEntry = buildActiveDefenseEntryForActor({
+        actor: currentAttacker,
+        char,
+        kind: step.kind,
+        weaponQuery:
+          step.kind === 'block' || step.kind === 'parry' ? step.detail || undefined : undefined,
+        calledLocation: calledLoc || undefined,
+        limb: step.limb ?? opts.limbChoice ?? undefined,
+        comboPenalty: parsed.combination,
+        carryOver: usedFree,
+      });
       const nextSeg = usedFree
         ? currentAttacker.nextActionSegment
         : parsed.combination
@@ -3560,42 +4899,48 @@ export async function executeDiscordCombatSequence(opts: {
           : activeSeg - 2 < 0
             ? null
             : activeSeg - 2;
+
       session = {
         ...session,
         combatants: sortCorpsCombatants(
-          session.combatants.map((c) =>
-            c.id === attacker.id
-              ? {
-                  ...c,
-                  weaponDefense: mode,
-                  calledBlockLocation: calledLoc,
-                  freeCarryOverBlock: false,
-                  holdingAction: true,
-                  lastActionKind: 'block' as const,
-                  actionsTakenThisTurn: usedFree ? c.actionsTakenThisTurn : c.actionsTakenThisTurn + 1,
-                  nextActionSegment: nextSeg,
-                  pendingCombo: null,
-                }
-              : c
-          )
+          session.combatants.map((c) => {
+            if (c.id !== attacker!.id) return c;
+            const nextDefs = [...(c.activeDefenses || []), defEntry];
+            return syncLegacyDefenseSummary({
+              ...c,
+              activeDefenses: nextDefs,
+              freeCarryOverBlock: false,
+              holdingAction: true,
+              lastActionKind: 'block' as const,
+              actionsTakenThisTurn: usedFree ? c.actionsTakenThisTurn : c.actionsTakenThisTurn + 1,
+              nextActionSegment: nextSeg,
+              pendingCombo: null,
+            });
+          })
         ),
         log: [
           makeLogEntry(
             session,
             currentAttacker.name,
-            usedFree ? `Free carry-over ${step.label}` : `Set ${step.label}`
+            usedFree
+              ? `Free carry-over ${defEntry.label}`
+              : `Added ${defEntry.label}${defEntry.comboPenalty ? ' (Combo −1 Def)' : ''}`
           ),
           ...(session.log || []),
         ].slice(0, 60),
       };
-      const afterMe = session.combatants.find((c) => c.id === attacker.id)!;
-      const defs = computeCombatantDefenses(afterMe);
+      const afterMe = session.combatants.find((c) => c.id === attacker!.id)!;
+      const defLbl = defEntry.label || defEntry.kind;
+      const bonusInfo = computeActiveDefenseBonus(defEntry, calledLoc || undefined);
+      const defs = computeCombatantDefenses(afterMe, calledLoc || undefined, {
+        selectedDefenseId: defEntry.id,
+      });
       resultLines.push(
         usedFree
-          ? `🛡️ **Free Carry-Over ${step.label}** → ${defs.summary} (Mod Def **${defs.modifiedDef}**)`
-          : `⚔️ **${step.label}** → ${defs.summary} (Mod Def **${defs.modifiedDef}**)`
+          ? `🛡️ **Free Carry-Over ${defLbl}** (+${bonusInfo.bonus}) → Mod Def **${defs.modifiedDef}**`
+          : `⚔️ **${defLbl}**${defEntry.comboPenalty ? ' [Combo −1D]' : ''}${defEntry.offHandPenalty ? ` [Off-hand −${defEntry.offHandPenalty}]` : ''} (+${bonusInfo.bonus}) → Mod Def **${defs.modifiedDef}**`
       );
-      logSummaryParts.push(step.label);
+      logSummaryParts.push(defLbl);
       if (!usedFree) actionsInCombo++;
       continue;
     }
@@ -3611,7 +4956,7 @@ export async function executeDiscordCombatSequence(opts: {
 
     if (step.kind === 'aim') {
       session = recordCombatantAction(session, attacker.id, 'Aims / Braces (+1s)', { aim: true });
-      const afterMe = session.combatants.find((c) => c.id === attacker.id);
+      const afterMe = session.combatants.find((c) => c.id === attacker!.id);
       const secs = afterMe?.aimSeconds ?? 1;
       resultLines.push(`🎯 **Aim / Brace** → **${secs}s** (−${computeAimBonus(secs)} Diff)`);
       logSummaryParts.push(`Aim ${secs}s`);
@@ -3623,7 +4968,7 @@ export async function executeDiscordCombatSequence(opts: {
       session = {
         ...session,
         combatants: session.combatants.map((c) =>
-          c.id === attacker.id ? { ...c, stance: st } : c
+          c.id === attacker!.id ? { ...c, stance: st } : c
         ),
         log: [
           makeLogEntry(session, currentAttacker.name, `Stance → ${CORPS_STANCE_META[st].label}`),
@@ -3635,34 +4980,82 @@ export async function executeDiscordCombatSequence(opts: {
       continue;
     }
 
-    // ── ATTACK STEP ──
+    // ── ATTACK STEP (Isolated target/location/modus/limb + Block/Parry/Ow! + Risk Roll!) ──
     const kiUsed = currentAttacker.gatheringKiSegments;
-    const effectiveFightMode: 'real' | 'competitive' =
-      opts.fightMode ?? currentAttacker.fightMode ?? session.fightMode ?? 'real';
-    const profile = deriveAttackProfile(step.label, currentAttacker, char, kiUsed, effectiveFightMode);
+    const profile = deriveAttackProfile(
+      step.label,
+      currentAttacker,
+      char,
+      kiUsed,
+      effectiveFightModeGlobal,
+      {
+        skillOverride: opts.skillOverride,
+        attackModus: step.attackModus ?? opts.attackModus,
+      }
+    );
     const atkDefBreak = computeCombatantDefenses(currentAttacker);
-    const effectiveAttackerImp =
+
+    // Limb-specific impairment & off-hand penalty
+    const chosenLimb: CorpsLimbChoice | null =
+      step.limb ??
+      opts.limbChoice ??
+      (profile.limbCategory === 'weapon_2h' || profile.limbCategory === 'ranged_2h'
+        ? 'both_arms'
+        : profile.limbCategory === 'kick_leg'
+          ? 'rLeg'
+          : currentAttacker.handedness === 'left'
+            ? 'lArm'
+            : 'rArm');
+    const limbImpRes = computeLimbImpairment(
+      currentAttacker.locImp,
+      profile.limbCategory,
+      chosenLimb,
       typeof currentAttacker.segmentStartImp === 'number'
         ? currentAttacker.segmentStartImp
-        : currentAttacker.imp;
+        : currentAttacker.imp
+    );
+    const offHandRes = computeOffHandPenalty(
+      profile.isUnarmed ? 'unarmed' : 'weapon',
+      isOffHandLimb(chosenLimb, currentAttacker.handedness),
+      currentAttacker.ambidexterityOffset ?? 0
+    );
 
-    // Fetch fresh target state from session
-    const liveTarget = customTargetMode
-      ? null
-      : session.combatants.find((c) => c.id === targetCombatant?.id) ?? targetCombatant;
+    // Resolve this step's specific target (supports isolated 2-slot targets like "Punch @Goblin head, Kick @Orc leg"!)
+    const stepTarget = step.targetQuery
+      ? resolveTargetByQuery(step.targetQuery)
+      : customTargetMode
+        ? null
+        : session.combatants.find((c) => c.id === defaultTargetCombatant?.id) ?? defaultTargetCombatant;
 
-    const requestedLoc = (opts.hitLocation || 'random').trim();
+    const requestedLoc = (step.hitLocation || opts.hitLocation || 'random').trim();
     const isCalledShot = Boolean(requestedLoc && requestedLoc.toLowerCase() !== 'random');
     const calledShotDiff = isCalledShot ? getCorpsCalledShotMod(requestedLoc) : 0;
-    const hitMod = opts.hitModOverride !== null && opts.hitModOverride !== undefined
-      ? opts.hitModOverride
-      : profile.defaultHitMod;
+    const hitMod =
+      opts.hitModOverride !== null && opts.hitModOverride !== undefined
+        ? opts.hitModOverride
+        : profile.defaultHitMod;
 
-    // CORPS p. 58 Called Block: if defender has Called Block active, roll Hit Location BEFORE to-hit!
+    // Pick which active defense applies (from Defender Picker, or first unused if executing an automatic combo)
+    let chosenDefense: CorpsActiveDefenseEntry | null = null;
+    if (stepTarget) {
+      const unusedDefs = (stepTarget.activeDefenses || []).filter((d) => !d.used);
+      if (opts.selectedDefenseId === '__none__') {
+        chosenDefense = null;
+      } else if (opts.selectedDefenseId) {
+        chosenDefense = unusedDefs.find((d) => d.id === opts.selectedDefenseId) ?? null;
+      } else if (unusedDefs.length > 0) {
+        chosenDefense = unusedDefs[0];
+      }
+    }
+
+    // CORPS p. 58 Called Block / Called Parry: if defender uses a Called Block/Parry, roll Hit Location BEFORE to-hit!
     let preRolledLoc: ReturnType<typeof rollCorpsHitLocation> | null = null;
     let resolvedLocKey = requestedLoc;
     let resolvedLocLabel = isCalledShot ? requestedLoc : '';
-    const defenderUsesCalledBlock = liveTarget?.weaponDefense === 'called_block';
+    const defenderUsesCalledBlock =
+      chosenDefense?.kind === 'called_block' ||
+      chosenDefense?.kind === 'called_parry' ||
+      (!chosenDefense && stepTarget?.weaponDefense === 'called_block');
 
     if (defenderUsesCalledBlock && !isCalledShot) {
       preRolledLoc = rollCorpsHitLocation(hitMod);
@@ -3670,10 +5063,17 @@ export async function executeDiscordCombatSequence(opts: {
       resolvedLocLabel = preRolledLoc.label;
     }
 
-    const defBreak = liveTarget
+    const defBreak = stepTarget
       ? computeCombatantDefenses(
-          liveTarget,
-          isCalledShot || preRolledLoc ? resolvedLocKey : undefined
+          stepTarget,
+          isCalledShot || preRolledLoc ? resolvedLocKey : undefined,
+          {
+            selectedDefenseId: chosenDefense
+              ? chosenDefense.id
+              : opts.selectedDefenseId === '__none__'
+                ? null
+                : undefined,
+          }
         )
       : {
           effectiveBaseDef: 2,
@@ -3681,53 +5081,115 @@ export async function executeDiscordCombatSequence(opts: {
           attackPenaltyFromDefense: 0,
           kiDamageStrBonus: 0,
           kiDefPenalty: 0,
+          selectedDefense: null,
           summary: 'Base 2',
         };
 
-    // Multi-action vs CORPS Combination (p. 57: +1 Diff per combined action, PLUS any prior actions this second)
+    // Multi-action vs CORPS Combination (p. 58: both combined actions take pre-combo multiPenalty + 1 Diff!)
     const multiPenalty = parsed.combination
       ? computeMultiActionDiffPenalty(actionsBeforeSequence) + 1
       : computeMultiActionDiffPenalty(currentAttacker.actionsTakenThisTurn);
     const extraDiff = Math.max(0, Math.min(10, Math.round(Number(opts.extraDiff) || 0)));
     const extraType: 'non_lethal' | 'lethal' = opts.extraType === 'lethal' ? 'lethal' : 'non_lethal';
-    const miscDiff = Math.round(Number(opts.miscDiff) || 0);
+    const miscDiff = Math.round(Number(opts.miscDiff) || 0) + offHandRes.diffPenalty;
     const aimBonus = computeAimBonus(currentAttacker.aimSeconds);
-
     const attackDiffMod = profile.attackDiffMod ?? 0;
-    const baseDiffTotal = defBreak.modifiedDef + attackDiffMod + calledShotDiff + extraDiff + miscDiff;
+    const extraModsTotal = attackDiffMod + calledShotDiff + extraDiff + miscDiff;
+    const baseDiffTotal = defBreak.modifiedDef + extraModsTotal;
+
     const check = evaluateCorpsCheck({
       label: profile.label,
       baseSkill: profile.skillLevel,
       difficulty: baseDiffTotal,
-      woundPenalty: effectiveAttackerImp,
+      woundPenalty: limbImpRes.total,
       multiActionPenalty: multiPenalty,
       defenseAttackPenalty: atkDefBreak.attackPenaltyFromDefense,
       aimBonus,
       isAttack: true,
+      isUntrainedAptitude: profile.isUntrainedAptitude,
+      riskRollForSolidHit: opts.riskDecision === 'risk',
     });
 
-    // Check if the miss was specifically due to Block / Parry!
-    let blockedOrParried = false;
+    // Marginal Auto-Hit Risk Roll Prompt (CORPS p. 40): ONLY for trained/Familiarity attacks with margin 0 or 1!
     if (
-      (check.outcome === 'failure' || check.outcome === 'impossible') &&
-      defBreak.modifiedDef > defBreak.effectiveBaseDef &&
-      liveTarget
+      check.canRiskSolidHit &&
+      !opts.riskDecision &&
+      !opts.executingPendingCombo &&
+      parsed.steps.length === 1
     ) {
-      const vsBaseDiff = defBreak.effectiveBaseDef + attackDiffMod + calledShotDiff + extraDiff + miscDiff;
-      const vsBase = evaluateCorpsCheck({
-        label: `${profile.label} vs Base`,
-        baseSkill: profile.skillLevel,
-        difficulty: vsBaseDiff,
-        woundPenalty: effectiveAttackerImp,
-        multiActionPenalty: multiPenalty,
-        defenseAttackPenalty: atkDefBreak.attackPenaltyFromDefense,
-        aimBonus,
-        isAttack: true,
-        forcedRoll: check.roll ?? undefined,
+      pruneInteractiveDrafts();
+      const promptId = crypto.randomBytes(5).toString('hex');
+      const autoTier: 'graze' | 'half' = check.damageTier === 'half' ? 'half' : 'graze';
+      const resumePayload: ExecuteSequenceResumePayload = {
+        actions: opts.actions,
+        combination: parsed.combination,
+        targetQuery: opts.targetQuery,
+        hitLocation: opts.hitLocation,
+        extraDiff: opts.extraDiff,
+        extraType: opts.extraType,
+        hitModOverride: opts.hitModOverride,
+        miscDiff: opts.miscDiff,
+        endTurn: parsed.endTurn,
+        forcedTargetId: opts.forcedTargetId ?? (stepTarget ? stepTarget.id : '__custom__'),
+        actorNameOverride: opts.actorNameOverride,
+        executingPendingCombo: opts.executingPendingCombo,
+        fightMode: opts.fightMode,
+        skillOverride: opts.skillOverride,
+        attackModus: opts.attackModus,
+        limbChoice: chosenLimb,
+        selectedDefenseId: opts.selectedDefenseId ?? (chosenDefense ? chosenDefense.id : '__none__'),
+      };
+      riskRollPrompts.set(promptId, {
+        id: promptId,
+        channelId,
+        ownerDiscordId: discordUserId,
+        linkKey,
+        attackerChar: char,
+        autoTier,
+        effSkill: check.effectiveSkill,
+        effDiff: check.effectiveDifficulty,
+        label: profile.label,
+        targetName: stepTarget ? stepTarget.name : 'Custom Target',
+        sequenceOpts: resumePayload,
+        createdAt: Date.now(),
+        resolved: false,
       });
-      if (vsBase.outcome === 'auto_success' || vsBase.outcome === 'success' || vsBase.outcome === 'graze') {
-        blockedOrParried = true;
-      }
+
+      const autoLabel =
+        autoTier === 'graze'
+          ? 'Auto-Graze (1 dmg if armor penetrated)'
+          : 'Auto-Half Hit (ceil(penDV / 2))';
+      return {
+        ephemeral: true,
+        embeds: [
+          {
+            title: `🎲 Marginal Auto-Hit — ${currentAttacker.name} (${profile.label})`,
+            description:
+              `Effective Skill **${check.effectiveSkill}** vs Diff **${check.effectiveDifficulty}** (margin **${check.effectiveSkill - check.effectiveDifficulty}**) gives an **${autoLabel}**.\n\n` +
+              `Per CORPS p. 40, you may **Accept** the guaranteed ${autoTier === 'graze' ? 'Graze' : 'Half Hit'}, or **Risk a 1d10 Roll (≤9)** for a **Solid Full Hit** *(1–7 Solid · 8 Half · 9 Graze · 10 Miss)*:`,
+            color: 0xd97706,
+          },
+        ],
+        components: [
+          {
+            type: 1,
+            components: [
+              {
+                type: 2,
+                style: 1,
+                custom_id: `corps_risk_roll:${promptId}:accept`,
+                label: `✅ Accept ${autoTier === 'graze' ? 'Auto-Graze' : 'Auto-Half'}`,
+              },
+              {
+                type: 2,
+                style: 3,
+                custom_id: `corps_risk_roll:${promptId}:risk`,
+                label: '🎲 Risk 1d10 for Solid Hit (≤9)',
+              },
+            ],
+          },
+        ],
+      };
     }
 
     const rollTxt =
@@ -3735,266 +5197,251 @@ export async function executeDiscordCombatSequence(opts: {
         ? `Auto-Hit (Skill ${check.effectiveSkill} ≥ Diff ${check.effectiveDifficulty})`
         : check.outcome === 'impossible'
           ? `Impossible (Skill ${check.effectiveSkill} vs Diff ${check.effectiveDifficulty})`
-          : `1d10 **${check.roll}** vs ≤ **${check.targetRoll}** (Skill ${check.effectiveSkill} vs Diff ${check.effectiveDifficulty})`;
+          : `1d10 **${check.roll}** vs ≤ **${check.targetRoll}**${check.riskRollUsed ? ' [Risk Roll]' : ''} (Skill ${check.effectiveSkill} vs Diff ${check.effectiveDifficulty})`;
 
     const kiTag = profile.usesKi && kiUsed > 0 ? ` 🔥Ki+${kiUsed}` : '';
-    const modeTag = profile.modeNote ? ` [${profile.modeNote}]` : '';
+    const modeParts = [
+      profile.modeNote || '',
+      offHandRes.note ? offHandRes.note : '',
+      limbImpRes.total > 0 ? `Limb Imp −${limbImpRes.total}` : '',
+    ].filter(Boolean);
+    const modeTag = modeParts.length > 0 ? ` [${modeParts.join(' · ')}]` : '';
     const comboTag = parsed.combination ? ' [Combo +1D]' : multiPenalty > 0 ? ` [+${multiPenalty}D]` : '';
-    const tgtName = liveTarget ? liveTarget.name : 'Custom Target';
+    const tgtName = stepTarget ? stepTarget.name : 'Custom Target';
 
-    if (check.outcome === 'failure' || check.outcome === 'impossible') {
-      if (blockedOrParried) {
-        const cbNote = preRolledLoc ? ` (${preRolledLoc.label})` : '';
+    // Determine Hit Location up-front if needed
+    let locRollNote = '';
+    if (!isCalledShot) {
+      const rolledLoc = preRolledLoc ?? rollCorpsHitLocation(hitMod);
+      resolvedLocKey = rolledLoc.locKey;
+      resolvedLocLabel = rolledLoc.label;
+      locRollNote =
+        rolledLoc.modifier !== 0
+          ? ` (1d10: ${rolledLoc.rawRoll}${rolledLoc.modifier > 0 ? `+${rolledLoc.modifier}` : rolledLoc.modifier}=${rolledLoc.finalRoll})`
+          : ` (1d10: ${rolledLoc.rawRoll})`;
+    } else {
+      resolvedLocLabel = `${requestedLoc} (Called)`;
+    }
+
+    // Consume chosen active defense if defender spent one against this attack!
+    if (stepTarget && chosenDefense) {
+      const spentId = chosenDefense.id;
+      session = {
+        ...session,
+        combatants: session.combatants.map((c) => {
+          if (c.id !== stepTarget.id) return c;
+          const nextDefs = (c.activeDefenses || []).map((d) =>
+            d.id === spentId ? { ...d, used: true } : d
+          );
+          return syncLegacyDefenseSummary({ ...c, activeDefenses: nextDefs });
+        }),
+      };
+    }
+
+    // Resolve via canonical resolveBlockParryOutcome when defender used an Active Defense!
+    const dmgClassChar: 'L' | 'C' | 'N' =
+      profile.dmgType === 'LT' ? 'L' : profile.dmgType === 'Comb' ? 'C' : 'N';
+    const blockParryRes =
+      stepTarget && chosenDefense
+        ? resolveBlockParryOutcome({
+            attackEffSkill: check.effectiveSkill,
+            attackRoll: check.roll,
+            baseDefense: defBreak.effectiveBaseDef + extraModsTotal,
+            modifiedDefense: check.effectiveDifficulty,
+            incomingDv: profile.dv,
+            incomingDmgClass: dmgClassChar,
+            isIncomingUnarmed: profile.isUnarmed,
+            defense: chosenDefense,
+            targetLocArmor: stepTarget.armorSoak ?? 0,
+            blockingLimbArmor: stepTarget.armorSoak ?? 0,
+            defenderPainTolerance: stepTarget.painTolerance ?? 0,
+            attackerLimbArmor: currentAttacker.armorSoak ?? 0,
+          })
+        : null;
+
+    if (blockParryRes && stepTarget && chosenDefense) {
+      // Handle all 5 canonical Block / Shield / Parry / "Ow!" outcomes!
+      const defNameTag = chosenDefense.label;
+      if (blockParryRes.outcome === 'miss_base') {
+        let owLine = '';
+        if (blockParryRes.owTriggered && blockParryRes.owDamageToAttacker > 0) {
+          const atkLimbKey = chosenLimb && chosenLimb !== 'both_arms' && chosenLimb !== 'none' ? chosenLimb : 'rArm';
+          const owWpnDmgType: 'LT' | 'NL' | 'Comb' =
+            chosenDefense.weaponDmgClass === 'N' ? 'NL' : chosenDefense.weaponDmgClass === 'C' ? 'Comb' : 'LT';
+          const owApplied = await applyDamageToRecipient({
+            recipient: currentAttacker,
+            dv: chosenDefense.weaponDv || blockParryRes.owDamageToAttacker,
+            dmgType: owWpnDmgType,
+            locKey: atkLimbKey,
+            locLabel: `${atkLimbKey} ("Ow!" vs ${defNameTag})`,
+            special: 'normal',
+            activeSeg,
+            sourceLabel: `${stepTarget.name}'s ${defNameTag} ("Ow!")`,
+          });
+          owLine = `\n└ 💥 **"Ow!" (p. 57):** ${blockParryRes.summary}\n└ ${owApplied}`;
+        }
         resultLines.push(
-          `🛡️ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**${cbNote}: ${rollTxt} → **Blocked / Parried!**`
-        );
-        logSummaryParts.push(`${profile.label} blocked by ${tgtName}`);
-      } else {
-        resultLines.push(
-          `❌ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **Miss**`
+          `❌ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **Miss**${owLine}`
         );
         logSummaryParts.push(`${profile.label} missed ${tgtName}`);
-      }
-    } else {
-      // Hit! Determine Hit Location if not already called or pre-rolled
-      let locRollNote = '';
-      if (!isCalledShot) {
-        const rolledLoc = preRolledLoc ?? rollCorpsHitLocation(hitMod);
-        resolvedLocKey = rolledLoc.locKey;
-        resolvedLocLabel = rolledLoc.label;
-        locRollNote =
-          rolledLoc.modifier !== 0
-            ? ` (1d10: ${rolledLoc.rawRoll}${rolledLoc.modifier > 0 ? `+${rolledLoc.modifier}` : rolledLoc.modifier}=${rolledLoc.finalRoll})`
-            : ` (1d10: ${rolledLoc.rawRoll})`;
-      } else {
-        resolvedLocLabel = `${requestedLoc} (Called)`;
-      }
-
-      // Compute effective DV by hit quality (CORPS v1.0 p. 40)
-      let effDv = profile.dv;
-      let hitTierTag = 'HIT';
-      let allowExtra = true;
-      const isGraze = check.damageTier === 'graze';
-      if (check.damageTier === 'half') {
-        effDv = Math.max(1, Math.ceil(profile.dv / 2));
-        hitTierTag = 'HALF HIT';
-      } else if (isGraze) {
-        // Keep full DV for armor-penetration check; damage resolver clamps penetrating damage to 1.
-        hitTierTag = 'GRAZE';
-        allowExtra = false;
-      }
-
-      const extraDamage =
-        allowExtra && extraDiff > 0 ? { amount: extraDiff, type: extraType } : undefined;
-
-      // Apply damage to live PC sheet or NPC state!
-      let dmgLine = isGraze
-        ? `Graze (DV ${effDv} vs armor → 1 ${profile.dmgType} if penetrated) → **${resolvedLocLabel}**${locRollNote}`
-        : `DV **${effDv} ${profile.dmgType}** → **${resolvedLocLabel}**${locRollNote}`;
-
-      if (liveTarget) {
-        const sameSegment = liveTarget.nextActionSegment === activeSeg;
-        const pcLoaded =
-          liveTarget.role === 'pc' && liveTarget.ownerUid && liveTarget.charId
-            ? await loadPcSheetForCombatant(liveTarget, botToken)
-            : null;
-
-        if (pcLoaded && pcLoaded.char.corpsStateJson) {
-          try {
-            const pcState = JSON.parse(pcLoaded.char.corpsStateJson) as CorpsBotState;
-            const specFlag = profile.special !== 'normal' ? ` ${profile.special}` : '';
-            const dmgArgs = `${effDv} ${profile.dmgType} ${resolvedLocKey}${specFlag}`;
-            const dmgRes = executeDiscordCorpsDamage(
-              pcState,
-              dmgArgs,
-              pcLoaded.char.embed,
-              pcLoaded.char.discordText,
-              { extraDamage, deferStunIfChoice: true, isGraze }
-            );
-            if (dmgRes.ok && dmgRes.mutated && dmgRes.nextState) {
-              const targetLinkKey = pcLoaded.linkKey || liveTarget.discordLinkKey || '';
-              const nextStateStr = JSON.stringify(dmgRes.nextState);
-              sequenceSheetMutations.push({
-                discordUserId: liveTarget.ownerUid!,
-                linkKey: targetLinkKey,
-                charId: pcLoaded.char.id,
-                charName: pcLoaded.char.name,
-                prevStateJson: pcLoaded.char.corpsStateJson,
-                nextStateJson: nextStateStr,
-                prevEmbed: pcLoaded.char.embed,
-                nextEmbed: dmgRes.nextEmbed,
-                prevDiscordText: pcLoaded.char.discordText,
-                nextDiscordText: dmgRes.nextDiscordText,
-              });
-              recordCorpsOverlayMutation({
-                discordUserId: liveTarget.ownerUid!,
-                linkKey: targetLinkKey,
-                charId: pcLoaded.char.id,
-                charName: pcLoaded.char.name,
-                summary: `${attacker.name} hit ${pcLoaded.char.name}: ${effDv} ${profile.dmgType} (${resolvedLocLabel})`,
-                nextState: dmgRes.nextState,
-                nextEmbed: dmgRes.nextEmbed,
-                nextDiscordText: dmgRes.nextDiscordText,
-              });
-              if (targetLinkKey) {
-                void persistCorpsMutationToFirestoreAdmin({
-                  linkKey: targetLinkKey,
-                  charId: pcLoaded.char.id,
-                  corpsStateJson: nextStateStr,
-                  embed: dmgRes.nextEmbed,
-                  discordText: dmgRes.nextDiscordText,
-                });
-              }
-
-              const meta = dmgRes.damageMeta;
-              const newWorstImp = meta ? meta.totalImp : liveTarget.imp;
-              const newStatus: CorpsCombatantState['status'] = meta?.instantAutokill
-                ? 'dead'
-                : meta?.koDurationLabel
-                  ? 'unconscious'
-                  : (meta?.stunPenalty ?? 0) > 0
-                    ? 'stunned'
-                    : liveTarget.status;
-
-              const updatedNl = (liveTarget.nl || 0) + (meta?.nlEffective ?? 0);
-              const updatedLt = (liveTarget.lt || 0) + (meta?.lethalTaken ?? 0);
-
-              if (meta?.pendingStunChoice) {
-                pruneInteractiveDrafts();
-                const sId = crypto.randomBytes(5).toString('hex');
-                pendingStunPrompt = {
-                  id: sId,
-                  channelId,
-                  targetCombatantId: liveTarget.id,
-                  targetName: liveTarget.name,
-                  targetOwnerUid: liveTarget.ownerUid || '',
-                  targetLinkKey,
-                  sameSegment,
-                  choice: meta.pendingStunChoice,
-                  createdAt: Date.now(),
-                  resolved: false,
-                };
-                stunPrompts.set(sId, pendingStunPrompt);
-              }
-
-              session = {
-                ...session,
-                combatants: session.combatants.map((c) =>
-                  c.id === liveTarget.id
-                    ? {
-                        ...c,
-                        nl: updatedNl,
-                        lt: updatedLt,
-                        turnShock: c.turnShock || Boolean((meta?.nlTurnShock ?? 0) > 0),
-                        bleeding: c.bleeding || Boolean(meta?.bleedStarted),
-                        ...(sameSegment
-                          ? {
-                              deferredImp: newWorstImp,
-                              deferredStatus: newStatus !== c.status ? newStatus : c.deferredStatus,
-                            }
-                          : {
-                              imp: newWorstImp,
-                              impairmentPenalty: Math.max(c.impairmentPenalty, newWorstImp),
-                              status: newStatus,
-                              nextActionSegment:
-                                newStatus === 'dead' || newStatus === 'unconscious'
-                                  ? null
-                                  : c.nextActionSegment,
-                            }),
-                      }
-                    : c
-                ),
-              };
-
-              if (meta) {
-                const exTxt =
-                  meta.extraDamageApplied > 0
-                    ? ` (+${meta.extraDamageApplied} ${meta.extraDamageType === 'lethal' ? 'LT' : 'NL'} extra)`
-                    : '';
-                const painTxt =
-                  meta.painIgnored > 0 ? ` · 🛡️ Pain Tol −${meta.painIgnored} NL` : '';
-                const shockTxt =
-                  (meta.nlTurnShock ?? 0) > 0 ? ` · ⚡ Shock +${meta.nlTurnShock} (this sec)` : '';
-                const stunBadge = meta.pendingStunChoice
-                  ? `⏳ **Choose WIL for Stun (Diff ${meta.pendingStunChoice.stunDiff}) below!**`
-                  : meta.koDurationLabel
-                    ? `💫 **KO (${meta.koDurationLabel})**`
-                    : meta.stunPenalty > 0
-                      ? `⚡ **Stunned (−${meta.stunPenalty})**`
-                      : meta.stunLine && /no stun taken|auto-pass|pass \(conscious\)/i.test(meta.stunLine)
-                        ? '✅ **No stun**'
-                        : '';
-                const statusBits = [
-                  meta.instantAutokill ? '☠️ **AUTOKILL**' : '',
-                  stunBadge,
-                  meta.bleedStarted ? '🩸 **Bleed**' : '',
-                  meta.brokenBone ? '🦴 **Broken**' : '',
-                  sameSegment && (newWorstImp > liveTarget.imp || newStatus !== liveTarget.status)
-                    ? '*(Simul. Seg: takes effect after seg)*'
-                    : '',
-                ].filter(Boolean);
-
-                dmgLine =
-                  meta.penetratingDv === 0
-                    ? `**${resolvedLocLabel}**${locRollNote} — Stopped by armor (Soak ${meta.effSoak}) · Sheet synced`
-                    : `**${resolvedLocLabel}**${locRollNote} → **${meta.lethalTaken} LT / ${meta.nlEffective} NL**${exTxt}${painTxt}${shockTxt} (Imp **-${meta.totalImp}**, HLT **${meta.currentHlt}/${meta.baseHlt}**)${statusBits.length > 0 ? ` · ${statusBits.join(' ')}` : ''} · *Sheet synced*`;
-              }
-            }
-          } catch {
-            // fallback to summary line
-          }
-        } else {
-          // NPC / untracked target damage resolution
-          const npcDmg = resolveNpcCombatDamage(
-            liveTarget,
-            effDv,
-            profile.dmgType,
-            resolvedLocKey,
-            resolvedLocLabel,
-            profile.special,
-            extraDamage,
-            isGraze
-          );
-          const newStatus: CorpsCombatantState['status'] = npcDmg.ko
-            ? 'unconscious'
-            : npcDmg.stunned
-              ? 'stunned'
-              : liveTarget.status;
-          session = {
-            ...session,
-            combatants: session.combatants.map((c) =>
-              c.id === liveTarget.id
-                ? {
-                    ...c,
-                    nl: npcDmg.nextNl,
-                    lt: npcDmg.nextLt,
-                    ...(sameSegment
-                      ? {
-                          deferredImp: npcDmg.newWorstImp,
-                          deferredStatus: newStatus !== c.status ? newStatus : c.deferredStatus,
-                        }
-                      : {
-                          imp: npcDmg.newWorstImp,
-                          impairmentPenalty: Math.max(c.impairmentPenalty, npcDmg.newWorstImp),
-                          status: newStatus,
-                          nextActionSegment: newStatus === 'unconscious' ? null : c.nextActionSegment,
-                        }),
-                  }
-                : c
-            ),
-          };
-          dmgLine = `${npcDmg.summaryLine}${sameSegment && (npcDmg.newWorstImp > liveTarget.imp || newStatus !== liveTarget.status) ? ' *(Simul. Seg)*' : ''}`;
+      } else if (blockParryRes.outcome === 'parried_clean') {
+        let owLine = '';
+        if (blockParryRes.owTriggered && blockParryRes.owDamageToAttacker > 0) {
+          const atkLimbKey = chosenLimb && chosenLimb !== 'both_arms' && chosenLimb !== 'none' ? chosenLimb : 'rArm';
+          const owWpnDmgType: 'LT' | 'NL' | 'Comb' =
+            chosenDefense.weaponDmgClass === 'N' ? 'NL' : chosenDefense.weaponDmgClass === 'C' ? 'Comb' : 'LT';
+          const owApplied = await applyDamageToRecipient({
+            recipient: currentAttacker,
+            dv: chosenDefense.weaponDv || blockParryRes.owDamageToAttacker,
+            dmgType: owWpnDmgType,
+            locKey: atkLimbKey,
+            locLabel: `${atkLimbKey} ("Ow!" vs ${defNameTag})`,
+            special: 'normal',
+            isGraze: blockParryRes.owTier === 'graze',
+            isHalfHit: blockParryRes.owTier === 'half',
+            activeSeg,
+            sourceLabel: `${stepTarget.name}'s ${defNameTag} ("Ow!")`,
+          });
+          owLine = `\n└ 💥 **"Ow!" (p. 57):** ${owApplied}`;
         }
+        resultLines.push(
+          `⚔️ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **Parried Cleanly (${defNameTag}, 0 dmg)!**${owLine}`
+        );
+        logSummaryParts.push(`${profile.label} parried by ${tgtName}`);
+      } else if (blockParryRes.outcome === 'unarmed_block_limb_hit') {
+        // Unarmed Block intercepts attack: blocking limb takes incoming DV minus limb armor scaled by CORPS Graze over Base Defense!
+        const blkLimbKey =
+          chosenDefense.limb && chosenDefense.limb !== 'both_arms'
+            ? chosenDefense.limb
+            : 'rArm';
+        const blkDmgLine = await applyDamageToRecipient({
+          recipient: stepTarget,
+          dv: profile.dv,
+          dmgType: profile.dmgType,
+          locKey: blkLimbKey,
+          locLabel: `${blkLimbKey} (Blocking Limb)`,
+          special: profile.special,
+          isGraze: blockParryRes.damageTier === 'graze',
+          isHalfHit: blockParryRes.damageTier === 'half',
+          isThrusting: profile.isThrusting,
+          activeSeg,
+          sourceLabel: `${currentAttacker.name}'s ${profile.label} (Blocked)`,
+        });
+        resultLines.push(
+          `🛡️ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **Blocked (${defNameTag} — ${blockParryRes.damageTier.toUpperCase()} to Blocking Limb)**\n└ ${blkDmgLine}`
+        );
+        logSummaryParts.push(`${profile.label} unarmed-blocked by ${tgtName} (limb ${blockParryRes.damageTier})`);
+      } else if (blockParryRes.outcome === 'shield_or_weapon_blocked') {
+        let extraOverflow = '';
+        if (blockParryRes.defenderDamageTarget === 'blocking_limb' && blockParryRes.defenderDamage > 0) {
+          const shLimbKey =
+            chosenDefense.limb && chosenDefense.limb !== 'both_arms'
+              ? chosenDefense.limb
+              : 'lArm';
+          const overflowLine = await applyDamageToRecipient({
+            recipient: stepTarget,
+            dv: blockParryRes.defenderDamage + (stepTarget.armorSoak ?? 0),
+            dmgType: profile.dmgType,
+            locKey: shLimbKey,
+            locLabel: `${shLimbKey} (Shield Arm Overflow)`,
+            special: profile.special,
+            activeSeg,
+            sourceLabel: `${currentAttacker.name}'s ${profile.label} (Shield Penetrated)`,
+          });
+          extraOverflow = `\n└ 🛡️➡️💥 **Shield Penetrated:** ${overflowLine}`;
+        }
+        let owLine = '';
+        if (blockParryRes.owTriggered && blockParryRes.owDamageToAttacker > 0) {
+          const atkLimbKey = chosenLimb && chosenLimb !== 'both_arms' && chosenLimb !== 'none' ? chosenLimb : 'rArm';
+          const owWpnDmgType: 'LT' | 'NL' | 'Comb' =
+            chosenDefense.weaponDmgClass === 'N' ? 'NL' : chosenDefense.weaponDmgClass === 'C' ? 'Comb' : 'LT';
+          const owApplied = await applyDamageToRecipient({
+            recipient: currentAttacker,
+            dv: chosenDefense.weaponDv || blockParryRes.owDamageToAttacker,
+            dmgType: owWpnDmgType,
+            locKey: atkLimbKey,
+            locLabel: `${atkLimbKey} ("Ow!" vs ${defNameTag})`,
+            special: 'normal',
+            isGraze: blockParryRes.owTier === 'graze',
+            isHalfHit: blockParryRes.owTier === 'half',
+            activeSeg,
+            sourceLabel: `${stepTarget.name}'s ${defNameTag} ("Ow!")`,
+          });
+          owLine = `\n└ 💥 **"Ow!" (p. 57):** ${owApplied}`;
+        }
+        resultLines.push(
+          `🛡️ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **${blockParryRes.summary}**${extraOverflow}${owLine}`
+        );
+        logSummaryParts.push(`${profile.label} blocked by ${tgtName}'s ${defNameTag}`);
+      } else {
+        // hit_bypassed! Standard Graze/Half/Full hit on target hit location!
+        const isGraze = blockParryRes.damageTier === 'graze';
+        const isHalfHit = blockParryRes.damageTier === 'half';
+        const hitTierTag = isGraze ? 'GRAZE' : isHalfHit ? 'HALF HIT' : 'HIT';
+        const extraDamage = !isGraze && extraDiff > 0 ? { amount: extraDiff, type: extraType } : undefined;
+        const dmgLine = await applyDamageToRecipient({
+          recipient: stepTarget,
+          dv: profile.dv,
+          dmgType: profile.dmgType,
+          locKey: resolvedLocKey,
+          locLabel: resolvedLocLabel,
+          special: profile.special,
+          extraDamage,
+          isGraze,
+          isHalfHit,
+          isThrusting: profile.isThrusting,
+          activeSeg,
+          locRollNote,
+          sourceLabel: `${currentAttacker.name} hit`,
+        });
+        resultLines.push(
+          `💥 **${profile.label}**${kiTag}${modeTag}${comboTag} vs **${tgtName}** *(bypassed ${defNameTag})*: ${rollTxt} → **${hitTierTag}** (DV ${profile.dv} ${profile.dmgType})\n└ ${dmgLine}`
+        );
+        logSummaryParts.push(`${profile.label} bypassed ${defNameTag} on ${tgtName}`);
+      }
+    } else if (check.outcome === 'failure' || check.outcome === 'impossible') {
+      resultLines.push(
+        `❌ **${profile.label}**${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **Miss**`
+      );
+      logSummaryParts.push(`${profile.label} missed ${tgtName}`);
+    } else {
+      // Unblocked Hit! Keep full DV for armor penetration; Half Hit halves penetrating DV AFTER armor soak!
+      const isGraze = check.damageTier === 'graze';
+      const isHalfHit = check.damageTier === 'half';
+      const hitTierTag = isGraze ? 'GRAZE' : isHalfHit ? 'HALF HIT' : 'HIT';
+      const extraDamage = !isGraze && extraDiff > 0 ? { amount: extraDiff, type: extraType } : undefined;
+
+      let dmgLine = isGraze
+        ? `Graze (DV ${profile.dv} vs armor → 1 ${profile.dmgType} if penetrated) → **${resolvedLocLabel}**${locRollNote}`
+        : isHalfHit
+          ? `Half Hit (DV ${profile.dv} vs armor → ⌈pen/2⌉ ${profile.dmgType}) → **${resolvedLocLabel}**${locRollNote}`
+          : `DV **${profile.dv} ${profile.dmgType}** → **${resolvedLocLabel}**${locRollNote}`;
+
+      if (stepTarget) {
+        dmgLine = await applyDamageToRecipient({
+          recipient: stepTarget,
+          dv: profile.dv,
+          dmgType: profile.dmgType,
+          locKey: resolvedLocKey,
+          locLabel: resolvedLocLabel,
+          special: profile.special,
+          extraDamage,
+          isGraze,
+          isHalfHit,
+          isThrusting: profile.isThrusting,
+          activeSeg,
+          locRollNote,
+          sourceLabel: `${currentAttacker.name} hit`,
+        });
       }
 
       resultLines.push(
-        `💥 **${profile.label}**${kiTag}${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **${hitTierTag}** (DV ${effDv} ${profile.dmgType})\n└ ${dmgLine}`
+        `💥 **${profile.label}**${kiTag}${modeTag}${comboTag} vs **${tgtName}**: ${rollTxt} → **${hitTierTag}** (DV ${profile.dv} ${profile.dmgType})\n└ ${dmgLine}`
       );
-      logSummaryParts.push(`${profile.label} hit ${tgtName} (${effDv} ${profile.dmgType})`);
+      logSummaryParts.push(`${profile.label} hit ${tgtName} (${profile.dv} ${profile.dmgType})`);
     }
 
     // Advance attacker's action counter, clear Ki if used, and schedule nextActionSegment
-    // (Combo executes on its combo segment and then recovers after standard 2 segments; standard = activeSeg - 2)
     actionsInCombo++;
     const nextSeg = parsed.combination
       ? postComboNextSeg
@@ -4005,7 +5452,7 @@ export async function executeDiscordCombatSequence(opts: {
       ...session,
       combatants: sortCorpsCombatants(
         session.combatants.map((c) =>
-          c.id === attacker.id
+          c.id === attacker!.id
             ? {
                 ...c,
                 actionsTakenThisTurn: c.actionsTakenThisTurn + 1,
@@ -4026,9 +5473,8 @@ export async function executeDiscordCombatSequence(opts: {
     };
   }
 
-  // Announce combo action count (counts as 2+ actions -> +4+ Diff for subsequent actions) and recovery segment!
   if (parsed.combination && !interruptedBy) {
-    const afterAttacker = session.combatants.find((c) => c.id === attacker.id);
+    const afterAttacker = session.combatants.find((c) => c.id === attacker!.id);
     const totalActs = afterAttacker?.actionsTakenThisTurn ?? actionsBeforeSequence + actionsInCombo;
     const nextDiffPen = computeMultiActionDiffPenalty(totalActs);
     const nextTxt = postComboNextSeg === null ? 'Done for second' : `Seg **${postComboNextSeg}**`;
@@ -4037,7 +5483,6 @@ export async function executeDiscordCombatSequence(opts: {
     );
   }
 
-  // Record a clean single log entry for the sequence
   if (logSummaryParts.length > 0) {
     session = {
       ...session,
@@ -4048,10 +5493,9 @@ export async function executeDiscordCombatSequence(opts: {
     };
   }
 
-  // Auto-advance if everyone on the current segment has finished (on end_turn OR after acting)!
   if (parsed.endTurn && !interruptedBy) {
     const curSegNow = session.currentSegment;
-    const othersStillOnSeg = getActiveSegmentActors(session).filter((c) => c.id !== attacker.id);
+    const othersStillOnSeg = getActiveSegmentActors(session).filter((c) => c.id !== attacker!.id);
     if (othersStillOnSeg.length === 0) {
       const adv = advanceCorpsSegmentOrRound(session, { jumpToNextActiveSegment: true });
       session = adv.session;
@@ -4097,12 +5541,12 @@ export async function executeDiscordCombatSequence(opts: {
     hasAttack ? 0xdc2626 : 0x0284c7
   );
 
-  // If the target has Physical Adv/Lim modifying WIL and lowest WIL doesn't auto-succeed, attach choice buttons!
-  if (pendingStunPrompt) {
-    const mention = pendingStunPrompt.targetOwnerUid
-      ? `<@${pendingStunPrompt.targetOwnerUid}> `
+  const resolvedStunPrompt = pendingStunPrompt as PendingStunWilPrompt | null;
+  if (resolvedStunPrompt) {
+    const mention = resolvedStunPrompt.targetOwnerUid
+      ? `<@${resolvedStunPrompt.targetOwnerUid}> `
       : '';
-    const sp = pendingStunPrompt;
+    const sp = resolvedStunPrompt;
     return {
       ...baseReply,
       content: `${mention}💫 **${sp.targetName}** must roll **Stun / Shock (Diff ${sp.choice.stunDiff})** — choose which WIL to use:`,
@@ -4124,8 +5568,8 @@ export async function executeDiscordCombatSequence(opts: {
 }
 
 /**
- * Automatically fire any queued CORPS Combination Maneuvers whose targetSeg equals the
- * session's currentSegment (after end_turn, skip, next, or an action advances into that segment).
+ * Automatically fire any queued CORPS Combination Maneuvers whose targetSeg >= currentSegment
+ * (never misses/strands a queued combo!) and reloads the full PC sheet before executing.
  */
 export async function resolveDuePendingCombos(opts: {
   channelId: string;
@@ -4133,6 +5577,7 @@ export async function resolveDuePendingCombos(opts: {
   linkKey?: string;
 }): Promise<string[]> {
   const summaries: string[] = [];
+  const botToken = (opts.botToken ?? process.env.DISCORD_BOT_TOKEN ?? '').trim();
   for (let guard = 0; guard < 8; guard++) {
     const session = getChannelCombatSession(opts.channelId);
     if (!session || !session.active || session.phase !== 'in_progress') break;
@@ -4142,28 +5587,34 @@ export async function resolveDuePendingCombos(opts: {
         c.status !== 'unconscious' &&
         c.status !== 'fled' &&
         c.pendingCombo &&
-        c.pendingCombo.targetSeg === session.currentSegment
+        c.pendingCombo.targetSeg >= session.currentSegment
     );
     if (!due || !due.pendingCombo) break;
     const pc = due.pendingCombo;
-    // Clear pendingCombo before executing to prevent infinite recursion
+    // Clear pendingCombo and ensure nextActionSegment matches currentSegment before executing
     saveChannelCombatSession(
       opts.channelId,
       {
         ...session,
         combatants: session.combatants.map((c) =>
-          c.id === due.id ? { ...c, pendingCombo: null } : c
+          c.id === due.id
+            ? { ...c, pendingCombo: null, nextActionSegment: session.currentSegment }
+            : c
         ),
       },
       pc.linkKey || opts.linkKey,
       { skipHistory: true }
     );
+    const loadedPc =
+      due.role === 'pc' && due.ownerUid && due.charId
+        ? await loadPcSheetForCombatant(due, botToken)
+        : null;
     const comboReply = await executeDiscordCombatSequence({
       channelId: opts.channelId,
       discordUserId: pc.ownerDiscordId,
-      linkKey: pc.linkKey || opts.linkKey,
-      botToken: opts.botToken,
-      char: null,
+      linkKey: loadedPc?.linkKey || pc.linkKey || opts.linkKey,
+      botToken,
+      char: loadedPc?.char ?? null,
       actions: pc.actions,
       combination: true,
       targetQuery: pc.targetQuery ?? null,
@@ -4183,12 +5634,452 @@ export async function resolveDuePendingCombos(opts: {
       comboReply.embeds && comboReply.embeds[0] && typeof comboReply.embeds[0].description === 'string'
         ? comboReply.embeds[0].description.split('\n\n')[0]
         : comboReply.content || `Combo resolved for **${due.name}**!`;
-    summaries.push(`⚡ **Queued Combo Fired on Seg ${pc.targetSeg} (${due.name}):**\n${desc}`);
+    summaries.push(`⚡ **Queued Combo Fired on Seg ${session.currentSegment} (${due.name}):**\n${desc}`);
   }
   return summaries;
 }
 
-// ── COMPONENT & MODAL HANDLERS (PARTY SCOPE + ATTACK POPUP) ─────────────────
+// ── NEW COMMANDS: /combat stun, /combat shock, /combat defense, END COMBAT TURN (+1s) ──
+
+export function executeDiscordCombatStun(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+  char: SyncedDiscordCharacter | null;
+  damageAfterPain: number;
+  location?: string | null;
+  wilOverride?: number | null;
+  actorNameOverride?: string | null;
+}): DiscordCombatReply {
+  const { channelId, discordUserId, linkKey, char, damageAfterPain, location, wilOverride, actorNameOverride } = opts;
+  const session = getChannelCombatSession(channelId);
+  const target = session?.active
+    ? findMyCombatant(session, discordUserId, char, actorNameOverride)
+    : undefined;
+  const vitals = char ? extractCharVitals(char) : null;
+  const baseWil = Math.max(1, Math.round(wilOverride ?? target?.wilAttr ?? vitals?.wil ?? 5));
+  const locKey = (location || 'torso').trim();
+  const stunCalc = computeCorpsStunDifficulty(damageAfterPain, locKey);
+
+  if (stunCalc.difficulty <= 0) {
+    return {
+      embeds: [
+        {
+          title: `💫 ${target?.name || char?.name || 'Combatant'} — Stun Check`,
+          description: `**${stunCalc.note}** — No Stun check required!`,
+          color: 0x10b981,
+        },
+      ],
+    };
+  }
+
+  const res = resolveStunCheckRoll({
+    effWil: baseWil,
+    baseWil,
+    stunWilMod: 0,
+    stunWilModSource: wilOverride ? 'Manual WIL' : null,
+    stunDiff: stunCalc.difficulty,
+  });
+
+  if ((!res.stunPenalty && !res.koDurationLabel) || !session || !session.active || !target) {
+    return {
+      embeds: [
+        {
+          title: `💫 ${target?.name || char?.name || 'Combatant'} — Stun Check (${locKey})`,
+          description: `${stunCalc.note}\n${res.line}`,
+          color: res.koDurationLabel ? 0x991b1b : res.stunPenalty > 0 ? 0xd97706 : 0x10b981,
+        },
+      ],
+    };
+  }
+
+  pruneInteractiveDrafts();
+  const promptId = crypto.randomBytes(5).toString('hex');
+  stunApplyPrompts.set(promptId, {
+    id: promptId,
+    channelId,
+    ownerDiscordId: discordUserId,
+    linkKey,
+    targetCombatantId: target.id,
+    targetName: target.name,
+    stunPenalty: res.stunPenalty,
+    koDurationLabel: res.koDurationLabel,
+    rollSummary: res.line,
+    createdAt: Date.now(),
+    resolved: false,
+  });
+
+  const buttons: Array<Record<string, unknown>> = res.koDurationLabel
+    ? [
+        {
+          type: 2,
+          style: 4,
+          custom_id: `corps_stun_apply:${promptId}:ko`,
+          label: `💫 Apply KO (${res.koDurationLabel})`,
+        },
+        {
+          type: 2,
+          style: 2,
+          custom_id: `corps_stun_apply:${promptId}:dismiss`,
+          label: 'Dismiss',
+        },
+      ]
+    : [
+        {
+          type: 2,
+          style: 1,
+          custom_id: `corps_stun_apply:${promptId}:next`,
+          label: `⚡ Apply (+${res.stunPenalty}D, Ends Next Round)`,
+        },
+        {
+          type: 2,
+          style: 3,
+          custom_id: `corps_stun_apply:${promptId}:this`,
+          label: `⚡ Apply (+${res.stunPenalty}D, Ends This Round)`,
+        },
+        {
+          type: 2,
+          style: 2,
+          custom_id: `corps_stun_apply:${promptId}:dismiss`,
+          label: 'Dismiss',
+        },
+      ];
+
+  return {
+    embeds: [
+      {
+        title: `💫 ${target.name} — Stun Check (${locKey})`,
+        description: `${stunCalc.note}\n${res.line}\n\nChoose whether to add this Stun/KO to **Second ${session.round}**:`,
+        color: res.koDurationLabel ? 0x991b1b : 0xd97706,
+      },
+    ],
+    components: [{ type: 1, components: buttons }],
+  };
+}
+
+export function executeDiscordCombatShock(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+  char: SyncedDiscordCharacter | null;
+  amount: number;
+  location?: string | null;
+  actorNameOverride?: string | null;
+}): DiscordCombatReply {
+  const { channelId, discordUserId, linkKey, char, amount, location, actorNameOverride } = opts;
+  const session = getChannelCombatSession(channelId);
+  if (!session || !session.active) {
+    return {
+      ephemeral: true,
+      content: 'No active combat in this channel. Start one with `/combat start`!',
+    };
+  }
+  const target = findMyCombatant(session, discordUserId, char, actorNameOverride);
+  if (!target) {
+    return {
+      ephemeral: true,
+      content: 'Could not find your combatant in this encounter. Join with `/corps init` or pass `character:`.',
+    };
+  }
+  const addVal = Math.max(1, Math.min(10, Math.round(Number(amount) || 1)));
+  const acc = accumulateCorpsSeverity(
+    target.turnShockHighest ?? target.turnShockValue ?? 0,
+    target.turnShockHitCount ?? ((target.turnShockValue ?? 0) > 0 ? 1 : 0),
+    addVal,
+    10
+  );
+  const locKey = (location || '').trim();
+  const nextLocImp = locKey ? mergeCombatantLocImp(target.locImp, locKey, addVal) : target.locImp;
+
+  const nextSession: CorpsCombatSession = {
+    ...session,
+    combatants: session.combatants.map((c) =>
+      c.id === target.id
+        ? {
+            ...c,
+            turnShock: true,
+            turnShockHighest: acc.highest,
+            turnShockHitCount: acc.count,
+            turnShockValue: acc.total,
+            locImp: nextLocImp,
+          }
+        : c
+    ),
+    log: [
+      makeLogEntry(
+        session,
+        target.name,
+        `Manual Shock +${acc.delta} → Total ${acc.total}${locKey ? ` (${locKey})` : ''}.`
+      ),
+      ...(session.log || []),
+    ].slice(0, 60),
+  };
+  saveChannelCombatSession(channelId, nextSession, linkKey, {
+    label: `${target.name}: Shock +${acc.delta} → ${acc.total}`,
+  });
+
+  return formatCompactActionReply(
+    nextSession,
+    discordUserId,
+    `⚡ ${target.name} — Turn Shock Applied`,
+    [
+      `⚡ **Shock +${acc.delta} → Total ${acc.total}** *(input ${addVal}${locKey ? ` · ${locKey}` : ''} · highest ${acc.highest}, hits ×${acc.count} · clears next second)*`,
+    ],
+    0xd97706
+  );
+}
+
+export async function executeDiscordCombatDefenseSlash(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+  botToken?: string;
+  char: SyncedDiscordCharacter | null;
+  mode: string;
+  detail?: string | null;
+  count?: number | null;
+  amount?: number | null;
+  limb?: CorpsLimbChoice | null;
+  weapon?: string | null;
+  calledLocation?: string | null;
+  combo?: boolean;
+  endTurn?: boolean;
+  actorNameOverride?: string | null;
+}): Promise<DiscordCombatReply> {
+  const { channelId, discordUserId, linkKey, botToken, char, mode, amount, limb, weapon, calledLocation, combo, endTurn, actorNameOverride } = opts;
+  const m = mode.toLowerCase();
+  const session = getChannelCombatSession(channelId);
+  if (!session || !session.active) {
+    return {
+      ephemeral: true,
+      content: 'No active combat in this channel. Start one with `/combat start`!',
+    };
+  }
+  const actor = findMyCombatant(session, discordUserId, char, actorNameOverride);
+  if (!actor) {
+    return {
+      ephemeral: true,
+      content: 'You are not in this combat yet. Join first with `/corps init`!',
+    };
+  }
+
+  // Variable Dodge / Martial Dodge / Retreat
+  if (m === 'dodge' || m === 'martial_dodge' || m === 'retreat') {
+    const turnBlock = checkCombatantTurnEligibility(session, actor, { allowHeldInterrupt: true });
+    if (turnBlock) return turnBlock;
+    const defMode: CorpsCombatDefenseMode =
+      m === 'martial_dodge' ? 'martial_dodge' : m === 'retreat' ? 'retreat' : 'dodge';
+    const maxDodge =
+      defMode === 'martial_dodge'
+        ? Math.max(computeAglApt(actor.aglAttr), Math.round((actor.dodgeSkill || 0) / 2))
+        : computeAglApt(actor.aglAttr);
+    const chosenAmt =
+      defMode === 'retreat'
+        ? actor.dodgeAllocated ?? 0
+        : typeof amount === 'number' && Number.isFinite(amount)
+          ? Math.max(0, Math.min(maxDodge, Math.round(amount)))
+          : maxDodge;
+    const nextSeg = session.currentSegment - 2 < 0 ? null : session.currentSegment - 2;
+    let nextSession: CorpsCombatSession = {
+      ...session,
+      combatants: sortCorpsCombatants(
+        session.combatants.map((c) =>
+          c.id === actor.id
+            ? {
+                ...c,
+                defenseMode: defMode,
+                dodgeAllocated: chosenAmt,
+                retreatActive: defMode === 'retreat' ? true : c.retreatActive,
+                dodgeCarriedOver: false,
+                lastActionKind: 'dodge' as const,
+                holdingAction: true,
+                actionsTakenThisTurn: c.actionsTakenThisTurn + 1,
+                nextActionSegment: nextSeg,
+              }
+            : c
+        )
+      ),
+      log: [
+        makeLogEntry(
+          session,
+          actor.name,
+          `${defMode.replace('_', ' ')}${defMode !== 'retreat' ? ` (+${chosenAmt})` : ''}`
+        ),
+        ...(session.log || []),
+      ].slice(0, 60),
+    };
+    if (endTurn) {
+      nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    }
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${actor.name}: ${defMode}`,
+    });
+    const after = nextSession.combatants.find((c) => c.id === actor.id)!;
+    const defs = computeCombatantDefenses(after);
+    return formatCompactActionReply(
+      nextSession,
+      discordUserId,
+      `🛡️ ${actor.name} — ${defMode.replace('_', ' ').toUpperCase()}${defMode !== 'retreat' ? ` (+${chosenAmt}/${maxDodge})` : ''}`,
+      [
+        `Active Defense: **${defs.summary}** · Mod Def **${defs.modifiedDef}** · Attack Penalty **−${defs.attackPenaltyFromDefense}** *(carries into next second until AGL Apt segment)*`,
+      ]
+    );
+  }
+
+  // Block / Called Block / Parry / Called Parry with Active Defenses stack!
+  if (m === 'block' || m === 'called_block' || m === 'parry' || m === 'called_parry') {
+    const turnBlock = checkCombatantTurnEligibility(session, actor, {
+      allowHeldInterrupt: true,
+      allowFreeCarryOverBlock: true,
+    });
+    if (turnBlock) return turnBlock;
+    const usedFree = Boolean(actor.freeCarryOverBlock && !combo);
+    const defEntry = buildActiveDefenseEntryForActor({
+      actor,
+      char,
+      kind: m as 'block' | 'called_block' | 'parry' | 'called_parry',
+      weaponQuery: weapon || (m === 'block' || m === 'parry' ? opts.detail : undefined),
+      calledLocation: calledLocation || (m === 'called_block' || m === 'called_parry' ? opts.detail || 'torso' : undefined),
+      limb: limb || undefined,
+      comboPenalty: Boolean(combo),
+      carryOver: usedFree,
+    });
+    const nextSeg = usedFree
+      ? actor.nextActionSegment
+      : session.currentSegment - 2 < 0
+        ? null
+        : session.currentSegment - 2;
+    let nextSession: CorpsCombatSession = {
+      ...session,
+      combatants: sortCorpsCombatants(
+        session.combatants.map((c) => {
+          if (c.id !== actor.id) return c;
+          return syncLegacyDefenseSummary({
+            ...c,
+            activeDefenses: [...(c.activeDefenses || []), defEntry],
+            freeCarryOverBlock: false,
+            holdingAction: true,
+            lastActionKind: 'block' as const,
+            actionsTakenThisTurn: usedFree ? c.actionsTakenThisTurn : c.actionsTakenThisTurn + 1,
+            nextActionSegment: nextSeg,
+          });
+        })
+      ),
+      log: [
+        makeLogEntry(
+          session,
+          actor.name,
+          `${usedFree ? 'Free carry-over ' : ''}${defEntry.label}${defEntry.comboPenalty ? ' (Combo −1)' : ''}`
+        ),
+        ...(session.log || []),
+      ].slice(0, 60),
+    };
+    if (endTurn) {
+      nextSession = autoAdvanceEmptySegmentWithinRound(nextSession);
+    }
+    saveChannelCombatSession(channelId, nextSession, linkKey, {
+      label: `${actor.name}: ${defEntry.label}`,
+    });
+    const after = nextSession.combatants.find((c) => c.id === actor.id)!;
+    const bonusInfo = computeActiveDefenseBonus(defEntry, defEntry.calledLocation);
+    const defs = computeCombatantDefenses(after, defEntry.calledLocation, {
+      selectedDefenseId: defEntry.id,
+    });
+    const defLabel = defEntry.label || defEntry.kind;
+    return formatCompactActionReply(
+      nextSession,
+      discordUserId,
+      `⚔️ ${actor.name} — ${defLabel}`,
+      [
+        `Bonus **+${bonusInfo.bonus}** (${bonusInfo.note}) → Mod Def **${defs.modifiedDef}** · Active Stack: **${(after.activeDefenses || []).filter((d) => !d.used).length}**`,
+      ]
+    );
+  }
+
+  // Fallback to existing command handling for ki, hold, aim, stance, cond
+  const detail = (opts.detail || '').trim();
+  if (m === 'ki') {
+    if (detail.toLowerCase() === 'reset' || detail.toLowerCase() === 'off' || detail === '0') {
+      return executeDiscordCombatCommand({
+        channelId,
+        discordUserId,
+        linkKey,
+        botToken,
+        char,
+        args: 'ki reset',
+        actorNameOverride,
+      });
+    }
+    return executeDiscordCombatSequence({
+      channelId,
+      discordUserId,
+      linkKey,
+      botToken,
+      char,
+      actions: `Gather Ki x${Math.max(1, Math.min(12, opts.count ?? 1))}`,
+      endTurn,
+      skipPopup: true,
+      actorNameOverride,
+    });
+  }
+  return executeDiscordCombatCommand({
+    channelId,
+    discordUserId,
+    linkKey,
+    botToken,
+    char,
+    args: `${m} ${detail}`.trim(),
+    actorNameOverride,
+  });
+}
+
+export async function executeDiscordCombatEndTurnFull(opts: {
+  channelId: string;
+  discordUserId: string;
+  linkKey?: string;
+  botToken?: string;
+}): Promise<DiscordCombatReply> {
+  const { channelId, discordUserId, linkKey, botToken } = opts;
+  const session = getChannelCombatSession(channelId);
+  if (!session || !session.active) {
+    return {
+      ephemeral: true,
+      content: 'No active combat in this channel.',
+    };
+  }
+  if (session.phase === 'awaiting_skills' || session.phase === 'setup') {
+    return {
+      ephemeral: true,
+      content: 'Combat hasn\'t started Second 1 yet! Run `/combat go` first.',
+    };
+  }
+  const prevRound = session.round;
+  const res = endCorpsCombatTurn(session);
+  const nextSession: CorpsCombatSession = {
+    ...res.session,
+    log: [
+      makeLogEntry(
+        res.session,
+        'Combat',
+        `Ended Combat Turn (Second ${prevRound} → Second ${res.session.round}, +1s).`
+      ),
+      ...(res.session.log || []),
+    ].slice(0, 60),
+  };
+  saveChannelCombatSession(channelId, nextSession, linkKey, {
+    label: `End Combat Turn → Sec ${nextSession.round}`,
+  });
+
+  const fired = await resolveDuePendingCombos({ channelId, botToken, linkKey });
+  const latest = getChannelCombatSession(channelId) ?? nextSession;
+  const headline = [
+    `⏭️ **Second ${prevRound} ended → Second ${latest.round} begins!** (+1s · Clock **${formatCombatClock(latest.elapsedSeconds)}**)`,
+    ...(fired.length > 0 ? ['', ...fired] : []),
+  ].join('\n');
+  return formatCombatBoardEmbed(latest, discordUserId, headline);
+}
+
+// ── COMPONENT & MODAL HANDLERS (PARTY SCOPE + ATTACK POPUP + NEW PROMPTS) ───
 
 export async function handleCombatComponentInteraction(opts: {
   channelId: string;
@@ -4198,6 +6089,268 @@ export async function handleCombatComponentInteraction(opts: {
   botToken?: string;
 }): Promise<DiscordCombatReply | null> {
   const { channelId, discordUserId, customId, values, botToken } = opts;
+
+  // 0) End Combat Turn (+1s) Button on Board / Turn Embeds
+  if (customId === 'corps_cbt_end_turn') {
+    const reply = await executeDiscordCombatEndTurnFull({
+      channelId,
+      discordUserId,
+      botToken,
+    });
+    return { ...reply, ephemeral: Boolean(reply.ephemeral), updateMessage: false };
+  }
+
+  // 0b) Hurt-Limb Chooser Buttons: corps_limb_pick:<promptId>:<limb>
+  if (customId.startsWith('corps_limb_pick:')) {
+    const parts = customId.split(':');
+    const promptId = parts[1] || '';
+    const chosenLimb = (parts[2] || 'rArm') as CorpsLimbChoice;
+    const prompt = limbPrompts.get(promptId);
+    if (!prompt || prompt.resolved) {
+      return {
+        ephemeral: true,
+        updateMessage: true,
+        content: 'That limb selection expired.',
+        embeds: [],
+        components: [],
+      };
+    }
+    if (prompt.ownerDiscordId !== discordUserId) {
+      return {
+        ephemeral: true,
+        content: 'Only the character performing this action can pick the limb.',
+      };
+    }
+    prompt.resolved = true;
+    limbPrompts.delete(promptId);
+
+    const res = await executeDiscordCombatSequence({
+      channelId: prompt.channelId || channelId,
+      discordUserId,
+      linkKey: prompt.linkKey,
+      botToken,
+      char: prompt.attackerChar,
+      ...prompt.sequenceOpts,
+      limbChoice: chosenLimb,
+      skipPopup: true,
+    });
+    if (res.ephemeral) return res;
+    const fired = await resolveDuePendingCombos({
+      channelId: prompt.channelId || channelId,
+      botToken,
+      linkKey: prompt.linkKey,
+    });
+    return {
+      ...res,
+      content:
+        fired.length > 0
+          ? `${res.content ? `${res.content}\n\n` : ''}${fired.join('\n\n')}`.slice(0, 1950)
+          : res.content,
+      ephemeral: false,
+      updateMessage: false,
+    };
+  }
+
+  // 0c) Defender Block / Parry Picker Buttons: corps_def_pick:<promptId>:<defenseId|__none__>
+  if (customId.startsWith('corps_def_pick:')) {
+    const parts = customId.split(':');
+    const promptId = parts[1] || '';
+    const defId = parts.slice(2).join(':') || '__none__';
+    const prompt = defensePickPrompts.get(promptId);
+    if (!prompt || prompt.resolved) {
+      return {
+        ephemeral: true,
+        updateMessage: true,
+        content: 'That Block/Parry prompt was already resolved or expired.',
+        components: [],
+      };
+    }
+    const session = getChannelCombatSession(prompt.channelId || channelId);
+    const isGm = Boolean(session?.gmUid && session.gmUid === discordUserId);
+    const allowed =
+      isGm ||
+      !prompt.defenderOwnerUid ||
+      prompt.defenderOwnerUid === discordUserId ||
+      prompt.attackerDiscordId === discordUserId;
+    if (!allowed) {
+      return {
+        ephemeral: true,
+        content: `Only **${prompt.defenderName}**'s player or the GM can choose their defense.`,
+      };
+    }
+    prompt.resolved = true;
+    defensePickPrompts.delete(promptId);
+
+    const res = await executeDiscordCombatSequence({
+      channelId: prompt.channelId || channelId,
+      discordUserId: prompt.attackerDiscordId,
+      linkKey: prompt.linkKey,
+      botToken,
+      char: prompt.attackerChar,
+      ...prompt.sequenceOpts,
+      selectedDefenseId: defId,
+      skipPopup: true,
+    });
+    if (res.ephemeral) return res;
+    const fired = await resolveDuePendingCombos({
+      channelId: prompt.channelId || channelId,
+      botToken,
+      linkKey: prompt.linkKey,
+    });
+    return {
+      ...res,
+      content:
+        fired.length > 0
+          ? `${res.content ? `${res.content}\n\n` : ''}${fired.join('\n\n')}`.slice(0, 1950)
+          : res.content,
+      ephemeral: false,
+      updateMessage: false,
+    };
+  }
+
+  // 0d) Marginal Auto-Hit Risk Roll Buttons: corps_risk_roll:<promptId>:<accept|risk>
+  if (customId.startsWith('corps_risk_roll:')) {
+    const parts = customId.split(':');
+    const promptId = parts[1] || '';
+    const choice = parts[2] === 'risk' ? 'risk' : 'accept';
+    const prompt = riskRollPrompts.get(promptId);
+    if (!prompt || prompt.resolved) {
+      return {
+        ephemeral: true,
+        updateMessage: true,
+        content: 'That Risk Roll prompt expired.',
+        embeds: [],
+        components: [],
+      };
+    }
+    if (prompt.ownerDiscordId !== discordUserId) {
+      return {
+        ephemeral: true,
+        content: 'Only the attacker can choose whether to accept or risk a 1d10 roll.',
+      };
+    }
+    prompt.resolved = true;
+    riskRollPrompts.delete(promptId);
+
+    const res = await executeDiscordCombatSequence({
+      channelId: prompt.channelId || channelId,
+      discordUserId,
+      linkKey: prompt.linkKey,
+      botToken,
+      char: prompt.attackerChar,
+      ...prompt.sequenceOpts,
+      riskDecision: choice,
+      skipPopup: true,
+    });
+    const fired = await resolveDuePendingCombos({
+      channelId: prompt.channelId || channelId,
+      botToken,
+      linkKey: prompt.linkKey,
+    });
+    return {
+      ...res,
+      content:
+        fired.length > 0
+          ? `${res.content ? `${res.content}\n\n` : ''}${fired.join('\n\n')}`.slice(0, 1950)
+          : res.content,
+      ephemeral: false,
+      updateMessage: false,
+    };
+  }
+
+  // 0e) Manual Stun Duration Apply Buttons: corps_stun_apply:<promptId>:<next|this|ko|dismiss>
+  if (customId.startsWith('corps_stun_apply:')) {
+    const parts = customId.split(':');
+    const promptId = parts[1] || '';
+    const decision = parts[2] || 'dismiss';
+    const prompt = stunApplyPrompts.get(promptId);
+    if (!prompt || prompt.resolved) {
+      return {
+        ephemeral: true,
+        updateMessage: true,
+        content: 'That Stun prompt was already handled or expired.',
+        components: [],
+      };
+    }
+    prompt.resolved = true;
+    stunApplyPrompts.delete(promptId);
+
+    if (decision === 'dismiss') {
+      return {
+        ephemeral: false,
+        updateMessage: true,
+        embeds: [
+          {
+            title: `💫 ${prompt.targetName} — Stun Roll (Not Added)`,
+            description: `${prompt.rollSummary}\n*(Dismissed — combat state unchanged.)*`,
+            color: 0x64748b,
+          },
+        ],
+        components: [],
+      };
+    }
+
+    const session = getChannelCombatSession(prompt.channelId || channelId);
+    if (!session || !session.active) {
+      return {
+        ephemeral: true,
+        updateMessage: true,
+        content: 'Combat is no longer active in this channel.',
+        components: [],
+      };
+    }
+
+    const isKo = decision === 'ko' || Boolean(prompt.koDurationLabel);
+    const endsNext = decision === 'next';
+    const durationSec = endsNext ? 2 : 1;
+    const condLabel = isKo
+      ? `Knocked Out (${prompt.koDurationLabel})`
+      : `Stunned (+${prompt.stunPenalty}D, ${endsNext ? 'ends next round' : 'ends this round'})`;
+
+    const nextSession: CorpsCombatSession = {
+      ...session,
+      combatants: session.combatants.map((c) => {
+        if (c.id !== prompt.targetCombatantId) return c;
+        const nextConds: CorpsCombatCondition[] = [
+          ...(c.conditions || []).filter((cd) => cd.kind !== 'stunned' && cd.kind !== 'unconscious'),
+          {
+            id: `stun_${Date.now().toString(36)}`,
+            kind: isKo ? 'unconscious' : 'stunned',
+            label: condLabel,
+            penalty: isKo ? 0 : prompt.stunPenalty,
+            remainingSec: isKo ? null : durationSec,
+            note: isKo ? `KO ${prompt.koDurationLabel}` : `+${prompt.stunPenalty} Diff to all actions`,
+          },
+        ];
+        return {
+          ...c,
+          status: isKo ? 'unconscious' : 'stunned',
+          nextActionSegment: isKo ? null : c.nextActionSegment,
+          conditions: nextConds,
+        };
+      }),
+      log: [
+        makeLogEntry(session, prompt.targetName, `Applied ${condLabel}.`),
+        ...(session.log || []),
+      ].slice(0, 60),
+    };
+    saveChannelCombatSession(prompt.channelId || channelId, nextSession, prompt.linkKey, {
+      label: `${prompt.targetName}: ${condLabel}`,
+    });
+
+    return {
+      ephemeral: false,
+      updateMessage: true,
+      embeds: [
+        {
+          title: `💫 ${prompt.targetName} — ${isKo ? 'KO Applied' : 'Stun Applied'}`,
+          description: `${prompt.rollSummary}\n✅ Applied **${condLabel}** to **Second ${nextSession.round}**.`,
+          color: isKo ? 0x991b1b : 0xd97706,
+        },
+      ],
+      components: [],
+    };
+  }
 
   // 1c) Stun / Shock WIL Choice Buttons: corps_stun_wil:<promptId>:<optionIdx>
   if (customId.startsWith('corps_stun_wil:')) {
@@ -4328,7 +6481,6 @@ export async function handleCombatComponentInteraction(opts: {
       fightMode: prompt.fightMode,
       botToken,
     });
-    // Return public message if fallback embed; ephemeral confirmation if live board was already posted & pinned
     return {
       ...reply,
       ephemeral: scopeKind === 'private' || Boolean(reply.ephemeral),
@@ -4470,7 +6622,6 @@ export async function handleCombatComponentInteraction(opts: {
     }
 
     if (op === 'mod') {
-      // Open Discord Modal (type 9) for custom hit-loc roll modifier, custom extra diff, and misc diff
       return {
         modal: {
           custom_id: `corps_atk_modal:${draft.id}`,
@@ -4480,7 +6631,7 @@ export async function handleCombatComponentInteraction(opts: {
               type: 1,
               components: [
                 {
-                  type: 4, // TEXT_INPUT
+                  type: 4,
                   custom_id: 'hit_mod',
                   label: 'Hit Location 1d10 Mod (e.g. -1, 0, +1)',
                   style: 1,
@@ -4515,12 +6666,12 @@ export async function handleCombatComponentInteraction(opts: {
                 {
                   type: 4,
                   custom_id: 'misc_diff',
-                  label: 'Misc Difficulty Mod (e.g. -1, +2)',
+                  label: 'Custom / Misc Difficulty Mod (e.g. -1, +2)',
                   style: 1,
                   required: false,
                   max_length: 6,
                   value: String(draft.miscDiff || 0),
-                  placeholder: '0',
+                  placeholder: '0 (reach, movement, range, etc.)',
                 },
               ],
             },
@@ -4547,8 +6698,15 @@ export async function handleCombatComponentInteraction(opts: {
         hitModOverride: draft.hitModOverride,
         miscDiff: draft.miscDiff,
         endTurn: draft.endTurn,
+        skillOverride: draft.skillOverride,
+        attackModus: draft.attackModus,
+        limbChoice: draft.limbChoice,
+        fightMode: draft.fightMode,
         skipPopup: true,
       });
+      if (result.ephemeral) {
+        return result;
+      }
       const fired = await resolveDuePendingCombos({
         channelId: draft.channelId || channelId,
         botToken,
@@ -4686,6 +6844,47 @@ export async function executeDiscordCombatCommand(opts: {
       char,
       actorNameOverride,
       forSecond,
+    });
+  }
+
+  if (sub === 'end_round' || sub === 'end_second' || sub === 'next_second') {
+    return executeDiscordCombatEndTurnFull({
+      channelId,
+      discordUserId,
+      linkKey,
+      botToken,
+    });
+  }
+
+  if (sub === 'stun') {
+    const tokens = rest.split(/\s+/).filter(Boolean);
+    const dmg = parseInt(tokens[0] || '0', 10);
+    const loc = tokens[1] || 'torso';
+    const wilOv = tokens[2] ? parseInt(tokens[2], 10) : null;
+    return executeDiscordCombatStun({
+      channelId,
+      discordUserId,
+      linkKey,
+      char,
+      damageAfterPain: Number.isFinite(dmg) ? dmg : 0,
+      location: loc,
+      wilOverride: wilOv && Number.isFinite(wilOv) ? wilOv : null,
+      actorNameOverride,
+    });
+  }
+
+  if (sub === 'shock') {
+    const tokens = rest.split(/\s+/).filter(Boolean);
+    const amt = parseInt(tokens[0] || '1', 10);
+    const loc = tokens[1] || null;
+    return executeDiscordCombatShock({
+      channelId,
+      discordUserId,
+      linkKey,
+      char,
+      amount: Number.isFinite(amt) ? amt : 1,
+      location: loc,
+      actorNameOverride,
     });
   }
 

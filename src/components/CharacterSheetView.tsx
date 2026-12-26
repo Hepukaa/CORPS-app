@@ -91,6 +91,7 @@ import {
   HitLocationDamage,
   PresencePrivacy,
   SurvivalTrackerState,
+  CorpsWeatherState,
   TRAIT_MOD_TARGET_META,
   TraitCostMod,
   TraitModTarget,
@@ -798,6 +799,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [dealAmmo, setDealAmmo] = useState<'normal' | 'ap' | 'hp'>('normal');
   const [dealRecentLog, setDealRecentLog] = useState<string[]>([]);
   const [survivalOpen, setSurvivalOpen] = useState(false);
+  const [weatherOpen, setWeatherOpen] = useState(false);
 
   const libraryPowerBuilds = useMemo(
     () => allBuilds.filter((b) => b.category === 'power'),
@@ -1990,7 +1992,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const corpsLtHltModCapped =
     corpsHltMod > 0 ? Math.min(corpsHltMod, largestSingleLethalImp) : corpsHltMod;
   const corpsLtBonusIsCapped = corpsHltMod > 0 && corpsHltMod > largestSingleLethalImp;
-  const corpsBaseRecHlt = Math.round(derived.currentHlt);
+  const corpsBaseRecHlt = Math.round(derived.recoveryHlt);
   const corpsEffRecHltExRaw = corpsBaseRecHlt + corpsHltMod;
   const corpsEffRecHltEx = Math.max(1, corpsEffRecHltExRaw);
   const corpsEffRecHltNlRaw = corpsBaseRecHlt + corpsHltMod;
@@ -2679,7 +2681,23 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   // Traits handlers
   const addAdvDisad = (preset?: CorpsTraitPreset) => {
     const item: CharAdvDisad = preset
-      ? { id: makeSafeId('ad'), name: preset.name, ap: preset.defaultAp, sp: preset.defaultSp, note: '' }
+      ? {
+          id: makeSafeId('ad'),
+          name: preset.name,
+          ap: preset.defaultAp,
+          sp: preset.defaultSp,
+          note: '',
+          ...(preset.defaultMods && preset.defaultMods.length > 0
+            ? {
+                modifiers: preset.defaultMods.map((m) => ({
+                  id: makeSafeId('tm'),
+                  target: m.target,
+                  delta: m.value,
+                  note: m.note || '',
+                })),
+              }
+            : {}),
+        }
       : { id: makeSafeId('ad'), name: '', ap: 0, sp: 0, note: '' };
     setCharacter((prev) => ({
       ...prev,
@@ -4896,6 +4914,43 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     onChange={(e) => upd('occupation', e.target.value)}
                     className="w-full bg-transparent text-[var(--ink-main)] text-xs focus:outline-none"
                   />
+                )}
+              </label>
+
+              <label
+                className={`min-w-0 px-2 py-1 ${isLocked ? '' : 'border border-[var(--border-line)] bg-[var(--bg-well)]'}`}
+                title={
+                  derived.ambidexterityOffset > 0
+                    ? `Ambidexterity active (−${derived.ambidexterityOffset} off-hand Diff / STR penalty, CORPS p. 24)`
+                    : 'Optional Handedness (CORPS pp. 42, 60, 65: Off-hand weapon +2 Diff, unarmed/block +1 Diff; offset by 5 AP Physical Ad: Ambidexterity)'
+                }
+              >
+                <span className="text-[11px] font-semibold uppercase text-[var(--ink-muted)] flex items-center justify-between gap-1">
+                  <span>Handedness</span>
+                  {derived.ambidexterityOffset > 0 && (
+                    <span className="text-[9.5px] font-mono-num text-[var(--accent)] normal-case">
+                      Ambi +{derived.ambidexterityOffset}
+                    </span>
+                  )}
+                </span>
+                {isLocked ? (
+                  <div className="text-[var(--ink-main)] text-xs truncate">
+                    {character.handedness === 'right'
+                      ? 'Right-Handed'
+                      : character.handedness === 'left'
+                        ? 'Left-Handed'
+                        : '—'}
+                  </div>
+                ) : (
+                  <select
+                    value={character.handedness || ''}
+                    onChange={(e) => upd('handedness', e.target.value as 'right' | 'left' | '')}
+                    className="w-full bg-transparent text-[var(--ink-main)] text-xs focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Unspecified (Optional)</option>
+                    <option value="right">Right-Handed</option>
+                    <option value="left">Left-Handed</option>
+                  </select>
                 )}
               </label>
 
@@ -9253,23 +9308,231 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             Rem {derived.exertionRemaining}/{derived.exertionMax}
                           </span>
                           <span
-                            className="text-right font-mono-num font-bold text-[10.5px] whitespace-nowrap"
-                            title={`Current effective HLT remaining (CORPS p. 82)${
-                              derived.exertionBaseHlt !== derived.effectiveAttrs.HLT
-                                ? ` · Exertion HLT ${derived.exertionBaseHlt}`
-                                : ''
+                            className={`text-right font-mono-num font-bold text-[10.5px] whitespace-nowrap ${
+                              derived.exertionKoRemaining <= 0 ? 'text-[var(--danger)]' : ''
                             }`}
+                            title={[
+                              `Exertion HLT (KO at 0): ${derived.exertionKoRemaining}/${derived.exertionBaseHlt} (CORPS p. 82)`,
+                              `Baseline HLT (Bleed Death): ${derived.currentHlt}/${derived.effectiveAttrs.HLT}`,
+                              `Recovery HLT (Healing): ${derived.recoveryHlt}`,
+                            ].join(' · ')}
                           >
-                            HLT {derived.currentHlt}/{derived.effectiveAttrs.HLT}
-                            {derived.exertionPenalty > 0 && (
+                            {derived.exertionBaseHlt !== derived.effectiveAttrs.HLT ? 'Ex HLT' : 'HLT'}{' '}
+                            {derived.exertionKoRemaining}/{derived.exertionBaseHlt}
+                            {derived.exertionKoRemaining <= 0 ? (
+                              <span className="ml-1 text-[var(--danger)]">KO</span>
+                            ) : derived.exertionPenalty > 0 ? (
                               <span className="text-[var(--danger)] ml-1">−{derived.exertionPenalty}</span>
-                            )}
+                            ) : null}
                           </span>
                         </div>
                       );
                     })()}
                     </div>
                   </div>
+                    {/* Weather & Thermal Exposure (CORPS p. 83) synced with Worn Armor BT & Winter Gear */}
+                    {(() => {
+                      const wx = derived.weatherExposure;
+                      const wState: CorpsWeatherState = {
+                        ambientC: character.weatherState?.ambientC ?? 22,
+                        medium: character.weatherState?.medium ?? 'air',
+                        windMs: character.weatherState?.windMs ?? 0,
+                        wet: Boolean(character.weatherState?.wet),
+                        humid: Boolean(character.weatherState?.humid),
+                        winterClothing:
+                          character.weatherState?.winterClothing !== undefined
+                            ? Boolean(character.weatherState.winterClothing)
+                            : derived.wornCoverage.winterCoverageTier !== 'none',
+                        winterTl: character.weatherState?.winterTl ?? (character.campaignTl ?? 10),
+                        winterBt: character.weatherState?.winterBt ?? Math.max(1, derived.wornCoverage.winterBt || 1),
+                        winterCoverage:
+                          character.weatherState?.winterCoverage ??
+                          (derived.wornCoverage.winterCoverageTier !== 'none'
+                            ? derived.wornCoverage.winterCoverageTier
+                            : 'full'),
+                        clothingWarmthC: character.weatherState?.clothingWarmthC ?? 0,
+                        climateControlC: character.weatherState?.climateControlC ?? 0,
+                        sealedSuit: Boolean(character.weatherState?.sealedSuit),
+                        waterInsulated: Boolean(character.weatherState?.waterInsulated),
+                        useFahrenheit: Boolean(character.weatherState?.useFahrenheit),
+                      };
+                      const patchWx = (patch: Partial<CorpsWeatherState>) =>
+                        upd('weatherState', { ...wState, ...patch });
+                      const wxActive = wx.tempExertionMod > 0 || wx.zone !== 'comfortable' || wState.medium === 'water';
+                      const dispAmbient = wState.useFahrenheit
+                        ? Math.round((wState.ambientC * 9) / 5 + 32)
+                        : wState.ambientC;
+                      return (
+                        <div className="border-t border-[var(--border-line)] bg-[var(--bg-surface)]">
+                          <button
+                            type="button"
+                            onClick={() => setWeatherOpen((v) => !v)}
+                            className="w-full px-2 py-1 flex items-center justify-between gap-2 text-[11px] hover:bg-[var(--bg-well)] cursor-pointer"
+                            title="CORPS p. 83 Weather & Thermal Exposure — factors windchill, water immersion, humidity, armor B.T., and winter gear into Exertion"
+                          >
+                            <span className="flex items-center gap-1 font-semibold text-[var(--ink-main)]">
+                              {weatherOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                              <span>Weather & Thermal (p. 83)</span>
+                            </span>
+                            <span
+                              className={`font-mono-num text-[10.5px] font-semibold truncate ${
+                                wx.tempExertionMod > 0
+                                  ? 'text-[var(--danger)]'
+                                  : wxActive
+                                    ? 'text-[var(--accent)]'
+                                    : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              Felt {wState.useFahrenheit ? `${wx.feltF}°F` : `${wx.feltC}°C`}
+                              {wx.tempExertionMod > 0
+                                ? ` · +${wx.tempExertionMod} Ex`
+                                : wx.zone !== 'comfortable'
+                                  ? ` · ${wx.zone === 'cold' ? 'Cool (Lvl 1)' : 'Warm'}`
+                                  : ' · Normal'}
+                            </span>
+                          </button>
+                          {weatherOpen && (
+                            <div className="px-2 pb-2 pt-1.5 border-t border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5 text-[11px]">
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <label className="block">
+                                  <span className="text-[10px] text-[var(--ink-muted)] uppercase block">
+                                    Temp ({wState.useFahrenheit ? '°F' : '°C'})
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <BufferedNumInput
+                                      value={dispAmbient}
+                                      fallback={wState.useFahrenheit ? 72 : 22}
+                                      locked={isLocked}
+                                      onChange={(v) =>
+                                        patchWx({
+                                          ambientC: wState.useFahrenheit
+                                            ? Math.round((((v - 32) * 5) / 9) * 10) / 10
+                                            : v,
+                                        })
+                                      }
+                                      className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => patchWx({ useFahrenheit: !wState.useFahrenheit })}
+                                      className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px] font-mono-num cursor-pointer"
+                                      title="Toggle °C / °F"
+                                    >
+                                      {wState.useFahrenheit ? '°F' : '°C'}
+                                    </button>
+                                  </div>
+                                </label>
+                                <label className="block">
+                                  <span className="text-[10px] text-[var(--ink-muted)] uppercase block">Medium</span>
+                                  <select
+                                    value={wState.medium}
+                                    disabled={isLocked}
+                                    onChange={(e) => patchWx({ medium: e.target.value as 'air' | 'water' })}
+                                    className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
+                                  >
+                                    <option value="air">Air</option>
+                                    <option value="water">Water</option>
+                                  </select>
+                                </label>
+                                <label className="block">
+                                  <span className="text-[10px] text-[var(--ink-muted)] uppercase block">Wind (m/s)</span>
+                                  <BufferedNumInput
+                                    value={wState.windMs}
+                                    min={0}
+                                    max={50}
+                                    fallback={0}
+                                    locked={isLocked}
+                                    onChange={(v) => patchWx({ windMs: v })}
+                                    className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                  />
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]">
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={wState.wet}
+                                    disabled={isLocked}
+                                    onChange={(e) => patchWx({ wet: e.target.checked })}
+                                  />
+                                  <span>Wet (3× windchill)</span>
+                                </label>
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={wState.humid}
+                                    disabled={isLocked}
+                                    onChange={(e) => patchWx({ humid: e.target.checked })}
+                                  />
+                                  <span>Humid (+1 Ex ≥16°C)</span>
+                                </label>
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(wState.winterClothing)}
+                                    disabled={isLocked}
+                                    onChange={(e) => patchWx({ winterClothing: e.target.checked })}
+                                  />
+                                  <span>Winter Gear (TL {wState.winterTl})</span>
+                                </label>
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(wState.sealedSuit)}
+                                    disabled={isLocked}
+                                    onChange={(e) => patchWx({ sealedSuit: e.target.checked })}
+                                  />
+                                  <span>Sealed Suit</span>
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <label className="block">
+                                  <span className="text-[10px] text-[var(--ink-muted)] uppercase block">Winter TL</span>
+                                  <BufferedNumInput
+                                    value={wState.winterTl ?? 10}
+                                    min={1}
+                                    max={20}
+                                    fallback={10}
+                                    locked={isLocked}
+                                    onChange={(v) => patchWx({ winterTl: v })}
+                                    className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="text-[10px] text-[var(--ink-muted)] uppercase block">Climate ±°C</span>
+                                  <BufferedNumInput
+                                    value={wState.climateControlC ?? 0}
+                                    min={0}
+                                    max={100}
+                                    fallback={0}
+                                    locked={isLocked}
+                                    onChange={(v) => patchWx({ climateControlC: v })}
+                                    className="w-full px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-[11px]"
+                                  />
+                                </label>
+                                <div className="flex flex-col justify-end">
+                                  <button
+                                    type="button"
+                                    disabled={isLocked || wx.tempExertionMod <= 0}
+                                    onClick={() => upd('exertionUsed', Math.max(0, (character.exertionUsed || 0) + wx.tempExertionMod))}
+                                    className="px-1.5 py-0.5 border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold text-[10.5px] disabled:opacity-40 cursor-pointer"
+                                    title="Add 1 exertion interval (+tempExertionMod) to Exertion Used"
+                                  >
+                                    +{wx.tempExertionMod} Ex Tick
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="px-1.5 py-1 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10.5px] font-mono-num flex flex-wrap items-center justify-between gap-1">
+                                <span className="text-[var(--ink-main)]">{wx.condition}</span>
+                                <span className="text-[var(--ink-muted)]">
+                                  Armor +{wx.armorWarmthC}°C · Winter +{wx.winterBonusC}°C · Wind {wx.windChillC}°C
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {/* Survival Deprivation Tracker (CORPS Basic pp. 93-94: Hunger, Thirst & Sleep) */}
                     {(() => {
                       const surv = derived.survivalSummary;

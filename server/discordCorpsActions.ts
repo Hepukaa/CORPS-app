@@ -9,6 +9,10 @@ import {
   type CoreHitLocKey,
   type CorpsCoreItem,
 } from '../src/data/corpsCoreItemsData.ts';
+import {
+  accumulateCorpsSeverity,
+  computeCorpsStunDifficulty,
+} from '../src/engine/corpsCombatEngine.ts';
 
 export type CorpsHitLocKey = CoreHitLocKey;
 export type CorpsEquipSlot = CoreEquipSlot;
@@ -40,6 +44,8 @@ interface HitLocDamageState {
   maxLt?: number;
   maxLethalImp?: number;
   turnShock?: number;
+  turnShockHighest?: number;
+  turnShockHitCount?: number;
   ltHealProgress?: number;
   brokenBone?: boolean;
   manualArmor?: number;
@@ -214,6 +220,8 @@ export interface DiscordDamageMeta {
   lethalTaken: number;
   nlEffective: number;
   nlTurnShock?: number;
+  nlTurnShockDelta?: number;
+  nlTurnShockTotal?: number;
   hitLastingImp: number;
   hitTurnImp: number;
   totalImp: number;
@@ -1563,6 +1571,10 @@ export interface DamageRollOverrides {
   };
   /** CORPS v1.0 p. 40 Graze: checks armor against full DV, then deals 1 point of damage if armor is penetrated */
   isGraze?: boolean;
+  /** CORPS v1.0 p. 40 Half Hit (margin 1): checks armor against full DV, then halves penetrating damage (ceil) */
+  isHalfHit?: boolean;
+  /** CORPS v1.0 p. 47 Thrusting / puncturing attack: -1 Impairment modifier on hits */
+  isThrusting?: boolean;
 }
 
 export function executeDiscordCorpsDamage(
@@ -1610,8 +1622,16 @@ export function executeDiscordCorpsDamage(
   let rawLethal = 0;
   let rawNonLethal = 0;
   const rawAfterSoak = Math.max(0, parsed.dv - effSoak);
-  // CORPS v1.0 p. 40: Grazing hit does 1 point of damage, if armor is penetrated
-  const afterSoak = overrides?.isGraze ? (rawAfterSoak > 0 ? 1 : 0) : rawAfterSoak;
+  // CORPS v1.0 p. 40: Grazing hit does 1 pt if armor penetrated; Half Hit halves penetrating DV (ceil) AFTER armor soak
+  const afterSoak = overrides?.isGraze
+    ? rawAfterSoak > 0
+      ? 1
+      : 0
+    : overrides?.isHalfHit
+      ? rawAfterSoak > 0
+        ? Math.ceil(rawAfterSoak / 2)
+        : 0
+      : rawAfterSoak;
   // CORPS p. 62 Increased Damage: extra damage cannot exceed the DV that penetrated armor!
   const extraReq = overrides?.isGraze ? 0 : Math.max(0, Math.round(Number(overrides?.extraDamage?.amount) || 0));
   const extraApplied = Math.min(extraReq, afterSoak);
@@ -1657,7 +1677,9 @@ export function executeDiscordCorpsDamage(
   const nlEffective = Math.max(0, nlRaw - painIgnored);
 
   // Attack-type Impairment & Eventually Fatal modifiers (p. 47)
-  const atkImpMod = parsed.special === 'ap' ? -2 : parsed.special === 'hp' ? 1 : 0;
+  const atkImpMod =
+    (parsed.special === 'ap' ? -2 : parsed.special === 'hp' ? 1 : 0) +
+    (overrides?.isThrusting ? -1 : 0);
   const atkEfMod = parsed.special === 'ap' ? -1 : parsed.special === 'hp' ? 1 : 0;
 
   // Impairment Formula (CORPS Basic p. 47 & Sample Combat p. 68):
@@ -1754,7 +1776,26 @@ export function executeDiscordCorpsDamage(
   }
 
   const nextImp = Math.min(10, nextLethalImp + nextNl);
-  const nextTurnShock = Math.min(10, Math.max(Math.max(0, safeParseNum(prevLoc.turnShock, 0)), nlTurnShock));
+  // CORPS p. 50 / Expansion p. 14: Multiple shock/impairment hits accumulate as highest + (count - 1)
+  const prevShockHighest = Math.max(
+    0,
+    safeParseNum(prevLoc.turnShockHighest, safeParseNum(prevLoc.turnShock, 0)),
+  );
+  const prevShockCount = Math.max(
+    prevShockHighest > 0 ? 1 : 0,
+    safeParseNum(prevLoc.turnShockHitCount, prevShockHighest > 0 ? 1 : 0),
+  );
+  const shockAcc =
+    nlTurnShock > 0
+      ? accumulateCorpsSeverity(prevShockHighest, prevShockCount, nlTurnShock, 10)
+      : {
+          highest: prevShockHighest,
+          count: prevShockCount,
+          total: Math.min(10, Math.max(0, safeParseNum(prevLoc.turnShock, 0))),
+          delta: 0,
+        };
+  const nextTurnShock = shockAcc.total;
+  const nlTurnShockDelta = shockAcc.delta;
   const freshlyBroken =
     parsed.loc !== 'head' && parsed.loc !== 'wholeBody' && prevLt <= 5 && nextLt > 5;
 
@@ -1769,6 +1810,8 @@ export function executeDiscordCorpsDamage(
     maxLt: nextMaxLt,
     maxLethalImp: nextMaxLethalImp,
     turnShock: nextTurnShock,
+    turnShockHighest: shockAcc.highest,
+    turnShockHitCount: shockAcc.count,
     imp: nextImp,
     exactImp: true,
     ...(freshlyBroken ? { brokenBone: true } : {}),
@@ -1880,10 +1923,15 @@ export function executeDiscordCorpsDamage(
   let pendingStunChoice: PendingStunChoice | undefined;
   const largestDamage = Math.max(lethalTaken, nlEffective);
   if (largestDamage > 0) {
-    const koLocMod = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 1 : isLimb ? -1 : 0;
-    const koStunCap = parsed.loc === 'head' || parsed.calledShot === 'groin' ? 12 : isLimb ? 8 : 10;
+    const stunLocKey = parsed.calledShot === 'groin' ? 'groin' : parsed.loc;
+    const baseStun = computeCorpsStunDifficulty(largestDamage, stunLocKey);
+    const koLocMod = baseStun.locMod;
+    const koStunCap = baseStun.cap || 10;
     const koAtkMod = lethalTaken >= nlEffective && lethalTaken > 0 ? atkEfMod : 0;
-    const stunDiff = Math.min(koStunCap, 2 * Math.max(0, largestDamage + koLocMod + koAtkMod));
+    const stunDiff =
+      koAtkMod !== 0
+        ? Math.min(koStunCap, 2 * Math.max(0, largestDamage + koLocMod + koAtkMod))
+        : baseStun.difficulty;
     if (stunDiff > 0) {
       const wilCandidates = extractWilStunCandidates(state);
       if (overrides?.stunWilOverride) {
@@ -1995,6 +2043,8 @@ export function executeDiscordCorpsDamage(
       lethalTaken,
       nlEffective,
       nlTurnShock,
+      nlTurnShockDelta,
+      nlTurnShockTotal: nextTurnShock,
       hitLastingImp,
       hitTurnImp,
       totalImp: vitals.totalImp,

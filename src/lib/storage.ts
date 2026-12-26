@@ -7888,7 +7888,7 @@ function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<strin
   const status: CorpsCombatStatus = validStatuses.includes(norm.status) ? norm.status : 'active';
   const validStances: CorpsCombatStance[] = ['standing', 'kneeling', 'prone', 'running'];
   const stance: CorpsCombatStance = validStances.includes(norm.stance) ? norm.stance : 'standing';
-  const validArcs: CorpsCombatArc[] = ['front', 'side', 'side_right_longarm', 'rear'];
+  const validArcs: CorpsCombatArc[] = ['front', 'side', 'side_right_longarm', 'side_left_longarm', 'rear'];
   const arc: CorpsCombatArc = validArcs.includes(norm.arc) ? norm.arc : 'front';
   const validDefs: CorpsCombatDefenseMode[] = ['none', 'dodge', 'martial_dodge', 'retreat'];
   const defenseMode: CorpsCombatDefenseMode = validDefs.includes(norm.defenseMode) ? norm.defenseMode : 'none';
@@ -7907,14 +7907,54 @@ function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<strin
     note: clampStr(cond.note || '', 120),
   }));
 
-  const cleanSkills = (Array.isArray(norm.availableSkills) ? norm.availableSkills : []).slice(0, 24).map((sk) => ({
+  const cleanSkills = (Array.isArray(norm.availableSkills) ? norm.availableSkills : []).slice(0, 64).map((sk) => ({
     name: clampStr(sk.name || 'Skill', 64),
     level: Math.max(-10, Math.min(50, Math.round(Number(sk.level) || 0))),
     attr: clampStr(sk.attr || '', 12),
+    tier: sk.tier || 'primary',
+    parentSkill: clampStr(sk.parentSkill || '', 64),
     weaponName: clampStr(sk.weaponName || '', 64),
     weaponInitMod: Math.max(-20, Math.min(20, Math.round(Number(sk.weaponInitMod) || 0))),
+    weaponSkillMod: Math.max(-10, Math.min(10, Math.round(Number(sk.weaponSkillMod) || 0))),
+    weaponAv: Math.max(0, Math.min(50, Math.round(Number(sk.weaponAv) || 0))),
+    twoHandedCapable: Boolean(sk.twoHandedCapable),
+    isUntrainedAptitude: Boolean(sk.isUntrainedAptitude),
     dvSummary: clampStr(sk.dvSummary || '', 40),
   }));
+
+  const cleanActiveDefenses = (Array.isArray(norm.activeDefenses) ? norm.activeDefenses : []).slice(0, 12).map((d) => ({
+    id: clampStr(d.id || makeSafeId('def'), 48),
+    kind: d.kind === 'parry' || d.kind === 'called_block' ? d.kind : 'block',
+    skillName: clampStr(d.skillName || 'Block', 64),
+    skillLevel: Math.max(0, Math.min(50, Math.round(Number(d.skillLevel) || 0))),
+    weaponName: clampStr(d.weaponName || '', 64),
+    weaponInitMod: Math.max(-20, Math.min(20, Math.round(Number(d.weaponInitMod) || 0))),
+    weaponDv: Math.max(0, Math.min(100, Math.round(Number(d.weaponDv) || 0))),
+    weaponDmgClass: d.weaponDmgClass === 'C' || d.weaponDmgClass === 'N' ? d.weaponDmgClass : 'L',
+    weaponAv: Math.max(0, Math.min(50, Math.round(Number(d.weaponAv) || 0))),
+    shieldAv: Math.max(0, Math.min(50, Math.round(Number(d.shieldAv) || 0))),
+    shieldBlockBonus: Math.max(0, Math.min(20, Math.round(Number(d.shieldBlockBonus) || 0))),
+    isWeaponOrShield: Boolean(d.isWeaponOrShield),
+    calledLocation: clampStr(d.calledLocation || '', 32),
+    limb: d.limb === 'rArm' || d.limb === 'lArm' || d.limb === 'both_arms' ? d.limb : 'rArm',
+    comboPenalty: Boolean(d.comboPenalty),
+    carriedOver: Boolean(d.carriedOver),
+  }));
+
+  const cleanLocImp: Record<string, { highest: number; count: number; total: number }> = {};
+  if (norm.locImp && typeof norm.locImp === 'object') {
+    for (const [k, v] of Object.entries(norm.locImp)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        const n = Math.max(0, Math.min(20, Math.round(v)));
+        cleanLocImp[k] = { highest: n, count: n > 0 ? 1 : 0, total: n };
+      } else if (v && typeof v === 'object') {
+        const h = Math.max(0, Math.min(20, Math.round(Number(v.highest) || 0)));
+        const cnt = h > 0 ? Math.max(1, Math.min(20, Math.round(Number(v.count) || 1))) : 0;
+        const tot = Math.max(0, Math.min(30, Math.round(Number(v.total) || (h > 0 ? h + Math.max(0, cnt - 1) : 0))));
+        cleanLocImp[k] = { highest: h, count: cnt, total: tot };
+      }
+    }
+  }
 
   return {
     id: norm.id,
@@ -7926,6 +7966,7 @@ function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<strin
     openingSkillName: clampStr(norm.openingSkillName || 'Awareness / Ready', 64),
     openingSkillLevel: Math.max(-10, Math.min(50, Math.round(Number(norm.openingSkillLevel) || 0))),
     weaponInitMod: Math.max(-20, Math.min(20, Math.round(Number(norm.weaponInitMod) || 0))),
+    weaponSkillMod: Math.max(-10, Math.min(10, Math.round(Number(norm.weaponSkillMod) || 0))),
     skillDeclared: Boolean(norm.skillDeclared),
     impairmentPenalty: Math.max(0, Math.min(30, Math.round(Number(norm.impairmentPenalty) || 0))),
     readying: Boolean(norm.readying),
@@ -7946,6 +7987,16 @@ function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<strin
     blockSkill: Math.max(0, Math.min(50, Math.round(Number(norm.blockSkill) || 0))),
     defenseMode,
     weaponDefense,
+    calledBlockLocation: clampStr(norm.calledBlockLocation || '', 32),
+    activeDefenses: cleanActiveDefenses,
+    dodgeAllocated: norm.dodgeAllocated !== undefined ? Math.max(0, Math.min(50, Math.round(Number(norm.dodgeAllocated) || 0))) : 0,
+    retreatActive: Boolean(norm.retreatActive),
+    dodgeCarriedOver: Boolean(norm.dodgeCarriedOver),
+    dodgeExpirySegment:
+      typeof norm.dodgeExpirySegment === 'number' && Number.isFinite(norm.dodgeExpirySegment)
+        ? Math.max(0, Math.min(200, Math.round(norm.dodgeExpirySegment)))
+        : null,
+    martialArtsSkill: Math.max(0, Math.min(50, Math.round(Number(norm.martialArtsSkill) || 0))),
     carryoverDefense: Math.max(0, Math.min(50, Math.round(Number(norm.carryoverDefense) || 0))),
     stance,
     gatheringKiSegments: Math.max(0, Math.min(30, Math.round(Number(norm.gatheringKiSegments) || 0))),
@@ -7959,7 +8010,18 @@ function sanitizeCombatantForFirestore(c: Partial<PartyCombatant>): Record<strin
     lt: Math.max(0, Math.min(999, Math.round(Number(norm.lt) || 0))),
     imp: Math.max(0, Math.min(20, Math.round(Number(norm.imp) || 0))),
     turnShock: Boolean(norm.turnShock),
+    turnShockHighest: Math.max(0, Math.min(30, Math.round(Number(norm.turnShockHighest) || 0))),
+    turnShockHitCount: Math.max(0, Math.min(30, Math.round(Number(norm.turnShockHitCount) || 0))),
+    turnShockValue: Math.max(0, Math.min(50, Math.round(Number(norm.turnShockValue) || 0))),
     bleeding: Boolean(norm.bleeding),
+    handedness: norm.handedness === 'right' || norm.handedness === 'left' ? norm.handedness : '',
+    ambidexterityOffset: Math.max(0, Math.min(2, Math.round(Number(norm.ambidexterityOffset) || 0))),
+    painTolerance: Math.max(0, Math.min(20, Math.round(Number(norm.painTolerance) || 0))),
+    wilAttr: Math.max(1, Math.min(50, Math.round(Number(norm.wilAttr ?? 5) || 5))),
+    strAttr: Math.max(1, Math.min(50, Math.round(Number(norm.strAttr ?? 5) || 5))),
+    armorSoak: Math.max(0, Math.min(50, Math.round(Number(norm.armorSoak) || 0))),
+    armorBt: Math.max(0, Math.min(50, Math.round(Number(norm.armorBt) || 0))),
+    locImp: cleanLocImp,
     conditions: cleanConditions,
     notes: clampStr(norm.notes || '', 240),
     availableSkills: cleanSkills,
@@ -7984,6 +8046,7 @@ function hydrateCombatStateDoc(
       openingSkillName: String(c.openingSkillName || 'Awareness / Ready'),
       openingSkillLevel: Number(c.openingSkillLevel ?? c.initMod ?? 5) || 0,
       weaponInitMod: Number(c.weaponInitMod) || 0,
+      weaponSkillMod: Number(c.weaponSkillMod) || 0,
       skillDeclared: c.skillDeclared !== undefined ? Boolean(c.skillDeclared) : true,
       impairmentPenalty: Number(c.impairmentPenalty ?? c.imp) || 0,
       readying: Boolean(c.readying),
@@ -8006,6 +8069,15 @@ function hydrateCombatStateDoc(
       blockSkill: Number(c.blockSkill) || 0,
       defenseMode: (c.defenseMode as CorpsCombatDefenseMode) || 'none',
       weaponDefense: (c.weaponDefense as CorpsCombatWeaponDefense) || 'none',
+      calledBlockLocation: String(c.calledBlockLocation || ''),
+      activeDefenses: Array.isArray(c.activeDefenses)
+        ? (c.activeDefenses as PartyCombatant['activeDefenses'])
+        : [],
+      dodgeAllocated: c.dodgeAllocated !== undefined ? Number(c.dodgeAllocated) || 0 : undefined,
+      retreatActive: Boolean(c.retreatActive),
+      dodgeCarriedOver: Boolean(c.dodgeCarriedOver),
+      dodgeExpirySegment: typeof c.dodgeExpirySegment === 'number' ? c.dodgeExpirySegment : null,
+      martialArtsSkill: c.martialArtsSkill !== undefined ? Number(c.martialArtsSkill) || 0 : undefined,
       carryoverDefense: Number(c.carryoverDefense) || 0,
       stance: (c.stance as CorpsCombatStance) || 'standing',
       gatheringKiSegments: Number(c.gatheringKiSegments) || 0,
@@ -8019,7 +8091,21 @@ function hydrateCombatStateDoc(
       lt: Number(c.lt) || 0,
       imp: Number(c.imp) || 0,
       turnShock: Boolean(c.turnShock),
+      turnShockHighest: Number(c.turnShockHighest) || 0,
+      turnShockHitCount: Number(c.turnShockHitCount) || 0,
+      turnShockValue: Number(c.turnShockValue) || 0,
       bleeding: Boolean(c.bleeding),
+      handedness: c.handedness === 'right' || c.handedness === 'left' ? c.handedness : '',
+      ambidexterityOffset: Number(c.ambidexterityOffset) || 0,
+      painTolerance: Number(c.painTolerance) || 0,
+      wilAttr: c.wilAttr !== undefined ? Number(c.wilAttr) || 5 : undefined,
+      strAttr: c.strAttr !== undefined ? Number(c.strAttr) || 5 : undefined,
+      armorSoak: c.armorSoak !== undefined ? Number(c.armorSoak) || 0 : undefined,
+      armorBt: c.armorBt !== undefined ? Number(c.armorBt) || 0 : undefined,
+      locImp:
+        c.locImp && typeof c.locImp === 'object'
+          ? (c.locImp as PartyCombatant['locImp'])
+          : undefined,
       conditions: Array.isArray(c.conditions) ? (c.conditions as CorpsCombatCondition[]) : [],
       notes: String(c.notes || ''),
       availableSkills: Array.isArray(c.availableSkills) ? (c.availableSkills as PartyCombatant['availableSkills']) : undefined,
@@ -8074,6 +8160,7 @@ function hydrateCombatStateDoc(
     elapsedSeconds: Math.max(0, Number(d.elapsedSeconds) || 0),
     syncClock: d.syncClock !== undefined ? Boolean(d.syncClock) : true,
     announceInChat: Boolean(d.announceInChat),
+    fightMode: d.fightMode === 'competitive' ? 'competitive' : 'real',
     combatants,
     log,
     updatedByUid: String(d.updatedByUid || ''),
@@ -8127,6 +8214,9 @@ function buildCombatFirestorePayload(
     elapsedSeconds: Math.max(0, Math.min(100_000_000, Math.round(Number(state.elapsedSeconds) || 0))),
     syncClock: Boolean(state.syncClock),
     announceInChat: Boolean(state.announceInChat),
+    ...(state.fightMode === 'real' || state.fightMode === 'competitive'
+      ? { fightMode: state.fightMode }
+      : {}),
     combatants: cleanCombatants,
     log: cleanLog,
     updatedByUid: state.updatedByUid,

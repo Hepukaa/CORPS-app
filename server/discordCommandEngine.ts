@@ -33,13 +33,16 @@ import {
 import {
   buildDiscordStatsReply,
   executeDiscordCombatCommand,
+  executeDiscordCombatDefenseSlash,
   executeDiscordCombatEndPrompt,
   executeDiscordCombatEndTurn,
   executeDiscordCombatRedo,
   executeDiscordCombatRepinBoard,
   executeDiscordCombatSequence,
+  executeDiscordCombatShock,
   executeDiscordCombatSkip,
   executeDiscordCombatStart,
+  executeDiscordCombatStun,
   executeDiscordCombatUndo,
   executeDiscordInitCommand,
   getChannelCombatSession,
@@ -47,6 +50,8 @@ import {
   handleCombatModalSubmit,
   resolveDuePendingCombos,
 } from './discordCombatEngine.ts';
+import type { CorpsLimbChoice } from '../src/engine/corpsCombatEngine.ts';
+import type { WeaponAttackModusId } from '../src/engine/characterMath.ts';
 
 const PENDING_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_PROMPTS = 2000;
@@ -244,9 +249,8 @@ export function buildDiscordCharacterMessageData(
         .join('\n\n')
         .slice(0, 4096);
     }
-    if (fullText.length > 0 && fullText.length <= 1980) {
-      content = fullText;
-    }
+    // Keep content empty when a rich Discord embed is provided so /corps sheet & /randomchar never double-post.
+    content = '';
   } else {
     const useContent = fullText.length <= 1980;
     content = useContent ? fullText : '';
@@ -1984,9 +1988,41 @@ function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string
         name: 'single',
         description: 'Run one attack or action (omit target for setup popup)',
         options: [
-          { type: 3, name: 'action', description: 'Action (Punch, Kick, Bite, Slam, Knife)', required: true },
+          { type: 3, name: 'action', description: 'Action (Punch, Kick, Bite, Slam, Knife, Sword)', required: true },
           { type: 3, name: 'target', description: 'Target name (omit for popup menu)', required: false },
+          {
+            type: 3,
+            name: 'skill',
+            description: 'Secondary/Tertiary/Primary skill override (autocomplete)',
+            required: false,
+            autocomplete: true,
+          },
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Weapon attack modus (Swing, Thrust, Blunt)',
+            required: false,
+            choices: [
+              { name: 'Swing / Cut', value: 'swing' },
+              { name: 'Thrust / Puncture', value: 'thrust' },
+              { name: 'Blunt', value: 'blunt' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'limb',
+            description: 'Limb used (overrides hurt-limb prompt)',
+            required: false,
+            choices: [
+              { name: 'Right Arm', value: 'rArm' },
+              { name: 'Left Arm', value: 'lArm' },
+              { name: 'Both Arms (2H)', value: 'both_arms' },
+              { name: 'Right Leg', value: 'rLeg' },
+              { name: 'Left Leg', value: 'lLeg' },
+            ],
+          },
           { type: 3, name: 'location', description: 'Called shot (omit for 1d10)', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 4, name: 'misc_diff', description: 'Custom Difficulty modifier (reach, movement, cover)', required: false },
           { type: 4, name: 'extra_diff', description: 'Extra Diff for +dmg (+1..+5)', required: false },
           {
             type: 3,
@@ -2016,12 +2052,48 @@ function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string
       {
         type: 1,
         name: 'combo',
-        description: 'Run comma-separated actions/combos (e.g. "Combo, Punch, Punch, End")',
+        description: 'Simultaneous Combination (+1 Diff each; supports @Target, loc, Swing/Thrust, Block/Parry)',
         options: [
-          { type: 3, name: 'actions', description: 'Actions list (e.g. "Combo, Punch, Punch, End turn")', required: true },
-          { type: 5, name: 'combination', description: 'CORPS Combo (+1 Diff/act, -1 seg)', required: false },
-          { type: 3, name: 'target', description: 'Target name (omit for popup menu)', required: false },
-          { type: 3, name: 'location', description: 'Called shot (omit for 1d10)', required: false, choices: COMBAT_LOC_CHOICES },
+          {
+            type: 3,
+            name: 'actions',
+            description: 'e.g. "Punch @Goblin head, Kick @Orc leg" or "Block, Called Parry head"',
+            required: true,
+          },
+          { type: 3, name: 'target', description: 'Default target name (override per-slot with @Target)', required: false },
+          {
+            type: 3,
+            name: 'skill',
+            description: 'Secondary/Tertiary/Primary skill override (autocomplete)',
+            required: false,
+            autocomplete: true,
+          },
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Default weapon attack modus (Swing, Thrust, Blunt)',
+            required: false,
+            choices: [
+              { name: 'Swing / Cut', value: 'swing' },
+              { name: 'Thrust / Puncture', value: 'thrust' },
+              { name: 'Blunt', value: 'blunt' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'limb',
+            description: 'Default limb used (or use (R)/(L)/(2H) per slot)',
+            required: false,
+            choices: [
+              { name: 'Right Arm', value: 'rArm' },
+              { name: 'Left Arm', value: 'lArm' },
+              { name: 'Both Arms (2H)', value: 'both_arms' },
+              { name: 'Right Leg', value: 'rLeg' },
+              { name: 'Left Leg', value: 'lLeg' },
+            ],
+          },
+          { type: 3, name: 'location', description: 'Default called shot (omit for 1d10)', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 4, name: 'misc_diff', description: 'Custom Difficulty modifier (reach, movement, cover)', required: false },
           { type: 4, name: 'extra_diff', description: 'Extra Diff for +dmg (+1..+5)', required: false },
           {
             type: 3,
@@ -2051,7 +2123,7 @@ function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string
       {
         type: 1,
         name: 'defense',
-        description: 'Dodge, Block, Called Block, Parry, Gather Ki, Hold, Aim, Stance, Cond',
+        description: 'Variable Dodge, Block/Parry/Called Parry stack, Gather Ki, Hold, Aim, Stance, Cond',
         options: [
           {
             type: 3,
@@ -2065,6 +2137,7 @@ function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string
               { name: 'Block', value: 'block' },
               { name: 'Called Block', value: 'called_block' },
               { name: 'Parry', value: 'parry' },
+              { name: 'Called Parry', value: 'called_parry' },
               { name: 'Gather Ki', value: 'ki' },
               { name: 'Hold Action', value: 'hold' },
               { name: 'Aim / Brace', value: 'aim' },
@@ -2072,10 +2145,46 @@ function buildCombatSlashCommandBody(includeUserInstall: boolean): Record<string
               { name: 'Condition', value: 'cond' },
             ],
           },
-          { type: 3, name: 'detail', description: 'Called Block part, stance, cond, or off', required: false },
+          { type: 4, name: 'amount', description: 'Variable Dodge points to allocate (0..AGL Apt)', required: false },
+          {
+            type: 3,
+            name: 'limb',
+            description: 'Blocking/Parrying limb (Right, Left, or 2H)',
+            required: false,
+            choices: [
+              { name: 'Right Arm', value: 'rArm' },
+              { name: 'Left Arm', value: 'lArm' },
+              { name: 'Both Arms (2H)', value: 'both_arms' },
+            ],
+          },
+          { type: 3, name: 'weapon', description: 'Blocking/Parrying weapon or shield name', required: false },
+          { type: 3, name: 'called_location', description: 'Called Block/Parry location', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 5, name: 'combo', description: 'Part of a Combination (-1 Mod Def)', required: false },
+          { type: 3, name: 'detail', description: 'Stance, cond, weapon/part, or off', required: false },
           { type: 4, name: 'count', description: 'Segments to Gather Ki (e.g. 3)', required: false },
           { type: 5, name: 'end_turn', description: 'End turn after acting', required: false },
           { type: 3, name: 'character', description: 'Character name', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'stun',
+        description: 'Roll CORPS Stun check and optionally add Stun/KO (ends next or this round)',
+        options: [
+          { type: 4, name: 'damage', description: 'Damage taken after Pain Tolerance (points)', required: true },
+          { type: 3, name: 'location', description: 'Hit location (default Torso)', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 4, name: 'wil_override', description: 'Optional WIL override', required: false },
+          { type: 3, name: 'character', description: 'Character name (optional)', required: false },
+        ],
+      },
+      {
+        type: 1,
+        name: 'shock',
+        description: 'Manually add accumulating Turn Shock to your combatant this round',
+        options: [
+          { type: 4, name: 'amount', description: 'Shock severity to add (1-10)', required: true },
+          { type: 3, name: 'location', description: 'Optional affected hit location', required: false, choices: COMBAT_LOC_CHOICES },
+          { type: 3, name: 'character', description: 'Character name (optional)', required: false },
         ],
       },
       {
@@ -2175,6 +2284,7 @@ export interface DiscordInteractionOption {
   name?: string;
   type?: number;
   value?: string | number | boolean;
+  focused?: boolean;
   options?: DiscordInteractionOption[];
 }
 
@@ -2260,6 +2370,77 @@ export async function handleDiscordInteraction(
   const discordUsername = userObj?.global_name || userObj?.username || 'DiscordUser';
   const channelId = interaction.channel_id || interaction.channel?.id || `dm_${discordUserId || 'anon'}`;
 
+  // Type 4: APPLICATION_COMMAND_AUTOCOMPLETE (e.g., /combat single & /combat combo skill picker)
+  if (interaction?.type === 4) {
+    const cmdName = (interaction.data?.name || '').toLowerCase();
+    const sub = interaction.data?.options?.[0];
+    const cSub = (sub?.name || '').toLowerCase();
+    const cOpts = sub?.options || [];
+    const focusedOpt = cOpts.find((o) => o.focused);
+    if (cmdName === 'combat' && (cSub === 'single' || cSub === 'combo') && focusedOpt?.name === 'skill') {
+      const query = String(focusedOpt.value ?? '').trim().toLowerCase();
+      const chName = getStringOpt(cOpts, 'character');
+      const roster = discordUserId
+        ? await loadCharactersForDiscordUser(discordUserId)
+        : { linked: false, characters: [], builds: [], linkKey: undefined };
+      const resolvedChar = chName
+        ? findCharactersCaseSensitive(roster.characters, chName)[0] ?? null
+        : findChannelDefaultInRoster(channelId, discordUserId, roster.characters);
+
+      const candidates: Array<{ name: string; value: string }> = [];
+      const seen = new Set<string>();
+      const pushCandidate = (label: string, value: string) => {
+        const key = value.toLowerCase();
+        if (!value || seen.has(key)) return;
+        seen.add(key);
+        candidates.push({
+          name: label.slice(0, 100),
+          value: value.slice(0, 100),
+        });
+      };
+
+      // 1. Skills from active combatant snapshot (includes Primary/Secondary/Tertiary)
+      const session = getChannelCombatSession(channelId);
+      const activeCombatant = session?.combatants.find(
+        (c) =>
+          (resolvedChar?.id && c.charId === resolvedChar.id) ||
+          (discordUserId && c.ownerUid === discordUserId),
+      );
+      for (const sk of activeCombatant?.availableSkills || []) {
+        const tierTag =
+          sk.tier === 'tertiary' ? ' [3°]' : sk.tier === 'secondary' ? ' [2°]' : ' [1°]';
+        const val = sk.name;
+        pushCandidate(`${val}${tierTag} (${sk.level})`, val);
+      }
+
+      // 2. Rollables from synced character sheet
+      for (const r of resolvedChar?.rollables || []) {
+        if (r.kind === 'skill' || r.kind === 'subskill') {
+          const val = r.name;
+          pushCandidate(`${r.name} (${r.level})`, val);
+        }
+      }
+
+      const filtered = query
+        ? candidates.filter(
+            (c) => c.name.toLowerCase().includes(query) || c.value.toLowerCase().includes(query),
+          )
+        : candidates;
+
+      return {
+        payload: {
+          type: 8, // APPLICATION_COMMAND_AUTOCOMPLETE_RESULT
+          data: { choices: filtered.slice(0, 25) },
+        },
+        fileAttachment: null,
+      };
+    }
+    return {
+      payload: { type: 8, data: { choices: [] } },
+      fileAttachment: null,
+    };
+  }
+
   // Type 3: MESSAGE_COMPONENT (String Select Menus & Buttons)
   if (interaction?.type === 3) {
     const customId = typeof interaction.data?.custom_id === 'string' ? interaction.data.custom_id : '';
@@ -2305,9 +2486,14 @@ export async function handleDiscordInteraction(
     }
 
     if (
+      customId === 'corps_cbt_end_turn' ||
       customId.startsWith('corps_cbt_scope:') ||
       customId.startsWith('corps_cbt_end:') ||
       customId.startsWith('corps_stun_wil:') ||
+      customId.startsWith('corps_stun_apply:') ||
+      customId.startsWith('corps_limb_pick:') ||
+      customId.startsWith('corps_def_pick:') ||
+      customId.startsWith('corps_risk_roll:') ||
       customId.startsWith('corps_atk_')
     ) {
       const reply = await handleCombatComponentInteraction({
@@ -2782,6 +2968,20 @@ async function handleCombatSlashCommand(opts: {
     const rawFightMode = (getStringOpt(cOpts, 'fight_mode') || '').toLowerCase();
     const fightMode =
       rawFightMode === 'competitive' || rawFightMode === 'real' ? rawFightMode : undefined;
+    const rawMode = (getStringOpt(cOpts, 'mode') || '').toLowerCase();
+    const attackModus: WeaponAttackModusId | null =
+      rawMode === 'swing' || rawMode === 'thrust' || rawMode === 'blunt'
+        ? (rawMode as WeaponAttackModusId)
+        : null;
+    const rawLimb = getStringOpt(cOpts, 'limb');
+    const limbChoice: CorpsLimbChoice | null =
+      rawLimb === 'rArm' ||
+      rawLimb === 'lArm' ||
+      rawLimb === 'both_arms' ||
+      rawLimb === 'rLeg' ||
+      rawLimb === 'lLeg'
+        ? (rawLimb as CorpsLimbChoice)
+        : null;
     combatReply = await executeDiscordCombatSequence({
       channelId,
       discordUserId,
@@ -2789,103 +2989,65 @@ async function handleCombatSlashCommand(opts: {
       botToken,
       char: resolvedChar,
       actions: actionsText,
-      combination: cSub === 'combo' ? (getBoolOpt(cOpts, 'combination') ?? true) : false,
+      combination: cSub === 'combo',
       targetQuery: getStringOpt(cOpts, 'target'),
       hitLocation: getStringOpt(cOpts, 'location'),
+      miscDiff: getIntOpt(cOpts, 'misc_diff'),
       extraDiff: getIntOpt(cOpts, 'extra_diff'),
       extraType: extraTypeRaw === 'lethal' ? 'lethal' : extraTypeRaw === 'non_lethal' ? 'non_lethal' : undefined,
       hitModOverride: getIntOpt(cOpts, 'hit_mod'),
       endTurn: getBoolOpt(cOpts, 'end_turn'),
       fightMode,
+      skillOverride: getStringOpt(cOpts, 'skill'),
+      attackModus,
+      limbChoice,
       actorNameOverride,
     });
   } else if (cSub === 'defense') {
     const mode = (getStringOpt(cOpts, 'mode') || 'dodge').toLowerCase();
-    const detail = (getStringOpt(cOpts, 'detail') || '').trim();
-    const count = getIntOpt(cOpts, 'count');
-    const endTurn = getBoolOpt(cOpts, 'end_turn');
-    if (mode === 'ki') {
-      const detailLower = detail.toLowerCase();
-      if (detailLower === 'reset' || detailLower === 'off' || detailLower === '0') {
-        combatReply = await executeDiscordCombatCommand({
-          channelId,
-          discordUserId,
-          linkKey: roster.linkKey,
-          botToken,
-          char: resolvedChar,
-          args: 'ki reset',
-          actorNameOverride,
-        });
-      } else {
-        combatReply = await executeDiscordCombatSequence({
-          channelId,
-          discordUserId,
-          linkKey: roster.linkKey,
-          botToken,
-          char: resolvedChar,
-          actions: `Gather Ki x${Math.max(1, Math.min(12, count ?? 1))}`,
-          endTurn,
-          skipPopup: true,
-          actorNameOverride,
-        });
-      }
-    } else if (mode === 'called_block') {
-      combatReply = await executeDiscordCombatSequence({
-        channelId,
-        discordUserId,
-        linkKey: roster.linkKey,
-        botToken,
-        char: resolvedChar,
-        actions: `Called Block ${detail || 'torso'}`,
-        endTurn,
-        skipPopup: true,
-        actorNameOverride,
-      });
-    } else if (
-      !detail &&
-      (mode === 'dodge' ||
-        mode === 'martial_dodge' ||
-        mode === 'retreat' ||
-        mode === 'block' ||
-        mode === 'parry' ||
-        mode === 'hold' ||
-        mode === 'aim')
-    ) {
-      const labelMap: Record<string, string> = {
-        dodge: 'Dodge',
-        martial_dodge: 'Martial Dodge',
-        retreat: 'Retreat',
-        block: 'Block',
-        parry: 'Parry',
-        hold: 'Hold',
-        aim: 'Aim',
-      };
-      combatReply = await executeDiscordCombatSequence({
-        channelId,
-        discordUserId,
-        linkKey: roster.linkKey,
-        botToken,
-        char: resolvedChar,
-        actions: labelMap[mode] || mode,
-        endTurn,
-        skipPopup: true,
-        actorNameOverride,
-      });
-    } else {
-      const argsStr =
-        mode === 'martial_dodge'
-          ? `dodge martial ${detail}`.trim()
-          : `${mode} ${detail}`.trim();
-      combatReply = await executeDiscordCombatCommand({
-        channelId,
-        discordUserId,
-        linkKey: roster.linkKey,
-        botToken,
-        char: resolvedChar,
-        args: argsStr,
-        actorNameOverride,
-      });
-    }
+    const rawLimb = getStringOpt(cOpts, 'limb');
+    const limb: CorpsLimbChoice | null =
+      rawLimb === 'rArm' || rawLimb === 'lArm' || rawLimb === 'both_arms'
+        ? (rawLimb as CorpsLimbChoice)
+        : null;
+    combatReply = await executeDiscordCombatDefenseSlash({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      botToken,
+      char: resolvedChar,
+      mode,
+      detail: getStringOpt(cOpts, 'detail'),
+      count: getIntOpt(cOpts, 'count'),
+      amount: getIntOpt(cOpts, 'amount'),
+      limb,
+      weapon: getStringOpt(cOpts, 'weapon'),
+      calledLocation: getStringOpt(cOpts, 'called_location'),
+      combo: getBoolOpt(cOpts, 'combo'),
+      endTurn: getBoolOpt(cOpts, 'end_turn'),
+      actorNameOverride,
+    });
+  } else if (cSub === 'stun') {
+    combatReply = executeDiscordCombatStun({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      char: resolvedChar,
+      damageAfterPain: getIntOpt(cOpts, 'damage') ?? 0,
+      location: getStringOpt(cOpts, 'location'),
+      wilOverride: getIntOpt(cOpts, 'wil_override'),
+      actorNameOverride,
+    });
+  } else if (cSub === 'shock') {
+    combatReply = executeDiscordCombatShock({
+      channelId,
+      discordUserId,
+      linkKey: roster.linkKey,
+      char: resolvedChar,
+      amount: getIntOpt(cOpts, 'amount') ?? 1,
+      location: getStringOpt(cOpts, 'location'),
+      actorNameOverride,
+    });
   } else if (cSub === 'add') {
     const npcName = (getStringOpt(cOpts, 'name') || 'NPC').trim();
     const skill = getIntOpt(cOpts, 'skill') ?? 5;

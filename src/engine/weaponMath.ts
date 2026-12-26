@@ -1,4 +1,4 @@
-import { buildCraftingBugRows } from './craftingSummary';
+import { buildCraftingBugRows } from './craftingSummary.ts';
 
 export type OutputRow =
   | { type: 'section'; label: string }

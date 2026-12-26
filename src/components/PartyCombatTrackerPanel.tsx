@@ -37,6 +37,8 @@ import {
   CORPS_ARC_MODS,
   CORPS_CONDITION_PRESETS,
   CORPS_STANCE_META,
+  CorpsActionLimbCategory,
+  CorpsActiveDefenseEntry,
   CorpsCombatArc,
   CorpsCombatCondition,
   CorpsCombatDefenseMode,
@@ -46,22 +48,43 @@ import {
   CorpsCombatStatus,
   CorpsCombatWeaponDefense,
   CorpsConditionKind,
+  CorpsLimbChoice,
+  CorpsLocImpKey,
+  accumulateCorpsSeverity,
   advanceCorpsSegmentOrRound,
+  computeActiveDefenseBonus,
   computeAimBonus,
   computeCombatantDefenses,
   computeCorpsInitiative,
+  computeCorpsStunDifficulty,
   computeGatheringKiCap,
+  computeLimbImpairment,
   computeMultiActionDiffPenalty,
+  computeOffHandPenalty,
   createDefaultCombatant,
+  endCorpsCombatTurn,
   evaluateCorpsCheck,
   filterCombatSessionForViewer,
   formatCombatClock,
   getActiveSegmentActors,
+  getAvailableLimbsForAction,
+  getCorpsCalledShotMod,
+  isOffHandLimb,
   recordCombatantAction,
+  resolveBlockParryOutcome,
+  rollCorpsHitLocation,
+  shouldPromptHurtLimb,
   sortCorpsCombatants,
   startCorpsCombatRound,
+  syncLegacyDefenseSummary,
 } from '../engine/corpsCombatEngine';
-import { CorpsCharacter, calcCharacter, computeItemTotalDv, resolveItemReadiness } from '../engine/characterMath';
+import {
+  CorpsCharacter,
+  calcCharacter,
+  computeItemTotalDv,
+  parseWeaponAttackModes,
+  resolveItemReadiness,
+} from '../engine/characterMath';
 import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
 import { computeMemberDamageSummary } from './PartyCollaborationPanels';
 import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
@@ -154,10 +177,18 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   defaultSkill: CorpsCombatSkillOption;
   baseDefense: number;
   aglAttr: number;
+  wilAttr: number;
+  strAttr: number;
+  armorSoak: number;
   dodgeSkill: number;
   blockSkill: number;
+  martialArtsSkill: number;
   kiMax: number;
   impairmentPenalty: number;
+  locImp: Partial<Record<CorpsLocImpKey, { highest: number; count: number; total: number }>>;
+  handedness: 'right' | 'left' | '';
+  ambidexterityOffset: number;
+  painTolerance: number;
   nl: number;
   lt: number;
   bleeding: boolean;
@@ -166,9 +197,14 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   const derived = calcCharacter(ch);
   const skills: CorpsCombatSkillOption[] = [];
 
-  // Drawn weapons paired with relevant skills
+  // Drawn weapons paired with relevant skills & attack modes
   const drawnWeapons = (ch.equipment || []).filter(
-    (it) => resolveItemReadiness(it) === 'drawn' && !it.dropped && !it.stowedInVehicleId && (it.dvSummary || it.slot === 'weapon_hand')
+    (it) =>
+      resolveItemReadiness(it) === 'drawn' &&
+      !it.dropped &&
+      !it.stowedInVehicleId &&
+      !it.isShield &&
+      (it.dvSummary || it.slot === 'weapon_hand')
   );
 
   // Add all primary + secondary + tertiary skills
@@ -180,6 +216,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
       level: sk.effectiveLevel,
       attr: sk.attr,
       tier: 'primary',
+      isUntrainedAptitude: sk.cost <= 0 && !sk.familiarity,
     });
     for (const sec of sk.secondaryComputed || []) {
       const sName = (sec.name || '').trim();
@@ -190,6 +227,7 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
         attr: sk.attr,
         tier: 'secondary',
         parentSkill: name,
+        isUntrainedAptitude: false,
       });
       for (const ter of sec.tertiaryComputed || []) {
         const tName = (ter.name || '').trim();
@@ -200,17 +238,32 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
           attr: sk.attr,
           tier: 'tertiary',
           parentSkill: `${name}: ${sName}`,
+          isUntrainedAptitude: false,
         });
       }
     }
   }
 
-  // Add Awareness & Agility Aptitude defaults (CORPS p. 42)
+  // Add Awareness & Agility Aptitude defaults (CORPS p. 37 & p. 42: Aptitude never auto-succeeds!)
   const awrEff = derived.effectiveAttrs.AWR ?? ch.attrs.AWR ?? 5;
   const aglEff = derived.effectiveAttrs.AGL ?? ch.attrs.AGL ?? 5;
+  const wilEff = derived.effectiveAttrs.WIL ?? ch.attrs.WIL ?? 5;
+  const strEff = derived.effectiveAttrs.STR ?? ch.attrs.STR ?? 5;
   const aglApt = derived.attrApt.AGL ?? Math.round(aglEff / 4);
-  skills.push({ name: 'Agility Aptitude (Move / Default)', level: aglApt, attr: 'AGL', tier: 'default' });
-  skills.push({ name: 'Awareness (Alert / Paranormal)', level: awrEff, attr: 'AWR', tier: 'default' });
+  skills.push({
+    name: 'Agility Aptitude (Move / Default)',
+    level: aglApt,
+    attr: 'AGL',
+    tier: 'default',
+    isUntrainedAptitude: true,
+  });
+  skills.push({
+    name: 'Awareness (Alert / Paranormal)',
+    level: awrEff,
+    attr: 'AWR',
+    tier: 'default',
+    isUntrainedAptitude: true,
+  });
 
   // Deduplicate & sort descending by level
   const dedup = new Map<string, CorpsCombatSkillOption>();
@@ -221,9 +274,8 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
   }
   const sortedSkills = [...dedup.values()].sort((a, b) => b.level - a.level);
 
-  // Attach first drawn weapon init mod to top combat skill if available
-  const primaryWeapon = drawnWeapons[0];
-  if (primaryWeapon) {
+  // Attach drawn weapons with parsed modes (Swing/Thrust/Blunt) + weapon-inherent skill/init mods
+  for (const wpn of drawnWeapons.slice(0, 4).reverse()) {
     const bestCombat =
       sortedSkills.find((s) =>
         /pistol|rifle|firearm|gun|shotgun|smg|sword|knife|blade|melee|brawl|martial|archery|bow|throw|combat/i.test(
@@ -231,23 +283,38 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
         )
       ) || sortedSkills[0];
     if (bestCombat) {
+      const modes = parseWeaponAttackModes(wpn, derived.meleeBaseDamage);
+      const primaryMode = modes[0];
       sortedSkills.unshift({
-        name: `${bestCombat.name} (${primaryWeapon.name})`,
+        name: `${bestCombat.name} (${wpn.name})`,
         level: bestCombat.level,
         attr: bestCombat.attr,
         tier: 'weapon',
-        weaponName: primaryWeapon.name,
-        weaponInitMod: Number(primaryWeapon.initMod) || 0,
-        dvSummary: computeItemTotalDv(primaryWeapon, derived).totalText || primaryWeapon.dvSummary || '',
+        weaponName: wpn.name,
+        weaponInitMod: primaryMode?.initMod ?? (Number(wpn.initMod) || 0),
+        weaponSkillMod: primaryMode?.skillMod ?? (Number(wpn.meleeSkillMod) || 0),
+        weaponAv: primaryMode?.weaponAv ?? Math.max(0, Math.round(Number(wpn.weaponAv ?? wpn.av) || 0)),
+        twoHandedCapable: Boolean(primaryMode?.twoHandedCapable),
+        dvSummary: computeItemTotalDv(wpn, derived).totalText || wpn.dvSummary || '',
+        isUntrainedAptitude: bestCombat.isUntrainedAptitude,
       });
     }
   }
 
+  const locImp: Partial<Record<CorpsLocImpKey, { highest: number; count: number; total: number }>> = {};
+  for (const row of derived.hitLocRows) {
+    const val = Math.max(0, Math.round(row.imp || 0));
+    locImp[row.key as CorpsLocImpKey] = { highest: val, count: val > 0 ? 1 : 0, total: val };
+  }
+  const torsoArmor = derived.hitLocRows.find((r) => r.key === 'torso')?.soak ?? 0;
   const maxLocImp = derived.hitLocRows.reduce((mx, r) => Math.max(mx, r.totalSkillPenalty || 0), 0);
   const totalNl = derived.hitLocRows.reduce((s, r) => s + (r.nl || 0), 0);
   const totalLt = derived.hitLocRows.reduce((s, r) => s + (r.lt || 0), 0);
   const turnShock = derived.hitLocRows.some((r) => (r.turnShock || 0) > 0);
   const bleeding = (ch.bleedingWounds || []).some((w) => w.status === 'bleeding');
+
+  const hasPainTolerance = (ch.advDisads || []).some((ad) => /pain\s*tolerance/i.test(ad.name || ''));
+  const painTolerance = hasPainTolerance ? Math.max(1, derived.attrApt.WIL ?? Math.round(wilEff / 4)) : 0;
 
   const maMax = sortedSkills
     .filter((sk) => /martial|karate|kung\s*fu|judo|taekwondo|aikido|boxing|muay|ki/i.test(sk.name))
@@ -255,13 +322,27 @@ function extractCorpsSkillsForCombat(ch: CorpsCharacter): {
 
   return {
     skills: sortedSkills,
-    defaultSkill: sortedSkills[0] || { name: 'Awareness', level: awrEff, attr: 'AWR', tier: 'default' },
+    defaultSkill: sortedSkills[0] || {
+      name: 'Awareness',
+      level: awrEff,
+      attr: 'AWR',
+      tier: 'default',
+      isUntrainedAptitude: true,
+    },
     baseDefense: derived.baseDefense,
     aglAttr: aglEff,
+    wilAttr: wilEff,
+    strAttr: strEff,
+    armorSoak: torsoArmor,
     dodgeSkill: Math.max(0, Number(ch.dodgeLvl) || 0),
     blockSkill: Math.max(0, Number(ch.blockLvl) || 0),
+    martialArtsSkill: maMax,
     kiMax: maMax > 0 ? maMax : (sortedSkills[0]?.level ?? 0),
     impairmentPenalty: maxLocImp,
+    locImp,
+    handedness: ch.handedness || '',
+    ambidexterityOffset: derived.ambidexterityOffset,
+    painTolerance,
     nl: totalNl,
     lt: totalLt,
     bleeding,
@@ -285,12 +366,21 @@ function buildCombatantFromSheet(
     openingSkillName: info.defaultSkill.name,
     openingSkillLevel: info.defaultSkill.level,
     weaponInitMod: info.defaultSkill.weaponInitMod ?? 0,
+    weaponSkillMod: info.defaultSkill.weaponSkillMod ?? 0,
     skillDeclared: false,
     impairmentPenalty: info.impairmentPenalty,
+    locImp: info.locImp,
+    handedness: info.handedness,
+    ambidexterityOffset: info.ambidexterityOffset,
+    painTolerance: info.painTolerance,
     baseDefense: info.baseDefense,
     aglAttr: info.aglAttr,
+    wilAttr: info.wilAttr,
+    strAttr: info.strAttr,
+    armorSoak: info.armorSoak,
     dodgeSkill: info.dodgeSkill,
     blockSkill: info.blockSkill,
+    martialArtsSkill: info.martialArtsSkill,
     gatheringKiMax: info.kiMax,
     nl: info.nl,
     lt: info.lt,
@@ -339,6 +429,58 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
   const [showLog, setShowLog] = useState(false);
   const [quickCheckDiff, setQuickCheckDiff] = useState<number>(4);
   const [lastCheckBanner, setLastCheckBanner] = useState<string | null>(null);
+  const [pendingRiskCheck, setPendingRiskCheck] = useState<{
+    combatantId: string;
+    actorName: string;
+    label: string;
+    baseSkill: number;
+    difficulty: number;
+    woundPenalty: number;
+    defenseAttackPenalty: number;
+    multiActionPenalty: number;
+    aimBonus: number;
+    miscDiffMod: number;
+    gmOnly: boolean;
+    autoSummary: string;
+  } | null>(null);
+
+  // Per-combatant Tactical Composer, Stun Roller & Manual Shock transient UI state
+  const [composerMode, setComposerMode] = useState<'single' | 'combo'>('single');
+  const [slot1Kind, setSlot1Kind] = useState<'attack' | 'block' | 'parry' | 'called_block'>('attack');
+  const [slot1TargetId, setSlot1TargetId] = useState<string>('');
+  const [slot1DefenseId, setSlot1DefenseId] = useState<string>('');
+  const [slot1HitLoc, setSlot1HitLoc] = useState<string>('random');
+  const [slot1Modus, setSlot1Modus] = useState<'swing' | 'thrust' | 'blunt'>('swing');
+  const [slot1Limb, setSlot1Limb] = useState<CorpsLimbChoice>('rArm');
+  const [slot1MiscDiff, setSlot1MiscDiff] = useState<number>(0);
+  const [slot1Dv, setSlot1Dv] = useState<number>(4);
+  const [slot1DmgClass, setSlot1DmgClass] = useState<'L' | 'C' | 'N'>('L');
+  const [slot1Unarmed, setSlot1Unarmed] = useState<boolean>(false);
+
+  const [slot2Kind, setSlot2Kind] = useState<'attack' | 'block' | 'parry' | 'called_block'>('attack');
+  const [slot2TargetId, setSlot2TargetId] = useState<string>('');
+  const [slot2DefenseId, setSlot2DefenseId] = useState<string>('');
+  const [slot2HitLoc, setSlot2HitLoc] = useState<string>('random');
+  const [slot2Modus, setSlot2Modus] = useState<'swing' | 'thrust' | 'blunt'>('swing');
+  const [slot2Limb, setSlot2Limb] = useState<CorpsLimbChoice>('lArm');
+  const [slot2MiscDiff, setSlot2MiscDiff] = useState<number>(0);
+  const [slot2Dv, setSlot2Dv] = useState<number>(3);
+  const [slot2DmgClass, setSlot2DmgClass] = useState<'L' | 'C' | 'N'>('N');
+  const [slot2Unarmed, setSlot2Unarmed] = useState<boolean>(true);
+
+  const [newDefCalledLoc, setNewDefCalledLoc] = useState<string>('torso');
+  const [newDefComboFlag, setNewDefComboFlag] = useState<boolean>(false);
+  const [manualShockAmt, setManualShockAmt] = useState<number>(2);
+  const [stunDmgInput, setStunDmgInput] = useState<number>(2);
+  const [stunLocInput, setStunLocInput] = useState<string>('torso');
+  const [pendingStunResult, setPendingStunResult] = useState<{
+    combatantId: string;
+    combatantName: string;
+    difficulty: number;
+    wil: number;
+    failed: boolean;
+    summary: string;
+  } | null>(null);
 
   const isGmOwner =
     effectiveSource === 'solo' ||
@@ -788,6 +930,23 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
     );
   };
 
+  const handleEndCombatTurn = () => {
+    if (rawState.combatants.length === 0) return;
+    const { session: next, expiredConditions, activeActors: nowActing } = endCorpsCombatTurn(rawState, {
+      promptSkillsOnNewRound: false,
+    });
+    const visibleNow = nowActing.filter((c) => !c.hiddenFromPlayers);
+    const msg = `⏭️ **Turn Ended (+1s) → Second ${next.round}** (${formatCombatClock(next.elapsedSeconds)} elapsed) — Top Segment **${next.currentSegment}**${
+      visibleNow.length > 0 ? ` · Acts First: **${visibleNow.map((a) => a.name).join(', ')}**` : ''
+    }`;
+    void commitState((prev) => ({ ...next, id: prev.id }), msg, 1);
+    if (expiredConditions.length > 0) {
+      onNotify(
+        `Expired: ${expiredConditions.map((e) => `${e.combatantName} (${e.conditionLabel})`).join(', ')}`
+      );
+    }
+  };
+
   const handleToggleCondition = (c: PartyCombatant, presetKind: CorpsConditionKind) => {
     const existing = (c.conditions || []).find((x) => x.kind === presetKind);
     if (existing) {
@@ -822,6 +981,366 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
     updateCombatant(c.id, nextPatch);
   };
 
+  const handleAddManualShock = (c: PartyCombatant, amt: number) => {
+    const val = Math.max(1, Math.min(20, Math.round(amt || 1)));
+    const acc = accumulateCorpsSeverity(c.turnShockHighest || 0, c.turnShockHitCount || 0, val);
+    const txt = `⚡ Shock +${acc.delta} → ${acc.total} total (incoming ${val}, hits ${acc.count})`;
+    void commitState(
+      (prev) => ({
+        ...prev,
+        combatants: prev.combatants.map((x) =>
+          x.id !== c.id
+            ? x
+            : {
+                ...x,
+                turnShock: true,
+                turnShockHighest: acc.highest,
+                turnShockHitCount: acc.count,
+                turnShockValue: acc.total,
+              }
+        ),
+        log: [
+          {
+            id: makeSafeId('clog'),
+            round: prev.round,
+            segment: prev.currentSegment,
+            timestampMs: Date.now(),
+            actorName: c.name,
+            text: txt,
+            gmOnly: Boolean(c.hiddenFromPlayers),
+          },
+          ...(prev.log || []),
+        ].slice(0, 60),
+      }),
+      !c.hiddenFromPlayers ? `${c.name}: ${txt}` : undefined
+    );
+    setLastCheckBanner(`${c.name} — ${txt}`);
+  };
+
+  const handleRollStunCheck = (c: PartyCombatant) => {
+    const stunInfo = computeCorpsStunDifficulty(stunDmgInput, stunLocInput);
+    const wil = Math.max(1, Math.round(Number(c.wilAttr) || 5));
+    if (stunInfo.difficulty <= 0) {
+      setLastCheckBanner(`${c.name} — Stun Check: ${stunInfo.note}`);
+      setPendingStunResult(null);
+      return;
+    }
+    const res = evaluateCorpsCheck({
+      label: `${c.name} — Stun WIL Check (${stunLocInput})`,
+      baseSkill: wil,
+      difficulty: stunInfo.difficulty,
+    });
+    const failed = res.outcome === 'failure' || res.outcome === 'impossible';
+    const summary = `${res.summaryText} [${stunInfo.note}]`;
+    setLastCheckBanner(summary);
+    setPendingStunResult({
+      combatantId: c.id,
+      combatantName: c.name,
+      difficulty: stunInfo.difficulty,
+      wil,
+      failed,
+      summary,
+    });
+  };
+
+  const handleApplyStunDuration = (endsNextRound: boolean) => {
+    if (!pendingStunResult) return;
+    const { combatantId, combatantName } = pendingStunResult;
+    const remSec = endsNextRound ? 2 : 1;
+    const label = endsNextRound ? 'Stunned (Ends Next Round)' : 'Stunned (Ends This Round)';
+    void commitState(
+      (prev) => ({
+        ...prev,
+        combatants: prev.combatants.map((x) => {
+          if (x.id !== combatantId) return x;
+          const filtered = (x.conditions || []).filter((cd) => cd.kind !== 'stunned');
+          return {
+            ...x,
+            status: x.status === 'active' ? 'stunned' : x.status,
+            conditions: [
+              ...filtered,
+              {
+                id: makeSafeId('cond'),
+                kind: 'stunned',
+                label,
+                penalty: 2,
+                remainingSec: remSec,
+                note: endsNextRound ? 'CORPS p. 50 RAW: Stun lasts until end of next round' : 'Stun ends at end of this round',
+              },
+            ],
+          };
+        }),
+        log: [
+          {
+            id: makeSafeId('clog'),
+            round: prev.round,
+            segment: prev.currentSegment,
+            timestampMs: Date.now(),
+            actorName: combatantName,
+            text: `Applied ${label}`,
+          },
+          ...(prev.log || []),
+        ].slice(0, 60),
+      }),
+      `💫 **${combatantName}** — Applied **${label}**`
+    );
+    setPendingStunResult(null);
+  };
+
+  const handleAddActiveDefense = (
+    c: PartyCombatant,
+    kind: 'block' | 'parry' | 'called_block',
+    comboFlag: boolean,
+    calledLoc?: string
+  ) => {
+    const newEntry: CorpsActiveDefenseEntry = {
+      id: makeSafeId('def'),
+      kind,
+      skillName: kind === 'parry' ? 'Parry' : kind === 'called_block' ? 'Called Block' : 'Block',
+      skillLevel: Math.max(0, c.blockSkill || c.openingSkillLevel || 0),
+      weaponInitMod: c.weaponInitMod,
+      isWeaponOrShield: kind === 'parry',
+      calledLocation: kind === 'called_block' ? (calledLoc || 'torso') : undefined,
+      comboPenalty: comboFlag,
+      carriedOver: false,
+    };
+    const nextDefs = [...(Array.isArray(c.activeDefenses) ? c.activeDefenses : []), newEntry];
+    const synced = syncLegacyDefenseSummary({
+      ...c,
+      activeDefenses: nextDefs,
+      lastActionKind: 'block',
+      holdingAction: true,
+    });
+    updateCombatant(c.id, {
+      activeDefenses: synced.activeDefenses,
+      weaponDefense: synced.weaponDefense,
+      calledBlockLocation: synced.calledBlockLocation,
+      lastActionKind: 'block',
+      holdingAction: true,
+    });
+  };
+
+  const handleRemoveActiveDefense = (c: PartyCombatant, defId: string) => {
+    const nextDefs = (Array.isArray(c.activeDefenses) ? c.activeDefenses : []).filter((d) => d.id !== defId);
+    const synced = syncLegacyDefenseSummary({ ...c, activeDefenses: nextDefs });
+    updateCombatant(c.id, {
+      activeDefenses: synced.activeDefenses,
+      weaponDefense: synced.weaponDefense,
+      calledBlockLocation: synced.calledBlockLocation,
+    });
+  };
+
+  const handleExecuteTacticalAction = (c: PartyCombatant) => {
+    const isCombo = composerMode === 'combo';
+    const preMultiPen = computeMultiActionDiffPenalty(c.actionsTakenThisTurn);
+    const comboDiffMod = isCombo ? 1 : 0;
+    const defSelf = computeCombatantDefenses(c);
+    const aimB = computeAimBonus(c.aimSeconds);
+    const condPen = (c.conditions || []).reduce(
+      (s, cond) => s + (cond.kind === 'unconscious' ? 0 : Math.max(0, cond.penalty || 0)),
+      0
+    );
+    const pickedSkillOpt = c.availableSkills?.find((s) => s.name === c.openingSkillName);
+    const isUntrainedApt = Boolean(pickedSkillOpt?.isUntrainedAptitude);
+
+    const slotsToRun = isCombo
+      ? [
+          {
+            idx: 1,
+            kind: slot1Kind,
+            targetId: slot1TargetId,
+            defenseId: slot1DefenseId,
+            hitLoc: slot1HitLoc,
+            modus: slot1Modus,
+            limb: slot1Limb,
+            miscDiff: slot1MiscDiff,
+            dv: slot1Dv,
+            dmgClass: slot1DmgClass,
+            unarmed: slot1Unarmed,
+          },
+          {
+            idx: 2,
+            kind: slot2Kind,
+            targetId: slot2TargetId,
+            defenseId: slot2DefenseId,
+            hitLoc: slot2HitLoc,
+            modus: slot2Modus,
+            limb: slot2Limb,
+            miscDiff: slot2MiscDiff,
+            dv: slot2Dv,
+            dmgClass: slot2DmgClass,
+            unarmed: slot2Unarmed,
+          },
+        ]
+      : [
+          {
+            idx: 1,
+            kind: slot1Kind,
+            targetId: slot1TargetId,
+            defenseId: slot1DefenseId,
+            hitLoc: slot1HitLoc,
+            modus: slot1Modus,
+            limb: slot1Limb,
+            miscDiff: slot1MiscDiff,
+            dv: slot1Dv,
+            dmgClass: slot1DmgClass,
+            unarmed: slot1Unarmed,
+          },
+        ];
+
+    const summaryLines: string[] = [];
+    let updatedCombatants = [...rawState.combatants];
+    let newActiveDefsForActor = [...(Array.isArray(c.activeDefenses) ? c.activeDefenses : [])];
+    let firstRiskCandidate: typeof pendingRiskCheck = null;
+
+    for (const sl of slotsToRun) {
+      if (sl.kind !== 'attack') {
+        const offHand = isOffHandLimb(sl.limb, c.handedness);
+        const offPen = computeOffHandPenalty('block', offHand, c.ambidexterityOffset ?? 0);
+        const entry: CorpsActiveDefenseEntry = {
+          id: makeSafeId('def'),
+          kind: sl.kind,
+          skillName: sl.kind === 'parry' ? 'Parry' : sl.kind === 'called_block' ? 'Called Block' : 'Block',
+          skillLevel: Math.max(0, (c.blockSkill || c.openingSkillLevel || 0) - offPen.diffPenalty),
+          weaponInitMod: c.weaponInitMod,
+          isWeaponOrShield: sl.kind === 'parry',
+          calledLocation: sl.kind === 'called_block' ? (sl.hitLoc !== 'random' ? sl.hitLoc : 'torso') : undefined,
+          limb: sl.limb === 'rArm' || sl.limb === 'lArm' || sl.limb === 'both_arms' ? sl.limb : 'rArm',
+          comboPenalty: isCombo,
+          carriedOver: false,
+        };
+        newActiveDefsForActor.push(entry);
+        const defBonusInfo = computeActiveDefenseBonus(entry);
+        summaryLines.push(
+          `${isCombo ? `[Slot ${sl.idx}] ` : ''}Declared ${defBonusInfo.note}${offPen.note ? ` · ${offPen.note}` : ''}`
+        );
+        continue;
+      }
+
+      const target = updatedCombatants.find((x) => x.id === sl.targetId);
+      const isKick = sl.limb === 'rLeg' || sl.limb === 'lLeg';
+      const limbCat: CorpsActionLimbCategory = isKick
+        ? 'kick_leg'
+        : sl.limb === 'both_arms'
+          ? 'weapon_2h'
+          : 'punch_melee_1h';
+      const limbImp = computeLimbImpairment(c.locImp, limbCat, sl.limb, c.impairmentPenalty);
+      const offHand = isOffHandLimb(sl.limb, c.handedness);
+      const offPen = computeOffHandPenalty(sl.unarmed ? 'unarmed' : 'weapon', offHand, c.ambidexterityOffset ?? 0);
+      const calledMod = sl.hitLoc !== 'random' ? getCorpsCalledShotMod(sl.hitLoc) : 0;
+      const resolvedLoc =
+        sl.hitLoc !== 'random' ? sl.hitLoc : rollCorpsHitLocation(sl.unarmed ? (isKick ? 1 : -1) : 0).locKey;
+
+      const targetDef = target
+        ? computeCombatantDefenses(target, resolvedLoc, {
+            selectedDefenseId: sl.defenseId || undefined,
+          })
+        : null;
+      const baseDiff = targetDef ? targetDef.modifiedDef : quickCheckDiff;
+      const totalMiscDiff = condPen + calledMod + offPen.diffPenalty + comboDiffMod + (Number(sl.miscDiff) || 0);
+
+      const chk = evaluateCorpsCheck({
+        label: `${c.name}${isCombo ? ` [Combo ${sl.idx}]` : ''} (${sl.modus}) → ${target ? target.name : `Diff ${quickCheckDiff}`}`,
+        baseSkill: c.openingSkillLevel + (c.weaponSkillMod || 0),
+        difficulty: baseDiff,
+        woundPenalty: limbImp.total,
+        defenseAttackPenalty: defSelf.attackPenaltyFromDefense,
+        multiActionPenalty: preMultiPen,
+        aimBonus: aimB,
+        miscDiffMod: totalMiscDiff,
+        isAttack: true,
+        isUntrainedAptitude: isUntrainedApt,
+      });
+
+      if (chk.canRiskSolidHit && !firstRiskCandidate) {
+        firstRiskCandidate = {
+          combatantId: c.id,
+          actorName: c.name,
+          label: chk.label,
+          baseSkill: c.openingSkillLevel + (c.weaponSkillMod || 0),
+          difficulty: baseDiff,
+          woundPenalty: limbImp.total,
+          defenseAttackPenalty: defSelf.attackPenaltyFromDefense,
+          multiActionPenalty: preMultiPen,
+          aimBonus: aimB,
+          miscDiffMod: totalMiscDiff,
+          gmOnly: Boolean(c.hiddenFromPlayers),
+          autoSummary: chk.summaryText,
+        };
+      }
+
+      if (target && targetDef) {
+        const bp = resolveBlockParryOutcome({
+          attackEffSkill: chk.effectiveSkill,
+          attackRoll: chk.roll,
+          baseDefense: targetDef.effectiveBaseDef + (calledMod + offPen.diffPenalty + comboDiffMod + (Number(sl.miscDiff) || 0) + preMultiPen + condPen - aimB),
+          modifiedDefense: chk.effectiveDifficulty,
+          incomingDv: sl.dv + defSelf.kiDamageStrBonus,
+          incomingDmgClass: sl.dmgClass,
+          isIncomingUnarmed: sl.unarmed,
+          defense: targetDef.selectedDefense,
+          targetLocArmor: target.armorSoak || 0,
+          blockingLimbArmor: target.armorSoak || 0,
+          defenderPainTolerance: target.painTolerance || 0,
+          attackerLimbArmor: c.armorSoak || 0,
+        });
+        // Spend chosen block/parry from target if intercepted or used
+        if (targetDef.selectedDefense && bp.outcome !== 'miss_base') {
+          updatedCombatants = updatedCombatants.map((tc) => {
+            if (tc.id !== target.id) return tc;
+            const remDefs = (tc.activeDefenses || []).filter((d) => d.id !== targetDef.selectedDefense!.id);
+            return syncLegacyDefenseSummary({ ...tc, activeDefenses: remDefs });
+          });
+        }
+        summaryLines.push(
+          `${chk.summaryText} · Loc ${resolvedLoc}${sl.modus === 'thrust' ? ' (Thrust −1 Imp / AP vs soft)' : ''}${offPen.note ? ` · ${offPen.note}` : ''} → ${bp.summary}`
+        );
+      } else {
+        summaryLines.push(
+          `${chk.summaryText} · Loc ${resolvedLoc}${offPen.note ? ` · ${offPen.note}` : ''}`
+        );
+      }
+    }
+
+    const joined = summaryLines.join(' | ');
+    setLastCheckBanner(joined);
+    setPendingRiskCheck(firstRiskCandidate);
+
+    const actionsDelta = isCombo ? 2 : 1;
+    const nextSeg = rawState.currentSegment - 2 < 0 ? null : rawState.currentSegment - 2;
+    updatedCombatants = updatedCombatants.map((x) => {
+      if (x.id !== c.id) return x;
+      return syncLegacyDefenseSummary({
+        ...x,
+        activeDefenses: newActiveDefsForActor,
+        actionsTakenThisTurn: x.actionsTakenThisTurn + actionsDelta,
+        nextActionSegment: nextSeg,
+        combinationActive: isCombo,
+        gatheringKiSegments: 0,
+      });
+    });
+
+    void commitState(
+      (prev) => ({
+        ...prev,
+        combatants: sortCorpsCombatants(updatedCombatants),
+        log: [
+          {
+            id: makeSafeId('clog'),
+            round: prev.round,
+            segment: prev.currentSegment,
+            timestampMs: Date.now(),
+            actorName: c.name,
+            text: joined,
+            gmOnly: Boolean(c.hiddenFromPlayers),
+          },
+          ...(prev.log || []),
+        ].slice(0, 60),
+      }),
+      !c.hiddenFromPlayers ? `⚔️ **${c.name}**: ${joined}` : undefined
+    );
+  };
+
   const handleQuickCombatCheck = (c: PartyCombatant) => {
     const def = computeCombatantDefenses(c);
     const multiPen = computeMultiActionDiffPenalty(c.actionsTakenThisTurn);
@@ -830,9 +1349,10 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
       0
     );
     const aimB = computeAimBonus(c.aimSeconds);
+    const pickedOpt = c.availableSkills?.find((s) => s.name === c.openingSkillName);
     const res = evaluateCorpsCheck({
       label: `${c.name} — ${c.openingSkillName}`,
-      baseSkill: c.openingSkillLevel,
+      baseSkill: c.openingSkillLevel + (c.weaponSkillMod || 0),
       difficulty: quickCheckDiff,
       woundPenalty: c.impairmentPenalty,
       defenseAttackPenalty: def.attackPenaltyFromDefense,
@@ -840,9 +1360,28 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
       aimBonus: aimB,
       miscDiffMod: condPen,
       isAttack: true,
+      isUntrainedAptitude: Boolean(pickedOpt?.isUntrainedAptitude),
     });
     const kiTxt = def.kiDamageStrBonus > 0 ? ` · Ki +${def.kiDamageStrBonus} STR DV` : '';
     setLastCheckBanner(`${res.summaryText}${kiTxt}`);
+    if (res.canRiskSolidHit) {
+      setPendingRiskCheck({
+        combatantId: c.id,
+        actorName: c.name,
+        label: res.label,
+        baseSkill: c.openingSkillLevel + (c.weaponSkillMod || 0),
+        difficulty: quickCheckDiff,
+        woundPenalty: c.impairmentPenalty,
+        defenseAttackPenalty: def.attackPenaltyFromDefense,
+        multiActionPenalty: multiPen,
+        aimBonus: aimB,
+        miscDiffMod: condPen,
+        gmOnly: Boolean(c.hiddenFromPlayers),
+        autoSummary: `${res.summaryText}${kiTxt}`,
+      });
+    } else {
+      setPendingRiskCheck(null);
+    }
     void commitState(
       (prev) => ({
         ...prev,
@@ -860,6 +1399,43 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
         ].slice(0, 60),
       }),
       !c.hiddenFromPlayers ? `🎲 **${res.summaryText}${kiTxt}**` : undefined
+    );
+  };
+
+  const handleConfirmRiskRoll = () => {
+    if (!pendingRiskCheck) return;
+    const p = pendingRiskCheck;
+    const res = evaluateCorpsCheck({
+      label: p.label,
+      baseSkill: p.baseSkill,
+      difficulty: p.difficulty,
+      woundPenalty: p.woundPenalty,
+      defenseAttackPenalty: p.defenseAttackPenalty,
+      multiActionPenalty: p.multiActionPenalty,
+      aimBonus: p.aimBonus,
+      miscDiffMod: p.miscDiffMod,
+      isAttack: true,
+      riskRollForSolidHit: true,
+    });
+    setPendingRiskCheck(null);
+    setLastCheckBanner(res.summaryText);
+    void commitState(
+      (prev) => ({
+        ...prev,
+        log: [
+          {
+            id: makeSafeId('clog'),
+            round: prev.round,
+            segment: prev.currentSegment,
+            timestampMs: Date.now(),
+            actorName: p.actorName,
+            text: res.summaryText,
+            gmOnly: p.gmOnly,
+          },
+          ...(prev.log || []),
+        ].slice(0, 60),
+      }),
+      !p.gmOnly ? `🎲 **${res.summaryText}**` : undefined
     );
   };
 
@@ -1206,11 +1782,19 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                   </button>
                   <button
                     type="button"
+                    onClick={handleEndCombatTurn}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold border border-amber-500/70 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                    title="End the current 1-second combat turn immediately and advance to Second N+1 (+1s Clock, conditions & carryover)"
+                  >
+                    <Clock className="w-3 h-3" /> End Turn (+1s)
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleForceNextSecondPromptSkills}
                     className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
                     title="End current second (+1s to Clock) and prompt combatants to choose skills for the next second"
                   >
-                    <Clock className="w-3 h-3 text-[var(--accent)]" /> Next Sec (+1s)
+                    Next Sec (Pick Skills)
                   </button>
                   <button
                     type="button"
@@ -1289,17 +1873,44 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
             </div>
           )}
 
-          {/* Last 1-Click Check Result Banner */}
+          {/* Last 1-Click Check Result Banner + Marginal Auto-Success Risk Roll Prompt */}
           {lastCheckBanner && (
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border border-sky-500/60 bg-sky-500/10 text-[11px] font-mono-num text-[var(--ink-main)]">
-              <span>🎲 {lastCheckBanner}</span>
-              <button
-                type="button"
-                onClick={() => setLastCheckBanner(null)}
-                className="text-[10px] underline text-[var(--ink-muted)] cursor-pointer"
-              >
-                dismiss
-              </button>
+            <div className="px-2.5 py-1.5 border border-sky-500/60 bg-sky-500/10 text-[11px] font-mono-num text-[var(--ink-main)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span>🎲 {lastCheckBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastCheckBanner(null);
+                    setPendingRiskCheck(null);
+                  }}
+                  className="text-[10px] underline text-[var(--ink-muted)] cursor-pointer shrink-0"
+                >
+                  dismiss
+                </button>
+              </div>
+              {pendingRiskCheck && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-sky-500/30">
+                  <span className="text-[10.5px] text-amber-800 dark:text-amber-200 font-semibold">
+                    CORPS p. 40 Marginal Auto-Hit:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRiskCheck(null)}
+                    className="px-2 py-0.5 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                  >
+                    Accept Auto-Graze / Half
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmRiskRoll}
+                    className="px-2 py-0.5 text-[10.5px] font-bold border border-amber-600 bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+                    title="Voluntarily roll 1d10 at Diff = Eff Skill + 1 (≤9): 1–7 Solid Full Hit, 8 Half, 9 Graze, 10 Miss"
+                  >
+                    Risk 1d10 Roll for Solid Hit (≤9)
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1645,7 +2256,7 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                       {/* Active Combat Conditions & Trauma Chips (so everyone sees how hurt someone is!) */}
                       {c.turnShock && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[10px] font-bold bg-[var(--warn)] text-white">
-                          <Zap className="w-2.5 h-2.5" /> SHOCK
+                          <Zap className="w-2.5 h-2.5" /> SHOCK{c.turnShockValue ? ` ${c.turnShockValue}` : ''}
                         </span>
                       )}
                       {c.bleeding && (
@@ -1666,235 +2277,679 @@ export const PartyCombatTrackerPanel: React.FC<PartyCombatTrackerPanelProps> = (
                       ))}
                     </div>
 
-                    {/* Expanded CORPS Tactical Panel (Defense, Stance, Arc, Ki, Conditions) */}
+                    {/* Expanded CORPS Tactical Panel (Defense, Stance, Arc, Ki, Conditions, Composer, Stun/Shock) */}
                     {expanded && (
-                      <div className="pt-2 mt-1 border-t border-[var(--border-line)] grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
-                        {/* Column 1: Defenses & Maneuvers */}
-                        <div className="space-y-1.5">
-                          <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
-                            <Shield className="w-3 h-3 text-[var(--accent)]" /> Defenses &amp; Maneuvers (pp. 53–60)
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            <SearchableSelect
-                              compact
-                              showSearch={false}
-                              disabled={!editable}
-                              value={c.defenseMode}
-                              menuMinWidth={240}
-                              ariaLabel="Evasive defense mode"
-                              options={[
-                                { value: 'none', label: 'No Evasive Def', sublabel: 'Normal Base Defense (AGL Apt)' },
-                                { value: 'dodge', label: 'Dodge', badge: '+AGL Apt', sublabel: 'Adds AGL Apt to Def; −AGL Apt to own attacks' },
-                                { value: 'martial_dodge', label: 'Martial Dodge', badge: '+Skill', sublabel: 'Adds Dodge Skill to Def; −Skill to own attacks' },
-                                { value: 'retreat', label: 'Retreat', badge: 'Full AGL', sublabel: 'Uses full AGL as Base Def; −AGL Apt to attacks' },
-                              ]}
-                              onChange={(val) =>
-                                updateCombatant(c.id, {
-                                  defenseMode: val as CorpsCombatDefenseMode,
-                                  ...(val !== 'none' ? { lastActionKind: 'dodge', holdingAction: true } : {}),
-                                })
-                              }
-                            />
-                            <SearchableSelect
-                              compact
-                              showSearch={false}
-                              disabled={!editable}
-                              value={c.weaponDefense}
-                              menuMinWidth={240}
-                              ariaLabel="Block or parry mode"
-                              options={[
-                                { value: 'none', label: 'No Block/Parry', sublabel: 'Not blocking or parrying' },
-                                { value: 'block', label: 'Block', badge: '+Skill', sublabel: 'Carries over +2 Init & Free Block if last action' },
-                                { value: 'parry', label: 'Parry', badge: '+Skill−Wpn', sublabel: 'Weapon parry; carries over if last action' },
-                                { value: 'called_block', label: 'Called Block', badge: '+Skill−2', sublabel: 'Targeted block; carries over if last action' },
-                              ]}
-                              onChange={(val) =>
-                                updateCombatant(c.id, {
-                                  weaponDefense: val as CorpsCombatWeaponDefense,
-                                  ...(val !== 'none' ? { lastActionKind: 'block', holdingAction: true } : {}),
-                                })
-                              }
-                            />
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            <SearchableSelect
-                              compact
-                              showSearch={false}
-                              disabled={!editable}
-                              value={c.stance}
-                              menuMinWidth={240}
-                              ariaLabel="Combat stance"
-                              options={(Object.keys(CORPS_STANCE_META) as CorpsCombatStance[]).map((st) => ({
-                                value: st,
-                                label: `Stance: ${CORPS_STANCE_META[st].label}`,
-                                badge: CORPS_STANCE_META[st].toHitTargetMod ? `+${CORPS_STANCE_META[st].toHitTargetMod} Diff` : undefined,
-                                sublabel: CORPS_STANCE_META[st].moveNote,
-                              }))}
-                              onChange={(val) => updateCombatant(c.id, { stance: val as CorpsCombatStance })}
-                            />
-                            <SearchableSelect
-                              compact
-                              showSearch={false}
-                              disabled={!editable}
-                              value={c.arc}
-                              menuMinWidth={240}
-                              ariaLabel="Firing or attack arc"
-                              options={(Object.keys(CORPS_ARC_MODS) as CorpsCombatArc[]).map((ak) => ({
-                                value: ak,
-                                label: CORPS_ARC_MODS[ak].label,
-                                badge: CORPS_ARC_MODS[ak].initMod ? `${CORPS_ARC_MODS[ak].initMod} Init` : '+0 Init',
-                              }))}
-                              onChange={(val) => updateCombatant(c.id, { arc: val as CorpsCombatArc })}
-                            />
-                          </div>
-                          <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
-                            {def.summary}
-                          </div>
-                        </div>
-
-                        {/* Column 2: Ki, Aim, Status & Damage */}
-                        <div className="space-y-1.5">
-                          <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
-                            Ki, Aim, Status &amp; Trauma
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <div className="inline-flex items-center gap-1 font-mono-num">
-                              <span>Status</span>
+                      <div className="pt-2 mt-1 border-t border-[var(--border-line)] space-y-2.5 text-[11px]">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                          {/* Column 1: Variable Dodge, Active Defenses Queue & Stance/Arc */}
+                          <div className="space-y-1.5">
+                            <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
+                              <Shield className="w-3 h-3 text-[var(--accent)]" /> Defenses &amp; Maneuvers (pp. 53–60)
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                               <SearchableSelect
                                 compact
                                 showSearch={false}
                                 disabled={!editable}
-                                value={c.status}
-                                menuMinWidth={160}
-                                className="w-[115px]"
-                                ariaLabel="Combatant status"
-                                options={STATUS_OPTIONS.map((st) => ({
-                                  value: st,
-                                  label: st.toUpperCase(),
-                                }))}
-                                onChange={(val) =>
-                                  updateCombatant(c.id, { status: val as CorpsCombatStatus })
-                                }
-                              />
-                            </div>
-                            <label
-                              className="inline-flex items-center gap-0.5 font-mono-num"
-                              title={`Gathering Ki segments (theoretical max = Skill + 2 = ${computeGatheringKiCap(c)})`}
-                            >
-                              <span>Ki</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={computeGatheringKiCap(c)}
-                                disabled={!editable}
-                                value={c.gatheringKiSegments}
-                                onChange={(e) => {
-                                  const cap = computeGatheringKiCap(c);
+                                value={c.defenseMode}
+                                menuMinWidth={240}
+                                ariaLabel="Evasive defense mode"
+                                options={[
+                                  { value: 'none', label: 'No Evasive Def', sublabel: 'Normal Base Defense (AGL Apt)' },
+                                  { value: 'dodge', label: 'Dodge (Variable)', badge: `0..${c.baseDefense}`, sublabel: 'Allocate up to AGL Apt; carries until AGL Seg' },
+                                  { value: 'martial_dodge', label: 'Martial Dodge', badge: `0..${Math.max(c.baseDefense, c.dodgeSkill)}`, sublabel: 'Allocate up to Dodge Skill (AGL Apt vs ranged)' },
+                                  { value: 'retreat', label: 'Retreat', badge: `AGL ${c.aglAttr}`, sublabel: 'Full AGL Base Def; −AGL Apt to attacks' },
+                                ]}
+                                onChange={(val) => {
+                                  const modeVal = val as CorpsCombatDefenseMode;
+                                  const maxAlloc =
+                                    modeVal === 'martial_dodge'
+                                      ? Math.max(c.baseDefense, c.dodgeSkill)
+                                      : modeVal === 'dodge'
+                                        ? c.baseDefense
+                                        : 0;
                                   updateCombatant(c.id, {
-                                    gatheringKiSegments: Math.min(cap, Math.max(0, Number(e.target.value) || 0)),
+                                    defenseMode: modeVal,
+                                    dodgeAllocated: maxAlloc,
+                                    retreatActive: modeVal === 'retreat',
+                                    dodgeCarriedOver: false,
+                                    ...(modeVal !== 'none' ? { lastActionKind: 'dodge', holdingAction: true } : {}),
                                   });
                                 }}
-                                className="w-11 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
                               />
-                              <span className="text-[10px] text-[var(--ink-muted)]">/{computeGatheringKiCap(c)}</span>
-                            </label>
-                            <label className="inline-flex items-center gap-0.5 font-mono-num" title="Aim seconds">
-                              <span>Aim(s)</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={60}
+                              {(c.defenseMode === 'dodge' || c.defenseMode === 'martial_dodge') && (
+                                <label className="inline-flex items-center gap-1 font-mono-num px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                                  <span className="text-[10px] text-[var(--ink-muted)]">Dodge Pts</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={c.defenseMode === 'martial_dodge' ? Math.max(c.baseDefense, c.dodgeSkill) : c.baseDefense}
+                                    disabled={!editable}
+                                    value={c.dodgeAllocated ?? (c.defenseMode === 'martial_dodge' ? Math.max(c.baseDefense, c.dodgeSkill) : c.baseDefense)}
+                                    onChange={(e) =>
+                                      updateCombatant(c.id, {
+                                        dodgeAllocated: Math.max(0, Number(e.target.value) || 0),
+                                        dodgeCarriedOver: false,
+                                      })
+                                    }
+                                    className="w-10 text-center bg-transparent focus:outline-none"
+                                  />
+                                  <span className="text-[10px] text-[var(--accent)]">
+                                    →+{def.dodgeEffectiveBonus}
+                                  </span>
+                                </label>
+                              )}
+                            </div>
+
+                            {/* Active Defenses Stack (Blocks, Parries, Called Blocks) */}
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1.5 space-y-1">
+                              <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+                                <span>Active Blocks / Parries ({(c.activeDefenses || []).length})</span>
+                                <label className="inline-flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={newDefComboFlag}
+                                    onChange={(e) => setNewDefComboFlag(e.target.checked)}
+                                  />
+                                  <span>Combo (−1)</span>
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  onClick={() => handleAddActiveDefense(c, 'block', newDefComboFlag)}
+                                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  + Block
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  onClick={() => handleAddActiveDefense(c, 'parry', newDefComboFlag)}
+                                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  + Parry
+                                </button>
+                                <select
+                                  value={newDefCalledLoc}
+                                  onChange={(e) => setNewDefCalledLoc(e.target.value)}
+                                  className="px-1 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                                >
+                                  <option value="head">Head</option>
+                                  <option value="torso">Torso</option>
+                                  <option value="abdomen">Abdomen</option>
+                                  <option value="rArm">R.Arm</option>
+                                  <option value="lArm">L.Arm</option>
+                                  <option value="rLeg">R.Leg</option>
+                                  <option value="lLeg">L.Leg</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  onClick={() => handleAddActiveDefense(c, 'called_block', newDefComboFlag, newDefCalledLoc)}
+                                  className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  + Called
+                                </button>
+                              </div>
+                              {(c.activeDefenses || []).length > 0 && (
+                                <div className="space-y-0.5 pt-0.5">
+                                  {(c.activeDefenses || []).map((ad) => {
+                                    const bInfo = computeActiveDefenseBonus(ad);
+                                    return (
+                                      <div
+                                        key={ad.id}
+                                        className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-well)] text-[10px] font-mono-num"
+                                      >
+                                        <span className="truncate">
+                                          {bInfo.note}
+                                          {ad.carriedOver ? ' [Carry]' : ''}
+                                        </span>
+                                        {editable && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveActiveDefense(c, ad.id)}
+                                            className="text-[var(--danger)] hover:underline cursor-pointer shrink-0"
+                                          >
+                                            ×
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <SearchableSelect
+                                compact
+                                showSearch={false}
                                 disabled={!editable}
-                                value={c.aimSeconds}
-                                onChange={(e) =>
-                                  updateCombatant(c.id, { aimSeconds: Math.max(0, Number(e.target.value) || 0) })
-                                }
-                                className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                value={c.stance}
+                                menuMinWidth={240}
+                                ariaLabel="Combat stance"
+                                options={(Object.keys(CORPS_STANCE_META) as CorpsCombatStance[]).map((st) => ({
+                                  value: st,
+                                  label: `Stance: ${CORPS_STANCE_META[st].label}`,
+                                  badge: CORPS_STANCE_META[st].toHitTargetMod ? `+${CORPS_STANCE_META[st].toHitTargetMod} Diff` : undefined,
+                                  sublabel: CORPS_STANCE_META[st].moveNote,
+                                }))}
+                                onChange={(val) => updateCombatant(c.id, { stance: val as CorpsCombatStance })}
                               />
-                            </label>
+                              <SearchableSelect
+                                compact
+                                showSearch={false}
+                                disabled={!editable}
+                                value={c.arc}
+                                menuMinWidth={240}
+                                ariaLabel="Firing or attack arc"
+                                options={(Object.keys(CORPS_ARC_MODS) as CorpsCombatArc[]).map((ak) => ({
+                                  value: ak,
+                                  label: CORPS_ARC_MODS[ak].label,
+                                  badge: CORPS_ARC_MODS[ak].initMod ? `${CORPS_ARC_MODS[ak].initMod} Init` : '+0 Init',
+                                }))}
+                                onChange={(val) => updateCombatant(c.id, { arc: val as CorpsCombatArc })}
+                              />
+                            </div>
+                            <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                              {def.summary}
+                              {c.dodgeCarriedOver && c.dodgeExpirySegment !== null && (
+                                <span className="ml-1 text-[var(--accent)]">
+                                  · Dodge expires Seg {c.dodgeExpirySegment}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono-num">
-                            <label className="inline-flex items-center gap-0.5">
-                              <span>Imp</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={20}
-                                disabled={!editable}
-                                value={c.impairmentPenalty}
-                                onChange={(e) => {
-                                  const v = Math.max(0, Number(e.target.value) || 0);
-                                  updateCombatant(c.id, { impairmentPenalty: v, imp: v });
-                                }}
-                                className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                              />
-                            </label>
-                            <label className="inline-flex items-center gap-0.5">
-                              <span>NL</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={99}
-                                disabled={!editable}
-                                value={c.nl}
-                                onChange={(e) => updateCombatant(c.id, { nl: Math.max(0, Number(e.target.value) || 0) })}
-                                className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                              />
-                            </label>
-                            <label className="inline-flex items-center gap-0.5">
-                              <span>LT</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={99}
-                                disabled={!editable}
-                                value={c.lt}
-                                onChange={(e) => updateCombatant(c.id, { lt: Math.max(0, Number(e.target.value) || 0) })}
-                                className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              disabled={!editable}
-                              onClick={() => updateCombatant(c.id, { turnShock: !c.turnShock })}
-                              className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
-                                c.turnShock
-                                  ? 'border-[var(--warn)] bg-[var(--warn)] text-white font-bold'
-                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
-                              }`}
-                            >
-                              Shock
-                            </button>
+
+                          {/* Column 2: Ki, Aim, Status, Manual Shock & Stun Roller */}
+                          <div className="space-y-1.5">
+                            <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
+                              Ki, Aim, Status, Shock &amp; Stun
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="inline-flex items-center gap-1 font-mono-num">
+                                <span>Status</span>
+                                <SearchableSelect
+                                  compact
+                                  showSearch={false}
+                                  disabled={!editable}
+                                  value={c.status}
+                                  menuMinWidth={160}
+                                  className="w-[115px]"
+                                  ariaLabel="Combatant status"
+                                  options={STATUS_OPTIONS.map((st) => ({
+                                    value: st,
+                                    label: st.toUpperCase(),
+                                  }))}
+                                  onChange={(val) =>
+                                    updateCombatant(c.id, { status: val as CorpsCombatStatus })
+                                  }
+                                />
+                              </div>
+                              <label
+                                className="inline-flex items-center gap-0.5 font-mono-num"
+                                title={`Gathering Ki segments (theoretical max = Skill + 2 = ${computeGatheringKiCap(c)})`}
+                              >
+                                <span>Ki</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={computeGatheringKiCap(c)}
+                                  disabled={!editable}
+                                  value={c.gatheringKiSegments}
+                                  onChange={(e) => {
+                                    const cap = computeGatheringKiCap(c);
+                                    updateCombatant(c.id, {
+                                      gatheringKiSegments: Math.min(cap, Math.max(0, Number(e.target.value) || 0)),
+                                    });
+                                  }}
+                                  className="w-11 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                />
+                                <span className="text-[10px] text-[var(--ink-muted)]">/{computeGatheringKiCap(c)}</span>
+                              </label>
+                              <label className="inline-flex items-center gap-0.5 font-mono-num" title="Aim seconds">
+                                <span>Aim(s)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={60}
+                                  disabled={!editable}
+                                  value={c.aimSeconds}
+                                  onChange={(e) =>
+                                    updateCombatant(c.id, { aimSeconds: Math.max(0, Number(e.target.value) || 0) })
+                                  }
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono-num">
+                              <label className="inline-flex items-center gap-0.5">
+                                <span>Imp</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={20}
+                                  disabled={!editable}
+                                  value={c.impairmentPenalty}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Number(e.target.value) || 0);
+                                    updateCombatant(c.id, { impairmentPenalty: v, imp: v });
+                                  }}
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                />
+                              </label>
+                              <label className="inline-flex items-center gap-0.5">
+                                <span>NL</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={99}
+                                  disabled={!editable}
+                                  value={c.nl}
+                                  onChange={(e) => updateCombatant(c.id, { nl: Math.max(0, Number(e.target.value) || 0) })}
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                />
+                              </label>
+                              <label className="inline-flex items-center gap-0.5">
+                                <span>LT</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={99}
+                                  disabled={!editable}
+                                  value={c.lt}
+                                  onChange={(e) => updateCombatant(c.id, { lt: Math.max(0, Number(e.target.value) || 0) })}
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                />
+                              </label>
+                            </div>
+
+                            {/* Manual Accumulating Shock + Stun Roller (CORPS p. 50) */}
+                            <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-1.5 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1 font-mono-num">
+                                <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Shock:</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={15}
+                                  value={manualShockAmt}
+                                  onChange={(e) => setManualShockAmt(Math.max(1, Number(e.target.value) || 1))}
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  onClick={() => handleAddManualShock(c, manualShockAmt)}
+                                  className="px-1.5 py-0.5 text-[10px] font-bold border border-[var(--warn)] bg-[var(--warn)]/15 text-[var(--ink-main)] cursor-pointer"
+                                  title="Add accumulating turn shock (CORPS p. 50: highest + count - 1)"
+                                >
+                                  +Add Shock
+                                </button>
+                                {c.turnShockValue ? (
+                                  <span className="text-[10px] text-[var(--warn)] font-bold">
+                                    Total {c.turnShockValue}
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1 font-mono-num pt-1 border-t border-[var(--border-line)]">
+                                <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Stun:</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={15}
+                                  value={stunDmgInput}
+                                  onChange={(e) => setStunDmgInput(Math.max(0, Number(e.target.value) || 0))}
+                                  title="Damage after Pain Tolerance"
+                                  className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[10.5px]"
+                                />
+                                <select
+                                  value={stunLocInput}
+                                  onChange={(e) => setStunLocInput(e.target.value)}
+                                  className="px-1 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                                >
+                                  <option value="head">Head/Groin</option>
+                                  <option value="torso">Torso/Body</option>
+                                  <option value="rArm">Arm/Leg</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRollStunCheck(c)}
+                                  className="px-1.5 py-0.5 text-[10px] font-bold border border-amber-600 bg-amber-600/15 text-amber-800 dark:text-amber-200 cursor-pointer"
+                                >
+                                  Roll Stun (Diff {computeCorpsStunDifficulty(stunDmgInput, stunLocInput).difficulty})
+                                </button>
+                              </div>
+                              {pendingStunResult && pendingStunResult.combatantId === c.id && (
+                                <div className="flex flex-wrap items-center gap-1 pt-1 text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplyStunDuration(true)}
+                                    className="px-1.5 py-0.5 font-bold bg-amber-600 text-white cursor-pointer"
+                                  >
+                                    Apply: Ends Next Round (RAW)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplyStunDuration(false)}
+                                    className="px-1.5 py-0.5 font-semibold border border-amber-600 bg-[var(--bg-well)] cursor-pointer"
+                                  >
+                                    Ends This Round
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingStunResult(null)}
+                                    className="px-1 py-0.5 text-[var(--ink-muted)] underline cursor-pointer"
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Column 3: Combat Conditions Toggle Grid */}
+                          <div className="space-y-1.5">
+                            <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
+                              Combat Conditions (visible to squad)
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {CORPS_CONDITION_PRESETS.map((preset) => {
+                                const active = (c.conditions || []).some((x) => x.kind === preset.kind);
+                                return (
+                                  <button
+                                    key={preset.kind}
+                                    type="button"
+                                    disabled={!editable}
+                                    onClick={() => handleToggleCondition(c, preset.kind)}
+                                    title={preset.note}
+                                    className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                                      active
+                                        ? 'border-red-600 bg-red-600 text-white font-bold'
+                                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-red-500'
+                                    }`}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
                         </div>
 
-                        {/* Column 3: Combat Conditions Toggle Grid */}
-                        <div className="space-y-1.5">
-                          <div className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
-                            Combat Conditions (visible to squad)
+                        {/* Tactical Action & Isolated 2-Action Combination Composer */}
+                        {editable && (
+                          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-[10.5px] uppercase tracking-wider text-[var(--accent)]">
+                                  Tactical Action / Combination Composer
+                                </span>
+                                <div className="inline-flex border border-[var(--border-line)]">
+                                  <button
+                                    type="button"
+                                    onClick={() => setComposerMode('single')}
+                                    className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                                      composerMode === 'single'
+                                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                        : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    Single Action
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setComposerMode('combo')}
+                                    className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                                      composerMode === 'combo'
+                                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                        : 'bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                                    }`}
+                                    title="CORPS p. 58: 2 isolated actions simultaneously at +1 Diff each (including Blocks/Parries)"
+                                  >
+                                    2-Slot Combo (+1 Diff each)
+                                  </button>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleExecuteTacticalAction(c)}
+                                className="px-2.5 py-1 text-[10.5px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                              >
+                                {composerMode === 'combo' ? 'Execute Simultaneous Combo' : 'Resolve Tactical Action'}
+                              </button>
+                            </div>
+
+                            <div className={`grid gap-2 ${composerMode === 'combo' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+                              {([1, ...(composerMode === 'combo' ? [2] : [])] as Array<1 | 2>).map((slotNum) => {
+                                const isS1 = slotNum === 1;
+                                const sKind = isS1 ? slot1Kind : slot2Kind;
+                                const setSKind = isS1 ? setSlot1Kind : setSlot2Kind;
+                                const sTargetId = isS1 ? slot1TargetId : slot2TargetId;
+                                const setSTargetId = isS1 ? setSlot1TargetId : setSlot2TargetId;
+                                const sDefId = isS1 ? slot1DefenseId : slot2DefenseId;
+                                const setSDefId = isS1 ? setSlot1DefenseId : setSlot2DefenseId;
+                                const sHitLoc = isS1 ? slot1HitLoc : slot2HitLoc;
+                                const setSHitLoc = isS1 ? setSlot1HitLoc : setSlot2HitLoc;
+                                const sModus = isS1 ? slot1Modus : slot2Modus;
+                                const setSModus = isS1 ? setSlot1Modus : setSlot2Modus;
+                                const sLimb = isS1 ? slot1Limb : slot2Limb;
+                                const setSLimb = isS1 ? setSlot1Limb : setSlot2Limb;
+                                const sMisc = isS1 ? slot1MiscDiff : slot2MiscDiff;
+                                const setSMisc = isS1 ? setSlot1MiscDiff : setSlot2MiscDiff;
+                                const sDv = isS1 ? slot1Dv : slot2Dv;
+                                const setSDv = isS1 ? setSlot1Dv : setSlot2Dv;
+                                const sDmgClass = isS1 ? slot1DmgClass : slot2DmgClass;
+                                const setSDmgClass = isS1 ? setSlot1DmgClass : setSlot2DmgClass;
+                                const sUnarmed = isS1 ? slot1Unarmed : slot2Unarmed;
+                                const setSUnarmed = isS1 ? setSlot1Unarmed : setSlot2Unarmed;
+
+                                const targetObj = visibleCombatants.find((x) => x.id === sTargetId);
+                                const targetDefs = targetObj?.activeDefenses || [];
+                                const pickedOpt = c.availableSkills?.find((s) => s.name === c.openingSkillName);
+                                const limbCat: CorpsActionLimbCategory =
+                                  sKind !== 'attack'
+                                    ? sKind === 'parry' && pickedOpt?.twoHandedCapable
+                                      ? 'block_weapon_2h'
+                                      : 'block_unarmed'
+                                    : sUnarmed
+                                      ? 'punch_melee_1h'
+                                      : pickedOpt?.twoHandedCapable
+                                        ? 'weapon_2h'
+                                        : 'punch_melee_1h';
+                                const limbChoices = [
+                                  ...getAvailableLimbsForAction(limbCat),
+                                  ...(sKind === 'attack' && sUnarmed
+                                    ? [
+                                        { limb: 'rLeg' as CorpsLimbChoice, label: 'Right Leg (Kick)' },
+                                        { limb: 'lLeg' as CorpsLimbChoice, label: 'Left Leg (Kick)' },
+                                      ]
+                                    : []),
+                                ];
+                                const limbHurt = shouldPromptHurtLimb(c.locImp, limbCat);
+                                const offHandFlag = isOffHandLimb(sLimb, c.handedness);
+                                const offPenPreview = computeOffHandPenalty(
+                                  sKind !== 'attack' ? 'block' : sUnarmed ? 'unarmed' : 'weapon',
+                                  offHandFlag,
+                                  c.ambidexterityOffset ?? 0
+                                );
+
+                                return (
+                                  <div
+                                    key={slotNum}
+                                    className="border border-[var(--border-line)] bg-[var(--bg-well)] p-1.5 space-y-1.5"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {composerMode === 'combo' && (
+                                        <span className="font-bold text-[10px] uppercase text-[var(--accent)]">
+                                          Slot {slotNum}
+                                        </span>
+                                      )}
+                                      <select
+                                        value={sKind}
+                                        onChange={(e) => setSKind(e.target.value as 'attack' | 'block' | 'parry' | 'called_block')}
+                                        className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)] font-semibold"
+                                      >
+                                        <option value="attack">Attack</option>
+                                        <option value="block">Block</option>
+                                        <option value="parry">Parry</option>
+                                        <option value="called_block">Called Block</option>
+                                      </select>
+
+                                      <select
+                                        value={sLimb}
+                                        onChange={(e) => setSLimb(e.target.value as CorpsLimbChoice)}
+                                        title={limbHurt ? 'Hurt limb detected! Choose which limb to use.' : 'Limb used (affects impairment & off-hand penalty)'}
+                                        className={`px-1 py-0.5 text-[10.5px] border bg-[var(--bg-surface)] ${
+                                          limbHurt ? 'border-amber-500 font-semibold' : 'border-[var(--border-line)]'
+                                        }`}
+                                      >
+                                        {limbChoices.map((lc) => (
+                                          <option key={lc.limb} value={lc.limb}>
+                                            {lc.label}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <label className="inline-flex items-center gap-0.5 font-mono-num">
+                                        <span className="text-[10px] text-[var(--ink-muted)]">±Diff</span>
+                                        <input
+                                          type="number"
+                                          min={-10}
+                                          max={15}
+                                          value={sMisc}
+                                          onChange={(e) => setSMisc(Number(e.target.value) || 0)}
+                                          className="w-10 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10.5px]"
+                                        />
+                                      </label>
+                                      {offPenPreview.note && (
+                                        <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono-num">
+                                          {offPenPreview.note}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {sKind === 'attack' ? (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <select
+                                          value={sTargetId}
+                                          onChange={(e) => {
+                                            setSTargetId(e.target.value);
+                                            setSDefId('');
+                                          }}
+                                          className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                        >
+                                          <option value="">Target: Diff {quickCheckDiff}</option>
+                                          {visibleCombatants
+                                            .filter((x) => x.id !== c.id)
+                                            .map((t) => (
+                                              <option key={t.id} value={t.id}>
+                                                vs {t.name} (Def {computeCombatantDefenses(t).effectiveBaseDef}/{computeCombatantDefenses(t).modifiedDef})
+                                              </option>
+                                            ))}
+                                        </select>
+
+                                        {targetObj && targetDefs.length > 0 && (
+                                          <select
+                                            value={sDefId}
+                                            onChange={(e) => setSDefId(e.target.value)}
+                                            title="Defender chooses which active Block/Parry to spend against this attack"
+                                            className="px-1 py-0.5 text-[10.5px] border border-sky-500 bg-[var(--bg-surface)] font-semibold"
+                                          >
+                                            <option value="">Best Active Def</option>
+                                            <option value="none">No Block (Base Def only)</option>
+                                            {targetDefs.map((td) => (
+                                              <option key={td.id} value={td.id}>
+                                                Use: {computeActiveDefenseBonus(td).note}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        )}
+
+                                        <select
+                                          value={sHitLoc}
+                                          onChange={(e) => setSHitLoc(e.target.value)}
+                                          className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                        >
+                                          <option value="random">Random Loc</option>
+                                          <option value="head">Head (+2)</option>
+                                          <option value="torso">Torso (+1)</option>
+                                          <option value="abdomen">Abdomen (+1)</option>
+                                          <option value="rArm">R.Arm (+2)</option>
+                                          <option value="lArm">L.Arm (+2)</option>
+                                          <option value="rLeg">R.Leg (+2)</option>
+                                          <option value="lLeg">L.Leg (+2)</option>
+                                        </select>
+
+                                        <select
+                                          value={sModus}
+                                          onChange={(e) => setSModus(e.target.value as 'swing' | 'thrust' | 'blunt')}
+                                          className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                        >
+                                          <option value="swing">Swing / Cut</option>
+                                          <option value="thrust">Thrust / Puncture</option>
+                                          <option value="blunt">Blunt / Strike</option>
+                                        </select>
+
+                                        <label className="inline-flex items-center gap-0.5 font-mono-num">
+                                          <span className="text-[10px] text-[var(--ink-muted)]">DV</span>
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={30}
+                                            value={sDv}
+                                            onChange={(e) => setSDv(Math.max(1, Number(e.target.value) || 1))}
+                                            className="w-9 px-1 py-0.5 text-center border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10.5px]"
+                                          />
+                                        </label>
+                                        <select
+                                          value={sDmgClass}
+                                          onChange={(e) => setSDmgClass(e.target.value as 'L' | 'C' | 'N')}
+                                          className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                        >
+                                          <option value="L">L</option>
+                                          <option value="C">C</option>
+                                          <option value="N">NL</option>
+                                        </select>
+                                        <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={sUnarmed}
+                                            onChange={(e) => setSUnarmed(e.target.checked)}
+                                          />
+                                          <span>Unarmed</span>
+                                        </label>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5 text-[10.5px]">
+                                        {sKind === 'called_block' && (
+                                          <select
+                                            value={sHitLoc === 'random' ? 'torso' : sHitLoc}
+                                            onChange={(e) => setSHitLoc(e.target.value)}
+                                            className="px-1 py-0.5 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                                          >
+                                            <option value="head">Protect Head</option>
+                                            <option value="torso">Protect Torso</option>
+                                            <option value="abdomen">Protect Abdomen</option>
+                                            <option value="rArm">Protect R.Arm</option>
+                                            <option value="lArm">Protect L.Arm</option>
+                                            <option value="rLeg">Protect R.Leg</option>
+                                            <option value="lLeg">Protect L.Leg</option>
+                                          </select>
+                                        )}
+                                        <span className="text-[var(--ink-muted)]">
+                                          Queued into Active Defenses{composerMode === 'combo' ? ' with Combo −1 Mod Def' : ''}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap gap-1">
-                            {CORPS_CONDITION_PRESETS.map((preset) => {
-                              const active = (c.conditions || []).some((x) => x.kind === preset.kind);
-                              return (
-                                <button
-                                  key={preset.kind}
-                                  type="button"
-                                  disabled={!editable}
-                                  onClick={() => handleToggleCondition(c, preset.kind)}
-                                  title={preset.note}
-                                  className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
-                                    active
-                                      ? 'border-red-600 bg-red-600 text-white font-bold'
-                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-red-500'
-                                  }`}
-                                >
-                                  {preset.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
+                        )}
                       </div>
                     )}
                   </div>
