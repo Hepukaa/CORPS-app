@@ -235,6 +235,8 @@ import {
   PartyCombatTrackerState,
   PartyHandoutRecord,
   PartyInviteRecord,
+  PartySplitPurchase,
+  PartyStashItem,
   PresenceActivityState,
   SavedBuild,
   SavedCharacterRecord,
@@ -347,6 +349,7 @@ import {
   subscribeToPartyHandouts,
   subscribeToPartyInvites,
   subscribeToPartySkillTrees,
+  subscribeToPartySplitPurchases,
   subscribeToSingleSharedCharacter,
   subscribeToUserReadMarkers,
   subscribeUserSubscriptions,
@@ -399,6 +402,7 @@ import {
   SpaceTimeCharacter,
   STDamageClass,
   STImpairStatKey,
+  STWalletTx,
   calcSpaceTimeCharacter,
   convertForgeBuildToTimeLords,
   convertSavedBuildToTimeLords,
@@ -1348,6 +1352,8 @@ function WorkbenchApp() {
   const [activePartyMembers, setActivePartyMembers] = useState<SharedCharacterSnapshot[]>([]);
   const [activePartyPresence, setActivePartyPresence] = useState<LivePresenceEntry[]>([]);
   const [activePartyCarries, setActivePartyCarries] = useState<PartyCarryRecord[]>([]);
+  const [activePartyStash, setActivePartyStash] = useState<PartyStashItem[]>([]);
+  const [activePartySplitPurchases, setActivePartySplitPurchases] = useState<PartySplitPurchase[]>([]);
   const [activePartyChatMessages, setActivePartyChatMessages] = useState<PartyChatMessage[]>([]);
   const [activePartyActionRequests, setActivePartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [activePartyActivityLogs, setActivePartyActivityLogs] = useState<PartyActivityLog[]>([]);
@@ -3605,6 +3611,8 @@ function WorkbenchApp() {
       setActivePartyMembers([]);
       setActivePartyPresence([]);
       setActivePartyCarries([]);
+      setActivePartyStash([]);
+      setActivePartySplitPurchases([]);
       setActivePartyChatMessages([]);
       setActivePartyActionRequests([]);
       setActivePartyActivityLogs([]);
@@ -3627,12 +3635,15 @@ function WorkbenchApp() {
         setActivePartyName(meta?.name || activePartyCode);
       },
       (members) => setActivePartyMembers(members),
-      () => {},
+      (stash) => setActivePartyStash(stash),
       (presence) => setActivePartyPresence(presence),
       () => {}
     );
     const unsubCarries = subscribeToPartyCarries(activePartyCode, (carries) =>
       setActivePartyCarries(carries)
+    );
+    const unsubSplits = subscribeToPartySplitPurchases(activePartyCode, (splits) =>
+      setActivePartySplitPurchases(splits)
     );
     const unsubSkillTrees = subscribeToPartySkillTrees(activePartyCode, (trees) =>
       setPartySkillTrees(trees)
@@ -3733,6 +3744,7 @@ function WorkbenchApp() {
     return () => {
       unsubParty();
       unsubCarries();
+      unsubSplits();
       unsubSkillTrees();
       unsubCulturalLimits();
       unsubDutyPackages();
@@ -8255,6 +8267,20 @@ function WorkbenchApp() {
             onSavePowerBuild={handleSaveBuild}
             activePartyMembers={activePartyMembers}
             activePartyCarries={activePartyCarries}
+            activePartyStash={activePartyStash}
+            activePartySplitPurchases={activePartySplitPurchases}
+            activePartyName={activePartyName}
+            onApplyJournalEntry={(entry) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
+              setCharacter((prev) => ({
+                ...prev,
+                journal: [entry, ...(prev.journal || [])],
+              }));
+              showToast(`Logged journal entry: ${entry.title}`);
+            }}
             partyCombatState={activePartyCombatState}
             partyOwnerUid={activePartyMeta?.ownerId || null}
             onAdvanceCombatClockSeconds={handleAdvanceCombatClockSeconds}
@@ -8492,6 +8518,17 @@ function WorkbenchApp() {
               }));
               showToast(`Converted "${item.name}" to CORPS & added to ${character.name || 'active CORPS character'}!`);
             }}
+            activePartyName={activePartyName}
+            activePartyStash={activePartyStash}
+            activePartySplitPurchases={activePartySplitPurchases}
+            activeStRecordId={activeStTab.recordId || spaceTimeChar.id}
+            onApplySpaceTimeWalletTx={(tx: STWalletTx) => {
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                walletTxs: [tx, ...(prev.walletTxs || [])],
+              }));
+              showToast(`Logged wallet transaction: ${tx.note}`);
+            }}
             onNotify={showToast}
           />
           </>
@@ -8612,6 +8649,8 @@ function WorkbenchApp() {
             myProfile={myProfile}
             activeCharacter={character}
             activeCharRecordId={activeCharRecordId}
+            activeSpaceTimeCharacter={spaceTimeChar}
+            activeSpaceTimeRecordId={activeStTab.recordId || spaceTimeChar.id}
             savedCharacters={allChars}
             allBuilds={allBuilds}
             subscriptions={allSubscriptions}
@@ -8674,6 +8713,19 @@ function WorkbenchApp() {
                 equipment: prev.equipment.filter((it) => it.id !== equipId),
               }));
             }}
+            onDepositItemFromActiveSpaceTime={(subtype, itemId) => {
+              if (spaceTimeChar.locked) {
+                showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it first to remove items.`);
+                return;
+              }
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                rangedWeapons: subtype === 'ranged_weapon' ? (prev.rangedWeapons || []).filter((w) => w.id !== itemId) : prev.rangedWeapons,
+                hthWeapons: subtype === 'hth_weapon' ? (prev.hthWeapons || []).filter((w) => w.id !== itemId) : prev.hthWeapons,
+                armors: subtype === 'armor' ? (prev.armors || []).filter((a) => a.id !== itemId) : prev.armors,
+                equipment: subtype === 'gear' ? (prev.equipment || []).filter((g) => g.id !== itemId) : prev.equipment,
+              }));
+            }}
             onApplyJournalEntry={(entry) => {
               if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
                 warnSheetLocked(activeCharTab.kind === 'shared', character.name);
@@ -8684,6 +8736,13 @@ function WorkbenchApp() {
                 journal: [entry, ...(prev.journal || [])],
               }));
               showToast(`Logged journal entry: ${entry.title}`);
+            }}
+            onApplySpaceTimeWalletTx={(tx: STWalletTx) => {
+              setSpaceTimeChar((prev) => ({
+                ...prev,
+                walletTxs: [tx, ...(prev.walletTxs || [])],
+              }));
+              showToast(`Logged SpaceTime wallet transaction: ${tx.note}`);
             }}
             onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
             onOpenDmWithUser={handleOpenDmWithUser}
@@ -9563,6 +9622,8 @@ function WorkbenchApp() {
               myProfile={myProfile}
               activeCharacter={character}
               activeCharRecordId={activeCharRecordId}
+              activeSpaceTimeCharacter={spaceTimeChar}
+              activeSpaceTimeRecordId={activeStTab.recordId || spaceTimeChar.id}
               savedCharacters={allChars}
               allBuilds={allBuilds}
               subscriptions={allSubscriptions}
@@ -9625,6 +9686,19 @@ function WorkbenchApp() {
                   equipment: prev.equipment.filter((it) => it.id !== equipId),
                 }));
               }}
+              onDepositItemFromActiveSpaceTime={(subtype, itemId) => {
+                if (spaceTimeChar.locked) {
+                  showToast(`"${spaceTimeChar.name || 'SpaceTime Sheet'}" is locked — unlock it first to remove items.`);
+                  return;
+                }
+                setSpaceTimeChar((prev) => ({
+                  ...prev,
+                  rangedWeapons: subtype === 'ranged_weapon' ? (prev.rangedWeapons || []).filter((w) => w.id !== itemId) : prev.rangedWeapons,
+                  hthWeapons: subtype === 'hth_weapon' ? (prev.hthWeapons || []).filter((w) => w.id !== itemId) : prev.hthWeapons,
+                  armors: subtype === 'armor' ? (prev.armors || []).filter((a) => a.id !== itemId) : prev.armors,
+                  equipment: subtype === 'gear' ? (prev.equipment || []).filter((g) => g.id !== itemId) : prev.equipment,
+                }));
+              }}
               onApplyJournalEntry={(entry) => {
                 if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
                   warnSheetLocked(activeCharTab.kind === 'shared', character.name);
@@ -9635,6 +9709,13 @@ function WorkbenchApp() {
                   journal: [entry, ...(prev.journal || [])],
                 }));
                 showToast(`Logged journal entry: ${entry.title}`);
+              }}
+              onApplySpaceTimeWalletTx={(tx: STWalletTx) => {
+                setSpaceTimeChar((prev) => ({
+                  ...prev,
+                  walletTxs: [tx, ...(prev.walletTxs || [])],
+                }));
+                showToast(`Logged SpaceTime wallet transaction: ${tx.note}`);
               }}
               onCopyBorrowedItemsPermanently={handleCopyBorrowedItemsPermanently}
               onOpenDmWithUser={handleOpenDmWithUser}

@@ -3325,7 +3325,10 @@ export function calcSpaceTimeTlPenalty(
 }
 
 /** Full SpaceTime / TimeLords Character Derived Calculation Engine */
-export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
+export function calcSpaceTimeCharacter(
+  ch: SpaceTimeCharacter,
+  opts?: { extraCarriedMassKg?: number }
+): STDerived {
   // 1. Combine Lethal + Bruise Impairment Matrices, separate Global (head/torso/all) vs Localized Limbs, & flag Unusable (<= -20, p. 61)
   const combinedImpairments = createEmptyImpairments();
   const impairmentTotals: Record<STImpairStatKey, number> = {
@@ -3555,7 +3558,8 @@ export function calcSpaceTimeCharacter(ch: SpaceTimeCharacter): STDerived {
     totalEquipmentCostCr += c;
     if (!e.paidViaWallet) unloggedEquipmentCostCr += c;
   }
-  gearCarriedMassKg = Math.round(gearCarriedMassKg * 100) / 100;
+  const extraCarriedMassKg = Math.max(0, Number(opts?.extraCarriedMassKg) || 0);
+  gearCarriedMassKg = Math.round((gearCarriedMassKg + extraCarriedMassKg) * 100) / 100;
   wornArmorMassKg = Math.round(wornArmorMassKg * 100) / 100;
   const carriedMassKg = Math.round((gearCarriedMassKg + permanentWeightEncumbranceKg) * 100) / 100;
   const activeGravityG = ch.environment?.applyToSheet

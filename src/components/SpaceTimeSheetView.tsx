@@ -20,6 +20,7 @@ import {
   FolderOpen,
   Globe,
   GripVertical,
+  Hand,
   History,
   Image as ImageIcon,
   Lock,
@@ -129,17 +130,29 @@ import {
   CorpsCharacter,
 } from '../engine/characterMath';
 import {
+  PartySplitPurchase,
+  PartyStashItem,
   SavedBuild,
   SavedCharacterRecord,
   SavedEabaRecord,
   SavedSpaceTimeRecord,
   SharedCharacterSnapshot,
+  SplitContribution,
   deleteLocalSpaceTimeChar,
   hydrateSpaceTimePayload,
   loadLocalSpaceTimeChars,
   readImagePreservingGif,
+  updatePartySplitPurchase,
+  updatePartyStashItem,
   upsertLocalSpaceTimeCharAsync,
 } from '../lib/storage';
+import {
+  findLinkedSplitPurchase,
+  getSharedHeldMassKg,
+  getSharedPartyStashItems,
+  parseSplitContributions,
+  withPartySharedMeta,
+} from '../lib/partySharedGear';
 import { isMediaPointer, isRenderableMediaUrl } from '../lib/localMediaStore';
 import { importImageUrlAsStoredMedia } from '../lib/mediaImport';
 import {
@@ -204,6 +217,11 @@ interface SpaceTimeSheetViewProps {
   onDeleteEabaRecord?: (id: string, storage?: 'local' | 'cloud') => Promise<void> | void;
   activePartyMembers?: SharedCharacterSnapshot[];
   activePartyCode?: string | null;
+  activePartyName?: string;
+  activePartyStash?: PartyStashItem[];
+  activePartySplitPurchases?: PartySplitPurchase[];
+  activeStRecordId?: string | null;
+  onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   currentUserUid?: string | null;
   onSendPartyDamageRequest?: (payload: STPartyDamageRequestPayload) => void | Promise<void>;
 }
@@ -450,6 +468,11 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
   onDeleteEabaRecord,
   activePartyMembers = [],
   activePartyCode = null,
+  activePartyName = '',
+  activePartyStash = [],
+  activePartySplitPurchases = [],
+  activeStRecordId = null,
+  onApplySpaceTimeWalletTx,
   currentUserUid = null,
   onSendPartyDamageRequest,
 }) => {
@@ -569,8 +592,111 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
     return 20;
   };
 
-  const derived = useMemo(() => calcSpaceTimeCharacter(character), [character]);
+  const [sharedGearBusyId, setSharedGearBusyId] = useState<string | null>(null);
+  const effectiveStCharId = activeStRecordId || character.id;
+
+  const sharedPartyItems = useMemo(
+    () => getSharedPartyStashItems(activePartyStash || []),
+    [activePartyStash]
+  );
+
+  const sharedHeldMassKg = useMemo(
+    () => getSharedHeldMassKg(activePartyStash || [], effectiveStCharId),
+    [activePartyStash, effectiveStCharId]
+  );
+
+  const derived = useMemo(
+    () =>
+      calcSpaceTimeCharacter(
+        character,
+        sharedHeldMassKg > 0 ? { extraCarriedMassKg: sharedHeldMassKg } : undefined
+      ),
+    [character, sharedHeldMassKg]
+  );
   const locked = Boolean(character.locked);
+
+  const handleToggleHoldSharedItem = async (st: PartyStashItem, currentlyHeldByMe: boolean) => {
+    if (!activePartyCode || !currentUserUid || locked) return;
+    if (!effectiveStCharId) {
+      onNotify('Save this SpaceTime character first so party holder sync can track who is carrying it.');
+      return;
+    }
+    setSharedGearBusyId(st.id);
+    try {
+      const nextJson = withPartySharedMeta(st.itemJson, {
+        sharedAcrossParty: true,
+        holderCharId: currentlyHeldByMe ? undefined : effectiveStCharId,
+        holderCharName: currentlyHeldByMe ? undefined : character.name || 'Operative',
+        holderUid: currentlyHeldByMe ? undefined : currentUserUid,
+        holderSystem: currentlyHeldByMe ? undefined : 'spacetime',
+      });
+      await updatePartyStashItem(activePartyCode, st.id, { itemJson: nextJson });
+      const totalMass = Math.round((Number(st.unitMassKg) || 0) * Math.max(1, st.qty || 1) * 100) / 100;
+      onNotify(
+        currentlyHeldByMe
+          ? `Returned "${st.name}" to Party Stash (-${totalMass} kg).`
+          : `Now holding shared item "${st.name}" (+${totalMass} kg added to encumbrance).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update shared item holder.');
+    } finally {
+      setSharedGearBusyId(null);
+    }
+  };
+
+  const handlePayMySharedItemShare = async (
+    sp: PartySplitPurchase,
+    contrib: SplitContribution
+  ) => {
+    if (!activePartyCode || !currentUserUid || locked) return;
+    if (contrib.applied) return;
+    setSharedGearBusyId(sp.id);
+    try {
+      const preferredAccount: STWalletAccount =
+        derived.walletBalances.debit_card >= contrib.amountCr
+          ? 'debit_card'
+          : derived.walletBalances.credit_card >= contrib.amountCr
+            ? 'credit_card'
+            : derived.walletBalances.last >= contrib.amountCr
+              ? 'last'
+              : 'debit_card';
+      const tx: STWalletTx = {
+        id: makeStId('wtx'),
+        date: new Date().toISOString().slice(0, 10),
+        kind: 'spend',
+        account: preferredAccount,
+        amountCr: Math.abs(contrib.amountCr),
+        netCr: Math.abs(contrib.amountCr),
+        lossCr: 0,
+        note: `Party Split: ${sp.itemName}`,
+      };
+      if (onApplySpaceTimeWalletTx) {
+        onApplySpaceTimeWalletTx(tx);
+      } else {
+        onChangeCharacter((prev) => ({
+          ...prev,
+          walletTxs: [tx, ...(prev.walletTxs || [])],
+        }));
+      }
+      const contribs = parseSplitContributions(sp);
+      const updatedContribs = contribs.map((c) =>
+        c.charId === contrib.charId && c.uid === contrib.uid && c.source === contrib.source
+          ? { ...c, applied: true }
+          : c
+      );
+      const allPaid =
+        updatedContribs.length > 0 && updatedContribs.every((c) => c.applied || c.amountCr <= 0);
+      await updatePartySplitPurchase(activePartyCode, sp.id, {
+        contributions: updatedContribs,
+        status: allPaid ? 'settled' : sp.status,
+      });
+      onNotify(`Paid your ${contrib.amountCr.toLocaleString()} Cr share for "${sp.itemName}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not record payment.');
+    } finally {
+      setSharedGearBusyId(null);
+    }
+  };
 
   const filteredTraitCatalog = useMemo(() => {
     const q = traitSearch.trim().toLowerCase();
@@ -6871,6 +6997,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 <span className="text-[var(--ok)]">Unencumbered (0 penalty)</span>
               )}
               {derived.permanentWeightEncumbranceKg > 0 && ` (+${derived.permanentWeightEncumbranceKg}kg wgt)`}
+              {sharedHeldMassKg > 0 && ` (+${sharedHeldMassKg}kg shared)`}
             </div>
           </div>
 
@@ -6960,6 +7087,120 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Shared Party Gear (Synced live from Party Stash) */}
+        {activePartyCode && sharedPartyItems.length > 0 && (
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-line)] bg-[var(--bg-well)]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <Share2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span className="font-semibold text-[var(--ink-main)]">Shared Party Gear</span>
+                <span className="text-[11px] text-[var(--ink-muted)] font-mono-num">
+                  {activePartyName || activePartyCode} · {sharedPartyItems.length} item{sharedPartyItems.length === 1 ? '' : 's'}
+                  {sharedHeldMassKg > 0 ? ` · +${sharedHeldMassKg} kg held by you` : ''}
+                </span>
+              </div>
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                Synced from Party Stash
+              </span>
+            </div>
+
+            <div className="divide-y divide-[var(--border-line)]">
+              {sharedPartyItems.map(({ stash, meta, stats }) => {
+                const qty = Math.max(1, Math.round(Number(stash.qty) || 1));
+                const totalMassKg = Math.round((Number(stash.unitMassKg) || 0) * qty * 100) / 100;
+                const totalCostCr = Math.round((Number(stash.unitCostCr) || 0) * qty);
+                const heldByMe = Boolean(effectiveStCharId && meta.holderCharId === effectiveStCharId);
+                const heldByOther = Boolean(meta.holderCharId && !heldByMe);
+                const linkedSplit = findLinkedSplitPurchase(stash, activePartySplitPurchases);
+                const splitContribs = parseSplitContributions(linkedSplit);
+                const paidTotal = splitContribs
+                  .filter((c) => c.applied)
+                  .reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+                const myContrib = splitContribs.find(
+                  (c) =>
+                    c.source !== 'party_credits' &&
+                    c.amountCr > 0 &&
+                    ((effectiveStCharId && c.charId === effectiveStCharId) ||
+                      (currentUserUid && c.uid === currentUserUid))
+                );
+                const myUnpaidContrib = myContrib && !myContrib.applied ? myContrib : null;
+                const rowBusy =
+                  sharedGearBusyId === stash.id || (linkedSplit ? sharedGearBusyId === linkedSplit.id : false);
+
+                return (
+                  <div
+                    key={stash.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 hover:bg-[var(--bg-well)]/50 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="font-semibold text-[var(--ink-main)]">
+                          {stash.name}
+                          {qty > 1 ? ` ×${qty}` : ''}
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--accent)]">
+                          Shared
+                        </span>
+                        <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                          {heldByMe
+                            ? `Held by you (+${totalMassKg} kg)`
+                            : heldByOther
+                              ? `Held by ${meta.holderCharName || 'Teammate'} (0 kg on you)`
+                              : `In Party Stash (${totalMassKg} kg)`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
+                        {[
+                          stats.summary,
+                          totalMassKg > 0 ? `${totalMassKg} kg` : '',
+                          totalCostCr > 0 ? `${totalCostCr.toLocaleString()} Cr` : '',
+                          linkedSplit
+                            ? linkedSplit.status === 'settled'
+                              ? 'Split paid in full'
+                              : `Split paid ${paidTotal.toLocaleString()} / ${linkedSplit.totalCostCr.toLocaleString()} Cr`
+                            : '',
+                          myContrib?.applied ? `Your share paid (${myContrib.amountCr.toLocaleString()} Cr)` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+
+                    {!locked && currentUserUid && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {linkedSplit && myUnpaidContrib && (
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => void handlePayMySharedItemShare(linkedSplit, myUnpaidContrib)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Pay My Share ({myUnpaidContrib.amountCr.toLocaleString()} Cr)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={rowBusy}
+                          onClick={() => void handleToggleHoldSharedItem(stash, heldByMe)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                            heldByMe
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--danger)] hover:text-[var(--danger)]'
+                              : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          {heldByMe ? <Undo2 className="w-3 h-3" /> : <Hand className="w-3 h-3" />}
+                          <span>{heldByMe ? 'Return to Stash' : heldByOther ? 'Take Hold' : 'Hold / Carry'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Collapsible Wallet & Credit Ledger Drawer */}
         {walletOpen && (

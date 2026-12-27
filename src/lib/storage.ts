@@ -3427,7 +3427,7 @@ export async function addPartyStashItem(
     notes: string;
     itemJson: string;
   }
-): Promise<void> {
+): Promise<string> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
     throw new Error('Sign in with Google first to add items to the Party Stash.');
   }
@@ -3453,8 +3453,61 @@ export async function addPartyStashItem(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return itemId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePartyStashItem(
+  partyCode: string,
+  itemId: string,
+  patch: {
+    name?: string;
+    qty?: number;
+    unitCostCr?: number;
+    unitMassKg?: number;
+    category?: string;
+    notes?: string;
+    itemJson?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with Google first to update Party Stash items.');
+  }
+  const path = `parties/${partyCode}/stash/${itemId}`;
+  const updateData: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.name !== undefined) {
+    updateData.name = clampStr(patch.name, MAX_NAME) || 'Unnamed Item';
+  }
+  if (patch.qty !== undefined) {
+    updateData.qty = Math.max(1, Math.min(100000, Math.round(Number(patch.qty) || 1)));
+  }
+  if (patch.unitCostCr !== undefined) {
+    updateData.unitCostCr = Math.max(0, Math.min(10_000_000_000, Number(patch.unitCostCr) || 0));
+  }
+  if (patch.unitMassKg !== undefined) {
+    updateData.unitMassKg = Math.max(0, Math.min(10_000_000, Number(patch.unitMassKg) || 0));
+  }
+  if (patch.category !== undefined) {
+    updateData.category = clampStr(patch.category || 'gear', 32) || 'gear';
+  }
+  if (patch.notes !== undefined) {
+    updateData.notes = clampStr(patch.notes || '', MAX_NOTES);
+  }
+  if (patch.itemJson !== undefined) {
+    const cleanItemJson = String(patch.itemJson || '{}');
+    if (cleanItemJson.length > 158000) {
+      throw new Error('Item payload exceeds 158 KB stash limit.');
+    }
+    updateData.itemJson = cleanItemJson;
+  }
+  try {
+    await updateDoc(doc(db, 'parties', partyCode, 'stash', itemId), updateData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -4118,7 +4171,7 @@ export async function cleanupPartyCarriesForUser(
 
 // ── PARTY SPLIT-COST PURCHASES (/parties/{partyCode}/split_purchases/{id}) ───
 
-export type SplitFundingSource = 'bank' | 'goods' | 'income' | 'party_credits';
+export type SplitFundingSource = 'bank' | 'goods' | 'income' | 'party_credits' | 'st_wallet';
 
 export interface SplitContribution {
   uid: string;

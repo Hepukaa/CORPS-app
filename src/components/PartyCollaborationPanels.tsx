@@ -39,6 +39,7 @@ import {
   savedBuildToEquipment,
 } from '../engine/characterMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
+import { withPartySharedMeta } from '../lib/partySharedGear';
 import {
   InteractionPolicy,
   PartyActionRequest,
@@ -1009,6 +1010,14 @@ export const PartySplitPurchasePanel: React.FC<{
       }
     }
 
+    const stashItemJson =
+      opts.deliveryTarget === 'stash'
+        ? withPartySharedMeta(opts.itemJson, {
+            sharedAcrossParty: true,
+            sourceSystem: 'corps',
+          })
+        : opts.itemJson;
+
     await addPartyStashItem(user.uid, displayName, partyMeta.id, {
       name: opts.itemName,
       qty: 1,
@@ -1019,11 +1028,11 @@ export const PartySplitPurchasePanel: React.FC<{
         opts.deliveryTarget === 'member' && opts.recipientCharName
           ? `Split Purchase for ${opts.recipientCharName}${opts.notes ? ` · ${opts.notes}` : ''}`
           : `Split Purchase${opts.notes ? ` · ${opts.notes}` : ''}`,
-      itemJson: opts.itemJson,
+      itemJson: stashItemJson,
     });
     return opts.deliveryTarget === 'member' && opts.recipientCharName
       ? `Party Stash (for ${opts.recipientCharName})`
-      : 'Party Stash';
+      : 'Party Stash (Shared)';
   };
 
   const handleSubmitSplit = async (executeNow: boolean) => {

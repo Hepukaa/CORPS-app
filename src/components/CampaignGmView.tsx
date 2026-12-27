@@ -30,6 +30,7 @@ import {
   CharPowerEntry,
   CorpsCharacter,
 } from '../engine/characterMath';
+import type { SpaceTimeCharacter, STWalletTx } from '../engine/spacetimeMath';
 import {
   SkillCatalogEntry,
   SkillSubCatalogEntry,
@@ -95,6 +96,8 @@ interface CampaignGmViewProps {
   myProfile?: UserProfileRecord | null;
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
+  activeSpaceTimeCharacter?: SpaceTimeCharacter;
+  activeSpaceTimeRecordId?: string | null;
   savedCharacters: SavedCharacterRecord[];
   allBuilds: SavedBuild[];
   subscriptions: SavedSubscription[];
@@ -134,7 +137,12 @@ interface CampaignGmViewProps {
   onSaveSharedBuildCopy?: (build: SavedBuild) => Promise<void>;
   onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
+  onDepositItemFromActiveSpaceTime?: (
+    subtype: 'ranged_weapon' | 'hth_weapon' | 'armor' | 'gear',
+    itemId: string
+  ) => void;
   onApplyJournalEntry: (entry: CharJournalEntry) => void;
+  onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
   onOpenPartyChat?: () => void;
@@ -217,6 +225,8 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   myProfile,
   activeCharacter,
   activeCharRecordId,
+  activeSpaceTimeCharacter,
+  activeSpaceTimeRecordId,
   savedCharacters,
   allBuilds,
   subscriptions,
@@ -251,7 +261,9 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onSaveSharedBuildCopy,
   onShareFolderToParty,
   onDepositItemFromActiveCharacter,
+  onDepositItemFromActiveSpaceTime,
   onApplyJournalEntry,
+  onApplySpaceTimeWalletTx,
   onCopyBorrowedItemsPermanently,
   onOpenDmWithUser,
   onOpenPartyChat,
@@ -674,6 +686,8 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             friendRequests={friendRequests}
             activeCharacter={activeCharacter}
             activeCharRecordId={activeCharRecordId}
+            activeSpaceTimeCharacter={activeSpaceTimeCharacter}
+            activeSpaceTimeRecordId={activeSpaceTimeRecordId}
             savedCharacters={savedCharacters}
             allBuilds={allBuilds}
             subscriptions={subscriptions}
@@ -716,12 +730,20 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
                 );
               }
             }}
+            onDepositItemFromActiveSpaceTime={onDepositItemFromActiveSpaceTime}
             onApplyJournalEntry={(entry) => {
               onApplyJournalEntry(entry);
               onLogActivity?.(
                 'purchase',
                 `${activeCharacter.name || 'Operative'} logged "${entry.title}"`,
                 entry.notes || undefined
+              );
+            }}
+            onApplySpaceTimeWalletTx={(tx) => {
+              onApplySpaceTimeWalletTx?.(tx);
+              onLogActivity?.(
+                'purchase',
+                `${activeSpaceTimeCharacter?.name || 'Operative'} logged "${tx.note}"`
               );
             }}
             onCopyBorrowedItemsPermanently={onCopyBorrowedItemsPermanently}

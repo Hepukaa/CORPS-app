@@ -2,14 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Award,
-  Backpack,
   Bookmark,
   BookmarkCheck,
   Car,
   Check,
   ChevronDown,
   ChevronUp,
-  Coins,
   Copy,
   Download,
   Eye,
@@ -25,7 +23,6 @@ import {
   Share2,
   Shield,
   Sparkles,
-  Split,
   StickyNote,
   Trash2,
   UserPlus,
@@ -45,13 +42,13 @@ import {
   corpsRollTarget,
   savedBuildToEquipment,
 } from '../engine/characterMath';
+import type { SpaceTimeCharacter, STWalletTx } from '../engine/spacetimeMath';
 import {
   PowerBuilderInput,
   calcCorpsPower,
   normalizePowerInput,
   powerToCharEntry,
 } from '../engine/powerMath';
-import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
 import {
   CharShareCollection,
   FriendRequestRecord,
@@ -71,16 +68,13 @@ import {
   SavedSubscription,
   SharedCharacterSnapshot,
   UserProfileRecord,
-  addPartyStashItem,
   buildCharShareUrl,
   buildPartyUrl,
-  claimPartyStashItem,
   cleanupPartyCarriesForUser,
   createParty,
   deleteParty,
   deletePartySharedFolder,
   deletePartySharedItem,
-  deletePartyStashItem,
   getUserProfile,
   leavePartyParticipant,
   linkCharacterToParty,
@@ -101,7 +95,6 @@ import {
   subscribeToPartySplitPurchases,
   subscribeToPartyVehicles,
   unlinkCharacterFromParty,
-  updatePartyCredits,
   upsertPartyParticipant,
 } from '../lib/storage';
 import {
@@ -128,10 +121,8 @@ import {
   PartyCarryManagerModal,
   PartyCharacterNotesPanel,
   PartyCombinedWealthBanner,
-  PartyEquipmentDirectoryTab,
   PartyMedicalAidModal,
   PartyMemberSimplifiedSheet,
-  PartySplitPurchasePanel,
   computeMemberDamageSummary,
   getMemberCarryAdjustment,
   parseCarryItemsJson,
@@ -139,11 +130,8 @@ import {
 import {
   PartyVehiclesTab,
   SplitBillPrefillDraft,
-  extractVehicleFromCoreItem,
-  extractVehicleFromSavedBuild,
-  isCoreVehicleItem,
-  serializeVehicleDraftForSplit,
 } from './PartyVehiclesTab';
+import { PartyStashGearHub } from './PartyStashGearHub';
 
 interface PartyAndSharesPanelProps {
   compactSidebar?: boolean;
@@ -152,6 +140,8 @@ interface PartyAndSharesPanelProps {
   friendRequests?: FriendRequestRecord[];
   activeCharacter: CorpsCharacter;
   activeCharRecordId: string | null;
+  activeSpaceTimeCharacter?: SpaceTimeCharacter;
+  activeSpaceTimeRecordId?: string | null;
   savedCharacters: SavedCharacterRecord[];
   allBuilds: SavedBuild[];
   subscriptions: SavedSubscription[];
@@ -177,7 +167,12 @@ interface PartyAndSharesPanelProps {
   onSaveSharedBuildCopy?: (build: SavedBuild) => Promise<void>;
   onShareFolderToParty?: (partyCode: string, folder: string, builds: SavedBuild[]) => Promise<void>;
   onDepositItemFromActiveCharacter: (itemId: string, qtyToRemove: number) => void;
+  onDepositItemFromActiveSpaceTime?: (
+    subtype: 'ranged_weapon' | 'hth_weapon' | 'armor' | 'gear',
+    itemId: string
+  ) => void;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
   onOpenPartyChat?: () => void;
@@ -447,6 +442,8 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   friendRequests = [],
   activeCharacter,
   activeCharRecordId,
+  activeSpaceTimeCharacter,
+  activeSpaceTimeRecordId,
   savedCharacters,
   allBuilds,
   subscriptions,
@@ -467,7 +464,9 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onSaveSharedBuildCopy,
   onShareFolderToParty,
   onDepositItemFromActiveCharacter,
+  onDepositItemFromActiveSpaceTime,
   onApplyJournalEntry,
+  onApplySpaceTimeWalletTx,
   onCopyBorrowedItemsPermanently,
   onOpenDmWithUser,
   onOpenPartyChat,
@@ -516,7 +515,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [partyActionRequests, setPartyActionRequests] = useState<PartyActionRequest[]>([]);
   const [partyError, setPartyError] = useState<string | null>(null);
   const [partyTab, setPartyTab] = useState<
-    'roster' | 'equipment' | 'vehicles' | 'finder' | 'folders' | 'stash' | 'split'
+    'roster' | 'stash' | 'vehicles' | 'finder' | 'folders'
   >('roster');
   const [splitBillPrefill, setSplitBillPrefill] = useState<SplitBillPrefillDraft | null>(null);
   const [folderFilterKind, setFolderFilterKind] = useState<'all' | 'power' | 'item'>('all');
@@ -525,10 +524,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [sharingFolderBusy, setSharingFolderBusy] = useState(false);
   const [userProfilesByUid, setUserProfilesByUid] = useState<Record<string, UserProfileRecord | null>>({});
   const [brokenAvatarUids, setBrokenAvatarUids] = useState<Record<string, boolean>>({});
-  const equipBuilds = useMemo(
-    () => allBuilds.filter((b) => b.category !== 'power'),
-    [allBuilds]
-  );
   const myFoldersWithCounts = useMemo(() => {
     const map = new Map<string, { folder: string; powers: number; items: number; builds: SavedBuild[] }>();
     for (const b of allBuilds) {
@@ -569,22 +564,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   // Party Link Character picker
   const [charToLinkId, setCharToLinkId] = useState<string>('');
   const [linkBusy, setLinkBusy] = useState(false);
-
-  // Credits delta input
-  const [creditsDeltaInput, setCreditsDeltaInput] = useState('');
-
-  // Stash Add forms
-  const [stashAddMode, setStashAddMode] = useState<'custom' | 'build' | 'core' | 'deposit'>('custom');
-  const [customStashName, setCustomStashName] = useState('');
-  const [customStashQty, setCustomStashQty] = useState('1');
-  const [customStashCost, setCustomStashCost] = useState('0');
-  const [customStashMass, setCustomStashMass] = useState('0');
-  const [customStashNotes, setCustomStashNotes] = useState('');
-  const [selectedBuildId, setSelectedBuildId] = useState('');
-  const [coreSearch, setCoreSearch] = useState('');
-  const [depositEquipId, setDepositEquipId] = useState('');
-  const [removeFromCharOnDeposit, setRemoveFromCharOnDeposit] = useState(true);
-  const [stashBusy, setStashBusy] = useState(false);
 
   // Skill Finder state (dynamically populated from party members' active skills)
   const [skillQuery, setSkillQuery] = useState('');
@@ -961,16 +940,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     return out;
   }, [user, partyCarries, partyMembers]);
 
-  const filteredCoreItems = useMemo(() => {
-    const q = coreSearch.trim().toLowerCase();
-    const list = q
-      ? CORPS_CORE_ITEMS.filter(
-          (i) => i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)
-        )
-      : CORPS_CORE_ITEMS;
-    return list.slice(0, 20);
-  }, [coreSearch]);
-
   const isPartyPinned = activePartyCode
     ? subscriptions.some((s) => s.kind === 'party' && s.code === activePartyCode)
     : false;
@@ -1108,321 +1077,10 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     }
   };
 
-  const handleAdjustCredits = async (delta: number) => {
-    if (!partyMeta || !user) return;
-    try {
-      await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + delta);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not update Party Credits.');
-    }
-  };
-
-  const handleAddCustomStash = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !partyMeta || !customStashName.trim()) return;
-    setStashBusy(true);
-    try {
-      const qty = Math.max(1, Math.round(Number(customStashQty) || 1));
-      const costCr = Math.max(0, Number(customStashCost) || 0);
-      const massKg = Math.max(0, Number(customStashMass) || 0);
-      const equipItem: CharEquipmentItem = {
-        id: makeSafeId('eq'),
-        name: customStashName.trim(),
-        summaryText: customStashNotes.trim(),
-        size: 1,
-        massKg,
-        costCr,
-        equipped: true,
-        slot: 'carried',
-        av: 0,
-        soak: 0,
-        bt: 0,
-        avPer10mm: 0,
-        avPer1mm: 0,
-        armorMm: 0,
-        volMult: 1,
-        dvSummary: '',
-        rmM: 0,
-        rof: '',
-        initMod: 0,
-        imageData: '',
-        notes: customStashNotes.trim(),
-        chargeTo: 'free',
-      };
-      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-        name: equipItem.name,
-        qty,
-        unitCostCr: costCr,
-        unitMassKg: massKg,
-        category: 'custom',
-        notes: equipItem.notes,
-        itemJson: JSON.stringify(equipItem),
-      });
-      setCustomStashName('');
-      setCustomStashQty('1');
-      setCustomStashCost('0');
-      setCustomStashMass('0');
-      setCustomStashNotes('');
-      onNotify(`Added "${equipItem.name}" to Party Stash.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not add item to stash.');
-    } finally {
-      setStashBusy(false);
-    }
-  };
-
-  const handleAddBuildToStash = async () => {
-    if (!user || !partyMeta) return;
-    const b = equipBuilds.find((x) => x.id === (selectedBuildId || equipBuilds[0]?.id));
-    if (!b) return;
-    setStashBusy(true);
-    try {
-      const equip = savedBuildToEquipment(b, false);
-      equip.chargeTo = 'free';
-      equip.imageData = ''; // keep stash payload compact
-      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-        name: b.name,
-        qty: 1,
-        unitCostCr: b.summary.costCr || 0,
-        unitMassKg: b.summary.massKg || 0,
-        category: b.category,
-        notes: b.summary.primaryStat || b.notes || '',
-        itemJson: JSON.stringify(equip),
-      });
-      onNotify(`Added Forge build "${b.name}" to Party Stash.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not add build to stash.');
-    } finally {
-      setStashBusy(false);
-    }
-  };
-
-  const handleAddCoreItemToStash = async (coreId: string) => {
-    if (!user || !partyMeta) return;
-    const core = CORPS_CORE_ITEMS.find((i) => i.id === coreId);
-    if (!core) return;
-    setStashBusy(true);
-    try {
-      const equip = coreItemToEquipment(core, false, 'free', false);
-      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-        name: core.name,
-        qty: 1,
-        unitCostCr: core.costCr || 0,
-        unitMassKg: core.massKg || 0,
-        category: core.category,
-        notes: core.notes || '',
-        itemJson: JSON.stringify(equip),
-      });
-      onNotify(`Added Core Book item "${core.name}" to Party Stash.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not add Core item to stash.');
-    } finally {
-      setStashBusy(false);
-    }
-  };
-
-  const handleDepositFromCharacter = async () => {
-    if (!user || !partyMeta) return;
-    const eq = activeCharacter.equipment.find(
-      (i) => i.id === (depositEquipId || activeCharacter.equipment[0]?.id)
-    );
-    if (!eq) return;
-    setStashBusy(true);
-    try {
-      const copy: CharEquipmentItem = { ...eq, chargeTo: 'free', imageData: '' };
-      await addPartyStashItem(user.uid, displayName, partyMeta.id, {
-        name: eq.name,
-        qty: 1,
-        unitCostCr: eq.costCr || 0,
-        unitMassKg: eq.massKg || 0,
-        category: eq.slot,
-        notes: eq.notes || eq.dvSummary || '',
-        itemJson: JSON.stringify(copy),
-      });
-      if (removeFromCharOnDeposit) {
-        onDepositItemFromActiveCharacter(eq.id, 1);
-      }
-      onNotify(`Deposited "${eq.name}" into Party Stash.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not deposit item.');
-    } finally {
-      setStashBusy(false);
-    }
-  };
-
-  const handleClaimStashItem = async (st: PartyStashItem, claimQty: number) => {
-    if (!user || !partyMeta) {
-      onNotify('Sign in with Google first to claim items.');
-      return;
-    }
-    try {
-      const safeQty = Math.max(1, Math.round(claimQty));
-      const baseDefaults: CharEquipmentItem = {
-        id: makeSafeId('eq'),
-        name: st.name,
-        summaryText: st.notes || '',
-        size: 1,
-        massKg: st.unitMassKg,
-        costCr: st.unitCostCr,
-        equipped: true,
-        slot: 'carried',
-        av: 0,
-        soak: 0,
-        bt: 0,
-        avPer10mm: 0,
-        avPer1mm: 0,
-        armorMm: 0,
-        volMult: 1,
-        dvSummary: '',
-        rmM: 0,
-        rof: '',
-        initMod: 0,
-        imageData: '',
-        notes: st.notes || '',
-        chargeTo: 'free',
-      };
-      let parsedEquip: CharEquipmentItem;
-      try {
-        const raw = JSON.parse(st.itemJson || '{}') as Partial<CharEquipmentItem>;
-        parsedEquip = {
-          ...baseDefaults,
-          ...raw,
-          id: makeSafeId('eq'),
-          name: safeQty > 1 ? `${raw.name || st.name} (×${safeQty})` : raw.name || st.name,
-          massKg: Math.round((raw.massKg ?? st.unitMassKg) * safeQty * 1000) / 1000,
-          costCr: Math.round((raw.costCr ?? st.unitCostCr) * safeQty),
-          chargeTo: 'free',
-        };
-      } catch {
-        parsedEquip = {
-          ...baseDefaults,
-          name: safeQty > 1 ? `${st.name} (×${safeQty})` : st.name,
-          massKg: Math.round(st.unitMassKg * safeQty * 1000) / 1000,
-          costCr: Math.round(st.unitCostCr * safeQty),
-        };
-      }
-      await claimPartyStashItem(partyMeta.id, st, safeQty);
-      onClaimItemToActiveCharacter(parsedEquip);
-      onNotify(`Claimed ${safeQty}× "${st.name}" onto ${activeCharacter.name || 'active sheet'}!`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not claim item.');
-    }
-  };
-
   const handleStartSplitBill = (draft: SplitBillPrefillDraft) => {
     setSplitBillPrefill(draft);
-    setPartyTab('split');
-    onNotify(`Prepared Split Bill for "${draft.itemName}" — each member can dedicate their own Cr share!`);
-  };
-
-  const handleSplitCustomStashDraft = () => {
-    const cleanName = customStashName.trim();
-    if (!cleanName) {
-      onNotify('Enter an item name first to start a Split Bill.');
-      return;
-    }
-    const qty = Math.max(1, Math.round(Number(customStashQty) || 1));
-    const unitCost = Math.max(0, Number(customStashCost) || 0);
-    const unitMass = Math.max(0, Number(customStashMass) || 0);
-    const totalCost = Math.round(unitCost * qty);
-    const totalMass = Math.round(unitMass * qty * 1000) / 1000;
-    const label = qty > 1 ? `${cleanName} (×${qty})` : cleanName;
-    const equip: CharEquipmentItem = {
-      id: makeSafeId('eq'),
-      name: label,
-      summaryText: customStashNotes.trim(),
-      size: 1,
-      massKg: totalMass,
-      costCr: totalCost,
-      equipped: false,
-      slot: 'carried',
-      av: 0,
-      soak: 0,
-      bt: 0,
-      avPer10mm: 0,
-      avPer1mm: 0,
-      armorMm: 0,
-      volMult: 1,
-      dvSummary: '',
-      rmM: 0,
-      rof: '',
-      initMod: 0,
-      imageData: '',
-      notes: customStashNotes.trim(),
-      chargeTo: 'free',
-    };
-    handleStartSplitBill({
-      id: makeSafeId('prefill'),
-      itemName: label,
-      totalCostCr: totalCost,
-      unitMassKg: totalMass,
-      category: 'custom',
-      notes: customStashNotes.trim(),
-      deliveryTarget: 'stash',
-      itemJson: JSON.stringify(equip),
-    });
-  };
-
-  const handleSplitForgeBuild = () => {
-    const build = equipBuilds.find((b) => b.id === (selectedBuildId || equipBuilds[0]?.id));
-    if (!build) return;
-    if (build.category === 'vehicle') {
-      const vDraft = extractVehicleFromSavedBuild(build);
-      handleStartSplitBill({
-        id: makeSafeId('prefill'),
-        itemName: vDraft.name,
-        totalCostCr: vDraft.costCr,
-        unitMassKg: vDraft.massKg,
-        category: 'vehicle',
-        notes: vDraft.notes,
-        deliveryTarget: 'vehicle',
-        itemJson: serializeVehicleDraftForSplit(vDraft),
-      });
-      return;
-    }
-    const equip = savedBuildToEquipment(build, false);
-    equip.chargeTo = 'free';
-    equip.imageData = '';
-    handleStartSplitBill({
-      id: makeSafeId('prefill'),
-      itemName: build.name,
-      totalCostCr: Math.max(0, Math.round(build.summary.costCr || 0)),
-      unitMassKg: Math.max(0, Number(build.summary.massKg) || 0),
-      category: build.category,
-      notes: build.summary.primaryStat || build.notes || '',
-      deliveryTarget: 'stash',
-      itemJson: JSON.stringify(equip),
-    });
-  };
-
-  const handleSplitCoreItem = (coreId: string) => {
-    const core = CORPS_CORE_ITEMS.find((i) => i.id === coreId);
-    if (!core) return;
-    if (isCoreVehicleItem(core)) {
-      const vDraft = extractVehicleFromCoreItem(core);
-      handleStartSplitBill({
-        id: makeSafeId('prefill'),
-        itemName: vDraft.name,
-        totalCostCr: vDraft.costCr,
-        unitMassKg: vDraft.massKg,
-        category: 'vehicle',
-        notes: vDraft.notes,
-        deliveryTarget: 'vehicle',
-        itemJson: serializeVehicleDraftForSplit(vDraft),
-      });
-      return;
-    }
-    const equip = coreItemToEquipment(core, false, 'free', false);
-    handleStartSplitBill({
-      id: makeSafeId('prefill'),
-      itemName: core.name,
-      totalCostCr: Math.max(0, Math.round(core.costCr || 0)),
-      unitMassKg: Math.max(0, Number(core.massKg) || 0),
-      category: core.category,
-      notes: core.notes || '',
-      deliveryTarget: 'stash',
-      itemJson: JSON.stringify(equip),
-    });
+    setPartyTab('stash');
+    onNotify(`Prepared Split Bill for "${draft.itemName}" inside Stash & Gear!`);
   };
 
   const copyLink = (text: string, key: string) => {
@@ -1798,12 +1456,10 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   {(
                     [
                       ['roster', `Roster (${partyMembers.length})`, Users],
-                      ['equipment', 'Party Gear', Backpack],
+                      ['stash', `Stash & Gear (${partyStash.length})`, Package],
                       ['vehicles', `Vehicles (${partyVehicles.length})`, Car],
                       ['finder', 'Skill Finder', Award],
                       ['folders', `Folders (${partySharedItems.length})`, FolderOpen],
-                      ['stash', `Stash (${partyStash.length}) & Cr`, Package],
-                      ['split', `Split Buy (${partySplitPurchases.length})`, Split],
                     ] as const
                   ).map(([id, label, Icon]) => (
                     <button
@@ -2393,14 +2049,31 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   </div>
                 )}
 
-                {/* TAB 2: PARTY-WIDE EQUIPMENT DIRECTORY */}
-                {partyTab === 'equipment' && (
-                  <PartyEquipmentDirectoryTab
+                {/* TAB 2 (UNIFIED): PARTY STASH, SHARED GEAR, ALL PLAYER GEAR & SPLIT BILLS */}
+                {partyTab === 'stash' && (
+                  <PartyStashGearHub
                     user={user}
-                    partyCode={partyMeta.id}
-                    members={parsedPartyMembers}
-                    carries={partyCarries}
+                    displayName={displayName}
+                    partyMeta={partyMeta}
+                    partyMembers={partyMembers}
+                    parsedPartyMembers={parsedPartyMembers}
+                    partyStash={partyStash}
+                    partyCarries={partyCarries}
+                    partySplitPurchases={partySplitPurchases}
+                    allBuilds={allBuilds}
+                    activeCharacter={activeCharacter}
+                    activeCharRecordId={activeCharRecordId}
+                    activeSpaceTimeCharacter={activeSpaceTimeCharacter}
+                    activeSpaceTimeRecordId={activeSpaceTimeRecordId}
                     myCarrierChar={myCarrierMember}
+                    splitBillPrefill={splitBillPrefill}
+                    onClearSplitBillPrefill={() => setSplitBillPrefill(null)}
+                    onClaimItemToActiveCharacter={onClaimItemToActiveCharacter}
+                    onDepositItemFromActiveCharacter={onDepositItemFromActiveCharacter}
+                    onDepositItemFromActiveSpaceTime={onDepositItemFromActiveSpaceTime}
+                    onApplyJournalEntry={onApplyJournalEntry}
+                    onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
+                    onLogActivity={(kind, summary, detail) => onLogActivity?.(kind, summary, detail)}
                     onNotify={onNotify}
                   />
                 )}
@@ -2945,346 +2618,6 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                   );
                 })()}
 
-                {/* TAB 5: PARTY STASH & CREDITS POOL */}
-                {partyTab === 'stash' && (
-                  <div className="space-y-3">
-                    {/* Shared Credits Pool */}
-                    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Coins className="w-4 h-4 text-[var(--accent)]" />
-                        <div>
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-                            Shared Party Credits Pool
-                          </div>
-                          <div className="text-base font-bold font-mono-num text-[var(--ink-main)]">
-                            {partyMeta.partyCreditsCr.toLocaleString()} Cr
-                          </div>
-                        </div>
-                      </div>
-
-                      {user && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {[-500, -100, 100, 500, 1000].map((d) => (
-                            <button
-                              key={d}
-                              type="button"
-                              onClick={() => void handleAdjustCredits(d)}
-                              className="px-2 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                            >
-                              {d > 0 ? `+${d}` : d}
-                            </button>
-                          ))}
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={creditsDeltaInput}
-                            onChange={(e) => setCreditsDeltaInput(e.target.value)}
-                            placeholder="±Cr"
-                            className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const n = Math.round(Number(creditsDeltaInput) || 0);
-                              if (n !== 0) {
-                                void handleAdjustCredits(n);
-                                setCreditsDeltaInput('');
-                              }
-                            }}
-                            className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
-                          >
-                            Apply
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Add to Party Stash */}
-                    {user && (
-                      <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
-                        <div className="flex flex-wrap gap-1 border-b border-[var(--border-line)] pb-2">
-                          {(
-                            [
-                              ['custom', 'Custom Loot'],
-                              ['build', `From Forge (${equipBuilds.length})`],
-                              ['core', 'Core Book Items'],
-                              ['deposit', `Deposit from Sheet (${activeCharacter.equipment.length})`],
-                            ] as const
-                          ).map(([m, lbl]) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => setStashAddMode(m)}
-                              className={`px-2.5 py-1 text-[11px] font-medium border cursor-pointer ${
-                                stashAddMode === m
-                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-
-                        {stashAddMode === 'custom' && (
-                          <form onSubmit={(e) => void handleAddCustomStash(e)} className="grid grid-cols-2 sm:grid-cols-12 gap-2">
-                            <input
-                              type="text"
-                              value={customStashName}
-                              onChange={(e) => setCustomStashName(e.target.value)}
-                              placeholder="Item name"
-                              required
-                              className="col-span-2 sm:col-span-4 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={customStashQty}
-                              onChange={(e) => setCustomStashQty(e.target.value)}
-                              placeholder="Qty"
-                              className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={customStashCost}
-                              onChange={(e) => setCustomStashCost(e.target.value)}
-                              placeholder="Cr"
-                              className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={customStashMass}
-                              onChange={(e) => setCustomStashMass(e.target.value)}
-                              placeholder="kg"
-                              className="sm:col-span-2 px-2 py-1 text-xs font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                            <div className="col-span-2 sm:col-span-2 flex gap-1">
-                              <button
-                                type="submit"
-                                disabled={stashBusy}
-                                className="flex-1 px-2 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-                              >
-                                Add
-                              </button>
-                              <button
-                                type="button"
-                                disabled={stashBusy}
-                                onClick={handleSplitCustomStashDraft}
-                                title="Split the cost across party members"
-                                className="px-2 py-1 text-[11px] font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] cursor-pointer disabled:opacity-40 inline-flex items-center gap-0.5 shrink-0"
-                              >
-                                <Split className="w-3 h-3" />
-                                <span>Split</span>
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={customStashNotes}
-                              onChange={(e) => setCustomStashNotes(e.target.value)}
-                              placeholder="Notes / stats (optional)"
-                              className="col-span-2 sm:col-span-12 px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                          </form>
-                        )}
-
-                        {stashAddMode === 'build' && (
-                          <div className="flex flex-wrap gap-2">
-                            <select
-                              value={selectedBuildId || equipBuilds[0]?.id || ''}
-                              onChange={(e) => setSelectedBuildId(e.target.value)}
-                              className="flex-1 min-w-[200px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            >
-                              {equipBuilds.length === 0 ? (
-                                <option value="">No saved Forge equipment builds</option>
-                              ) : (
-                                equipBuilds.map((b) => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.name} ({b.category} · {b.summary.costCr} Cr)
-                                  </option>
-                                ))
-                              )}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={stashBusy || equipBuilds.length === 0}
-                              onClick={() => void handleAddBuildToStash()}
-                              className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-                            >
-                              Add Build to Stash
-                            </button>
-                            <button
-                              type="button"
-                              disabled={stashBusy || equipBuilds.length === 0}
-                              onClick={handleSplitForgeBuild}
-                              className="px-3 py-1.5 text-xs font-semibold border border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] cursor-pointer disabled:opacity-40 inline-flex items-center gap-1"
-                            >
-                              <Split className="w-3.5 h-3.5" />
-                              <span>Split Bill</span>
-                            </button>
-                          </div>
-                        )}
-
-                        {stashAddMode === 'core' && (
-                          <div className="space-y-2">
-                            <input
-                              type="text"
-                              value={coreSearch}
-                              onChange={(e) => setCoreSearch(e.target.value)}
-                              placeholder="Search CORPS Core Book items…"
-                              className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                            />
-                            <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                              {filteredCoreItems.map((ci) => (
-                                <div
-                                  key={ci.id}
-                                  className="px-2 py-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] flex items-center justify-between gap-2"
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={stashBusy}
-                                    onClick={() => void handleAddCoreItemToStash(ci.id)}
-                                    title="Add free to Party Stash"
-                                    className="flex-1 min-w-0 text-left cursor-pointer flex items-center justify-between gap-2"
-                                  >
-                                    <span className="truncate font-medium">{ci.name}</span>
-                                    <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
-                                      {ci.costCr} Cr
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={stashBusy}
-                                    onClick={() => handleSplitCoreItem(ci.id)}
-                                    title="Buy & split cost across party members"
-                                    className="px-1.5 py-0.5 text-[10px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0 inline-flex items-center gap-0.5"
-                                  >
-                                    <Split className="w-2.5 h-2.5" />
-                                    <span>Split</span>
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {stashAddMode === 'deposit' && (
-                          <div className="space-y-2">
-                            <div className="flex flex-wrap gap-2">
-                              <select
-                                value={depositEquipId || activeCharacter.equipment[0]?.id || ''}
-                                onChange={(e) => setDepositEquipId(e.target.value)}
-                                className="flex-1 min-w-[200px] px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
-                              >
-                                {activeCharacter.equipment.length === 0 ? (
-                                  <option value="">No items on active sheet</option>
-                                ) : (
-                                  activeCharacter.equipment.map((eq) => (
-                                    <option key={eq.id} value={eq.id}>
-                                      {eq.name} ({eq.massKg} kg)
-                                    </option>
-                                  ))
-                                )}
-                              </select>
-                              <button
-                                type="button"
-                                disabled={stashBusy || activeCharacter.equipment.length === 0}
-                                onClick={() => void handleDepositFromCharacter()}
-                                className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
-                              >
-                                Deposit to Stash
-                              </button>
-                            </div>
-                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={removeFromCharOnDeposit}
-                                onChange={(e) => setRemoveFromCharOnDeposit(e.target.checked)}
-                              />
-                              <span>Remove from {activeCharacter.name || 'active sheet'} when depositing</span>
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Stash Items List */}
-                    {partyStash.length === 0 ? (
-                      <p className="text-center text-[var(--ink-muted)] py-6 border border-dashed border-[var(--border-line)]">
-                        Party Stash is empty. Add loot above and any member can claim it directly onto their sheet.
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {partyStash.map((st) => (
-                          <div
-                            key={st.id}
-                            className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-bold text-[var(--ink-main)]">
-                                {st.name}{' '}
-                                <span className="font-mono-num text-[var(--accent)]">×{st.qty}</span>
-                              </div>
-                              <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
-                                {st.unitMassKg} kg · {st.unitCostCr.toLocaleString()} Cr ea · Added by{' '}
-                                {st.addedByName}
-                                {st.notes ? ` · ${st.notes}` : ''}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => void handleClaimStashItem(st, 1)}
-                                className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer"
-                              >
-                                Claim {st.qty > 1 ? '1' : ''} → Sheet
-                              </button>
-                              {st.qty > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleClaimStashItem(st, st.qty)}
-                                  className="px-2 py-1 text-[11px] border border-[var(--ok)] text-[var(--ok)] cursor-pointer"
-                                >
-                                  All ({st.qty})
-                                </button>
-                              )}
-                              {user && (
-                                <button
-                                  type="button"
-                                  onClick={() => void deletePartyStashItem(partyMeta.id, st.id)}
-                                  title="Delete from stash"
-                                  className="p-1 border border-[var(--border-line)] text-[var(--danger)] cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* TAB 5: SPLIT-COST PURCHASING */}
-                {partyTab === 'split' && (
-                  <PartySplitPurchasePanel
-                    user={user}
-                    partyMeta={partyMeta}
-                    members={parsedPartyMembers}
-                    allBuilds={allBuilds}
-                    splitPurchases={partySplitPurchases}
-                    activeCharacter={activeCharacter}
-                    activeCharRecordId={activeCharRecordId}
-                    prefillDraft={splitBillPrefill}
-                    onClearPrefillDraft={() => setSplitBillPrefill(null)}
-                    onApplyJournalEntry={(entry) => onApplyJournalEntry?.(entry)}
-                    onDeliverItemToActiveCharacter={onClaimItemToActiveCharacter}
-                    onLogActivity={(summary, detail) => onLogActivity?.('purchase', summary, detail)}
-                    onNotify={onNotify}
-                  />
-                )}
               </>
             )}
           </div>
