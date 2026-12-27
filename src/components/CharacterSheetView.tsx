@@ -9314,7 +9314,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             title={[
                               `Exertion HLT (KO at 0): ${derived.exertionKoRemaining}/${derived.exertionBaseHlt} (CORPS p. 82)`,
                               `Baseline HLT (Bleed Death): ${derived.currentHlt}/${derived.effectiveAttrs.HLT}`,
-                              `Recovery HLT (Healing): ${derived.recoveryHlt}`,
+                              `Exertion Rec HLT: ${derived.currentExertionRecoveryHlt}/${derived.exertionRecoveryBaseHlt} HLT/hr (p. 84)`,
+                              `Injury Healing HLT: ${derived.recoveryHlt} (p. 51)`,
                             ].join(' · ')}
                           >
                             {derived.exertionBaseHlt !== derived.effectiveAttrs.HLT ? 'Ex HLT' : 'HLT'}{' '}

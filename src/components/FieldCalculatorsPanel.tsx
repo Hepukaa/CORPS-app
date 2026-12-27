@@ -500,6 +500,8 @@ export function computeAllFieldCalcs(
 
   const exertionResult = calcExertionTime({
     baseHlt: derived.exertionBaseHlt,
+    recoveryBaseHlt: derived.exertionRecoveryBaseHlt,
+    bleedHltLost: derived.bleedHltLost,
     exertionUsed: derived.totalExertionUsed,
     activityLevel: inp.exActivityLevel,
     encumbranceLevels: encLevels,
@@ -507,6 +509,7 @@ export function computeAllFieldCalcs(
     tempExertionMod: activeTempMod,
     forceMinLevel1: inp.exUseTempMod && tempResult.forcesBaseExertion && tempResult.zone === 'cold',
     tempZone: inp.exUseTempMod ? tempResult.zone : undefined,
+    linkTempActive: inp.exUseTempMod,
     disableRecovery: inp.exDisableRecovery,
   });
 
@@ -519,8 +522,11 @@ export function computeAllFieldCalcs(
     (character.bleedingWounds || []).some((w) => w.brokenBone);
 
   const recoveryResult = calcCombatRecovery({
-    hlt: derived.effectiveAttrs.HLT,
+    hlt: derived.exertionRecoveryBaseHlt,
     currentHlt: derived.currentHlt,
+    exertionBaseHlt: derived.exertionBaseHlt,
+    bleedHltLost: derived.bleedHltLost,
+    injuryRecoveryHlt: derived.recoveryHlt,
     exertionUsed: derived.totalExertionUsed,
     nlDamage: totalNl,
     ltDamage: totalLt,
@@ -1787,13 +1793,18 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
 
           <div className="bg-[var(--bg-well)] p-2 border border-[var(--border-line)] font-mono-num text-[11px] grid grid-cols-2 gap-1.5">
             <div>
-              Pool: <strong>{exertionResult.startRemaining}/{exertionResult.exertionMax}</strong> (HLT {exertionResult.currentHlt}/{exertionResult.baseHlt})
+              Pool: <strong>{exertionResult.startRemaining}/{exertionResult.exertionMax}</strong> (Ex HLT {exertionResult.currentHlt}/{exertionResult.baseHlt} · Rec HLT {exertionResult.recoveryCurrentHlt}/{exertionResult.recoveryBaseHlt})
             </div>
             <div>
-              Eff Lvl {exertionResult.effectiveLevel} (+{encLevels} Enc) · {exertionResult.effectiveIntervalLabel}
+              Eff Lvl {exertionResult.effectiveLevel} (+{encLevels} Enc{exertionResult.atmLevelMod > 0 ? `, +${exertionResult.atmLevelMod} Atm` : ''}) · {exertionResult.effectiveIntervalLabel}
             </div>
             <div>
-              Burn: <strong>{exertionResult.burnPerHour}/hr</strong> · Rec: <strong>{exertionResult.recoveryPerHour}/hr</strong>
+              Burn: <strong>{exertionResult.burnPerHour} ex pts/hr</strong> · Rec:{' '}
+              <strong>
+                {exertionResult.recoveryBlocked
+                  ? 'Blocked (0 HLT/hr)'
+                  : `${exertionResult.recoveryPerHour} HLT/hr`}
+              </strong>
             </div>
             <div>
               Pass Out: <strong>{exertionResult.passOutLabel}</strong>
@@ -1876,7 +1887,7 @@ export const FieldCalculatorsPanel: React.FC<FieldCalculatorsPanelProps> = ({
           </div>
           {recoveryResult.woundsWorsening && (
             <div className="px-2 py-1 text-[11px] font-mono-num bg-[var(--danger-soft)] border border-[var(--danger)] text-[var(--danger)] font-semibold">
-              Effective Lethal HLT ({recoveryResult.effectiveLethalHlt}) ≤ 0 (Current HLT {derived.currentHlt} + Care): Wounds cannot heal and may worsen (Basic p. 51)!
+              Effective Lethal HLT ({recoveryResult.effectiveLethalHlt}) ≤ 0 (Healing HLT {recoveryResult.injuryRecoveryHlt} + Care {recoveryResult.effectiveCare >= 0 ? `+${recoveryResult.effectiveCare}` : recoveryResult.effectiveCare}): Wounds cannot heal and may worsen (Basic p. 51)!
             </div>
           )}
         </div>

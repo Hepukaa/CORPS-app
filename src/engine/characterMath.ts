@@ -2694,6 +2694,11 @@ export interface CharDerived {
   exertionCurrentHlt: number;
   exertionHltLost: number;
   exertionKoRemaining: number;
+  /** CORPS pp. 51, 83–84: Exertion Recovery Base HLT (strictly Base HLT — not Exertion Advs or Healthy) */
+  exertionRecoveryBaseHlt: number;
+  /** Current Exertion Recovery HLT: max(1, Base HLT - (exertionHltLost + bleedHltLost)) per CORPS p. 84 */
+  currentExertionRecoveryHlt: number;
+  /** CORPS p. 24: Injury Healing HLT (Base HLT + HLT_healing reduced by bleeding & sub-baseline exertion; NOT floored at 1 before care) */
   recoveryHlt: number;
   exertionMax: number;
   survivalExertion: number;
@@ -3453,18 +3458,22 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const bleedHltLost = autoDamageDisabled ? 0 : Math.min(hlt, rawBleedHltLost);
   const activeBleeders = bleeders.filter((w) => w.status === 'bleeding');
   const activeBleedersCount = activeBleeders.length;
-  // Decoupled HLT tracks:
+  // Decoupled HLT tracks (CORPS pp. 24, 51, 82–84):
   // - exertionKoRemaining: shifted Exertion HLT remaining after bleeding (KO at 0)
   // - currentHlt: baseline HLT reduced by bleeding and by exertion only once exertionCurrentHlt drops below baseline hlt
-  // - recoveryHlt: baseline HLT minus bleeding plus HLT_healing aspect (Healthy applies strictly to healing/recovery)
+  // - exertionRecoveryBaseHlt / currentExertionRecoveryHlt: strictly Base HLT minus actual HLT lost, floored at 1 (p. 84)
+  // - recoveryHlt (Injury Healing HLT): Base HLT + HLT_healing reduced by bleeding & sub-baseline exertion (NOT floored at 1 before care, pp. 51–52)
   const exertionKoRemaining = Math.max(0, exertionCurrentHlt - bleedHltLost);
   const currentHlt = Math.max(0, hlt - bleedHltLost - Math.max(0, hlt - exertionCurrentHlt));
-  const recoveryHlt = Math.max(0, hlt - bleedHltLost + hltHealingDelta);
+  const actualHltLost = exertionHltLost + bleedHltLost;
+  const exertionRecoveryBaseHlt = hlt;
+  const currentExertionRecoveryHlt = Math.max(1, hlt - actualHltLost);
+  const recoveryHlt = Math.max(0, hlt + hltHealingDelta - bleedHltLost - Math.max(0, hlt - exertionCurrentHlt));
   const exertionPenalty = Math.max(0, exertionBaseHlt - exertionKoRemaining);
   const survivalSummary = calcSurvivalDeprivation({
     hlt,
     exertionMax,
-    exertionLostHltToday: exertionPenalty,
+    exertionLostHltToday: actualHltLost,
     daysNoFood: rawSurvState?.daysNoFood ?? 0,
     halfRations: rawSurvState?.halfRations ?? false,
     restingFood: rawSurvState?.restingFood ?? false,
@@ -3869,6 +3878,8 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     exertionCurrentHlt,
     exertionHltLost,
     exertionKoRemaining,
+    exertionRecoveryBaseHlt,
+    currentExertionRecoveryHlt,
     recoveryHlt,
     exertionMax,
     survivalExertion,
@@ -4913,6 +4924,11 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
       : 'Impossible';
   const exertionPool = derived.exertionMax;
 
+  // CORPS pp. 93–94: Daily food & water add-ons scale strictly from actual HLT lost (exertionHltLost + bleedHltLost)
+  const actualHltLost = Math.max(0, (derived.exertionHltLost ?? 0) + (derived.bleedHltLost ?? 0));
+  const dailyFoodKg = r(1 + Math.floor(actualHltLost / 4) * 0.5, 2);
+  const dailyWaterL = r(2 + Math.floor(actualHltLost / 2), 1);
+
   const sleepHours = Math.max(1, 12 - hlt);
   return {
     strApt,
@@ -4955,8 +4971,8 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
     swimAutoSuccess,
     swimStatusLabel,
     exertionPool,
-    dailyFoodKg: 1.5,
-    dailyWaterL: 2.5,
+    dailyFoodKg,
+    dailyWaterL,
     sleepHours,
   };
 }
@@ -5771,8 +5787,24 @@ export function formatDurationMinutes(mins: number | null): string {
   return m > 0 ? `${h}h ${m}m` : `${h} hr`;
 }
 
+/** Helper: decompose triangular exertion points used against exertionBaseHlt into (exHlt, exProgress on current step) */
+function decomposeExertionStep(exBaseHlt: number, exUsed: number): { exHlt: number; exProgress: number } {
+  let exHlt = Math.max(1, Math.round(exBaseHlt));
+  let rem = Math.max(0, Math.round(exUsed));
+  while (exHlt > 0 && rem >= exHlt) {
+    rem -= exHlt;
+    exHlt -= 1;
+  }
+  return { exHlt, exProgress: exHlt > 0 ? rem : 0 };
+}
+
 export function calcExertionTime(inp: {
+  /** Exertion Pool Base HLT (Base HLT + HLT_exertion aspects like Good Stamina) */
   baseHlt: number;
+  /** Exertion Recovery Base HLT (strictly Base HLT — not HLT_exertion or HLT_healing; defaults to baseHlt if omitted) */
+  recoveryBaseHlt?: number;
+  /** Bleeding HLT lost (reduces current Exertion Recovery HLT, floored at 1 per CORPS p. 84) */
+  bleedHltLost?: number;
   exertionUsed: number;
   activityLevel: number; // 0..4
   encumbranceLevels: number; // 0..5 (+1 level per load multiple past STR^2)
@@ -5782,49 +5814,56 @@ export function calcExertionTime(inp: {
   forceMinLevel1?: boolean;
   /** Thermal zone from calcFeltTemperature: hot at rest accrues tempMod pts/hr (CORPS p. 83), cold at rest accrues Level 1 (1+tempMod per 10 min) */
   tempZone?: 'cold' | 'comfortable' | 'hot';
+  /** True when Link Temp is active (enables CORPS p. 83 hourly batch recovery for passive thermal exposure at rest/cold base) */
+  linkTempActive?: boolean;
   disableRecovery: boolean;
 }) {
   const baseHlt = Math.max(1, Math.round(Number(inp.baseHlt) || 4));
+  const recoveryBaseHlt = Math.max(1, Math.round(Number(inp.recoveryBaseHlt ?? inp.baseHlt) || baseHlt));
+  const bleedLost = Math.max(0, Math.round(Number(inp.bleedHltLost) || 0));
   const exMax = Math.round((baseHlt * (baseHlt + 1)) / 2);
   const exUsed = Math.max(0, Math.round(Number(inp.exertionUsed) || 0));
   const startRemaining = Math.max(0, exMax - exUsed);
-  const currentHlt =
-    startRemaining <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * startRemaining)) / 2);
+  const { exHlt: startExHlt, exProgress: startExProgress } = decomposeExertionStep(baseHlt, exUsed);
+  const currentHlt = startExHlt;
+  const startHltLost = Math.max(0, baseHlt - startExHlt) + bleedLost;
+  const recoveryCurrentHlt = Math.max(1, recoveryBaseHlt - startHltLost);
 
   const pMeta = PRESSURE_META[inp.pressure] || PRESSURE_META.normal;
   const actLvl = Math.max(0, Math.min(4, Math.round(Number(inp.activityLevel) || 0)));
   const encLvl = Math.max(0, Math.round(Number(inp.encumbranceLevels) || 0));
   const tempMod = Math.max(0, Math.round(Number(inp.tempExertionMod) || 0));
 
-  // CORPS p. 83:
-  // - Cold at rest (Level 0) automatically ticks at Level 1 rate: (1 + tempMod) pts / 10 min
-  // - Hot/humid at rest (Level 0) accrues tempMod pts / 1 hour (recoverable under normal circumstances)
+  // CORPS pp. 82–84:
+  // - Atmosphere/Pressure (p. 82) and Encumbrance (p. 84) shift Exertion Level (1->2->3->4)
+  // - Temperature (p. 83) adds +1/+2/+3 exertion points PER INTERVAL (never shifts Exertion Level)
+  // - Cold at rest (Level 0) forces minimum Level 1 (10 min interval) and adds tempMod -> (1 + tempMod) pts / 10 min
+  // - Hot/humid at rest (Level 0, >30°C / humid) accrues tempMod pts / 1 hr (min 1 pt/hr when hot/humid)
   const rawBaseLevel = actLvl + (actLvl > 0 ? encLvl : 0) + pMeta.levelMod;
   const isHotRest = rawBaseLevel === 0 && inp.tempZone === 'hot' && tempMod > 0 && !inp.forceMinLevel1;
   const effectiveLevel =
     rawBaseLevel === 0 && !isHotRest && (tempMod > 0 || inp.forceMinLevel1) ? 1 : rawBaseLevel;
 
-  // CORPS p. 83 Level → interval in seconds for 1 base point:
-  // Lvl 1 = 600s (10m), Lvl 2 = 60s (1m), Lvl 3 = 10s, Lvl 4 = 1s; above 4 multiplies pts/sec
   const intervalPtsPerHour = (lvl: number, extraTempPts: number): { ptsPerHr: number; intervalLabel: string } => {
+    const tempSuffix = extraTempPts > 0 ? ` (+${extraTempPts} Temp)` : '';
     if (lvl <= 0) {
       if (isHotRest) {
         return {
           ptsPerHr: extraTempPts,
-          intervalLabel: `${extraTempPts} pt${extraTempPts === 1 ? '' : 's'} / 1 hr (Hot Rest)`,
+          intervalLabel: `${extraTempPts} pt${extraTempPts === 1 ? '' : 's'} / 1 hr${tempSuffix}`,
         };
       }
       return { ptsPerHr: 0, intervalLabel: 'At Rest (0 pts)' };
     }
     const ptsPerTick = 1 + extraTempPts;
     const ptUnit = ptsPerTick === 1 ? 'pt' : 'pts';
-    if (lvl === 1) return { ptsPerHr: ptsPerTick * 6, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 min` };
-    if (lvl === 2) return { ptsPerHr: ptsPerTick * 60, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 min` };
-    if (lvl === 3) return { ptsPerHr: ptsPerTick * 360, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 sec` };
-    if (lvl === 4) return { ptsPerHr: ptsPerTick * 3600, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 sec` };
+    if (lvl === 1) return { ptsPerHr: ptsPerTick * 6, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 min${tempSuffix}` };
+    if (lvl === 2) return { ptsPerHr: ptsPerTick * 60, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 min${tempSuffix}` };
+    if (lvl === 3) return { ptsPerHr: ptsPerTick * 360, intervalLabel: `${ptsPerTick} ${ptUnit} / 10 sec${tempSuffix}` };
+    if (lvl === 4) return { ptsPerHr: ptsPerTick * 3600, intervalLabel: `${ptsPerTick} ${ptUnit} / 1 sec${tempSuffix}` };
     const mult = lvl - 3; // Lvl 5 = 2/sec, Lvl 6 = 3/sec, etc.
     const perSec = mult + extraTempPts;
-    return { ptsPerHr: perSec * 3600, intervalLabel: `${perSec} pts / 1 sec` };
+    return { ptsPerHr: perSec * 3600, intervalLabel: `${perSec} pts / 1 sec${tempSuffix}` };
   };
 
   const { ptsPerHr: burnPerHour, intervalLabel: effectiveIntervalLabel } = intervalPtsPerHour(
@@ -5833,59 +5872,148 @@ export function calcExertionTime(inp: {
   );
 
   const recoveryBlocked = inp.disableRecovery || pMeta.blocksRecovery;
-  const startRecoveryPerHour = recoveryBlocked ? 0 : Math.max(1, currentHlt);
+  const startRecoveryPerHour = recoveryBlocked ? 0 : recoveryCurrentHlt;
+  const isThermalPassiveMode =
+    Boolean(inp.linkTempActive) &&
+    actLvl === 0 &&
+    pMeta.levelMod === 0 &&
+    (isHotRest || (inp.tempZone === 'cold' && (tempMod > 0 || Boolean(inp.forceMinLevel1))));
 
-  // Step-simulate in small time increments as HLT drops across triangular tiers
   let sustainable = false;
   let timeToPassOutMin: number | null = null;
   let timeToDeathMin: number | null = null;
 
   if (burnPerHour <= 0) {
     sustainable = true;
-  } else if (!recoveryBlocked && startRecoveryPerHour >= burnPerHour) {
-    sustainable = true;
-  } else {
-    // Choose fine timestep based on burn rate
-    const stepSec = burnPerHour >= 1200 ? 0.5 : burnPerHour >= 120 ? 2 : 30;
-    const maxSteps = 200_000;
-    let pool = startRemaining;
-    let elapsedSec = 0;
+  } else if (startExHlt <= 0) {
+    timeToPassOutMin = 0;
+    if (recoveryBlocked || pMeta.lethalAtZero) {
+      timeToDeathMin = r((exMax / burnPerHour) * 60, 2);
+    }
+  } else if (isThermalPassiveMode) {
+    // CORPS p. 83 Passive Thermal Exposure:
+    // Accrue exertion across each 60-minute block (passing out immediately if exHlt <= 0 mid-hour),
+    // then apply currentRecoveryHlt HLT recovery at each 60-minute mark.
+    let exHlt = startExHlt;
+    let exProgress = startExProgress;
+    let elapsedMin = 0;
+    const seen = new Set<string>([`${exHlt}:${Math.round(exProgress * 1000)}`]);
+    const maxHours = 10_000;
 
-    for (let i = 0; i < maxSteps; i++) {
-      const hltNow = pool <= 0 ? 0 : Math.ceil((-1 + Math.sqrt(1 + 8 * pool)) / 2);
-      const recHr = recoveryBlocked || pool <= 0 ? 0 : Math.max(1, hltNow);
-      const netBurnPerSec = (burnPerHour - recHr) / 3600;
-      if (netBurnPerSec <= 0) {
+    for (let hr = 0; hr < maxHours; hr++) {
+      const ptsToZero = (exHlt - exProgress) + ((exHlt - 1) * exHlt) / 2;
+      if (burnPerHour >= ptsToZero) {
+        timeToPassOutMin = r(elapsedMin + (ptsToZero / burnPerHour) * 60, 2);
+        if (recoveryBlocked || pMeta.lethalAtZero) {
+          timeToDeathMin = r(timeToPassOutMin + (exMax / burnPerHour) * 60, 2);
+        }
+        break;
+      }
+
+      exProgress += burnPerHour;
+      while (exHlt > 0 && exProgress >= exHlt) {
+        exProgress -= exHlt;
+        exHlt -= 1;
+      }
+      elapsedMin += 60;
+
+      if (!recoveryBlocked) {
+        const hltLostNow = Math.max(0, baseHlt - exHlt) + bleedLost;
+        const recHltNow = Math.max(1, recoveryBaseHlt - hltLostNow);
+        if (exHlt < baseHlt) {
+          exHlt = Math.min(baseHlt, exHlt + recHltNow);
+          if (exHlt >= baseHlt) {
+            exProgress = 0;
+          }
+        } else if (exProgress > 0) {
+          // Full hour of recovery clears leftover partial exertion points on the top HLT step
+          exProgress = 0;
+        }
+      }
+
+      const key = `${exHlt}:${Math.round(exProgress * 1000)}`;
+      if (seen.has(key)) {
         sustainable = true;
         break;
       }
-      pool -= netBurnPerSec * stepSec;
-      elapsedSec += stepSec;
+      seen.add(key);
+    }
 
-      if (timeToPassOutMin === null && pool <= 0) {
-        timeToPassOutMin = r(elapsedSec / 60, 2);
-        if (!recoveryBlocked && !pMeta.lethalAtZero) {
-          // Normal non-lethal exertion stops at Pass Out; death only occurs if forced/breathless/exposed
-          break;
-        }
+    if (timeToPassOutMin === null && !sustainable) {
+      sustainable = true;
+    }
+  } else {
+    // CORPS p. 84 Active Exertion:
+    // Discrete +1 HLT recovery ticks at currentRecoveryHlt HLT/hr (keeping leftover exProgress on step-up,
+    // clearing leftover exProgress once restored to exertionBaseHlt).
+    const burnPerSec = burnPerHour / 3600;
+    const dt = burnPerHour >= 1200 ? 0.25 : burnPerHour >= 120 ? 1 : 5;
+    const maxSec = 48 * 3600; // 48 hours cap for guaranteed sustainability
+    let exHlt = startExHlt;
+    let exProgress = startExProgress;
+    let recProgress = 0;
+    let elapsedSec = 0;
+    let hadTopStepClear = false;
+
+    while (elapsedSec < maxSec) {
+      exProgress += burnPerSec * dt;
+      while (exHlt > 0 && exProgress >= exHlt) {
+        exProgress -= exHlt;
+        exHlt -= 1;
       }
-      if (pool <= -exMax) {
-        timeToDeathMin = r(elapsedSec / 60, 2);
+      elapsedSec += dt;
+
+      if (exHlt <= 0) {
+        timeToPassOutMin = r(elapsedSec / 60, 2);
+        if (recoveryBlocked || pMeta.lethalAtZero) {
+          timeToDeathMin = r(timeToPassOutMin + (exMax / burnPerHour) * 60, 2);
+        }
         break;
       }
+
+      if (!recoveryBlocked && (exHlt < baseHlt || exProgress > 0)) {
+        const hltLostNow = Math.max(0, baseHlt - exHlt) + bleedLost;
+        const recHltNow = Math.max(1, recoveryBaseHlt - hltLostNow);
+        recProgress += (recHltNow / 3600) * dt;
+        while (recProgress >= 1) {
+          recProgress -= 1;
+          if (exHlt < baseHlt) {
+            exHlt += 1;
+          } else {
+            exProgress = 0;
+            hadTopStepClear = true;
+          }
+        }
+        if (exHlt >= baseHlt && exProgress <= 0) {
+          recProgress = 0;
+          if (hadTopStepClear) {
+            sustainable = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (timeToPassOutMin === null && !sustainable) {
+      sustainable = true;
     }
   }
 
   return {
     baseHlt,
     currentHlt,
+    recoveryBaseHlt,
+    recoveryCurrentHlt,
     exertionMax: exMax,
     startRemaining,
     effectiveLevel,
+    atmLevelMod: pMeta.levelMod,
+    tempModApplied: tempMod,
     effectiveIntervalLabel,
     burnPerHour: r(burnPerHour, 1),
     recoveryPerHour: startRecoveryPerHour,
     recoveryBlocked,
+    thermalPassiveMode: isThermalPassiveMode,
     lethalAtZero: pMeta.lethalAtZero || inp.disableRecovery,
     sustainable,
     timeToPassOutMin,
@@ -5914,8 +6042,16 @@ export const REGEN_TIER_LABELS: Record<RegenTier, string> = {
 };
 
 export function calcCombatRecovery(inp: {
+  /** Base HLT (used as Exertion Recovery Base HLT — neither HLT_exertion nor HLT_healing) */
   hlt: number;
+  /** Current baseline HLT (fallback for injury healing if injuryRecoveryHlt omitted) */
   currentHlt: number;
+  /** Exertion Pool Base HLT (Base HLT + HLT_exertion aspects like Good Stamina; defaults to hlt) */
+  exertionBaseHlt?: number;
+  /** Bleeding HLT lost (reduces current Exertion Recovery HLT, floored at 1 per CORPS p. 84) */
+  bleedHltLost?: number;
+  /** Injury Healing HLT = Base HLT + HLT_healing reduced by bleeding & sub-baseline exertion (NOT floored at 1 before care) */
+  injuryRecoveryHlt?: number;
   exertionUsed: number;
   nlDamage: number;
   ltDamage: number;
@@ -5924,42 +6060,125 @@ export function calcCombatRecovery(inp: {
   brokenBone: boolean;
   regenTier: RegenTier;
 }) {
-  const hlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
-  const curHlt = Math.max(0, Math.round(Number(inp.currentHlt) ?? hlt));
-  const exRecoveryHlt = Math.max(1, curHlt); // Basic p. 84: Exertion recovery HLT never drops below 1
+  const baseHlt = Math.max(1, Math.round(Number(inp.hlt) || 4));
+  const exBaseHlt = Math.max(1, Math.round(Number(inp.exertionBaseHlt ?? inp.hlt) || baseHlt));
+  const bleedLost = Math.max(0, Math.round(Number(inp.bleedHltLost) || 0));
+  const exUsed = Math.max(0, Math.round(Number(inp.exertionUsed) || 0));
+  const { exHlt: startExHlt, exProgress: startExProgress } = decomposeExertionStep(exBaseHlt, exUsed);
+  const exHltLost = Math.max(0, exBaseHlt - startExHlt);
+  // CORPS p. 84: Exertion Recovery HLT = max(1, Base HLT - (exertionHltLost + bleedHltLost))
+  const exRecoveryHlt = Math.max(1, baseHlt - (exHltLost + bleedLost));
+
+  // CORPS pp. 24, 51–52: Injury Healing HLT (Base HLT + HLT_healing, reduced by bleeding/sub-baseline exertion).
+  // NEVER floor Injury Healing HLT at 1 before Medical Care modifiers so poor/extremely poor care (-2/-4) can drive effectiveLethalHlt <= 0.
+  const injuryHlt = Math.max(
+    0,
+    Math.round(
+      inp.injuryRecoveryHlt !== undefined && Number.isFinite(Number(inp.injuryRecoveryHlt))
+        ? Number(inp.injuryRecoveryHlt)
+        : Number(inp.currentHlt ?? baseHlt)
+    )
+  );
+  const nlRecoveryHlt = injuryHlt;
+
   const rawCare = Math.max(-4, Math.min(6, Math.round(Number(inp.careLevel) || 0)));
-  // CORPS p. 51: Positive care bonus is capped at the largest single lethal impairment; recovery uses CURRENT HLT
+  // CORPS p. 51: Positive care bonus is capped at the largest single lethal impairment; recovery uses Injury Healing HLT
   const maxPosCare = Math.max(0, Math.round(Number(inp.largestSingleLtImp) || 0));
   const effectiveCare = rawCare > 0 && maxPosCare > 0 ? Math.min(rawCare, maxPosCare) : rawCare;
-  const effectiveLethalHlt = curHlt + effectiveCare; // Can be <= 0 with poor care + blood loss (wounds worsen!)
+  const effectiveLethalHlt = injuryHlt + effectiveCare; // Can be <= 0 with poor care + blood loss (wounds worsen!)
   const woundsWorsening = effectiveLethalHlt <= 0;
 
   // Unit time scales per Regeneration tier (CORPS Rules Expansion p. 2)
-  const ltRateNum = effectiveLethalHlt > 0 ? `${effectiveLethalHlt} pts` : effectiveLethalHlt === 0 ? 'Stalled (0)' : `Worsens ${effectiveLethalHlt} pts`;
+  const nlRateNum = nlRecoveryHlt > 0 ? `${nlRecoveryHlt} pts` : 'Stalled (0)';
+  const ltRateNum =
+    effectiveLethalHlt > 0
+      ? `${effectiveLethalHlt} pts`
+      : effectiveLethalHlt === 0
+        ? 'Stalled (0)'
+        : `Worsens ${effectiveLethalHlt} pts`;
   const tierMeta: Record<
     RegenTier,
     { exUnitMin: number; nlUnitMin: number; ltUnitMin: number; exLabel: string; nlLabel: string; ltLabel: string }
   > = {
-    none: { exUnitMin: 60, nlUnitMin: 1440, ltUnitMin: 43200, exLabel: `${exRecoveryHlt} pts / hr`, nlLabel: `${exRecoveryHlt} pts / day`, ltLabel: `${ltRateNum} / 30 days` },
-    normal: { exUnitMin: 1, nlUnitMin: 60, ltUnitMin: 10080, exLabel: `${exRecoveryHlt} pts / min`, nlLabel: `${exRecoveryHlt} pts / hr`, ltLabel: `${ltRateNum} / week` },
-    super: { exUnitMin: 1 / 60, nlUnitMin: 1, ltUnitMin: 1440, exLabel: `${exRecoveryHlt} pts / sec`, nlLabel: `${exRecoveryHlt} pts / min`, ltLabel: `${ltRateNum} / day` },
-    meta: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 60, exLabel: `${exRecoveryHlt} pts / sec`, nlLabel: `${exRecoveryHlt} pts / sec`, ltLabel: `${ltRateNum} / hr` },
-    semi_divine: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 1, exLabel: `${exRecoveryHlt} pts / sec`, nlLabel: `${exRecoveryHlt} pts / sec`, ltLabel: `${ltRateNum} / min` },
-    divine: { exUnitMin: 1 / 60, nlUnitMin: 1 / 60, ltUnitMin: 1 / 60, exLabel: `${exRecoveryHlt} pts / sec`, nlLabel: `${exRecoveryHlt} pts / sec`, ltLabel: `${ltRateNum} / sec` },
+    none: {
+      exUnitMin: 60,
+      nlUnitMin: 1440,
+      ltUnitMin: 43200,
+      exLabel: `${exRecoveryHlt} HLT / hr`,
+      nlLabel: `${nlRateNum} / day`,
+      ltLabel: `${ltRateNum} / 30 days`,
+    },
+    normal: {
+      exUnitMin: 1,
+      nlUnitMin: 60,
+      ltUnitMin: 10080,
+      exLabel: `${exRecoveryHlt} HLT / min`,
+      nlLabel: `${nlRateNum} / hr`,
+      ltLabel: `${ltRateNum} / week`,
+    },
+    super: {
+      exUnitMin: 1 / 60,
+      nlUnitMin: 1,
+      ltUnitMin: 1440,
+      exLabel: `${exRecoveryHlt} HLT / sec`,
+      nlLabel: `${nlRateNum} / min`,
+      ltLabel: `${ltRateNum} / day`,
+    },
+    meta: {
+      exUnitMin: 1 / 60,
+      nlUnitMin: 1 / 60,
+      ltUnitMin: 60,
+      exLabel: `${exRecoveryHlt} HLT / sec`,
+      nlLabel: `${nlRateNum} / sec`,
+      ltLabel: `${ltRateNum} / hr`,
+    },
+    semi_divine: {
+      exUnitMin: 1 / 60,
+      nlUnitMin: 1 / 60,
+      ltUnitMin: 1,
+      exLabel: `${exRecoveryHlt} HLT / sec`,
+      nlLabel: `${nlRateNum} / sec`,
+      ltLabel: `${ltRateNum} / min`,
+    },
+    divine: {
+      exUnitMin: 1 / 60,
+      nlUnitMin: 1 / 60,
+      ltUnitMin: 1 / 60,
+      exLabel: `${exRecoveryHlt} HLT / sec`,
+      nlLabel: `${nlRateNum} / sec`,
+      ltLabel: `${ltRateNum} / sec`,
+    },
   };
   const tm = tierMeta[inp.regenTier] || tierMeta.none;
 
-  const exPts = Math.max(0, Number(inp.exertionUsed) || 0);
   const nlPts = Math.max(0, Number(inp.nlDamage) || 0);
   const rawLtPts = Math.max(0, Number(inp.ltDamage) || 0);
   // Broken bones take 4× as long to heal (shorthand: 4 HLT points per 1 point of lethal impairment)
   const ltPtsNeeded = rawLtPts <= 0 ? 0 : inp.brokenBone ? rawLtPts * 4 : rawLtPts;
 
-  const exTimeMin = exPts <= 0 ? 0 : (exPts / exRecoveryHlt) * tm.exUnitMin;
-  const nlTimeMin = nlPts <= 0 ? 0 : (nlPts / exRecoveryHlt) * tm.nlUnitMin;
+  // CORPS pp. 51, 84: Step up HLT levels at exUnitMin / max(1, currentExRecoveryHlt) per HLT point,
+  // plus exUnitMin / topRecHlt to clear any leftover partial exertion points on the current step.
+  let exTimeMin = 0;
+  if (exUsed > 0) {
+    let simHlt = startExHlt;
+    while (simHlt < exBaseHlt) {
+      const lostNow = (exBaseHlt - simHlt) + bleedLost;
+      const recNow = Math.max(1, baseHlt - lostNow);
+      exTimeMin += tm.exUnitMin / recNow;
+      simHlt += 1;
+    }
+    if (startExProgress > 0) {
+      const topRec = Math.max(1, baseHlt - bleedLost);
+      exTimeMin += tm.exUnitMin / topRec;
+    }
+  }
+
+  const nlTimeMin = nlPts <= 0 || nlRecoveryHlt <= 0 ? 0 : (nlPts / nlRecoveryHlt) * tm.nlUnitMin;
   const ltTimeMin = ltPtsNeeded <= 0 || effectiveLethalHlt <= 0 ? 0 : (ltPtsNeeded / effectiveLethalHlt) * tm.ltUnitMin;
 
   return {
+    exRecoveryHlt,
+    injuryRecoveryHlt: injuryHlt,
     effectiveCare,
     careCapped: rawCare > 0 && maxPosCare > 0 && rawCare > maxPosCare,
     effectiveLethalHlt,
@@ -5968,8 +6187,9 @@ export function calcCombatRecovery(inp: {
     exRateLabel: tm.exLabel,
     nlRateLabel: tm.nlLabel,
     ltRateLabel: tm.ltLabel,
-    exDurationLabel: exPts <= 0 ? 'Full' : formatDurationMinutes(exTimeMin),
-    nlDurationLabel: nlPts <= 0 ? 'Healed' : formatDurationMinutes(nlTimeMin),
+    exDurationLabel: exUsed <= 0 ? 'Full' : formatDurationMinutes(exTimeMin),
+    nlDurationLabel:
+      nlPts <= 0 ? 'Healed' : nlRecoveryHlt <= 0 ? 'Stalled (0 HLT)' : formatDurationMinutes(nlTimeMin),
     ltDurationLabel:
       rawLtPts <= 0
         ? 'Healed'
