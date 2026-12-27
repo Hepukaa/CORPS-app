@@ -14453,6 +14453,62 @@ const EquipmentItemCard: React.FC<{
           />
           <span className="text-[var(--ink-muted)]">Deduct /mo</span>
         </label>
+        {/^food:/i.test(item.name) && (() => {
+          const cleanName = item.name.replace(/\s*\[(Cheap|Luxury)\]\s*$/i, '').trim();
+          const baseCr = /fixed at home/i.test(cleanName)
+            ? 150
+            : /1[×x]\/week/i.test(cleanName)
+              ? 200
+              : /2[×x]\/week/i.test(cleanName)
+                ? 250
+                : /1[×x]\/day/i.test(cleanName)
+                  ? 400
+                  : /all the time/i.test(cleanName)
+                    ? 750
+                    : Math.max(0, item.monthlyCostCr ?? 0);
+          const curCr = item.monthlyCostCr ?? 0;
+          const activeTier =
+            curCr === Math.round(baseCr * 0.75)
+              ? 'cheap'
+              : curCr === Math.round(baseCr * 2.0)
+                ? 'lux'
+                : curCr === baseCr
+                  ? 'avg'
+                  : '';
+          return (
+            <div
+              className="inline-flex items-center border border-[var(--border-line)] text-[10px]"
+              title="CORPS p. 29 Food Quality modifier (Cheap ×0.75, Average ×1.0, Luxury ×2.0)"
+            >
+              {(
+                [
+                  ['cheap', 'Cheap ×0.75', 0.75, 'Cheap'],
+                  ['avg', 'Avg ×1', 1.0, ''],
+                  ['lux', 'Luxury ×2', 2.0, 'Luxury'],
+                ] as const
+              ).map(([tid, lbl, mult, tag]) => (
+                <button
+                  key={tid}
+                  type="button"
+                  onClick={() =>
+                    onUpdate({
+                      name: tag ? `${cleanName} [${tag}]` : cleanName,
+                      monthlyCostCr: Math.round(baseCr * mult),
+                      chargeMonthlyTo: 'income',
+                    })
+                  }
+                  className={`px-1.5 py-0.5 border-r last:border-r-0 border-[var(--border-line)] font-semibold cursor-pointer ${
+                    activeTier === tid
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
         {(item.slot === 'weapon_hand' || Boolean(item.dvSummary)) && (
           <label className="flex items-center gap-1" title="Weapon Damage Value — supports dual notation like 5/4DV">
             <span className="text-[var(--ink-muted)]">DV</span>

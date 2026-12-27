@@ -19,18 +19,23 @@ interface CoreItemsCatalogPanelProps {
   onAddItem: (item: CharEquipmentItem) => void;
 }
 
-const QUALITY_MULTS = [
-  { id: 'cheap', label: 'Cheap (×0.75)', mult: 0.75 },
-  { id: 'avg', label: 'Average (×1.0)', mult: 1.0 },
-  { id: 'lux', label: 'Luxury (×1.5)', mult: 1.5 },
+const HOUSING_QUALITY_MULTS = [
+  { id: 'cheap', label: 'Cheap (×0.75)', short: 'Cheap', mult: 0.75 },
+  { id: 'avg', label: 'Average (×1.0)', short: '', mult: 1.0 },
+  { id: 'lux', label: 'Luxury (×1.5)', short: 'Luxury', mult: 1.5 },
 ];
 
-const LOCATION_MULTS = [
-  { id: 'bad', label: 'Bad Area (×0.5)', mult: 0.5 },
-  { id: 'avg', label: 'Average (×1.0)', mult: 1.0 },
-  { id: 'good', label: 'Good Area (×2.0)', mult: 2.0 },
-  { id: 'city', label: 'Major City (×2.0)', mult: 2.0 },
-  { id: 'prime', label: 'Prime Real Estate (×5.0)', mult: 5.0 },
+const HOUSING_LOCATION_MULTS = [
+  { id: 'bad', label: 'Bad Location (×0.5)', short: 'Bad Loc', mult: 0.5 },
+  { id: 'avg', label: 'Average Location (×1.0)', short: '', mult: 1.0 },
+  { id: 'good', label: 'Good Location (×2.0)', short: 'Good Loc', mult: 2.0 },
+  { id: 'prime', label: 'Prime Location (×5.0)', short: 'Prime Loc', mult: 5.0 },
+];
+
+const FOOD_QUALITY_MULTS = [
+  { id: 'cheap', label: 'Cheap (×0.75)', short: 'Cheap', mult: 0.75 },
+  { id: 'avg', label: 'Average (×1.0)', short: '', mult: 1.0 },
+  { id: 'lux', label: 'Luxury (×2.0)', short: 'Luxury', mult: 2.0 },
 ];
 
 export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ onAddItem }) => {
@@ -39,10 +44,14 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
   const [search, setSearch] = useState('');
   const [chargeTo, setChargeTo] = useState<ChargeSource>('free');
   const [chargeMonthly, setChargeMonthly] = useState<boolean>(true);
-  const [qualityMult, setQualityMult] = useState<number>(1.0);
-  const [locationMult, setLocationMult] = useState<number>(1.0);
+  const [housingQualityMult, setHousingQualityMult] = useState<number>(1.0);
+  const [housingLocationMult, setHousingLocationMult] = useState<number>(1.0);
+  const [housingMajorCity, setHousingMajorCity] = useState<boolean>(false);
+  const [foodQualityMult, setFoodQualityMult] = useState<number>(1.0);
   const [carInsuranceOnly, setCarInsuranceOnly] = useState<boolean>(false);
-  const [carRiskMult, setCarRiskMult] = useState<number>(1.0);
+  const [carSports, setCarSports] = useState<boolean>(false);
+  const [carBadRecord, setCarBadRecord] = useState<boolean>(false);
+  const [carHighAccidentCity, setCarHighAccidentCity] = useState<boolean>(false);
 
   const sourcePool = useMemo(
     () =>
@@ -75,28 +84,53 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
     });
   }, [sourcePool, cat, search]);
 
-  const computeEffectiveCosts = (it: CorpsCoreItem): { costCr: number; monthlyCr: number } => {
+  const computeEffectiveCosts = (
+    it: CorpsCoreItem
+  ): { costCr: number; monthlyCr: number; modTags: string[] } => {
     let costCr = it.costCr;
     let monthlyCr = it.monthlyCostCr || 0;
+    const modTags: string[] = [];
     if (it.category === 'vehicle_lifestyle') {
       const isHousing = /apartment|townhouse|house|mansion|building/i.test(it.name);
+      const isFood = /^food:/i.test(it.name) || /\bfood\b/i.test(it.name);
       const isCar = /car|vehicle|sedan/i.test(it.name);
       if (isHousing) {
-        const mult = qualityMult * locationMult;
+        const cityMult = housingMajorCity ? 2.0 : 1.0;
+        const mult = housingQualityMult * housingLocationMult * cityMult;
         costCr = Math.round(costCr * mult);
         monthlyCr = Math.round(monthlyCr * mult);
+        const qTag = HOUSING_QUALITY_MULTS.find((q) => q.mult === housingQualityMult)?.short;
+        const lTag = HOUSING_LOCATION_MULTS.find((l) => l.mult === housingLocationMult)?.short;
+        if (qTag) modTags.push(qTag);
+        if (lTag) modTags.push(lTag);
+        if (housingMajorCity) modTags.push('Major City');
+      } else if (isFood) {
+        costCr = Math.round(costCr * foodQualityMult);
+        monthlyCr = Math.round(monthlyCr * foodQualityMult);
+        const fTag = FOOD_QUALITY_MULTS.find((f) => f.mult === foodQualityMult)?.short;
+        if (fTag) modTags.push(fTag);
       } else if (isCar) {
         const insMult = carInsuranceOnly ? 0.25 : 1.0;
-        monthlyCr = Math.round(monthlyCr * insMult * carRiskMult);
+        const riskMult =
+          (carSports ? 1.5 : 1.0) *
+          (carBadRecord ? 1.5 : 1.0) *
+          (carHighAccidentCity ? 1.5 : 1.0);
+        monthlyCr = Math.round(monthlyCr * insMult * riskMult);
+        if (carInsuranceOnly) modTags.push('Ins. Only');
+        if (carSports) modTags.push('Sports');
+        if (carBadRecord) modTags.push('Bad Record');
+        if (carHighAccidentCity) modTags.push('High-Acc. City');
       }
     }
-    return { costCr, monthlyCr };
+    return { costCr, monthlyCr, modTags };
   };
 
   const handleAdd = (it: CorpsCoreItem, equipNow: boolean) => {
-    const { costCr, monthlyCr } = computeEffectiveCosts(it);
+    const { costCr, monthlyCr, modTags } = computeEffectiveCosts(it);
+    const taggedItem: CorpsCoreItem =
+      modTags.length > 0 ? { ...it, name: `${it.name} [${modTags.join(', ')}]` } : it;
     const eq = coreItemToEquipment(
-      it,
+      taggedItem,
       equipNow,
       chargeTo,
       monthlyCr > 0 && chargeMonthly,
@@ -169,19 +203,33 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
       </div>
 
       {showLifestyleMods && (
-        <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2 space-y-1.5 text-[11px]">
+        <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2 space-y-2 text-[11px]">
           <div className="font-semibold text-[var(--ink-main)]">
-            Housing &amp; Vehicle Modifiers (CORPS p. 29)
+            Housing, Food &amp; Vehicle Modifiers (CORPS p. 29)
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+            <label>
+              <span className="text-[10px] text-[var(--ink-muted)] block">Food Quality</span>
+              <select
+                value={foodQualityMult}
+                onChange={(e) => setFoodQualityMult(Number(e.target.value))}
+                className="w-full px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)]"
+              >
+                {FOOD_QUALITY_MULTS.map((f) => (
+                  <option key={f.id} value={f.mult}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label>
               <span className="text-[10px] text-[var(--ink-muted)] block">Housing Quality</span>
               <select
-                value={qualityMult}
-                onChange={(e) => setQualityMult(Number(e.target.value))}
+                value={housingQualityMult}
+                onChange={(e) => setHousingQualityMult(Number(e.target.value))}
                 className="w-full px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)]"
               >
-                {QUALITY_MULTS.map((q) => (
+                {HOUSING_QUALITY_MULTS.map((q) => (
                   <option key={q.id} value={q.mult}>
                     {q.label}
                   </option>
@@ -191,11 +239,11 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
             <label>
               <span className="text-[10px] text-[var(--ink-muted)] block">Housing Location</span>
               <select
-                value={locationMult}
-                onChange={(e) => setLocationMult(Number(e.target.value))}
+                value={housingLocationMult}
+                onChange={(e) => setHousingLocationMult(Number(e.target.value))}
                 className="w-full px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)]"
               >
-                {LOCATION_MULTS.map((l) => (
+                {HOUSING_LOCATION_MULTS.map((l) => (
                   <option key={l.id} value={l.mult}>
                     {l.label}
                   </option>
@@ -203,7 +251,16 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
               </select>
             </label>
           </div>
-          <div className="flex flex-wrap items-center gap-3 pt-0.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 border-t border-[var(--border-line)]/60">
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={housingMajorCity}
+                onChange={(e) => setHousingMajorCity(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>In/Near Major City (Housing ×2.0)</span>
+            </label>
             <label className="flex items-center gap-1 cursor-pointer">
               <input
                 type="checkbox"
@@ -211,19 +268,34 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
                 onChange={(e) => setCarInsuranceOnly(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
-              <span>Car Paid Off (Insurance ×0.25)</span>
+              <span>Car Paid Off (×0.25)</span>
             </label>
-            <label className="flex items-center gap-1">
-              <span className="text-[10px] text-[var(--ink-muted)]">Car Risk:</span>
-              <select
-                value={carRiskMult}
-                onChange={(e) => setCarRiskMult(Number(e.target.value))}
-                className="px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[10.5px]"
-              >
-                <option value={1.0}>Normal (×1.0)</option>
-                <option value={1.5}>Sports / Bad Record (×1.5)</option>
-                <option value={2.25}>Sports + Bad Record (×2.25)</option>
-              </select>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={carSports}
+                onChange={(e) => setCarSports(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Sports Car (×1.5)</span>
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={carBadRecord}
+                onChange={(e) => setCarBadRecord(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Bad Record (×1.5)</span>
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={carHighAccidentCity}
+                onChange={(e) => setCarHighAccidentCity(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>High-Acc. City (×1.5)</span>
             </label>
           </div>
         </div>
@@ -241,7 +313,7 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
           </div>
         ) : (
           filtered.map((it) => {
-            const { costCr, monthlyCr } = computeEffectiveCosts(it);
+            const { costCr, monthlyCr, modTags } = computeEffectiveCosts(it);
             const itemSource = getCoreItemSource(it);
             const statTokens: string[] = [];
             if (it.caliber) statTokens.push(it.caliber);
@@ -267,6 +339,11 @@ export const CoreItemsCatalogPanel: React.FC<CoreItemsCatalogPanelProps> = ({ on
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="font-bold text-[var(--ink-main)] truncate">{it.name}</span>
+                    {modTags.length > 0 && (
+                      <span className="text-[9.5px] font-mono-num px-1 bg-[var(--accent)]/15 border border-[var(--accent)]/40 text-[var(--accent)] font-semibold shrink-0">
+                        {modTags.join(', ')}
+                      </span>
+                    )}
                     <span className="text-[10px] font-mono-num px-1 bg-[var(--bg-well)] border border-[var(--border-line)] text-[var(--ink-muted)] shrink-0">
                       TL{it.tl}
                     </span>
