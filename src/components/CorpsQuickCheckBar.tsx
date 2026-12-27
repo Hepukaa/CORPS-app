@@ -1,164 +1,499 @@
-import React, { useMemo, useState } from 'react';
-import { Crosshair, Dices, Flame, RotateCcw, Send, ShieldAlert, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Crosshair,
+  Dices,
+  Flame,
+  Minus,
+  Plus,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
+  X,
+} from 'lucide-react';
 import {
   CharDerived,
   CharEquipmentItem,
   CorpsCharacter,
-  HitLocKey,
+  parseBaseDvFromSummary,
 } from '../engine/characterMath';
 import {
+  CORPS_SUBLOC_META,
   CorpsCheckResult,
   CorpsCombatantState,
+  CorpsLimbChoice,
   computeAimBonus,
   computeCombatantDefenses,
+  computeLimbImpairment,
   computeMultiActionDiffPenalty,
   evaluateCorpsCheck,
+  getCorpsCalledShotMod,
 } from '../engine/corpsCombatEngine';
+
+export type QuickCheckLimbMode =
+  | 'rArm'
+  | 'lArm'
+  | 'bothArms'
+  | 'rLeg'
+  | 'lLeg'
+  | 'head'
+  | 'torso'
+  | 'none';
 
 export interface QuickCheckRequest {
   label: string;
   baseLevel: number;
-  kind: 'attribute' | 'skill' | 'weapon' | 'power';
+  kind: 'skill' | 'attribute' | 'weapon';
   isPhysical?: boolean;
+  /** CORPS p. 37: True when rolling raw Attribute Aptitude (no skill training) — never auto-succeeds, 10 always fails */
+  isUntrainedAptitude?: boolean;
+  /** Default limb for CORPS p. 48 wound/impairment calculation */
+  defaultLimb?: QuickCheckLimbMode;
+  /** Default base Difficulty (defaults to 5 for checks, 3 for attacks if omitted) */
+  defaultDifficulty?: number;
   weaponItem?: CharEquipmentItem;
   weaponDv?: string;
+  /** Optional explicit weapon Range Mod (parsed automatically from weaponItem if omitted) */
+  weaponRm?: number;
+  /** Optional melee flag (skips ranged distance/dropoff controls when true) */
+  isMeleeWeapon?: boolean;
 }
 
 interface CorpsQuickCheckBarProps {
-  request: QuickCheckRequest | null;
+  request: QuickCheckRequest;
   character: CorpsCharacter;
   derived: CharDerived;
   activeCombatant?: CorpsCombatantState | null;
   onClose: () => void;
-  onConsumeWeaponAmmo?: (itemId: string) => void;
+  onConsumeWeaponAmmo?: (itemId: string, rounds?: number) => void;
   onShareRollToParty?: (summaryText: string) => Promise<void> | void;
-  onNotify?: (msg: string) => void;
+  onNotify?: (msg: string, tone?: 'info' | 'ok' | 'err') => void;
+}
+
+const LIMB_OPTIONS: { id: QuickCheckLimbMode; label: string; short: string }[] = [
+  { id: 'rArm', label: 'Right Arm', short: 'R.Arm' },
+  { id: 'lArm', label: 'Left Arm', short: 'L.Arm' },
+  { id: 'bothArms', label: '2-Handed (Avg)', short: '2H' },
+  { id: 'rLeg', label: 'Right Leg', short: 'R.Leg' },
+  { id: 'lLeg', label: 'Left Leg', short: 'L.Leg' },
+  { id: 'head', label: 'Head / AWR', short: 'Head' },
+  { id: 'torso', label: 'Torso / Body', short: 'Body' },
+  { id: 'none', label: 'Ignore Wounds', short: 'Off' },
+];
+
+const QUICK_CALLED_SHOTS: { key: string; label: string; mod: number }[] = [
+  { key: 'random', label: 'Random (0)', mod: 0 },
+  { key: 'torso', label: 'Torso (+1)', mod: 1 },
+  { key: 'abdomen', label: 'Abdomen (+1)', mod: 1 },
+  { key: 'head', label: 'Head (+2)', mod: 2 },
+  { key: 'face', label: 'Face (+2)', mod: 2 },
+  { key: 'rArm', label: 'Arm (+2)', mod: 2 },
+  { key: 'rLeg', label: 'Leg (+2)', mod: 2 },
+  { key: 'ribs', label: 'Ribs (+2)', mod: 2 },
+  { key: 'throat', label: 'Throat (+3)', mod: 3 },
+  { key: 'groin', label: 'Groin (+3)', mod: 3 },
+  { key: 'hand', label: 'Hand (+3)', mod: 3 },
+  { key: 'foot', label: 'Foot (+3)', mod: 3 },
+  { key: 'spine', label: 'Spine (+3)', mod: 3 },
+  { key: 'jaw', label: 'Jaw (+3)', mod: 3 },
+  { key: 'eye', label: 'Eye (+4)', mod: 4 },
+  { key: 'heart', label: 'Heart (+4)', mod: 4 },
+  { key: 'knee', label: 'Knee (+4)', mod: 4 },
+];
+
+const RANGE_PRESETS_M = [0, 4, 9, 16, 25, 50, 100];
+
+function detectWeaponRm(item?: CharEquipmentItem, explicitRm?: number): number {
+  if (typeof explicitRm === 'number' && Number.isFinite(explicitRm)) {
+    return Math.max(0, Math.round(explicitRm));
+  }
+  const src = `${item?.notes || ''} ${item?.dvSummary || ''} ${item?.name || ''}`;
+  const m = src.match(/\bRM\s*[:=]?\s*(\d+)/i);
+  if (m) return Math.max(0, parseInt(m[1], 10) || 0);
+  if (item?.sourceCategory === 'core:melee') return 0;
+  if (/rifle|carbine|sniper|dmr/i.test(item?.name || '')) return 4;
+  if (/shotgun|smg|submachine/i.test(item?.name || '')) return 2;
+  if (/pistol|revolver|handgun/i.test(item?.name || '')) return 1;
+  return 2;
+}
+
+function detectIsMelee(req: QuickCheckRequest): boolean {
+  if (typeof req.isMeleeWeapon === 'boolean') return req.isMeleeWeapon;
+  if (req.weaponItem?.sourceCategory === 'core:melee') return true;
+  if (req.weaponItem?.ammo?.enabled) return false;
+  return /\b(punch|kick|knife|dagger|sword|axe|club|baton|spear|staff|unarmed|claw|bite|melee|mace|hammer)\b/i.test(
+    `${req.label} ${req.weaponItem?.name || ''}`
+  );
+}
+
+function detectDefaultLimb(req: QuickCheckRequest): QuickCheckLimbMode {
+  if (req.defaultLimb) return req.defaultLimb;
+  if (/kick|knee|stomp|run|jump|climb|swim/i.test(req.label)) return 'rLeg';
+  if (/rifle|carbine|shotgun|bow|two.?hand|2h|staff|greatsword|polearm/i.test(`${req.label} ${req.weaponItem?.name || ''}`)) {
+    return 'bothArms';
+  }
+  if (req.kind === 'weapon') return 'rArm';
+  if (!req.isPhysical) return 'head';
+  return 'rArm';
 }
 
 export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
   request,
   character,
   derived,
-  activeCombatant = null,
+  activeCombatant,
   onClose,
   onConsumeWeaponAmmo,
   onShareRollToParty,
   onNotify,
 }) => {
-  const [baseDifficulty, setBaseDifficulty] = useState<number>(6);
+  const isWeapon = request.kind === 'weapon';
+  const isMelee = useMemo(() => detectIsMelee(request), [request]);
+  const weaponRm = useMemo(
+    () => detectWeaponRm(request.weaponItem, request.weaponRm),
+    [request.weaponItem, request.weaponRm]
+  );
+
+  // Detect real CORPS traits from character.advDisads (NOT fake injury penalties!)
+  const hasAmbidexterity = useMemo(
+    () =>
+      (character.advDisads || []).some((ad) =>
+        /ambidex/i.test(ad.name || '')
+      ),
+    [character.advDisads]
+  );
+  const hasNaturalDebilityTrait = useMemo(
+    () =>
+      (character.advDisads || []).some((ad) =>
+        /natural\s+debility/i.test(ad.name || '')
+      ),
+    [character.advDisads]
+  );
+
+  const [baseDifficulty, setBaseDifficulty] = useState<number>(
+    request.defaultDifficulty ?? (isWeapon ? (isMelee ? 3 : 2) : 5)
+  );
   const [extraDiffMod, setExtraDiffMod] = useState<number>(0);
   const [extraSkillMod, setExtraSkillMod] = useState<number>(0);
-  const [woundLocMode, setWoundLocMode] = useState<'worst' | 'none' | HitLocKey>('worst');
-  const [applyEncumbrance, setApplyEncumbrance] = useState<boolean>(true);
+  const [limbMode, setLimbMode] = useState<QuickCheckLimbMode>(() => detectDefaultLimb(request));
+  const [isUntrained, setIsUntrained] = useState<boolean>(Boolean(request.isUntrainedAptitude));
+  const [riskRoll, setRiskRoll] = useState<boolean>(false);
+  const [pointBlank, setPointBlank] = useState<boolean>(false);
+
+  // Auto-pulled sheet penalty toggles
+  const [applyEncumbrance, setApplyEncumbrance] = useState<boolean>(Boolean(request.isPhysical));
   const [applySleep, setApplySleep] = useState<boolean>(true);
   const [applyExertion, setApplyExertion] = useState<boolean>(true);
-  const [applyDebility, setApplyDebility] = useState<boolean>(true);
-  const [applyCombatMods, setApplyCombatMods] = useState<boolean>(true);
+  const [applyDebility, setApplyDebility] = useState<boolean>(false);
+  const [applyCombatMods, setApplyCombatMods] = useState<boolean>(Boolean(activeCombatant));
+
+  // Tactical modifiers drawer (for attacks / quick combat resolution)
+  const [tacticalOpen, setTacticalOpen] = useState<boolean>(isWeapon);
+  const [rangeM, setRangeM] = useState<number>(0);
+  const [calledShot, setCalledShot] = useState<string>('random');
+  const [extraDmgDiff, setExtraDmgDiff] = useState<number>(0);
+  const [aimSec, setAimSec] = useState<number>(0);
+  const [braced, setBraced] = useState<boolean>(false);
+  const [laserSight, setLaserSight] = useState<boolean>(false);
+  const [hipfire, setHipfire] = useState<boolean>(false);
+  const [offHand, setOffHand] = useState<boolean>(false);
+  const [outOfCombat, setOutOfCombat] = useState<boolean>(false);
+
   const [lastResult, setLastResult] = useState<CorpsCheckResult | null>(null);
   const [posting, setPosting] = useState(false);
 
-  const worstWound = useMemo(() => {
-    let worst = 0;
-    let worstLabel = 'None';
-    for (const row of derived.hitLocRows || []) {
-      const pen = Math.max(0, row.totalSkillPenalty || row.imp || 0);
-      if (pen > worst) {
-        worst = pen;
-        worstLabel = row.label;
+  // Reset contextual defaults when switching to a different skill/weapon check
+  useEffect(() => {
+    const melee = detectIsMelee(request);
+    setBaseDifficulty(request.defaultDifficulty ?? (request.kind === 'weapon' ? (melee ? 3 : 2) : 5));
+    setLimbMode(detectDefaultLimb(request));
+    setIsUntrained(Boolean(request.isUntrainedAptitude));
+    setApplyEncumbrance(Boolean(request.isPhysical));
+    setTacticalOpen(request.kind === 'weapon');
+    setRangeM(0);
+    setCalledShot('random');
+    setExtraDmgDiff(0);
+    setAimSec(0);
+    setBraced(false);
+    setLaserSight(false);
+    setHipfire(false);
+    setOffHand(false);
+    setRiskRoll(false);
+    setPointBlank(false);
+    setExtraDiffMod(0);
+    setExtraSkillMod(0);
+    setLastResult(null);
+  }, [request]);
+
+  // Compute exact CORPS p. 48 limb impairment using shared engine (direct + adjacent half-spillover + whole-body + lost HLT)
+  const limbImpairmentInfo = useMemo(() => {
+    if (limbMode === 'none') {
+      return { penalty: 0, note: 'Wounds ignored (0)' };
+    }
+    const locs = character.hitLocs || ({} as CorpsCharacter['hitLocs']);
+    const getImp = (k: keyof typeof locs): number => {
+      const row = (derived.hitLocRows || []).find((r) => r.key === k);
+      if (row) {
+        // Use ownEffImp (including turnShock) from computed row so 1-turn shock applies accurately
+        const lethalPart = Math.max(0, row.imp - row.nl);
+        return row.turnShock > 0 ? Math.min(10, Math.max(row.imp, lethalPart + row.turnShock)) : row.imp;
+      }
+      return Math.max(0, Math.round(Number(locs[k]?.imp) || 0));
+    };
+
+    const impMap = {
+      head: getImp('head'),
+      torso: getImp('torso'),
+      abdomen: getImp('abdomen'),
+      rArm: getImp('rArm'),
+      lArm: getImp('lArm'),
+      rLeg: getImp('rLeg'),
+      lLeg: getImp('lLeg'),
+      wholeBody: getImp('wholeBody'),
+    };
+    const lostHlt = Math.max(0, derived.effectiveAttrs.HLT - derived.currentHlt);
+    const chosenLimb: CorpsLimbChoice = limbMode === 'bothArms' ? 'both_arms' : limbMode;
+    const res = computeLimbImpairment(impMap, limbMode === 'bothArms' ? 'weapon_2h' : 'general', chosenLimb);
+    const totalWithHlt = res.total + lostHlt;
+    const hltTag = lostHlt > 0 ? ` + Lost HLT ${lostHlt}` : '';
+    return {
+      penalty: totalWithHlt,
+      note: `${res.breakdown}${hltTag}`,
+    };
+  }, [character.hitLocs, derived.hitLocRows, derived.effectiveAttrs.HLT, derived.currentHlt, limbMode]);
+
+  const combatMultiPen =
+    applyCombatMods && activeCombatant
+      ? computeMultiActionDiffPenalty(activeCombatant.actionsTakenThisTurn || 0)
+      : 0;
+  const combatDefAtkPen =
+    applyCombatMods && activeCombatant
+      ? computeCombatantDefenses(activeCombatant).attackPenaltyFromDefense
+      : 0;
+  const combatAimBonus =
+    applyCombatMods && activeCombatant
+      ? computeAimBonus(activeCombatant.aimSeconds || 0, weaponRm, { braced })
+      : 0;
+
+  // Compute Tactical Ranged / Called Shot / Aim / Off-Hand modifiers (CORPS Basic pp. 38, 61–65; Exp p. 12)
+  const tacticalBreakdown = useMemo(() => {
+    let diffDelta = 0;
+    const notes: string[] = [];
+
+    // 1. Ranged distance + Range Mod (only when ranged weapon & rangeM > 0)
+    let rangeBand = 0;
+    let dvDrop = 0;
+    const effRm = weaponRm + (braced ? 1 : 0);
+    if (isWeapon && !isMelee && rangeM > 0) {
+      rangeBand = Math.ceil(Math.sqrt(rangeM));
+      const baseRangeDiff = rangeBand + 2;
+      const effMaxBand = Math.max(1, effRm + 8);
+      const extraBeyond = rangeBand > effMaxBand ? rangeBand - effMaxBand : 0;
+      const netRangeDiff = Math.max(0, baseRangeDiff - effRm) + extraBeyond;
+      // Since default baseDifficulty for ranged starts at 2 (0m), replace the 2m baseline cleanly:
+      const rangeDiffOffset = netRangeDiff - 2;
+      diffDelta += rangeDiffOffset;
+      dvDrop = Math.floor(rangeBand / 6);
+      notes.push(`Range ${rangeM}m (Band ${rangeBand}, RM ${effRm}${extraBeyond > 0 ? `, +${extraBeyond} past eff` : ''})`);
+    } else if (isWeapon && !isMelee && braced && rangeM === 0) {
+      // Point-blank braced still grants RM bonus via Setting cap
+      notes.push(`Braced (RM ${effRm})`);
+    }
+
+    // 2. Called Shot + Extra Damage (CORPS Basic p. 62 & Expansion p. 12)
+    const calledMod = getCorpsCalledShotMod(calledShot);
+    if (calledMod > 0) {
+      diffDelta += calledMod;
+      const meta = CORPS_SUBLOC_META[calledShot];
+      notes.push(`Called ${meta?.label || calledShot} +${calledMod}`);
+    }
+    const clampedExtraDmg = calledMod > 0 ? Math.max(0, Math.min(calledMod, extraDmgDiff)) : 0;
+    if (clampedExtraDmg > 0) {
+      diffDelta += clampedExtraDmg;
+      notes.push(`Extra Dmg +${clampedExtraDmg}D (+${clampedExtraDmg} DV max)`);
+    }
+
+    // 3. Laser Sight + Hipfire / One-Handed Longarm (CORPS Basic p. 65)
+    const laserNegatesHipfire = laserSight && hipfire;
+    if (hipfire && !laserNegatesHipfire) {
+      diffDelta += 3;
+      notes.push('Hipfire/1H Longarm +3');
+    } else if (laserNegatesHipfire) {
+      notes.push('Laser negates Hipfire (0 Diff, −1 Init)');
+    }
+
+    // 4. Setting / Bracing + Laser Sight Aim Bonus (CORPS Basic p. 65)
+    const effAimSec = aimSec + (laserSight && !laserNegatesHipfire ? 1 : 0);
+    const localAimBonus = computeAimBonus(effAimSec, weaponRm, { braced });
+    const combinedAimBonus = Math.max(combatAimBonus, localAimBonus);
+    if (localAimBonus > 0) {
+      notes.push(`Set/Aim ${effAimSec}s −${localAimBonus}`);
+    }
+
+    // 5. Off-Hand (CORPS Basic p. 65, negated by Ambidexterity)
+    if (offHand) {
+      if (hasAmbidexterity) {
+        notes.push('Off-Hand negated (Ambidexterity)');
+      } else {
+        diffDelta += 2;
+        notes.push('Off-Hand +2');
       }
     }
-    return { worst, worstLabel };
-  }, [derived.hitLocRows]);
 
-  const hasNaturalDebility = useMemo(
+    // 6. Out of Combat (-2 Diff, trained skills only per Basic p. 38)
+    if (outOfCombat && !isUntrained) {
+      diffDelta -= 2;
+      notes.push('Out of Combat −2');
+    }
+
+    return {
+      diffDelta,
+      combinedAimBonus,
+      calledMod,
+      clampedExtraDmg,
+      rangeBand,
+      dvDrop,
+      notes,
+    };
+  }, [
+    isWeapon,
+    isMelee,
+    rangeM,
+    weaponRm,
+    braced,
+    calledShot,
+    extraDmgDiff,
+    laserSight,
+    hipfire,
+    aimSec,
+    combatAimBonus,
+    offHand,
+    hasAmbidexterity,
+    outOfCombat,
+    isUntrained,
+  ]);
+
+  const preview = useMemo(
     () =>
-      derived.currentHlt <= 0 ||
-      (derived.hitLocRows || []).some((r) => r.lt >= 10 || r.imp >= 5),
-    [derived.currentHlt, derived.hitLocRows]
+      evaluateCorpsCheck({
+        label: request.label,
+        baseSkill: request.baseLevel,
+        difficulty: baseDifficulty,
+        isAttack: isWeapon,
+        isUntrainedAptitude: isUntrained,
+        riskRollForSolidHit: riskRoll,
+        pointBlank,
+        allowLongShot: true,
+        woundPenalty: limbImpairmentInfo.penalty,
+        encumbrancePenalty: applyEncumbrance ? derived.encumbrancePenalty : 0,
+        sleepPenalty: applySleep ? derived.sleepPenalty : 0,
+        exertionPenalty: applyExertion ? derived.exertionPenalty : 0,
+        naturalDebility: hasNaturalDebilityTrait && applyDebility,
+        multiActionPenalty: combatMultiPen,
+        defenseAttackPenalty: combatDefAtkPen,
+        aimBonus: tacticalBreakdown.combinedAimBonus,
+        miscSkillMod: extraSkillMod,
+        miscDiffMod: extraDiffMod + tacticalBreakdown.diffDelta,
+        forcedRoll: 5,
+        forcedLongShotRoll: 5,
+      }),
+    [
+      request.label,
+      request.baseLevel,
+      baseDifficulty,
+      isWeapon,
+      isUntrained,
+      riskRoll,
+      pointBlank,
+      limbImpairmentInfo.penalty,
+      applyEncumbrance,
+      derived.encumbrancePenalty,
+      applySleep,
+      derived.sleepPenalty,
+      applyExertion,
+      derived.exertionPenalty,
+      hasNaturalDebilityTrait,
+      applyDebility,
+      combatMultiPen,
+      combatDefAtkPen,
+      tacticalBreakdown.combinedAimBonus,
+      tacticalBreakdown.diffDelta,
+      extraSkillMod,
+      extraDiffMod,
+    ]
   );
 
-  const woundPenalty = useMemo(() => {
-    if (woundLocMode === 'none') return 0;
-    if (woundLocMode === 'worst') return worstWound.worst;
-    const row = (derived.hitLocRows || []).find((r) => r.key === woundLocMode);
-    return Math.max(0, row?.totalSkillPenalty || row?.imp || 0);
-  }, [woundLocMode, worstWound.worst, derived.hitLocRows]);
-
-  const encPenaltyNeg = useMemo(() => {
-    if (!applyEncumbrance || !request?.isPhysical) return 0;
-    return -Math.abs(derived.encumbrancePenalty || 0);
-  }, [applyEncumbrance, request?.isPhysical, derived.encumbrancePenalty]);
-
-  const sleepPenalty = useMemo(() => {
-    if (!applySleep) return 0;
-    return Math.abs(derived.sleepPenalty || 0);
-  }, [applySleep, derived.sleepPenalty]);
-
-  const exertionPenalty = useMemo(() => {
-    if (!applyExertion) return 0;
-    return Math.abs(derived.exertionPenalty || 0);
-  }, [applyExertion, derived.exertionPenalty]);
-
-  const combatMultiPen = useMemo(() => {
-    if (!applyCombatMods || !activeCombatant) return 0;
-    return computeMultiActionDiffPenalty(activeCombatant.actionsTakenThisTurn || 0);
-  }, [applyCombatMods, activeCombatant]);
-
-  const combatDefAtkPen = useMemo(() => {
-    if (!applyCombatMods || !activeCombatant) return 0;
-    return computeCombatantDefenses(activeCombatant).attackPenaltyFromDefense;
-  }, [applyCombatMods, activeCombatant]);
-
-  const combatAimBonus = useMemo(() => {
-    if (!applyCombatMods || !activeCombatant || request?.kind !== 'weapon') return 0;
-    return computeAimBonus(activeCombatant.aimSeconds || 0, request.weaponItem?.rm);
-  }, [applyCombatMods, activeCombatant, request?.kind, request?.weaponItem?.rm]);
-
-  if (!request) return null;
-
-  const checkInput = {
-    label: request.label,
-    baseSkill: request.baseLevel,
-    difficulty: baseDifficulty,
-    woundPenalty,
-    encumbrancePenalty: encPenaltyNeg,
-    sleepPenalty,
-    exertionPenalty,
-    naturalDebility: Boolean(applyDebility && hasNaturalDebility),
-    multiActionPenalty: combatMultiPen,
-    defenseAttackPenalty: combatDefAtkPen,
-    aimBonus: combatAimBonus,
-    miscSkillMod: extraSkillMod,
-    miscDiffMod: extraDiffMod,
-    isAttack: request.kind === 'weapon',
-  };
-
-  const preview = evaluateCorpsCheck({ ...checkInput, forcedRoll: 1 });
+  // Compute live DV tier preview (Full / Half / Graze) adjusted for Range DV dropoff + Extra Damage
+  const dvPreview = useMemo(() => {
+    if (!isWeapon || !request.weaponDv) return null;
+    const baseNum = parseBaseDvFromSummary(request.weaponDv);
+    if (baseNum <= 0) return null;
+    const atRange = Math.max(0, baseNum - tacticalBreakdown.dvDrop);
+    const fullWithExtra = atRange + tacticalBreakdown.clampedExtraDmg;
+    return {
+      baseNum,
+      atRange,
+      fullWithExtra,
+      half: Math.ceil(atRange / 2),
+      graze: atRange > 0 ? 1 : 0,
+    };
+  }, [isWeapon, request.weaponDv, tacticalBreakdown.dvDrop, tacticalBreakdown.clampedExtraDmg]);
 
   const runRoll = () => {
-    const res = evaluateCorpsCheck(checkInput);
+    const res = evaluateCorpsCheck({
+      label: request.label,
+      baseSkill: request.baseLevel,
+      difficulty: baseDifficulty,
+      isAttack: isWeapon,
+      isUntrainedAptitude: isUntrained,
+      riskRollForSolidHit: riskRoll,
+      pointBlank,
+      allowLongShot: true,
+      woundPenalty: limbImpairmentInfo.penalty,
+      encumbrancePenalty: applyEncumbrance ? derived.encumbrancePenalty : 0,
+      sleepPenalty: applySleep ? derived.sleepPenalty : 0,
+      exertionPenalty: applyExertion ? derived.exertionPenalty : 0,
+      naturalDebility: hasNaturalDebilityTrait && applyDebility,
+      multiActionPenalty: combatMultiPen,
+      defenseAttackPenalty: combatDefAtkPen,
+      aimBonus: tacticalBreakdown.combinedAimBonus,
+      miscSkillMod: extraSkillMod,
+      miscDiffMod: extraDiffMod + tacticalBreakdown.diffDelta,
+    });
     setLastResult(res);
     return res;
   };
 
   const handleFireAndRoll = () => {
-    const res = runRoll();
     if (request.weaponItem && onConsumeWeaponAmmo) {
-      onConsumeWeaponAmmo(request.weaponItem.id);
+      const loaded = request.weaponItem.ammo?.loaded ?? 0;
+      if (loaded <= 0) {
+        onNotify?.(`${request.weaponItem.name} magazine is empty! Reload first.`, 'err');
+        return;
+      }
+      onConsumeWeaponAmmo(request.weaponItem.id, 1);
     }
-    onNotify?.(res.summaryText);
+    runRoll();
   };
 
   const handleShare = async () => {
-    if (!onShareRollToParty || !lastResult) return;
+    if (!lastResult || !onShareRollToParty) return;
     setPosting(true);
     try {
-      const wpnNote = request.weaponDv ? ` | DV ${request.weaponDv}` : '';
+      const wpnNote = dvPreview
+        ? ` | DV ${dvPreview.atRange}${tacticalBreakdown.clampedExtraDmg > 0 ? ` (+${tacticalBreakdown.clampedExtraDmg} Called)` : ''}`
+        : request.weaponDv
+          ? ` | DV ${request.weaponDv}`
+          : '';
+      const tacNote =
+        tacticalBreakdown.notes.length > 0 ? ` {${tacticalBreakdown.notes.join(', ')}}` : '';
       const detail =
         lastResult.breakdown.length > 2
           ? ` [${lastResult.breakdown.slice(2).join(', ')}]`
           : '';
-      await onShareRollToParty(`${lastResult.summaryText}${wpnNote}${detail}`);
+      await onShareRollToParty(`${lastResult.summaryText}${wpnNote}${tacNote}${detail}`);
     } finally {
       setPosting(false);
     }
@@ -167,190 +502,559 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
   const ammoCur = request.weaponItem?.ammo?.enabled ? request.weaponItem.ammo.loaded : undefined;
   const ammoMax = request.weaponItem?.ammo?.enabled ? request.weaponItem.ammo.capacity : undefined;
 
+  const targetDisplay = pointBlank
+    ? '1–9 (PB)'
+    : preview.outcome === 'auto_success' || (preview.outcome === 'graze' && preview.roll === null)
+      ? preview.damageTier === 'graze'
+        ? 'AUTO (Grz)'
+        : preview.damageTier === 'half'
+          ? 'AUTO (½)'
+          : 'AUTO'
+      : preview.longShot && preview.longShotTarget
+        ? `1 → ≤${preview.longShotTarget}`
+        : preview.outcome === 'impossible'
+          ? 'IMPOSS.'
+          : `≤ ${preview.targetRoll}`;
+
   return (
-    <div className="fixed bottom-4 right-4 z-[85] w-[min(430px,calc(100vw-2rem))] border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl text-xs">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--accent)] text-[var(--accent-fg)]">
-        <div className="flex items-center gap-1.5 min-w-0">
-          {request.kind === 'weapon' ? (
-            <Crosshair className="w-3.5 h-3.5 shrink-0" />
+    <div className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-4 sm:right-4 z-[85] w-full sm:w-[460px] max-h-[88dvh] flex flex-col border-t-2 sm:border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl rounded-t-xl sm:rounded-none text-xs">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--accent)] text-[var(--accent-fg)] shrink-0 rounded-t-lg sm:rounded-none">
+        <div className="flex items-center gap-2 min-w-0">
+          {isWeapon ? (
+            <Crosshair className="w-4 h-4 shrink-0" />
           ) : (
-            <Dices className="w-3.5 h-3.5 shrink-0" />
+            <Dices className="w-4 h-4 shrink-0" />
           )}
-          <span className="font-bold truncate">CORPS Check · {request.label}</span>
+          <div className="min-w-0">
+            <div className="font-bold text-sm leading-tight truncate">{request.label}</div>
+            <div className="text-[10px] opacity-85 truncate">
+              {isUntrained ? 'Untrained Aptitude (p. 37 · 10 fails)' : isWeapon ? (isMelee ? 'Melee Attack Check' : `Ranged Attack · RM ${weaponRm}`) : 'CORPS 1d10 Skill / Stat Check'}
+            </div>
+          </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-0.5 hover:opacity-80 cursor-pointer"
+          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center hover:opacity-80 cursor-pointer"
           aria-label="Close quick check"
         >
-          <X className="w-4 h-4" />
+          <X className="w-5 h-5" />
         </button>
       </div>
 
-      <div className="p-3 space-y-2.5">
-        <div className="grid grid-cols-3 gap-1.5 text-center font-mono-num">
-          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-1.5">
+      {/* Scrollable Body */}
+      <div className="p-3 sm:p-3.5 space-y-3 overflow-y-auto overscroll-contain">
+        {/* Top Live Readout */}
+        <div className="grid grid-cols-3 gap-2 text-center font-mono-num">
+          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2">
             <div className="text-[10px] uppercase text-[var(--ink-muted)]">Eff. Skill</div>
-            <div className="text-sm font-bold text-[var(--accent)]">
+            <div className="text-base font-bold text-[var(--accent)] leading-tight">
               {preview.effectiveSkill}
               <span className="text-[10px] text-[var(--ink-muted)] font-normal ml-1">
                 (base {request.baseLevel})
               </span>
             </div>
           </div>
-          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-1.5">
+          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2">
             <div className="text-[10px] uppercase text-[var(--ink-muted)]">Eff. Diff</div>
-            <div className="text-sm font-bold text-[var(--ink-main)]">{preview.effectiveDifficulty}</div>
+            <div className="text-base font-bold text-[var(--ink-main)] leading-tight">
+              {preview.effectiveDifficulty}
+            </div>
           </div>
-          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-1.5">
+          <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2">
             <div className="text-[10px] uppercase text-[var(--ink-muted)]">Target</div>
-            <div className="text-sm font-bold text-[var(--ok)]">
-              {preview.outcome === 'auto_success'
-                ? 'AUTO'
-                : preview.outcome === 'impossible'
-                  ? 'Long Shot'
-                  : `≤ ${preview.targetRoll}`}
+            <div
+              className={`text-base font-bold leading-tight ${
+                preview.outcome === 'impossible'
+                  ? 'text-[var(--danger)]'
+                  : preview.longShot
+                    ? 'text-amber-500'
+                    : 'text-[var(--ok)]'
+              }`}
+            >
+              {targetDisplay}
             </div>
           </div>
         </div>
 
+        {/* Touch-Friendly Steppers for Base Diff / ±Skill / ±Diff */}
         <div className="grid grid-cols-3 gap-2">
-          <label className="space-y-0.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
-              Difficulty
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={30}
-              value={baseDifficulty}
-              onChange={(e) => setBaseDifficulty(Math.max(1, parseInt(e.target.value, 10) || 1))}
-              className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-xs"
-            />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
-              ±Skill Mod
-            </span>
-            <input
-              type="number"
-              min={-20}
-              max={20}
-              value={extraSkillMod}
-              onChange={(e) => setExtraSkillMod(parseInt(e.target.value, 10) || 0)}
-              className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-xs"
-            />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
-              ±Diff Mod
-            </span>
-            <input
-              type="number"
-              min={-20}
-              max={20}
-              value={extraDiffMod}
-              onChange={(e) => setExtraDiffMod(parseInt(e.target.value, 10) || 0)}
-              className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-xs"
-            />
-          </label>
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] text-center">
+              Base Diff
+            </div>
+            <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
+              <button
+                type="button"
+                onClick={() => setBaseDifficulty((v) => Math.max(0, v - 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Decrease base difficulty"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                value={baseDifficulty}
+                onChange={(e) => setBaseDifficulty(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                className="w-full min-w-0 text-center bg-transparent font-mono-num text-sm font-bold focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setBaseDifficulty((v) => Math.min(30, v + 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Increase base difficulty"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] text-center">
+              ±Skill
+            </div>
+            <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
+              <button
+                type="button"
+                onClick={() => setExtraSkillMod((v) => Math.max(-20, v - 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Decrease skill modifier"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="number"
+                min={-20}
+                max={20}
+                value={extraSkillMod}
+                onChange={(e) => setExtraSkillMod(parseInt(e.target.value, 10) || 0)}
+                className="w-full min-w-0 text-center bg-transparent font-mono-num text-sm font-bold focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setExtraSkillMod((v) => Math.min(20, v + 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Increase skill modifier"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] text-center">
+              ±Diff
+            </div>
+            <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
+              <button
+                type="button"
+                onClick={() => setExtraDiffMod((v) => Math.max(-20, v - 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Decrease difficulty modifier"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="number"
+                min={-20}
+                max={20}
+                value={extraDiffMod}
+                onChange={(e) => setExtraDiffMod(parseInt(e.target.value, 10) || 0)}
+                className="w-full min-w-0 text-center bg-transparent font-mono-num text-sm font-bold focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setExtraDiffMod((v) => Math.min(20, v + 1))}
+                className="min-h-[40px] w-9 inline-flex items-center justify-center hover:bg-[var(--bg-surface)] cursor-pointer"
+                aria-label="Increase difficulty modifier"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2 space-y-1.5 text-[11px]">
+        {/* Limb Impairment Selector (CORPS p. 48) + Auto-Pulled Penalties */}
+        <div className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-[var(--ink-muted)] flex items-center gap-1">
-              <ShieldAlert className="w-3 h-3 text-amber-500" />
-              Auto-Pulled Sheet Penalties
+            <span className="text-[11px] font-semibold text-[var(--ink-muted)] flex items-center gap-1">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Limb / Sheet Penalties</span>
             </span>
-            <select
-              value={woundLocMode}
-              onChange={(e) => setWoundLocMode(e.target.value as 'worst' | 'none' | HitLocKey)}
-              className="px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[10px]"
-            >
-              <option value="worst">
-                Worst Wound ({worstWound.worst > 0 ? `-${worstWound.worst} ${worstWound.worstLabel}` : '0'})
-              </option>
-              <option value="none">Ignore Wounds (0)</option>
-              {(derived.hitLocRows || []).map((row) => (
-                <option key={row.key} value={row.key}>
-                  {row.label} ({row.totalSkillPenalty > 0 ? `-${row.totalSkillPenalty}` : '0'})
-                </option>
-              ))}
-            </select>
+            <span className="text-[10px] font-mono-num font-bold text-[var(--ink-main)]">
+              {limbImpairmentInfo.penalty > 0 ? `Wound −${limbImpairmentInfo.penalty}` : 'No Wound Pen'}
+            </span>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-[10px]">
+
+          <div className="grid grid-cols-4 gap-1">
+            {LIMB_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setLimbMode(opt.id)}
+                className={`min-h-[34px] px-1.5 text-[11px] font-semibold border cursor-pointer transition-colors ${
+                  limbMode === opt.id
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                }`}
+                title={opt.label}
+              >
+                {opt.short}
+              </button>
+            ))}
+          </div>
+
+          {limbImpairmentInfo.penalty > 0 && (
+            <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+              {limbImpairmentInfo.note}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-1.5">
             {request.isPhysical && (
-              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyEncumbrance}
-                  onChange={(e) => setApplyEncumbrance(e.target.checked)}
-                />
-                <span>Enc {derived.encumbrancePenalty ? `-${Math.abs(derived.encumbrancePenalty)}` : '0'}</span>
-              </label>
+              <button
+                type="button"
+                onClick={() => setApplyEncumbrance((v) => !v)}
+                className={`min-h-[34px] px-2.5 text-[11px] font-medium border cursor-pointer ${
+                  applyEncumbrance
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Enc {derived.encumbrancePenalty ? `−${Math.abs(derived.encumbrancePenalty)}` : '0'}
+              </button>
             )}
-            <label className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={applySleep}
-                onChange={(e) => setApplySleep(e.target.checked)}
-              />
-              <span>Sleep {derived.sleepPenalty ? `-${Math.abs(derived.sleepPenalty)}` : '0'}</span>
-            </label>
-            <label className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={applyExertion}
-                onChange={(e) => setApplyExertion(e.target.checked)}
-              />
-              <span>Exert {derived.exertionPenalty ? `-${Math.abs(derived.exertionPenalty)}` : '0'}</span>
-            </label>
-            {hasNaturalDebility && (
-              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyDebility}
-                  onChange={(e) => setApplyDebility(e.target.checked)}
-                />
-                <span>Debility +4 Diff</span>
-              </label>
+            <button
+              type="button"
+              onClick={() => setApplySleep((v) => !v)}
+              className={`min-h-[34px] px-2.5 text-[11px] font-medium border cursor-pointer ${
+                applySleep
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              Sleep {derived.sleepPenalty ? `−${Math.abs(derived.sleepPenalty)}` : '0'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setApplyExertion((v) => !v)}
+              className={`min-h-[34px] px-2.5 text-[11px] font-medium border cursor-pointer ${
+                applyExertion
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              Exert {derived.exertionPenalty ? `−${Math.abs(derived.exertionPenalty)}` : '0'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsUntrained((v) => !v)}
+              className={`min-h-[34px] px-2.5 text-[11px] font-medium border cursor-pointer ${
+                isUntrained
+                  ? 'border-amber-500/70 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+              }`}
+              title="CORPS p. 37: Untrained Aptitude never auto-succeeds and fails on a 10"
+            >
+              Untrained Apt
+            </button>
+            {hasNaturalDebilityTrait && (
+              <button
+                type="button"
+                onClick={() => setApplyDebility((v) => !v)}
+                className={`min-h-[34px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                  applyDebility
+                    ? 'border-red-500/70 bg-red-500/15 text-red-600 dark:text-red-300'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Nat. Debility +4D
+              </button>
             )}
             {activeCombatant && (
-              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyCombatMods}
-                  onChange={(e) => setApplyCombatMods(e.target.checked)}
-                />
-                <span>
-                  Combat{combatMultiPen > 0 ? ` +${combatMultiPen}D` : ''}
-                  {combatDefAtkPen > 0 ? ` -${combatDefAtkPen}Sk` : ''}
-                  {combatAimBonus > 0 ? ` -${combatAimBonus}Aim` : ''}
-                </span>
-              </label>
+              <button
+                type="button"
+                onClick={() => setApplyCombatMods((v) => !v)}
+                className={`min-h-[34px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                  applyCombatMods
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Combat{combatMultiPen > 0 ? ` +${combatMultiPen}D` : ''}
+                {combatDefAtkPen > 0 ? ` −${combatDefAtkPen}Sk` : ''}
+                {combatAimBonus > 0 ? ` −${combatAimBonus}Aim` : ''}
+              </button>
             )}
           </div>
-          {request.weaponDv && (
-            <div className="text-[10px] font-mono-num text-[var(--ink-muted)] pt-0.5 border-t border-[var(--border-line)] flex items-center justify-between">
-              <span>Weapon DV: <strong className="text-[var(--ink-main)]">{request.weaponDv}</strong></span>
-              {typeof ammoMax === 'number' && ammoMax > 0 && (
-                <span>
-                  Ammo: <strong className={ammoCur === 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}>{ammoCur ?? 0}/{ammoMax}</strong>
-                </span>
+        </div>
+
+        {/* Tactical Modifiers Collapsible Section */}
+        <div className="border border-[var(--border-line)] bg-[var(--bg-well)]">
+          <button
+            type="button"
+            onClick={() => setTacticalOpen((v) => !v)}
+            className="w-full min-h-[40px] px-2.5 py-1.5 flex items-center justify-between text-[11px] font-bold text-[var(--ink-main)] hover:bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>Tactical Combat Mods (Range, Called Shot, Aim)</span>
+            </span>
+            <span className="font-mono-num text-[10px] text-[var(--accent)]">
+              {tacticalBreakdown.diffDelta !== 0 || tacticalBreakdown.combinedAimBonus > 0
+                ? `${tacticalBreakdown.diffDelta >= 0 ? `+${tacticalBreakdown.diffDelta}` : tacticalBreakdown.diffDelta}D${tacticalBreakdown.combinedAimBonus > 0 ? ` / −${tacticalBreakdown.combinedAimBonus}Aim` : ''}`
+                : tacticalOpen
+                  ? 'Hide'
+                  : 'Open'}
+            </span>
+          </button>
+
+          {tacticalOpen && (
+            <div className="p-2.5 pt-1 border-t border-[var(--border-line)] space-y-2.5">
+              {/* Ranged Distance Presets */}
+              {isWeapon && !isMelee && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--ink-muted)]">
+                    <span>Range (m) · Weapon RM {weaponRm}{braced ? ' (+1 Braced)' : ''}</span>
+                    <span className="font-mono-num text-[var(--ink-main)]">
+                      {rangeM}m{tacticalBreakdown.dvDrop > 0 ? ` (−${tacticalBreakdown.dvDrop} DV)` : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1">
+                    {RANGE_PRESETS_M.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setRangeM(m)}
+                        className={`min-h-[34px] text-[10px] font-mono-num font-bold border cursor-pointer ${
+                          rangeM === m
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                        }`}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
+
+              {/* Called Shot & Extra Damage */}
+              {isWeapon && (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] flex items-center gap-1">
+                      <Target className="w-3 h-3" />
+                      Called Shot (Exp p. 12)
+                    </span>
+                    <select
+                      value={calledShot}
+                      onChange={(e) => {
+                        setCalledShot(e.target.value);
+                        const nextMod = getCorpsCalledShotMod(e.target.value);
+                        setExtraDmgDiff((prev) => Math.min(prev, nextMod));
+                      }}
+                      className="w-full min-h-[38px] px-2 border border-[var(--border-line)] bg-[var(--bg-surface)] text-xs"
+                    >
+                      {QUICK_CALLED_SHOTS.map((cs) => (
+                        <option key={cs.key} value={cs.key}>
+                          {cs.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="space-y-1">
+                    <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                      Called +Dmg (p. 62)
+                    </div>
+                    <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                      <button
+                        type="button"
+                        disabled={tacticalBreakdown.calledMod <= 0 || extraDmgDiff <= 0}
+                        onClick={() => setExtraDmgDiff((v) => Math.max(0, v - 1))}
+                        className="min-h-[38px] w-9 inline-flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="flex-1 inline-flex items-center justify-center font-mono-num text-xs font-bold">
+                        +{tacticalBreakdown.clampedExtraDmg} / {tacticalBreakdown.calledMod}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={tacticalBreakdown.calledMod <= 0 || extraDmgDiff >= tacticalBreakdown.calledMod}
+                        onClick={() => setExtraDmgDiff((v) => Math.min(tacticalBreakdown.calledMod, v + 1))}
+                        className="min-h-[38px] w-9 inline-flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Tactical Toggle Chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {isWeapon && !isMelee && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setAimSec((s) => (s === 0 ? 1 : s === 1 ? 2 : s === 2 ? 5 : 0))}
+                      className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                        aimSec > 0
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                      }`}
+                    >
+                      Set {aimSec > 0 ? `${aimSec}s (−${computeAimBonus(aimSec, weaponRm, { braced })})` : '0s'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBraced((v) => !v)}
+                      className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                        braced
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                      }`}
+                    >
+                      Braced (+1 RM)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLaserSight((v) => !v)}
+                      className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                        laserSight
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                      }`}
+                    >
+                      Laser (−1 Init)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHipfire((v) => !v)}
+                      className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                        hipfire
+                          ? 'border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                      }`}
+                    >
+                      Hipfire / 1H
+                    </button>
+                  </>
+                )}
+                {isWeapon && (
+                  <button
+                    type="button"
+                    onClick={() => setOffHand((v) => !v)}
+                    className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                      offHand
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                    }`}
+                  >
+                    Off-Hand {hasAmbidexterity ? '(0 Ambi)' : '+2D'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isUntrained}
+                  onClick={() => setOutOfCombat((v) => !v)}
+                  className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer disabled:opacity-40 ${
+                    outOfCombat && !isUntrained
+                      ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                  }`}
+                >
+                  Out of Combat −2D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPointBlank((v) => !v)}
+                  className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                    pointBlank
+                      ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                  }`}
+                  title="CORPS p. 40: Ignores wound penalties; any roll except 10 succeeds"
+                >
+                  Point Blank (1–9)
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Risk Solid Hit Prompt (CORPS p. 40) when marginal Auto-Success */}
+        {isWeapon && !isUntrained && !pointBlank && (preview.canRiskSolidHit || riskRoll) && (
+          <button
+            type="button"
+            onClick={() => setRiskRoll((v) => !v)}
+            className={`w-full min-h-[40px] px-3 py-1.5 border text-xs font-semibold flex items-center justify-between cursor-pointer ${
+              riskRoll
+                ? 'border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Risk Roll (p. 40): Roll ≤9 for Solid Full Hit (10 misses)</span>
+            </span>
+            <span className="font-mono-num font-bold">{riskRoll ? 'ON' : 'OFF'}</span>
+          </button>
+        )}
+
+        {/* Weapon DV & Ammo Preview Strip */}
+        {(dvPreview || request.weaponDv) && (
+          <div className="px-2.5 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-[11px] flex flex-wrap items-center justify-between gap-2">
+            {dvPreview ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Full: <strong className="text-[var(--ink-main)]">{dvPreview.fullWithExtra}</strong>
+                </span>
+                <span className="text-[var(--ink-muted)]">·</span>
+                <span>
+                  ½ Hit: <strong className="text-[var(--ink-main)]">{dvPreview.half}</strong>
+                </span>
+                <span className="text-[var(--ink-muted)]">·</span>
+                <span>
+                  Graze: <strong className="text-[var(--ink-main)]">{dvPreview.graze}</strong>
+                </span>
+              </div>
+            ) : (
+              <span>
+                DV: <strong className="text-[var(--ink-main)]">{request.weaponDv}</strong>
+              </span>
+            )}
+            {typeof ammoMax === 'number' && ammoMax > 0 && (
+              <span>
+                Ammo:{' '}
+                <strong className={ammoCur === 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}>
+                  {ammoCur ?? 0}/{ammoMax}
+                </strong>
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Primary Action Buttons (44px Touch Targets) */}
+        <div className="flex items-stretch gap-2">
           <button
             type="button"
             onClick={() => runRoll()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 font-bold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-bold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
           >
-            <Dices className="w-3.5 h-3.5" />
-            <span>Roll 1d10</span>
+            <Dices className="w-4 h-4" />
+            <span>
+              {preview.outcome === 'auto_success' && !riskRoll && !pointBlank
+                ? 'Resolve Auto'
+                : preview.longShot
+                  ? 'Roll Long Shot'
+                  : 'Roll 1d10'}
+            </span>
           </button>
           {request.weaponItem &&
             onConsumeWeaponAmmo &&
@@ -360,10 +1064,10 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
                 type="button"
                 disabled={(ammoCur ?? 0) <= 0}
                 onClick={handleFireAndRoll}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold border border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
-                title="Roll attack and spend 1 round of ammo from this weapon"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold border border-amber-500/70 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                title="Roll attack and spend 1 round of ammo"
               >
-                <Flame className="w-3.5 h-3.5" />
+                <Flame className="w-4 h-4" />
                 <span>Fire (−1)</span>
               </button>
             )}
@@ -372,44 +1076,65 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
             onClick={() => {
               setExtraDiffMod(0);
               setExtraSkillMod(0);
+              setCalledShot('random');
+              setExtraDmgDiff(0);
+              setAimSec(0);
+              setBraced(false);
+              setLaserSight(false);
+              setHipfire(false);
+              setOffHand(false);
+              setRiskRoll(false);
+              setPointBlank(false);
+              setRangeM(0);
               setLastResult(null);
             }}
-            className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+            className="min-h-[44px] w-11 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
             title="Reset modifiers"
+            aria-label="Reset modifiers"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Roll Result Banner */}
         {lastResult && (
           <div
-            className={`p-2 border font-mono-num text-[11px] space-y-1 ${
+            className={`p-3 border-2 font-mono-num text-xs space-y-1.5 ${
               lastResult.outcome === 'auto_success' || lastResult.outcome === 'success'
-                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                 : lastResult.outcome === 'graze'
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                  : 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
+                  ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-red-500/60 bg-red-500/10 text-red-700 dark:text-red-300'
             }`}
           >
-            <div className="flex items-center justify-between gap-2 font-bold">
-              <span>{lastResult.summaryText}</span>
+            <div className="flex items-start justify-between gap-2 font-bold">
+              <span className="leading-snug">{lastResult.summaryText}</span>
               {onShareRollToParty && (
                 <button
                   type="button"
                   disabled={posting}
                   onClick={() => void handleShare()}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] border border-current hover:opacity-80 cursor-pointer disabled:opacity-50"
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-current hover:opacity-80 cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  <Send className="w-2.5 h-2.5" />
+                  <Send className="w-3 h-3" />
                   <span>Party</span>
                 </button>
               )}
             </div>
-            {character.name && (
-              <div className="text-[10px] opacity-80">
-                Operative: {character.name} · {lastResult.breakdown.join(' · ')}
+            {dvPreview && lastResult.damageTier && lastResult.damageTier !== 'miss' && (
+              <div className="text-[11px] font-bold">
+                Dealt Tier:{' '}
+                {lastResult.damageTier === 'full'
+                  ? `FULL DV ${dvPreview.fullWithExtra}`
+                  : lastResult.damageTier === 'half'
+                    ? `HALF DV ${dvPreview.half} (ceil ½ after AV)`
+                    : `GRAZE (${dvPreview.graze} dmg if armor penetrated)`}
               </div>
             )}
+            <div className="text-[10px] opacity-85 leading-snug">
+              {character.name ? `${character.name} · ` : ''}
+              {lastResult.breakdown.join(' · ')}
+            </div>
           </div>
         )}
       </div>

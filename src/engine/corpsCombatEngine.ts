@@ -751,16 +751,26 @@ export function computeMultiActionDiffPenalty(actionsTakenThisTurn: number): num
 }
 
 /**
- * Compute CORPS Aiming / Setting & Bracing bonus (p. 65):
- *   sqrt(seconds), rounded down (min 1 if >= 1s), capped by weapon RM if provided.
+ * Compute CORPS Aiming / Setting & Bracing bonus (CORPS Basic p. 65):
+ *   ceil(sqrt(seconds)) (1s=+1, 2-4s=+2, 5-9s=+3, 10-16s=+4, 17-25s=+5),
+ *   capped by weapon effective RM (RM + 1 if braced, plus scope bonus up to effective RM; min 1 for 1s set).
  */
-export function computeAimBonus(aimSeconds: number, weaponRm?: number): number {
+export function computeAimBonus(
+  aimSeconds: number,
+  weaponRm?: number,
+  opts?: { braced?: boolean; scopePower?: number }
+): number {
   const sec = Math.max(0, Math.floor(Number(aimSeconds) || 0));
   if (sec <= 0) return 0;
-  const raw = Math.floor(Math.sqrt(sec));
+  const raw = Math.ceil(Math.sqrt(sec));
   const val = Math.max(1, raw);
-  if (weaponRm !== undefined && Number.isFinite(weaponRm) && weaponRm > 0) {
-    return Math.min(val, Math.floor(weaponRm));
+  if (weaponRm !== undefined && Number.isFinite(weaponRm)) {
+    const baseRm = Math.max(0, Math.floor(weaponRm)) + (opts?.braced ? 1 : 0);
+    const scopeP = opts?.scopePower && opts.scopePower >= 2 ? Math.floor(opts.scopePower) : 0;
+    const effRm = baseRm + (scopeP >= 2 ? Math.min(scopeP, baseRm) : 0);
+    // CORPS Basic p. 65: minimum -1 for 1 second set time regardless of weapon RM
+    const cap = Math.max(1, effRm);
+    return Math.min(val, cap);
   }
   return val;
 }
@@ -776,48 +786,153 @@ export interface CorpsDefenseBreakdown {
   summary: string;
 }
 
+export interface CorpsSubLocationMeta {
+  key: string;
+  label: string;
+  parentLoc: 'head' | 'rArm' | 'torso' | 'lArm' | 'abdomen' | 'rLeg' | 'lLeg';
+  calledShotMod: number;
+  /** CORPS Rules Expansion p. 9 single-blow DV threshold for Blowthrough/Blowoff */
+  blowthroughLimit: number;
+  /** Expansion p. 9: Head (except Ear, Eye, Jaw/Mouth) & Chest/Torso Blowthrough = Autokill; others = Auto Eventually Fatal */
+  autokillOnBlowthrough: boolean;
+  /** Expansion p. 14: Groin stun/KO uses Head formula */
+  usesHeadKo?: boolean;
+  note?: string;
+}
+
 /**
- * CORPS v1.0 Called Shot Difficulty modifier by body location (pp. 58, 61–62):
- *  - Big hit location (Torso / Abdomen): +1
- *  - Small hit location (Head / Arms / Legs): +2
- *  - Very small hit location (Face / Throat / Spine / Groin / Hand / Foot): +3
- *  - Tiny hit location (Eye): +4
+ * Complete CORPS Basic (p. 62) + CORPS Rules Expansion (pp. 9, 12–14) Called Shot & Blowthrough Sub-Location Table.
+ */
+export const CORPS_SUBLOC_META: Record<string, CorpsSubLocationMeta> = {
+  head: { key: 'head', label: 'Head', parentLoc: 'head', calledShotMod: 2, blowthroughLimit: 10, autokillOnBlowthrough: true },
+  face: { key: 'face', label: 'Face', parentLoc: 'head', calledShotMod: 2, blowthroughLimit: 8, autokillOnBlowthrough: true, note: 'Expansion p. 12: Small (+2), Blowthrough 8' },
+  jaw: { key: 'jaw', label: 'Jaw / Mouth', parentLoc: 'head', calledShotMod: 3, blowthroughLimit: 6, autokillOnBlowthrough: false, note: 'Blowthrough = Auto EF (not Autokill)' },
+  skull: { key: 'skull', label: 'Skull', parentLoc: 'head', calledShotMod: 3, blowthroughLimit: 10, autokillOnBlowthrough: true },
+  throat: { key: 'throat', label: 'Throat / Neck', parentLoc: 'head', calledShotMod: 3, blowthroughLimit: 4, autokillOnBlowthrough: true, note: 'Frontal break = crushed trachea; rear = paralysis' },
+  eye: { key: 'eye', label: 'Eye', parentLoc: 'head', calledShotMod: 4, blowthroughLimit: 2, autokillOnBlowthrough: false, note: 'Bypasses unsealed armor; Blowthrough = Auto EF' },
+  ear: { key: 'ear', label: 'Ear', parentLoc: 'head', calledShotMod: 4, blowthroughLimit: 2, autokillOnBlowthrough: false, note: 'Blowthrough = Auto EF (not Autokill)' },
+  torso: { key: 'torso', label: 'Torso / Mid Chest', parentLoc: 'torso', calledShotMod: 1, blowthroughLimit: 5, autokillOnBlowthrough: true },
+  ribs: { key: 'ribs', label: 'Ribs', parentLoc: 'torso', calledShotMod: 2, blowthroughLimit: 4, autokillOnBlowthrough: true },
+  collar: { key: 'collar', label: 'Collar', parentLoc: 'torso', calledShotMod: 3, blowthroughLimit: 3, autokillOnBlowthrough: true },
+  spine: { key: 'spine', label: 'Spine', parentLoc: 'torso', calledShotMod: 3, blowthroughLimit: 5, autokillOnBlowthrough: true, note: 'Broken bone or 3+ LT triggers paralysis risk' },
+  heart: { key: 'heart', label: 'Heart', parentLoc: 'torso', calledShotMod: 4, blowthroughLimit: 5, autokillOnBlowthrough: true },
+  abdomen: { key: 'abdomen', label: 'Abdomen / Stomach', parentLoc: 'abdomen', calledShotMod: 1, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  groin: { key: 'groin', label: 'Groin', parentLoc: 'abdomen', calledShotMod: 3, blowthroughLimit: 3, autokillOnBlowthrough: false, usesHeadKo: true, note: 'Expansion p. 14: Stun/KO uses Head (+1, cap 12)' },
+  rArm: { key: 'rArm', label: 'Right Arm', parentLoc: 'rArm', calledShotMod: 2, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  lArm: { key: 'lArm', label: 'Left Arm', parentLoc: 'lArm', calledShotMod: 2, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  shoulder: { key: 'shoulder', label: 'Shoulder', parentLoc: 'rArm', calledShotMod: 3, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  upperArm: { key: 'upperArm', label: 'Upper Arm', parentLoc: 'rArm', calledShotMod: 2, blowthroughLimit: 4, autokillOnBlowthrough: false },
+  elbow: { key: 'elbow', label: 'Elbow', parentLoc: 'rArm', calledShotMod: 3, blowthroughLimit: 3, autokillOnBlowthrough: false },
+  lowerArm: { key: 'lowerArm', label: 'Lower Arm', parentLoc: 'rArm', calledShotMod: 2, blowthroughLimit: 4, autokillOnBlowthrough: false },
+  hand: { key: 'hand', label: 'Hand', parentLoc: 'rArm', calledShotMod: 3, blowthroughLimit: 3, autokillOnBlowthrough: false },
+  fingers: { key: 'fingers', label: 'Fingers', parentLoc: 'rArm', calledShotMod: 4, blowthroughLimit: 2, autokillOnBlowthrough: false },
+  rLeg: { key: 'rLeg', label: 'Right Leg', parentLoc: 'rLeg', calledShotMod: 2, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  lLeg: { key: 'lLeg', label: 'Left Leg', parentLoc: 'lLeg', calledShotMod: 2, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  hip: { key: 'hip', label: 'Hip / Buttock', parentLoc: 'rLeg', calledShotMod: 3, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  thigh: { key: 'thigh', label: 'Thigh', parentLoc: 'rLeg', calledShotMod: 2, blowthroughLimit: 4, autokillOnBlowthrough: false },
+  knee: { key: 'knee', label: 'Knee', parentLoc: 'rLeg', calledShotMod: 4, blowthroughLimit: 3, autokillOnBlowthrough: false },
+  shin: { key: 'shin', label: 'Shin / Calf', parentLoc: 'rLeg', calledShotMod: 2, blowthroughLimit: 5, autokillOnBlowthrough: false },
+  foot: { key: 'foot', label: 'Foot', parentLoc: 'rLeg', calledShotMod: 3, blowthroughLimit: 4, autokillOnBlowthrough: false },
+  toes: { key: 'toes', label: 'Toes', parentLoc: 'rLeg', calledShotMod: 4, blowthroughLimit: 3, autokillOnBlowthrough: false },
+};
+
+/**
+ * CORPS v1.0 & Rules Expansion (Basic pp. 58, 61–62; Expansion p. 12) Called Shot Difficulty modifier:
+ *  - Big (+1): Torso / Mid Chest / Abdomen / Stomach
+ *  - Small (+2): Head / Face / Arms / Upper & Lower Arm / Ribs / Legs / Thigh / Shin
+ *  - Very Small (+3): Jaw/Mouth / Skull / Throat/Neck / Shoulder / Elbow / Hand / Collar / Spine / Groin / Hip / Foot
+ *  - Tiny (+4): Eye / Ear / Fingers / Knee / Toes / Heart
  */
 export function getCorpsCalledShotMod(locationKey: string | undefined): number {
   const k = String(locationKey || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  if (!k || k === 'random' || k === 'wholebody' || k === 'body' || k === 'all') return 0;
-  if (k === 'torso' || k === 'chest' || k === 'abdomen' || k === 'abd' || k === 'gut') return 1;
+  if (!k || k === 'random' || k === 'none' || k === 'wholebody' || k === 'body' || k === 'all') return 0;
+  if (k === 'torso' || k === 'chest' || k === 'midchest' || k === 'abdomen' || k === 'abd' || k === 'gut' || k === 'stomach') {
+    return 1;
+  }
   if (
     k === 'head' ||
+    k === 'face' ||
+    k === 'arm' ||
     k === 'rarm' ||
     k === 'larm' ||
     k === 'rightarm' ||
     k === 'leftarm' ||
+    k === 'upperarm' ||
+    k === 'lowerarm' ||
+    k === 'forearm' ||
+    k === 'ribs' ||
+    k === 'leg' ||
     k === 'rleg' ||
     k === 'lleg' ||
     k === 'rightleg' ||
-    k === 'leftleg'
+    k === 'leftleg' ||
+    k === 'upperleg' ||
+    k === 'lowerleg' ||
+    k === 'thigh' ||
+    k === 'shin' ||
+    k === 'calf'
   ) {
     return 2;
   }
-  if (k === 'eye' || k === 'eyes') return 4;
-  if (k === 'face' || k === 'throat' || k === 'neck' || k === 'spine' || k === 'groin' || k === 'hand' || k === 'foot') {
+  if (k === 'eye' || k === 'eyes' || k === 'ear' || k === 'ears' || k === 'finger' || k === 'fingers' || k === 'knee' || k === 'toes' || k === 'toe' || k === 'heart') {
+    return 4;
+  }
+  if (
+    k === 'jaw' ||
+    k === 'mouth' ||
+    k === 'jawmouth' ||
+    k === 'skull' ||
+    k === 'throat' ||
+    k === 'neck' ||
+    k === 'throatneck' ||
+    k === 'shoulder' ||
+    k === 'elbow' ||
+    k === 'hand' ||
+    k === 'rhand' ||
+    k === 'lhand' ||
+    k === 'collar' ||
+    k === 'spine' ||
+    k === 'groin' ||
+    k === 'hip' ||
+    k === 'buttock' ||
+    k === 'foot' ||
+    k === 'rfoot' ||
+    k === 'lfoot'
+  ) {
     return 3;
   }
   return 2;
 }
 
 /**
- * Normalize a location key to its primary CORPS hit location bucket for Called Block matching.
+ * Normalize a location key (including Expansion p. 12 sub-locations) to its primary CORPS hit location bucket.
  */
 export function normalizeHitLocBucket(locationKey: string | undefined): string {
   const k = String(locationKey || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  if (k === 'head' || k === 'face' || k === 'eye' || k === 'eyes' || k === 'throat' || k === 'neck') return 'head';
-  if (k === 'torso' || k === 'chest' || k === 'spine' || k === 'back') return 'torso';
-  if (k === 'abdomen' || k === 'abd' || k === 'gut' || k === 'groin') return 'abdomen';
-  if (k === 'rarm' || k === 'rightarm' || k === 'rhand') return 'rArm';
+  if (
+    k === 'head' ||
+    k === 'face' ||
+    k === 'jaw' ||
+    k === 'mouth' ||
+    k === 'jawmouth' ||
+    k === 'skull' ||
+    k === 'eye' ||
+    k === 'eyes' ||
+    k === 'ear' ||
+    k === 'ears' ||
+    k === 'throat' ||
+    k === 'neck' ||
+    k === 'throatneck'
+  ) {
+    return 'head';
+  }
+  if (k === 'torso' || k === 'chest' || k === 'midchest' || k === 'ribs' || k === 'collar' || k === 'heart' || k === 'spine' || k === 'back') {
+    return 'torso';
+  }
+  if (k === 'abdomen' || k === 'abd' || k === 'gut' || k === 'stomach' || k === 'groin') return 'abdomen';
+  if (k === 'rarm' || k === 'rightarm' || k === 'rhand' || k === 'shoulder' || k === 'upperarm' || k === 'elbow' || k === 'lowerarm' || k === 'hand' || k === 'fingers') return 'rArm';
   if (k === 'larm' || k === 'leftarm' || k === 'lhand') return 'lArm';
-  if (k === 'rleg' || k === 'rightleg' || k === 'rfoot') return 'rLeg';
+  if (k === 'rleg' || k === 'rightleg' || k === 'rfoot' || k === 'hip' || k === 'buttock' || k === 'thigh' || k === 'knee' || k === 'shin' || k === 'calf' || k === 'foot' || k === 'toes') return 'rLeg';
   if (k === 'lleg' || k === 'leftleg' || k === 'lfoot') return 'lLeg';
   return k || 'torso';
 }
@@ -1183,10 +1298,13 @@ export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): C
     return dmg;
   };
 
-  // Helper: CORPS p. 57 "Ow!" weapon damage when unarmed attack meets a weapon Block/Parry
+  // Helper: CORPS p. 57 "Ow!" weapon damage when unarmed attack meets a weapon Block/Parry:
+  // - Missed Base Def (or rolled 10) => defender may deal Full weapon DV
+  // - Made Base Def roll EXACTLY (baseEval.margin === 0) => Half weapon DV (round up after AV)
+  // - Made Base Def roll by 1+ (baseEval.margin >= 1) => Graze (1 pt weapon DV if armor penetrated)
   const computeOw = (
     missedBaseOrTen: boolean,
-    interceptFailGap: number
+    baseMargin: number
   ): { triggered: boolean; optional: boolean; tier: 'full' | 'half' | 'graze'; dmg: number; note: string } => {
     if (!inp.isIncomingUnarmed || !inp.defense || !inp.defense.isWeaponOrShield) {
       return { triggered: false, optional: false, tier: 'graze', dmg: 0, note: '' };
@@ -1204,14 +1322,14 @@ export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): C
         note: `Ow! (Missed Base Def / 10): Defender may spend ${inp.defense.kind} to deal Full ${wDv}${inp.defense.weaponDmgClass || 'L'} (−${atkArmor} AV = ${dmg} dmg) to attacking limb`,
       };
     }
-    if (interceptFailGap >= 1 && interceptFailGap <= 2) {
+    if (baseMargin === 0) {
       const dmg = scalePenDamageByTier(pen, 'half');
       return {
         triggered: true,
         optional: false,
         tier: 'half',
         dmg,
-        note: `Ow! (Intercepted by ${interceptFailGap}): Attacker takes Half weapon DV (${dmg} dmg after ${atkArmor} AV)`,
+        note: `Ow! (Made Base Def exactly, margin 0): Attacker takes Half weapon DV (${dmg} dmg after ${atkArmor} AV)`,
       };
     }
     const dmg = scalePenDamageByTier(pen, 'graze');
@@ -1220,7 +1338,7 @@ export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): C
       optional: false,
       tier: 'graze',
       dmg,
-      note: `Ow! (Intercepted): Attacker takes 1 pt weapon DV (${dmg} dmg after ${atkArmor} AV)`,
+      note: `Ow! (Made Base Def by ${baseMargin}): Attacker takes 1 pt weapon DV (${dmg} dmg after ${atkArmor} AV)`,
     };
   };
 
@@ -1244,7 +1362,7 @@ export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): C
 
   // 2. Attack missed Base Defense entirely (or rolled 10)
   if (!baseEval.hit || baseEval.onATen) {
-    const ow = computeOw(true, modEval.failGap);
+    const ow = computeOw(true, baseEval.margin);
     return {
       outcome: 'miss_base',
       damageTier: 'miss',
@@ -1261,7 +1379,7 @@ export function resolveBlockParryOutcome(inp: CorpsBlockParryResolutionInput): C
 
   // 3. Attack beat Base Defense, but was INTERCEPTED by the chosen Block / Parry!
   const def = inp.defense!;
-  const ow = computeOw(false, modEval.failGap);
+  const ow = computeOw(false, baseEval.margin);
 
   // 3a. Weapon Parry / Called Parry: deflects cleanly for 0 damage!
   if (def.kind === 'parry' || def.kind === 'called_parry') {
@@ -2063,8 +2181,14 @@ export interface CorpsCheckInput {
   isUntrainedAptitude?: boolean;
   /** CORPS p. 40: Voluntarily roll 1d10 at Diff = effSkill + 1 (target <= 9) to risk a Solid Full Hit instead of Auto-Graze/Half */
   riskRollForSolidHit?: boolean;
+  /** CORPS Basic p. 40 Point Blank: single unopposed task after 1s prep within RM + Skill; ignores injury penalties, succeeds on 1-9 (10 fails) */
+  pointBlank?: boolean;
+  /** CORPS Basic p. 39 Long Shot: when Diff - Skill is 6..10, rolling 1 triggers a confirmation roll at -5 Diff (default: true) */
+  allowLongShot?: boolean;
   /** Force a specific 1d10 roll (for deterministic testing) */
   forcedRoll?: number;
+  /** Force the second 1d10 Long Shot confirmation roll (for deterministic testing) */
+  forcedLongShotRoll?: number;
 }
 
 export interface CorpsCheckResult {
@@ -2079,6 +2203,10 @@ export interface CorpsCheckResult {
   damageTier?: 'full' | 'half' | 'graze' | 'miss';
   onATen?: boolean;
   longShot?: boolean;
+  longShotAttempted?: boolean;
+  longShotTarget?: number | null;
+  longShotRoll?: number | null;
+  pointBlankUsed?: boolean;
   /** True when trained/Familiarity attack auto-succeeded by 0 or 1 and may opt into Risk Roll (<=9) */
   canRiskSolidHit?: boolean;
   riskRollUsed?: boolean;
@@ -2093,6 +2221,44 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
 
   breakdown.push(`Base Skill ${effSkill}`);
   breakdown.push(`Base Diff ${effDiff}`);
+
+  // CORPS Basic p. 40 Point Blank: ignores injury/impairment penalties, succeeds on any roll except 10
+  if (input.pointBlank) {
+    breakdown.push('Point Blank (CORPS p. 40: ignores wound penalties, succeeds on 1–9; 10 fails)');
+    const roll =
+      typeof input.forcedRoll === 'number' && input.forcedRoll >= 1 && input.forcedRoll <= 10
+        ? Math.round(input.forcedRoll)
+        : Math.floor(Math.random() * 10) + 1;
+    if (roll < 10) {
+      return {
+        label: input.label,
+        effectiveSkill: effSkill,
+        effectiveDifficulty: effDiff,
+        diffGap: 0,
+        targetRoll: 9,
+        roll,
+        outcome: 'success',
+        damageTier: input.isAttack ? 'full' : undefined,
+        pointBlankUsed: true,
+        breakdown,
+        summaryText: `${input.label}: POINT BLANK SUCCESS — Rolled ${roll} (only 10 fails)${input.isAttack ? ' · Solid Full Hit' : ''}`,
+      };
+    }
+    return {
+      label: input.label,
+      effectiveSkill: effSkill,
+      effectiveDifficulty: effDiff,
+      diffGap: 0,
+      targetRoll: 9,
+      roll: 10,
+      outcome: 'failure',
+      damageTier: input.isAttack ? 'miss' : undefined,
+      onATen: true,
+      pointBlankUsed: true,
+      breakdown,
+      summaryText: `${input.label}: POINT BLANK FAIL — Rolled 10 (ON A 10 — Complication/Botch!)`,
+    };
+  }
 
   const woundPen = Math.max(0, Math.round(Number(input.woundPenalty) || 0));
   if (woundPen > 0) {
@@ -2209,19 +2375,114 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
 
   const gap = useRiskRoll || (isAptitudeOnly && rawGap <= 0) ? 1 : rawGap;
   const target = 11 - 2 * gap;
+  const allowLongShot = input.allowLongShot !== false;
+
+  // CORPS Basic p. 39 Long Shot: when gap is 6..10, roll 1d10 -> on a 1, confirm at -5 Diff (target = 11 - 2*(gap - 5))
   if (target < 1) {
+    const secondGap = rawGap - 5;
+    const secondTarget = 11 - 2 * secondGap;
+    if (!allowLongShot || secondTarget < 1) {
+      return {
+        label: input.label,
+        effectiveSkill: effSkill,
+        effectiveDifficulty: effDiff,
+        diffGap: rawGap,
+        targetRoll: 0,
+        roll: null,
+        outcome: 'impossible',
+        damageTier: input.isAttack ? 'miss' : undefined,
+        longShot: secondTarget >= 1,
+        longShotTarget: secondTarget >= 1 ? secondTarget : null,
+        breakdown,
+        summaryText: `${input.label}: IMPOSSIBLE (Eff Skill ${effSkill} vs Diff ${effDiff}, Gap +${rawGap})`,
+      };
+    }
+
+    const firstRoll =
+      typeof input.forcedRoll === 'number' && input.forcedRoll >= 1 && input.forcedRoll <= 10
+        ? Math.round(input.forcedRoll)
+        : Math.floor(Math.random() * 10) + 1;
+    breakdown.push(`Long Shot (CORPS p. 39: roll 1, then ≤${secondTarget} at −5 Diff)`);
+
+    if (firstRoll !== 1) {
+      const onATen = firstRoll === 10;
+      return {
+        label: input.label,
+        effectiveSkill: effSkill,
+        effectiveDifficulty: effDiff,
+        diffGap: rawGap,
+        targetRoll: 1,
+        roll: firstRoll,
+        outcome: 'failure',
+        damageTier: input.isAttack ? 'miss' : undefined,
+        onATen,
+        longShot: true,
+        longShotAttempted: true,
+        longShotTarget: secondTarget,
+        longShotRoll: null,
+        breakdown,
+        summaryText: `${input.label}: LONG SHOT FAIL — Rolled ${firstRoll} (needed 1, then ≤${secondTarget})${onATen ? ' (ON A 10!)' : ''}`,
+      };
+    }
+
+    const confirmRoll =
+      typeof input.forcedLongShotRoll === 'number' &&
+      input.forcedLongShotRoll >= 1 &&
+      input.forcedLongShotRoll <= 10
+        ? Math.round(input.forcedLongShotRoll)
+        : Math.floor(Math.random() * 10) + 1;
+
+    if (confirmRoll <= secondTarget) {
+      const margin = secondTarget - confirmRoll;
+      const hitTier: CorpsCheckResult['damageTier'] = input.isAttack
+        ? margin === 0
+          ? 'graze'
+          : margin === 1
+            ? 'half'
+            : 'full'
+        : undefined;
+      return {
+        label: input.label,
+        effectiveSkill: effSkill,
+        effectiveDifficulty: effDiff,
+        diffGap: rawGap,
+        targetRoll: 1,
+        roll: firstRoll,
+        outcome: input.isAttack && margin === 0 ? 'graze' : 'success',
+        damageTier: hitTier,
+        longShot: true,
+        longShotAttempted: true,
+        longShotTarget: secondTarget,
+        longShotRoll: confirmRoll,
+        breakdown,
+        summaryText: `${input.label}: LONG SHOT ${hitTier === 'graze' ? 'GRAZE' : 'SUCCESS'}! Rolled 1, then ${confirmRoll} vs ≤${secondTarget}${
+          input.isAttack
+            ? hitTier === 'graze'
+              ? ' · Exact hit (1 dmg if pen)'
+              : hitTier === 'half'
+                ? ' · Half DV'
+                : ' · Solid Full Hit'
+            : ''
+        }`,
+      };
+    }
+
     return {
       label: input.label,
       effectiveSkill: effSkill,
       effectiveDifficulty: effDiff,
-      diffGap: gap,
-      targetRoll: 0,
-      roll: null,
-      outcome: 'impossible',
+      diffGap: rawGap,
+      targetRoll: 1,
+      roll: firstRoll,
+      outcome: 'failure',
       damageTier: input.isAttack ? 'miss' : undefined,
+      onATen: confirmRoll === 10,
       longShot: true,
+      longShotAttempted: true,
+      longShotTarget: secondTarget,
+      longShotRoll: confirmRoll,
       breakdown,
-      summaryText: `${input.label}: IMPOSSIBLE (Eff Skill ${effSkill} vs Diff ${effDiff}, Gap +${gap} — Long Shot only)`,
+      summaryText: `${input.label}: LONG SHOT FAIL — Rolled 1, then ${confirmRoll} vs ≤${secondTarget}`,
     };
   }
 
@@ -2231,8 +2492,11 @@ export function evaluateCorpsCheck(input: CorpsCheckInput): CorpsCheckResult {
       : Math.floor(Math.random() * 10) + 1;
 
   if (roll <= target) {
-    // CORPS v1.0 p. 40: roll === target => Graze (1 dmg if penetrated); roll === target - 1 => Half DV; else Full
-    const margin = target - roll;
+    // CORPS v1.0 p. 37 & p. 40:
+    // For Untrained Aptitude with rawGap < 0 (Skill > Diff), 10 still fails (target = 9),
+    // but excess Skill over Diff still counts toward solid hit margin so easy rolls aren't downgraded to Graze!
+    const untrainedSurplus = isAptitudeOnly && !useRiskRoll && rawGap < 0 ? -rawGap : 0;
+    const margin = target - roll + untrainedSurplus;
     const hitTier: CorpsCheckResult['damageTier'] = input.isAttack
       ? margin === 0
         ? 'graze'

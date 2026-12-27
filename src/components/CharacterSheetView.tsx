@@ -36,6 +36,7 @@ import {
   ShieldAlert,
   Sliders,
   Sparkles,
+  Swords,
   Trash2,
   Undo2,
   Unlink2,
@@ -212,6 +213,7 @@ import { AttackFormulaModal } from './AttackFormulaModal';
 import { TraitModifierModal } from './TraitModifierModal';
 import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 import { CorpsQuickCheckBar, QuickCheckRequest } from './CorpsQuickCheckBar';
+import { MobileCombatHudDrawer, resolveWeaponCombatSkill } from './MobileCombatHudDrawer';
 import { CorpsEquipmentExtras } from './CorpsEquipmentExtras';
 import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
 
@@ -1093,10 +1095,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [discordMode, setDiscordMode] = useState<CharacterDiscordMode>('full_pretty');
   const [discordCopiedKey, setDiscordCopiedKey] = useState<string | null>(null);
 
-  // Dice & CORPS Test Roller modal state + 1-Click Auto-Penalty Quick Check Bar
+  // Dice & CORPS Test Roller modal state + 1-Click Auto-Penalty Quick Check Bar + Mobile Combat HUD
   const [diceModalOpen, setDiceModalOpen] = useState(false);
   const [dicePreset, setDicePreset] = useState<DiceRollPresetRequest | null>(null);
   const [quickCheckReq, setQuickCheckReq] = useState<QuickCheckRequest | null>(null);
+  const [combatHudOpen, setCombatHudOpen] = useState(false);
 
   const activeSheetCombatant = useMemo(() => {
     const solo = character.soloCombat;
@@ -4344,6 +4347,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
           {!isSharedTab ? (
             <>
+              <button
+                type="button"
+                onClick={() => setCombatHudOpen(true)}
+                title="Open touch-friendly Combat HUD (weapons, 1-tap hit/trauma resolver, defenses & ASP)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[34px] text-xs font-bold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer hover:opacity-90"
+              >
+                <Swords className="w-3.5 h-3.5" />
+                <span>Combat HUD</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onToggleTabLock(activeTab.tabId)}
@@ -7764,16 +7776,14 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      const bestCombatSkill = character.skills.reduce(
-                                        (best, sk) =>
-                                          sk.level > best ? sk.level : best,
-                                        derived.effectiveAttrs.AGL
-                                      );
+                                      const matched = resolveWeaponCombatSkill(character, derived, it);
                                       setQuickCheckReq({
                                         label: `${it.name} Attack`,
-                                        baseLevel: bestCombatSkill + (it.meleeSkillMod || 0),
+                                        baseLevel: matched.level,
                                         kind: 'weapon',
                                         isPhysical: true,
+                                        isUntrainedAptitude: matched.isUntrainedAptitude,
+                                        isMeleeWeapon: matched.isMelee,
                                         weaponItem: it,
                                         weaponDv: resolvedItDv || formatWeaponDvStat(it.dvSummary) || it.dvSummary,
                                       });
@@ -13362,6 +13372,27 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           onNotify={onNotify}
         />
       )}
+      {!combatHudOpen && !quickCheckReq && (
+        <button
+          type="button"
+          onClick={() => setCombatHudOpen(true)}
+          className="fixed bottom-4 right-4 z-[65] lg:hidden min-h-[48px] px-4 py-2.5 inline-flex items-center gap-2 font-bold text-sm bg-[var(--accent)] text-[var(--accent-fg)] shadow-xl border-2 border-[var(--bg-surface)] cursor-pointer active:scale-95 transition-transform"
+          aria-label="Open Combat HUD"
+        >
+          <Swords className="w-4 h-4" />
+          <span>Combat HUD</span>
+        </button>
+      )}
+      <MobileCombatHudDrawer
+        open={combatHudOpen}
+        onClose={() => setCombatHudOpen(false)}
+        character={character}
+        derived={derived}
+        isLocked={isLocked}
+        onUpdateCharacter={setCharacter}
+        onOpenQuickCheck={(req) => setQuickCheckReq(req)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

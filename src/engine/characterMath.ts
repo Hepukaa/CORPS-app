@@ -1088,8 +1088,13 @@ export function applyCorpsHitToLocation(
     isLethal: boolean;
     damageMode?: 'lethal' | 'non_lethal' | 'combination';
     ammoMode: 'normal' | 'ap' | 'hp';
+    /** Optional full CORPS attack type (Basic pp. 46–47); overrides ammoMode/damageMode when provided */
+    attackType?: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'energy' | 'non_lethal' | 'combination';
     soak: number;
     bt: number;
+    fabricArmor?: boolean;
+    /** CORPS Basic p. 129 Hardened armor (H) negates AP halving */
+    hardenedArmor?: boolean;
     locMod?: number;
     toughnessMult?: number;
     painToleranceIgnore?: number;
@@ -1105,18 +1110,37 @@ export function applyCorpsHitToLocation(
   const toughMult = Math.max(0.1, Number(opts.toughnessMult) || 1);
   const painIgnore = Math.max(0, Math.round(Number(opts.painToleranceIgnore) || 0));
 
-  const effSoak =
-    opts.ammoMode === 'ap'
-      ? Math.floor(soak / 2)
-      : opts.ammoMode === 'hp'
-        ? Math.ceil(soak * 1.5)
-        : soak;
-  const effBt =
-    opts.ammoMode === 'ap'
-      ? Math.floor(bt / 2)
-      : opts.ammoMode === 'hp'
-        ? Math.ceil(bt * 1.5)
-        : bt;
+  const resolvedAttackType =
+    opts.attackType ??
+    (opts.damageMode === 'non_lethal' || (!opts.damageMode && !opts.isLethal)
+      ? 'non_lethal'
+      : opts.damageMode === 'combination'
+        ? 'combination'
+        : opts.ammoMode === 'ap'
+          ? 'ap'
+          : opts.ammoMode === 'hp'
+            ? 'hollow_point'
+            : 'normal');
+
+  // CORPS Basic pp. 46, 129 Armor Interaction:
+  // - Energy: adds Soak + BT together as pure Soak (no blunt trauma)
+  // - Hollow Point: Soak & BT ×1.5 rounded up
+  // - AP (or Melee Thrust vs fabric armor): Soak & BT halved rounded down, UNLESS Hardened (H)
+  let effSoak = soak;
+  let effBt = bt;
+  if (resolvedAttackType === 'energy') {
+    effSoak = soak + bt;
+    effBt = 0;
+  } else if (resolvedAttackType === 'hollow_point') {
+    effSoak = Math.ceil(soak * 1.5);
+    effBt = Math.ceil(bt * 1.5);
+  } else if (
+    !opts.hardenedArmor &&
+    (resolvedAttackType === 'ap' || (resolvedAttackType === 'melee_thrust' && opts.fabricArmor))
+  ) {
+    effSoak = Math.floor(soak / 2);
+    effBt = Math.floor(bt / 2);
+  }
 
   const curNl = Math.max(0, Math.min(10, Math.round(cur.nl || 0)));
   const curLt = Math.max(0, Math.min(10, Math.round(cur.lt || 0)));
@@ -1150,7 +1174,11 @@ export function applyCorpsHitToLocation(
   }
 
   const damageMode: 'lethal' | 'non_lethal' | 'combination' =
-    opts.damageMode ?? (opts.isLethal ? 'lethal' : 'non_lethal');
+    resolvedAttackType === 'non_lethal'
+      ? 'non_lethal'
+      : resolvedAttackType === 'combination'
+        ? 'combination'
+        : 'lethal';
   const afterSoak = Math.max(0, rawDv - effSoak);
   // Nearest integer rounding (0.5 rounds up, <0.5 rounds down; toFixed(6) avoids IEEE-754 float drift)
   const scaledPen = Math.max(0, Math.round(Number((afterSoak * toughMult).toFixed(6))));
@@ -1205,7 +1233,14 @@ export function applyCorpsHitToLocation(
   let nextShock = curShock;
   let cappedLtImp = 0;
   let nlGain = 0;
-  const ammoImpMod = opts.ammoMode === 'hp' ? 1 : opts.ammoMode === 'ap' ? -2 : 0;
+  const ammoImpMod =
+    resolvedAttackType === 'hollow_point'
+      ? 1
+      : resolvedAttackType === 'ap'
+        ? -2
+        : resolvedAttackType === 'melee_thrust'
+          ? -1
+          : 0;
 
   // Apply Lethal portion (if any): store actual lethal damage in `lt` and modified impairment in `imp`
   if (lethalPen > 0) {
@@ -4978,11 +5013,37 @@ export function calcPhysicalLimits(ch: CorpsCharacter, derived: CharDerived) {
 }
 
 /** CORPS Core pp. 46–50 & Rules Expansion pp. 9, 12–14 Incoming Hit / Wound Calculator */
+export type IncomingHitCalledShot =
+  | 'none'
+  | 'face'
+  | 'jaw'
+  | 'skull'
+  | 'throat'
+  | 'eye'
+  | 'ear'
+  | 'ribs'
+  | 'collar'
+  | 'spine'
+  | 'heart'
+  | 'groin'
+  | 'shoulder'
+  | 'upperArm'
+  | 'elbow'
+  | 'lowerArm'
+  | 'hand'
+  | 'fingers'
+  | 'hip'
+  | 'thigh'
+  | 'knee'
+  | 'shin'
+  | 'foot'
+  | 'toes';
+
 export function calcIncomingHit(inp: {
   incomingDv: number;
-  attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'non_lethal' | 'combination';
+  attackType: 'normal' | 'melee_thrust' | 'hollow_point' | 'ap' | 'energy' | 'non_lethal' | 'combination';
   locationKey: HitLocKey;
-  calledShot: 'none' | 'face' | 'eye' | 'throat' | 'groin' | 'spine';
+  calledShot: IncomingHitCalledShot;
   soak: number;
   bt: number;
   hlt: number;
@@ -4990,6 +5051,7 @@ export function calcIncomingHit(inp: {
   wilApt: number;
   str?: number;
   fabricArmor?: boolean;
+  hardenedArmor?: boolean;
   toughnessMult: number; // 1.0 normal, 0.9 Tough-1, 1.1 Frail-1
   hasPainTolerance: boolean;
 }) {
@@ -5001,20 +5063,26 @@ export function calcIncomingHit(inp: {
   const baseSoak = Math.max(0, Number(inp.soak) || 0);
   const baseBt = Math.max(0, Number(inp.bt) || 0);
 
-  // Armor interaction by attack type (CORPS Core pp. 46–47):
+  // Armor interaction by attack type (CORPS Core pp. 46–47, 129):
   // - Eye called shot bypasses unsealed armor (0/0)
+  // - Energy attack (laser, non-impact): armor gets full sum (Soak + BT) as pure Soak, 0 BT
   // - Hollow-Point: BOTH Soak & BT ×1.5 rounded up (Math.ceil)
-  // - Armor-Piercing: BOTH Soak & BT halved rounded down (Math.floor)
-  // - Melee Thrust: acts as AP vs fabric armor (Core p. 46)
+  // - Armor-Piercing (or Melee Thrust vs fabric armor): BOTH Soak & BT halved rounded down unless Hardened (H)
   let effSoak = baseSoak;
   let effBt = baseBt;
   if (inp.calledShot === 'eye') {
     effSoak = 0;
     effBt = 0;
+  } else if (inp.attackType === 'energy') {
+    effSoak = baseSoak + baseBt;
+    effBt = 0;
   } else if (inp.attackType === 'hollow_point') {
     effSoak = Math.ceil(baseSoak * 1.5);
     effBt = Math.ceil(baseBt * 1.5);
-  } else if (inp.attackType === 'ap' || (inp.attackType === 'melee_thrust' && inp.fabricArmor)) {
+  } else if (
+    !inp.hardenedArmor &&
+    (inp.attackType === 'ap' || (inp.attackType === 'melee_thrust' && inp.fabricArmor))
+  ) {
     effSoak = Math.floor(baseSoak / 2);
     effBt = Math.floor(baseBt / 2);
   }
@@ -5104,27 +5172,44 @@ export function calcIncomingHit(inp: {
     turnImpairment = Math.min(maxLocImp, Math.max(totalImp, nlTurnImp));
   }
 
-  // Blowthrough & Blowoff (Exp p. 9 + Core p. 48):
-  // Fixed single-blow DV thresholds: Eye/Ear 2, Groin 3, Throat 4, Head 10, Torso/Abdomen/Arm/Leg 5;
-  // Blowoff: rawDv > 10 * STR in a single hit.
+  // Blowthrough & Blowoff (CORPS Rules Expansion p. 9 + Basic p. 48):
+  const subLocBlowthroughMap: Partial<Record<IncomingHitCalledShot, number>> = {
+    face: 8,
+    jaw: 6,
+    skull: 10,
+    throat: 4,
+    eye: 2,
+    ear: 2,
+    ribs: 4,
+    collar: 3,
+    spine: 5,
+    heart: 5,
+    groin: 3,
+    shoulder: 5,
+    upperArm: 4,
+    elbow: 3,
+    lowerArm: 4,
+    hand: 3,
+    fingers: 2,
+    hip: 5,
+    thigh: 4,
+    knee: 3,
+    shin: 5,
+    foot: 4,
+    toes: 3,
+  };
   const blowthroughThreshold =
-    inp.calledShot === 'eye'
-      ? 2
-      : inp.calledShot === 'groin'
-        ? 3
-        : inp.calledShot === 'throat'
-          ? 4
-          : inp.locationKey === 'head'
-            ? 10
-            : 5;
+    subLocBlowthroughMap[inp.calledShot] ?? (inp.locationKey === 'head' ? 10 : 5);
   const blowthrough = inp.attackType !== 'non_lethal' && scaledPen >= blowthroughThreshold;
   const blowoff = rawDv > 10 * str;
 
   // Expansion p. 9: Any Blowthrough/Blowoff that isn't an Autokill is AUTOMATICALLY Eventually Fatal;
-  // Head (except Eye) or Chest/Torso Blowthrough/Blowoff is an AUTOKILL!
+  // Head (EXCEPT Ear, Eye, Jaw/Mouth) or Chest/Torso Blowthrough/Blowoff is an AUTOKILL!
+  const nonAutokillHeadSubLoc =
+    inp.calledShot === 'eye' || inp.calledShot === 'ear' || inp.calledShot === 'jaw';
   const autoKillFromBlowthrough =
     (blowthrough || blowoff) &&
-    ((inp.locationKey === 'head' && inp.calledShot !== 'eye') || inp.locationKey === 'torso');
+    ((inp.locationKey === 'head' && !nonAutokillHeadSubLoc) || inp.locationKey === 'torso');
   const autoEfFromBlowthrough = (blowthrough || blowoff) && !autoKillFromBlowthrough;
 
   // Eventually Fatal target (Core pp. 47, 49) — kept uncapped so high lethal damage scales Autokill to 100% and sets First Aid Diff
@@ -5252,7 +5337,9 @@ export function calcRangedShot(inp: {
   const rm = Math.round(Number(inp.weaponRm) || 0);
   const baseBracedRm = rm + (inp.braced ? 1 : 0);
   const aimSecBase = Math.max(0, Number(inp.aimSec) || 0);
-  const effectiveAimSec = aimSecBase + (inp.laserSight ? 1 : 0);
+  // CORPS Basic p. 65: "Hipfiring counts as firing one-handed in most cases (laser sights negate hipfiring, but will no longer give a bonus)."
+  const laserNegatesHipfire = Boolean(inp.laserSight && inp.oneHandedLongarm);
+  const effectiveAimSec = aimSecBase + (inp.laserSight && !laserNegatesHipfire ? 1 : 0);
   // CORPS Basic p. 65: Telescopic sight (2× or higher) adds +min(scopePower, baseBracedRm) to RM on set/braced shots (requires firearms task Diff = scopePower).
   // 0 or 1 means no telescopic magnification (1× naked eye / iron sights).
   const rawScopePower = Math.max(0, Math.round(Number(inp.scopePower) || 0));
@@ -5275,7 +5362,8 @@ export function calcRangedShot(inp: {
   const netRangeDiff = Math.max(0, baseRangeDiff - effectiveRm) + extraBeyond;
 
   // CORPS p. 62: Firer Move = +ceil(sqrt(v)), Target Move = +ceil(ceil(sqrt(v)) / 2)
-  // CORPS p. 65 (Moving and Range Mod): If baseRangeDiff <= weapon RM, moving penalties increase (+1 / +2 / +3) when target is moving
+  // CORPS p. 65 (Moving and Range Mod): If baseRangeDiff <= weapon RM AND target is moving,
+  // ALL movement penalties (both firer movement and target movement) increase by +1 / +2 / +3.
   const firerV = Math.max(0, Number(inp.shooterSpeedMs) || 0);
   const targetV = Math.max(0, Number(inp.targetSpeedMs) || 0);
   const rawFirerMoveDiff = firerV <= 0 ? 0 : Math.ceil(Math.sqrt(firerV));
@@ -5286,7 +5374,7 @@ export function calcRangedShot(inp: {
     else if (baseRangeDiff <= Math.floor(rm / 2)) closeRmMovePen = 2;
     else closeRmMovePen = 1;
   }
-  const firerMoveDiff = rawFirerMoveDiff;
+  const firerMoveDiff = rawFirerMoveDiff + (firerV > 0 ? closeRmMovePen : 0);
   const targetMoveDiff = rawTargetMoveDiff + closeRmMovePen;
 
   // CORPS p. 65: Setting = -min(max(1, effectiveRm), ceil(sqrt(effectiveAimSec))), minimum -1 for 1 sec set regardless of weapon RM
@@ -5300,7 +5388,7 @@ export function calcRangedShot(inp: {
   const oocBonus = inp.outOfCombat ? -2 : 0;
   const dodgePen = Math.max(0, Math.round(Number(inp.targetDodgeAglApt) || 0));
   const offHandPen = inp.offHand ? 2 : 0;
-  const oneHandedPen = inp.oneHandedLongarm ? 3 : 0;
+  const oneHandedPen = inp.oneHandedLongarm && !laserNegatesHipfire ? 3 : 0;
 
   // CORPS Basic p. 62: Minimum Called Shot Size at Range
   // Min size increases by 1 every (max(1, effectiveRm) + 1) range bands past 0m
@@ -6676,8 +6764,10 @@ export function calcAutofireAndShotgun(inp: {
     }
   }
 
-  // Single / Semi-auto consecutive shot penalties (Basic p. 63)
-  const consecTargetPen = inp.changeTarget && !inp.recoilless ? 2 : 0;
+  // Single / Semi-auto consecutive shot penalties (CORPS Basic p. 63):
+  // Recoilless weapons avoid recoil & consecutive action penalty on the SAME target,
+  // but changing targets still incurs the +2 consecutive action penalty.
+  const consecTargetPen = inp.changeTarget ? 2 : 0;
   const semiAutoSteps = Array.from({ length: Math.min(10, shots) }, (_, idx) => {
     const shotNum = idx + 1;
     const pen = idx === 0 ? 0 : idx * recoilPerShot + consecTargetPen;
@@ -6757,6 +6847,23 @@ export function calcAutofireAndShotgun(inp: {
     shotgunMod,
     shotgunEffectiveTarget,
   };
+}
+
+/**
+ * CORPS Basic p. 63 Shotgun Pellet Hits for a given 1d10 roll vs effective target:
+ * - Roll === effectiveTarget => 0 solid + 1 grazing hit
+ * - Roll < effectiveTarget => (effectiveTarget - roll) solid hits + 1 grazing hit
+ * - Roll > effectiveTarget => 0 hits
+ */
+export function calcShotgunHitsForRoll(
+  effectiveTarget: number,
+  roll: number
+): { solidHits: number; grazingHits: number; totalHits: number } {
+  const t = Math.round(Number(effectiveTarget) || 0);
+  const rVal = Math.round(Number(roll) || 10);
+  if (t <= 0 || rVal > t) return { solidHits: 0, grazingHits: 0, totalHits: 0 };
+  const solidHits = Math.max(0, t - rVal);
+  return { solidHits, grazingHits: 1, totalHits: solidHits + 1 };
 }
 
 // ── 8. MELEE COMBAT CALCULATOR (CORPS BASIC pp. 56–60) ───────────────────────
