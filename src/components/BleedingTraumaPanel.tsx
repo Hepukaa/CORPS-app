@@ -681,20 +681,20 @@ export const BleedingTraumaPanel: React.FC<BleedingTraumaPanelProps> = ({
               hitRes.autoKillFromBlowthrough) && (
               <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono-num font-bold text-[var(--danger)]">
                 {hitRes.brokenBone && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">BROKEN BONE (4× heal / 4 HLT per LT)</span>}
-                {hitRes.blowthrough && (
-                  <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">
-                    BLOWTHROUGH (≥DV {hitRes.blowthroughThreshold})
+                {hitRes.blowthrough && !hitRes.blowoff && (
+                  <span className="px-1.5 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/50">
+                    BLOWTHROUGH (+{hitRes.blowthroughExcessDv} DV exits, p. 48)
                   </span>
                 )}
-                {hitRes.blowoff && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">LIMB BLOWOFF (&gt;10×STR)</span>}
+                {hitRes.blowoff && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">BLOWOFF (&gt;10×STR)</span>}
                 {hitRes.autoEfFromBlowthrough && (
                   <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">
-                    AUTO EV. FATAL (Exp p.9)
+                    AUTO EV. FATAL (BLOWOFF)
                   </span>
                 )}
                 {hitRes.autoKillFromBlowthrough && (
                   <span className="px-1.5 py-0.5 bg-[var(--danger)] text-white border border-[var(--danger)]">
-                    INSTANT AUTOKILL — HEAD/TORSO BLOWTHROUGH (Exp p.9)
+                    INSTANT AUTOKILL — HEAD/TORSO BLOWOFF (p. 48)
                   </span>
                 )}
                 {hitRes.spineParalysisCheck && <span className="px-1.5 py-0.5 bg-[var(--danger-soft)] border border-[var(--danger)]">SPINE PARALYSIS CHECK</span>}

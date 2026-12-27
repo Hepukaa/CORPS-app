@@ -213,7 +213,12 @@ import { AttackFormulaModal } from './AttackFormulaModal';
 import { TraitModifierModal } from './TraitModifierModal';
 import { PartyCombatTrackerPanel } from './PartyCombatTrackerPanel';
 import { CorpsQuickCheckBar, QuickCheckRequest } from './CorpsQuickCheckBar';
-import { MobileCombatHudDrawer, resolveWeaponCombatSkill } from './MobileCombatHudDrawer';
+import {
+  MobileCombatHudDrawer,
+  computeLiveTurnMods,
+  makeDefaultCombatTurnState,
+  resolveWeaponCombatSkill,
+} from './MobileCombatHudDrawer';
 import { CorpsEquipmentExtras } from './CorpsEquipmentExtras';
 import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
 
@@ -1100,6 +1105,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [dicePreset, setDicePreset] = useState<DiceRollPresetRequest | null>(null);
   const [quickCheckReq, setQuickCheckReq] = useState<QuickCheckRequest | null>(null);
   const [combatHudOpen, setCombatHudOpen] = useState(false);
+  const [combatTurnState, setCombatTurnState] = useState(makeDefaultCombatTurnState);
 
   const activeSheetCombatant = useMemo(() => {
     const solo = character.soloCombat;
@@ -1444,6 +1450,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           : undefined
       ),
     [character, activeCarryInfo]
+  );
+
+  const liveCombatTurnMods = useMemo(
+    () => computeLiveTurnMods(combatTurnState, derived),
+    [combatTurnState, derived]
   );
 
   const culturalEval = useMemo(
@@ -7784,6 +7795,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                         isPhysical: true,
                                         isUntrainedAptitude: matched.isUntrainedAptitude,
                                         isMeleeWeapon: matched.isMelee,
+                                        damageClass: matched.damageClass,
                                         weaponItem: it,
                                         weaponDv: resolvedItDv || formatWeaponDvStat(it.dvSummary) || it.dvSummary,
                                       });
@@ -13334,6 +13346,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           character={character}
           derived={derived}
           activeCombatant={activeSheetCombatant}
+          liveTurnMods={liveCombatTurnMods}
+          onActionRolled={() => {
+            if (combatHudOpen) {
+              setCombatTurnState((prev) => ({
+                ...prev,
+                actionsTaken: Math.min(8, prev.actionsTaken + 1),
+                aimSeconds: 0,
+              }));
+            }
+          }}
           onClose={() => setQuickCheckReq(null)}
           onConsumeWeaponAmmo={(itemId) => {
             if (isLocked) return;
@@ -13389,6 +13411,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         character={character}
         derived={derived}
         isLocked={isLocked}
+        turnState={combatTurnState}
+        onUpdateTurnState={setCombatTurnState}
         onUpdateCharacter={setCharacter}
         onOpenQuickCheck={(req) => setQuickCheckReq(req)}
         onNotify={onNotify}

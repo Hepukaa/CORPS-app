@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { backdropDismissProps } from '../utils/modalBackdrop';
 import {
   Activity,
   AlertTriangle,
   Crosshair,
   Dices,
+  FastForward,
   Flame,
   HeartPulse,
   Minus,
@@ -30,8 +32,93 @@ import {
   parseToughnessAndPainTraits,
   resolveItemReadiness,
 } from '../engine/characterMath';
-import { rollCorpsHitLocation } from '../engine/corpsCombatEngine';
-import { QuickCheckLimbMode, QuickCheckRequest } from './CorpsQuickCheckBar';
+import {
+  computeMultiActionDiffPenalty,
+  rollCorpsHitLocation,
+} from '../engine/corpsCombatEngine';
+import {
+  LiveCombatTurnMods,
+  QuickCheckDamageClass,
+  QuickCheckLimbMode,
+  QuickCheckRequest,
+} from './CorpsQuickCheckBar';
+
+export type HudDefenseStance = 'none' | 'dodge' | 'martial_dodge' | 'block' | 'parry' | 'both' | 'retreat';
+
+export interface LiveCombatTurnState {
+  turnNumber: number;
+  actionsTaken: number;
+  defenseStance: HudDefenseStance;
+  aimSeconds: number;
+  braced: boolean;
+}
+
+export function makeDefaultCombatTurnState(): LiveCombatTurnState {
+  return {
+    turnNumber: 1,
+    actionsTaken: 0,
+    defenseStance: 'none',
+    aimSeconds: 0,
+    braced: false,
+  };
+}
+
+export function computeLiveTurnMods(
+  turn: LiveCombatTurnState,
+  derived: CharDerived
+): LiveCombatTurnMods & { effectiveDefLabel: string } {
+  const aglApt = derived.attrApt.AGL;
+  let defenseAttackPenalty = 0;
+  let defenseLabel = 'None';
+  let effectiveDefLabel = `Base ${derived.baseDefense}`;
+
+  switch (turn.defenseStance) {
+    case 'dodge':
+      // CORPS p. 53: Full Dodge (+Dodge / +AGL Apt) costs -AGL Apt to own attacks (2m/s+)
+      defenseAttackPenalty = Math.max(1, aglApt);
+      defenseLabel = 'Dodge';
+      effectiveDefLabel = `Dodge ${derived.plusDodge}`;
+      break;
+    case 'martial_dodge':
+      // CORPS p. 55: Martial Dodge adds Dodge skill with half attack penalty (min 1)
+      defenseAttackPenalty = Math.max(1, Math.floor(aglApt / 2));
+      defenseLabel = 'Martial Dodge';
+      effectiveDefLabel = `M.Dodge ${derived.plusDodge}`;
+      break;
+    case 'block':
+      // CORPS p. 54: Block is a consecutive action (-2 Skill / +2 Diff when attacking)
+      defenseAttackPenalty = 2;
+      defenseLabel = 'Block';
+      effectiveDefLabel = `Block ${derived.plusBlock}`;
+      break;
+    case 'parry':
+      defenseAttackPenalty = 2;
+      defenseLabel = 'Parry';
+      effectiveDefLabel = `Parry ${derived.plusBlock}`;
+      break;
+    case 'both':
+      defenseAttackPenalty = Math.max(2, aglApt + 2);
+      defenseLabel = 'Dodge+Block';
+      effectiveDefLabel = `Both ${derived.plusBoth}`;
+      break;
+    case 'retreat':
+      defenseAttackPenalty = 0;
+      defenseLabel = 'Retreat (no Atk)';
+      effectiveDefLabel = `Retreat ${derived.plusDodge + 1}`;
+      break;
+    default:
+      break;
+  }
+
+  return {
+    actionsTaken: turn.actionsTaken,
+    defenseAttackPenalty,
+    defenseLabel,
+    aimSeconds: turn.aimSeconds,
+    braced: turn.braced,
+    effectiveDefLabel,
+  };
+}
 
 interface MobileCombatHudDrawerProps {
   open: boolean;
@@ -39,6 +126,8 @@ interface MobileCombatHudDrawerProps {
   character: CorpsCharacter;
   derived: CharDerived;
   isLocked: boolean;
+  turnState: LiveCombatTurnState;
+  onUpdateTurnState: React.Dispatch<React.SetStateAction<LiveCombatTurnState>>;
   onUpdateCharacter: React.Dispatch<React.SetStateAction<CorpsCharacter>>;
   onOpenQuickCheck: (req: QuickCheckRequest) => void;
   onNotify?: (msg: string, tone?: 'info' | 'ok' | 'err') => void;
@@ -67,64 +156,84 @@ const ATTACK_TYPES: { id: IncomingAttackType; label: string; hint: string }[] = 
   { id: 'non_lethal', label: 'Non-Lethal (N)', hint: 'NL only, no BT' },
 ];
 
+const DEFENSE_STANCES: { id: HudDefenseStance; label: string }[] = [
+  { id: 'none', label: 'None' },
+  { id: 'dodge', label: 'Dodge' },
+  { id: 'martial_dodge', label: 'M.Dodge' },
+  { id: 'block', label: 'Block' },
+  { id: 'parry', label: 'Parry' },
+  { id: 'both', label: 'Dodge+Blk' },
+  { id: 'retreat', label: 'Retreat' },
+];
+
 const CALLED_SUBLOCS_BY_ZONE: Record<Exclude<HitLocKey, 'wholeBody'>, { key: IncomingHitCalledShot; label: string }[]> = {
   head: [
-    { key: 'none', label: 'General Head (BT 10)' },
-    { key: 'face', label: 'Face (BT 8)' },
-    { key: 'jaw', label: 'Jaw / Mouth (BT 6, no AK)' },
-    { key: 'skull', label: 'Skull (BT 10)' },
-    { key: 'throat', label: 'Throat / Neck (BT 4)' },
-    { key: 'eye', label: 'Eye (BT 2, bypasses AV)' },
-    { key: 'ear', label: 'Ear (BT 2, no AK)' },
+    { key: 'none', label: 'General Head (Cap 10)' },
+    { key: 'face', label: 'Face (Cap 8)' },
+    { key: 'jaw', label: 'Jaw / Mouth (Cap 6, no AK)' },
+    { key: 'skull', label: 'Skull (Cap 10)' },
+    { key: 'throat', label: 'Throat / Neck (Cap 4)' },
+    { key: 'eye', label: 'Eye (Cap 2, bypasses AV)' },
+    { key: 'ear', label: 'Ear (Cap 2, no AK)' },
   ],
   torso: [
-    { key: 'none', label: 'General Chest (BT 5)' },
-    { key: 'ribs', label: 'Ribs (BT 4)' },
-    { key: 'collar', label: 'Collar (BT 3)' },
-    { key: 'spine', label: 'Spine (BT 5, paralysis)' },
-    { key: 'heart', label: 'Heart (BT 5)' },
+    { key: 'none', label: 'General Chest (Cap 5)' },
+    { key: 'ribs', label: 'Ribs (Cap 4)' },
+    { key: 'collar', label: 'Collar (Cap 3)' },
+    { key: 'spine', label: 'Spine (Cap 5, paralysis)' },
+    { key: 'heart', label: 'Heart (Cap 5)' },
   ],
   abdomen: [
-    { key: 'none', label: 'General Abdomen (BT 5)' },
-    { key: 'groin', label: 'Groin (BT 3, Head KO)' },
+    { key: 'none', label: 'General Abdomen (Cap 5)' },
+    { key: 'groin', label: 'Groin (Cap 3, Head KO)' },
   ],
   rArm: [
-    { key: 'none', label: 'General Arm (BT 5)' },
-    { key: 'shoulder', label: 'Shoulder (BT 5)' },
-    { key: 'upperArm', label: 'Upper Arm (BT 4)' },
-    { key: 'elbow', label: 'Elbow (BT 3)' },
-    { key: 'lowerArm', label: 'Lower Arm (BT 4)' },
-    { key: 'hand', label: 'Hand (BT 3)' },
-    { key: 'fingers', label: 'Fingers (BT 2)' },
+    { key: 'none', label: 'General Arm (Cap 5)' },
+    { key: 'shoulder', label: 'Shoulder (Cap 5)' },
+    { key: 'upperArm', label: 'Upper Arm (Cap 4)' },
+    { key: 'elbow', label: 'Elbow (Cap 3)' },
+    { key: 'lowerArm', label: 'Lower Arm (Cap 4)' },
+    { key: 'hand', label: 'Hand (Cap 3)' },
+    { key: 'fingers', label: 'Fingers (Cap 2)' },
   ],
   lArm: [
-    { key: 'none', label: 'General Arm (BT 5)' },
-    { key: 'shoulder', label: 'Shoulder (BT 5)' },
-    { key: 'upperArm', label: 'Upper Arm (BT 4)' },
-    { key: 'elbow', label: 'Elbow (BT 3)' },
-    { key: 'lowerArm', label: 'Lower Arm (BT 4)' },
-    { key: 'hand', label: 'Hand (BT 3)' },
-    { key: 'fingers', label: 'Fingers (BT 2)' },
+    { key: 'none', label: 'General Arm (Cap 5)' },
+    { key: 'shoulder', label: 'Shoulder (Cap 5)' },
+    { key: 'upperArm', label: 'Upper Arm (Cap 4)' },
+    { key: 'elbow', label: 'Elbow (Cap 3)' },
+    { key: 'lowerArm', label: 'Lower Arm (Cap 4)' },
+    { key: 'hand', label: 'Hand (Cap 3)' },
+    { key: 'fingers', label: 'Fingers (Cap 2)' },
   ],
   rLeg: [
-    { key: 'none', label: 'General Leg (BT 5)' },
-    { key: 'hip', label: 'Hip / Buttock (BT 5)' },
-    { key: 'thigh', label: 'Thigh (BT 4)' },
-    { key: 'knee', label: 'Knee (BT 3)' },
-    { key: 'shin', label: 'Shin / Calf (BT 5)' },
-    { key: 'foot', label: 'Foot (BT 4)' },
-    { key: 'toes', label: 'Toes (BT 3)' },
+    { key: 'none', label: 'General Leg (Cap 5)' },
+    { key: 'hip', label: 'Hip / Buttock (Cap 5)' },
+    { key: 'thigh', label: 'Thigh (Cap 4)' },
+    { key: 'knee', label: 'Knee (Cap 3)' },
+    { key: 'shin', label: 'Shin / Calf (Cap 5)' },
+    { key: 'foot', label: 'Foot (Cap 4)' },
+    { key: 'toes', label: 'Toes (Cap 3)' },
   ],
   lLeg: [
-    { key: 'none', label: 'General Leg (BT 5)' },
-    { key: 'hip', label: 'Hip / Buttock (BT 5)' },
-    { key: 'thigh', label: 'Thigh (BT 4)' },
-    { key: 'knee', label: 'Knee (BT 3)' },
-    { key: 'shin', label: 'Shin / Calf (BT 5)' },
-    { key: 'foot', label: 'Foot (BT 4)' },
-    { key: 'toes', label: 'Toes (BT 3)' },
+    { key: 'none', label: 'General Leg (Cap 5)' },
+    { key: 'hip', label: 'Hip / Buttock (Cap 5)' },
+    { key: 'thigh', label: 'Thigh (Cap 4)' },
+    { key: 'knee', label: 'Knee (Cap 3)' },
+    { key: 'shin', label: 'Shin / Calf (Cap 5)' },
+    { key: 'foot', label: 'Foot (Cap 4)' },
+    { key: 'toes', label: 'Toes (Cap 3)' },
   ],
 };
+
+function detectWeaponDamageClass(item: CharEquipmentItem, dvText: string): QuickCheckDamageClass {
+  const combined = `${dvText} ${item.dvSummary || ''} ${item.notes || ''}`;
+  if (/\d\s*C\b|\bcomb(?:ination)?\b/i.test(combined)) return 'C';
+  if (/\d\s*N\b|\bnon[-\s]?lethal\b|\bNL\b/i.test(combined)) return 'N';
+  if (/\d\s*L\b|\d\s*E\b|\blethal\b/i.test(combined)) return 'L';
+  if (/\b(club|baton|mace|hammer|staff|tonfa|knuckle|blackjack|crowbar|pipe|stick)\b/i.test(item.name || '')) return 'C';
+  if (/\b(taser|stun|rubber|beanbag|sap)\b/i.test(item.name || '')) return 'N';
+  return 'L';
+}
 
 /**
  * Match the most appropriate CORPS combat skill for a weapon (or fall back to AGL Aptitude as untrained).
@@ -133,16 +242,17 @@ export function resolveWeaponCombatSkill(
   character: CorpsCharacter,
   derived: CharDerived,
   item: CharEquipmentItem
-): { skillName: string; level: number; isUntrainedAptitude: boolean; isMelee: boolean } {
+): { skillName: string; level: number; isUntrainedAptitude: boolean; isMelee: boolean; damageClass: QuickCheckDamageClass } {
   const nameLower = `${item.name || ''} ${item.notes || ''} ${item.sourceCategory || ''}`.toLowerCase();
   const isMelee =
     item.sourceCategory === 'core:melee' ||
     (!item.ammo?.enabled &&
-      /\b(knife|dagger|sword|axe|club|baton|spear|staff|mace|hammer|blade|katana|bayonet|whip|melee|tonfa|brass|knuckle)\b/i.test(
+      /\b(knife|dagger|sword|axe|club|baton|spear|staff|mace|hammer|blade|katana|bayonet|whip|melee|tonfa|brass|knuckle|stick|crowbar|pipe|sap)\b/i.test(
         nameLower
       ));
   const isBow = /\b(bow|crossbow|sling|throw|grenade)\b/i.test(nameLower);
   const isHeavy = /\b(rocket|launcher|mortar|cannon|machine\s*gun|autocannon|heavy|flamethrower|missile)\b/i.test(nameLower);
+  const damageClass = detectWeaponDamageClass(item, item.dvSummary || '');
 
   const primaryPat = isMelee
     ? /melee|sword|knife|blade|fenc|club|axe|polearm|staff|weapon|hand.?to.?hand|martial/i
@@ -188,15 +298,16 @@ export function resolveWeaponCombatSkill(
       level: bestLevel + (item.meleeSkillMod || 0),
       isUntrainedAptitude: false,
       isMelee,
+      damageClass,
     };
   }
 
-  // Fallback per CORPS p. 37: Untrained AGL Aptitude (NEVER raw AGL!)
   return {
     skillName: 'AGL Aptitude (Untrained)',
     level: derived.attrApt.AGL + (item.meleeSkillMod || 0),
     isUntrainedAptitude: true,
     isMelee,
+    damageClass,
   };
 }
 
@@ -206,6 +317,8 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
   character,
   derived,
   isLocked,
+  turnState,
+  onUpdateTurnState,
   onUpdateCharacter,
   onOpenQuickCheck,
   onNotify,
@@ -227,8 +340,8 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     () => parseToughnessAndPainTraits(character.advDisads, derived.attrApt.WIL),
     [character.advDisads, derived.attrApt.WIL]
   );
+  const liveTurnMods = useMemo(() => computeLiveTurnMods(turnState, derived), [turnState, derived]);
 
-  // Ready non-stowed weapons
   const readyWeapons = useMemo(() => {
     return (character.equipment || []).filter((it) => {
       if (it.dropped || it.stowedInVehicleId || it.containerId || it.isShield) return false;
@@ -237,12 +350,11 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     });
   }, [character.equipment]);
 
-  // Best unarmed skill (Martial Arts / Hand-to-Hand / Brawling, else AGL Apt untrained)
   const unarmedSkillInfo = useMemo(() => {
     let best = 0;
     let label = 'AGL Apt (Untrained)';
     for (const sk of derived.skillsComputed || []) {
-      if (/martial|hand.?to.?hand|brawl|box|karate|judo|kung|unarmed|wrestl|melee/i.test(sk.name || '')) {
+      if (/martial|hand.?to.?hand|brawl|box|karate|judo|kung|unarmed|wrestl/i.test(sk.name || '')) {
         const lvl = Math.max(0, Math.round(Number(sk.effectiveLevel ?? sk.level) || 0));
         if (lvl > best) {
           best = lvl;
@@ -254,7 +366,6 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     return { label, level: derived.attrApt.AGL, untrained: true };
   }, [derived.skillsComputed, derived.attrApt.AGL]);
 
-  // Top 6 trained skills for 1-tap combat/field checks
   const quickSkills = useMemo(() => {
     return (derived.skillsComputed || [])
       .filter((s) => (s.effectiveLevel ?? s.level) > 0)
@@ -267,7 +378,6 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     [derived.hitLocRows]
   );
 
-  // Auto-detect if worn armor on selected location is Hardened (H) or Fabric
   const activeLocRow = useMemo(
     () => (derived.hitLocRows || []).find((r) => r.key === hitLoc),
     [derived.hitLocRows, hitLoc]
@@ -307,7 +417,41 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     toughPain.hasPainTolerance,
   ]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
+
+  const handleNextTurn = () => {
+    onUpdateTurnState((prev) => ({
+      turnNumber: prev.turnNumber + 1,
+      actionsTaken: 0,
+      defenseStance: 'none',
+      aimSeconds: prev.aimSeconds > 0 ? prev.aimSeconds + 1 : 0,
+      braced: prev.braced,
+    }));
+    if (!isLocked && anyTurnShock) {
+      onUpdateCharacter((prev) => {
+        const nextLocs = { ...prev.hitLocs };
+        (Object.keys(nextLocs) as HitLocKey[]).forEach((k) => {
+          if (nextLocs[k]?.turnShock) {
+            nextLocs[k] = { ...nextLocs[k], turnShock: 0 };
+          }
+        });
+        return { ...prev, hitLocs: nextLocs };
+      });
+    }
+    onNotify?.(
+      `Turn ${turnState.turnNumber + 1} started — actions & defense reset${anyTurnShock && !isLocked ? ', 1-turn shock cleared' : ''}.`,
+      'ok'
+    );
+  };
 
   const handleRollHitLocation = (modifier: number, tag: string) => {
     const res = rollCorpsHitLocation(modifier);
@@ -445,15 +589,21 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
     onNotify?.(`Reloaded ${item.name}`, 'ok');
   };
 
+  const multiActionPen = computeMultiActionDiffPenalty(turnState.actionsTaken);
+
   return (
-    <div className="fixed inset-0 z-[75] flex items-end sm:items-stretch sm:justify-end bg-black/50 backdrop-blur-[1px]">
+    <div
+      className="fixed inset-0 z-[75] flex items-end sm:items-stretch sm:justify-end bg-black/50 backdrop-blur-[1px]"
+      {...backdropDismissProps(onClose)}
+    >
       <div
-        className="w-full sm:w-[480px] max-h-[92dvh] sm:max-h-none sm:h-full flex flex-col bg-[var(--bg-surface)] border-t-2 sm:border-t-0 sm:border-l-2 border-[var(--accent)] shadow-2xl rounded-t-2xl sm:rounded-none"
+        className="w-full sm:w-[490px] max-h-[92dvh] sm:max-h-none sm:h-full flex flex-col bg-[var(--bg-surface)] border-t-2 sm:border-t-0 sm:border-l-2 border-[var(--accent)] shadow-2xl rounded-t-2xl sm:rounded-none"
         role="dialog"
+        aria-modal="true"
         aria-label="CORPS Player Combat HUD"
       >
         {/* Top Bar */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[var(--accent)] text-[var(--accent-fg)] shrink-0 rounded-t-xl sm:rounded-none">
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-[var(--accent)] text-[var(--accent-fg)] shrink-0 rounded-t-xl sm:rounded-none">
           <div className="flex items-center gap-2 min-w-0">
             <Swords className="w-5 h-5 shrink-0" />
             <div className="min-w-0">
@@ -461,30 +611,38 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 Combat HUD · {character.name || 'Operative'}
               </div>
               <div className="text-[11px] opacity-85 font-mono-num">
-                Init {derived.effectiveAttrs.AGL} · Base Def {derived.baseDefense} · Move {physLimits.maxRunMs} m/s
+                Turn {turnState.turnNumber} · Init {derived.effectiveAttrs.AGL} · {liveTurnMods.effectiveDefLabel} · Move {physLimits.maxRunMs}m/s
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center hover:opacity-80 cursor-pointer"
-            aria-label="Close Combat HUD"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleNextTurn}
+              className="min-h-[38px] px-2.5 text-xs font-bold bg-black/20 hover:bg-black/30 inline-flex items-center gap-1 cursor-pointer"
+              title="Advance turn: resets multi-action count & active defense, and clears 1-turn shock"
+            >
+              <FastForward className="w-3.5 h-3.5" />
+              <span>Next Turn</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center hover:opacity-80 cursor-pointer"
+              aria-label="Close Combat HUD"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Always-Visible Vitals Strip */}
+        {/* Live Turn State + Vitals Strip (Features NOT on static sheet!) */}
         <div className="px-3 py-2.5 bg-[var(--bg-well)] border-b border-[var(--border-line)] shrink-0 space-y-2">
+          {/* Vitals Row */}
           <div className="grid grid-cols-5 gap-1.5 text-center font-mono-num">
             <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
               <div className="text-[9px] uppercase text-[var(--ink-muted)]">HLT</div>
-              <div
-                className={`text-sm font-bold ${
-                  derived.currentHlt <= 1 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'
-                }`}
-              >
+              <div className={`text-sm font-bold ${derived.currentHlt <= 1 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}`}>
                 {derived.currentHlt}/{derived.effectiveAttrs.HLT}
               </div>
             </div>
@@ -495,12 +653,16 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
               </div>
             </div>
             <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-              <div className="text-[9px] uppercase text-[var(--ink-muted)]">Dodge</div>
-              <div className="text-sm font-bold text-[var(--accent)]">{derived.plusDodge}</div>
+              <div className="text-[9px] uppercase text-[var(--ink-muted)]">Multi-Act</div>
+              <div className={`text-sm font-bold ${multiActionPen > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--ink-main)]'}`}>
+                +{multiActionPen}D
+              </div>
             </div>
             <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
-              <div className="text-[9px] uppercase text-[var(--ink-muted)]">Block</div>
-              <div className="text-sm font-bold text-[var(--accent)]">{derived.plusBlock}</div>
+              <div className="text-[9px] uppercase text-[var(--ink-muted)]">Def Pen</div>
+              <div className={`text-sm font-bold ${liveTurnMods.defenseAttackPenalty > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--ink-main)]'}`}>
+                {liveTurnMods.defenseAttackPenalty > 0 ? `−${liveTurnMods.defenseAttackPenalty}Sk` : '0'}
+              </div>
             </div>
             <div className="p-1.5 border border-[var(--border-line)] bg-[var(--bg-surface)]">
               <div className="text-[9px] uppercase text-[var(--ink-muted)]">ASP</div>
@@ -510,25 +672,88 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
             </div>
           </div>
 
-          {/* 1-Tap Turn Shock Reset + ASP Quick Actions */}
+          {/* Live Turn Action Counter + Active Defense Stance (auto-synced into Quick Check rolls!) */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1 font-mono-num">
+                <span className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">Actions:</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateTurnState((s) => ({ ...s, actionsTaken: Math.max(0, s.actionsTaken - 1) }))
+                  }
+                  className="min-h-[30px] w-7 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="px-1.5 text-xs font-bold">{turnState.actionsTaken}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateTurnState((s) => ({ ...s, actionsTaken: Math.min(8, s.actionsTaken + 1) }))
+                  }
+                  className="min-h-[30px] w-7 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateTurnState((s) => ({
+                      ...s,
+                      aimSeconds: s.aimSeconds === 0 ? 1 : s.aimSeconds === 1 ? 2 : s.aimSeconds === 2 ? 5 : 0,
+                    }))
+                  }
+                  className={`min-h-[30px] px-2 text-[10.5px] font-bold border cursor-pointer ${
+                    turnState.aimSeconds > 0
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                  }`}
+                >
+                  Set {turnState.aimSeconds}s
+                </button>
+                {anyTurnShock && (
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={handleClearAllTurnShock}
+                    className="min-h-[30px] px-2 text-[10.5px] font-bold border border-amber-500 bg-amber-500/20 text-amber-800 dark:text-amber-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Zap className="w-3 h-3" />
+                    <span>Clear Shock</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {DEFENSE_STANCES.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => onUpdateTurnState((s) => ({ ...s, defenseStance: st.id }))}
+                  className={`min-h-[30px] px-2 text-[10.5px] font-semibold border cursor-pointer ${
+                    turnState.defenseStance === st.id
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 1-Tap ASP Quick Actions (CORPS p. 35) */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {anyTurnShock && (
-              <button
-                type="button"
-                disabled={isLocked}
-                onClick={handleClearAllTurnShock}
-                className="min-h-[36px] px-2.5 text-[11px] font-bold border border-amber-500 bg-amber-500/20 text-amber-800 dark:text-amber-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>Clear 1-Turn Shock</span>
-              </button>
-            )}
             <button
               type="button"
               disabled={isLocked || derived.aspTotal < 1}
               onClick={() => handleSpendAsp(1, '±1 Die Roll (p. 35)')}
-              className="min-h-[36px] px-2 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
-              title="Spend 1 ASP to alter any 1d10 roll by ±1 (CORPS p. 35)"
+              className="min-h-[32px] px-2 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
             >
               −1 ASP: ±1 Roll
             </button>
@@ -536,8 +761,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
               type="button"
               disabled={isLocked || derived.aspTotal < 1}
               onClick={() => handleSpendAsp(1, 'Hit → Graze / Graze → Miss (p. 35)')}
-              className="min-h-[36px] px-2 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
-              title="Spend 1 ASP to turn a Hit into a Graze, or a Graze into a Miss (CORPS p. 35)"
+              className="min-h-[32px] px-2 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
             >
               −1 ASP: Hit→Graze
             </button>
@@ -545,8 +769,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
               type="button"
               disabled={isLocked || derived.aspTotal < 1}
               onClick={() => handleSpendAsp(1, `Ignore Pain (${derived.effectiveAttrs.WIL} turns, p. 35)`)}
-              className="min-h-[36px] px-2 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
-              title="Spend 1 ASP to ignore pain/impairment for WIL turns (CORPS p. 35)"
+              className="min-h-[32px] px-2 text-[10.5px] font-semibold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
             >
               −1 ASP: No Pain ({derived.effectiveAttrs.WIL}t)
             </button>
@@ -557,7 +780,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
         <div className="grid grid-cols-3 border-b border-[var(--border-line)] bg-[var(--bg-surface)] shrink-0">
           {(
             [
-              { id: 'attack', label: 'Attack & Roll', icon: Crosshair },
+              { id: 'attack', label: 'Attack & Melee', icon: Swords },
               { id: 'hit', label: 'Take Hit', icon: ShieldAlert },
               { id: 'body', label: 'Body & Def', icon: HeartPulse },
             ] as const
@@ -569,7 +792,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`min-h-[46px] inline-flex items-center justify-center gap-1.5 text-xs font-bold border-b-2 cursor-pointer transition-colors ${
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs font-bold border-b-2 cursor-pointer transition-colors ${
                   active
                     ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]'
                     : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
@@ -584,23 +807,23 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-4">
-          {/* TAB 1: ATTACK & ROLL */}
+          {/* TAB 1: ATTACK & MELEE */}
           {tab === 'attack' && (
             <>
-              {/* Ready Weapons */}
+              {/* Ready Weapons (Melee & Ranged with explicit L/C/N class) */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                     Ready Weapons ({readyWeapons.length})
                   </h3>
                   <span className="text-[10px] text-[var(--ink-muted)]">
-                    1-tap opens Check Bar
+                    Syncs Turn +Multi / −Def
                   </span>
                 </div>
 
                 {readyWeapons.length === 0 ? (
                   <div className="p-3 border border-dashed border-[var(--border-line)] text-xs text-[var(--ink-muted)]">
-                    No drawn or worn weapons with DV found. Equip or mark a weapon as Drawn on the sheet, or use Unarmed strikes below.
+                    No drawn or worn weapons with DV found. Use Melee &amp; Unarmed maneuvers below, or mark a weapon as Drawn on the sheet.
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -622,8 +845,11 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="font-bold text-sm text-[var(--ink-main)] truncate">
-                                {item.name}
+                              <div className="font-bold text-sm text-[var(--ink-main)] flex items-center gap-1.5">
+                                <span className="truncate">{item.name}</span>
+                                <span className="px-1.5 py-0 text-[9.5px] font-mono-num font-bold border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] shrink-0">
+                                  {matched.isMelee ? 'MELEE' : 'RANGED'} · {matched.damageClass}
+                                </span>
                               </div>
                               <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
                                 {matched.skillName} ({matched.level}) · DV{' '}
@@ -652,14 +878,15 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                                   isPhysical: true,
                                   isUntrainedAptitude: matched.isUntrainedAptitude,
                                   isMeleeWeapon: matched.isMelee,
+                                  damageClass: matched.damageClass,
                                   weaponItem: item,
                                   weaponDv: resolvedDv,
                                 });
                               }}
                               className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
                             >
-                              <Crosshair className="w-4 h-4" />
-                              <span>Attack Check</span>
+                              {matched.isMelee ? <Swords className="w-4 h-4" /> : <Crosshair className="w-4 h-4" />}
+                              <span>{matched.isMelee ? 'Melee Attack' : 'Ranged Attack'}</span>
                             </button>
                             {ammoEnabled && (
                               <button
@@ -679,10 +906,10 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 )}
               </div>
 
-              {/* Unarmed Strikes */}
+              {/* Unarmed & Melee Combat Maneuvers (Non-Lethal, Combination, Lethal Blow, Grab, Throw, Pin, Feint, Charge) */}
               <div className="space-y-2">
                 <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                  Unarmed Strikes ({unarmedSkillInfo.label} {unarmedSkillInfo.level})
+                  Unarmed &amp; Melee Maneuvers ({unarmedSkillInfo.label} {unarmedSkillInfo.level})
                 </h3>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -695,6 +922,8 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                         isPhysical: true,
                         isUntrainedAptitude: unarmedSkillInfo.untrained,
                         isMeleeWeapon: true,
+                        isUnarmed: true,
+                        damageClass: 'N',
                         defaultLimb: 'rArm',
                         defaultDifficulty: 3,
                         weaponDv: derived.punchDamageDisplay,
@@ -703,10 +932,10 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                     className="min-h-[52px] p-2.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-left cursor-pointer"
                   >
                     <div className="text-xs font-bold text-[var(--ink-main)]">
-                      {character.punchDisplayName || 'Punch'}
+                      {character.punchDisplayName || 'Punch'} (Non-Lethal)
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--accent)]">
-                      DV {derived.punchDamageDisplay} · Loc −1
+                      DV {derived.punchDamageDisplay} N · Loc −1
                     </div>
                   </button>
                   <button
@@ -719,6 +948,8 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                         isPhysical: true,
                         isUntrainedAptitude: unarmedSkillInfo.untrained,
                         isMeleeWeapon: true,
+                        isUnarmed: true,
+                        damageClass: 'N',
                         defaultLimb: 'rLeg',
                         defaultDifficulty: 3,
                         weaponDv: derived.kickDamageDisplay,
@@ -727,12 +958,98 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                     className="min-h-[52px] p-2.5 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-left cursor-pointer"
                   >
                     <div className="text-xs font-bold text-[var(--ink-main)]">
-                      {character.kickDisplayName || 'Kick'}
+                      {character.kickDisplayName || 'Kick'} (Non-Lethal)
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--accent)]">
-                      DV {derived.kickDamageDisplay} · Loc +1
+                      DV {derived.kickDamageDisplay} N · Loc +1
                     </div>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenQuickCheck({
+                        label: 'Lethal Blow (Unarmed)',
+                        baseLevel: unarmedSkillInfo.level,
+                        kind: 'weapon',
+                        isPhysical: true,
+                        isUntrainedAptitude: unarmedSkillInfo.untrained,
+                        isMeleeWeapon: true,
+                        isUnarmed: true,
+                        damageClass: 'C',
+                        defaultMeleeManeuver: 'lethal_blow',
+                        defaultLimb: 'rArm',
+                        defaultDifficulty: 3,
+                        weaponDv: derived.punchDamageDisplay,
+                      })
+                    }
+                    className="min-h-[50px] p-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-left cursor-pointer"
+                  >
+                    <div className="text-xs font-bold text-[var(--ink-main)]">Lethal Blow (+2D)</div>
+                    <div className="text-[10.5px] font-mono-num text-amber-600 dark:text-amber-400">
+                      Comb (C) · Ow! {derived.attrApt.STR} NL self
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenQuickCheck({
+                        label: 'Throw (Fall Impact)',
+                        baseLevel: unarmedSkillInfo.level,
+                        kind: 'weapon',
+                        isPhysical: true,
+                        isUntrainedAptitude: unarmedSkillInfo.untrained,
+                        isMeleeWeapon: true,
+                        isUnarmed: true,
+                        damageClass: 'C',
+                        defaultMeleeManeuver: 'throw',
+                        defaultLimb: 'bothArms',
+                        defaultDifficulty: 3,
+                        weaponDv: `${Math.max(1, Math.ceil(Math.sqrt(Math.max(1, derived.attrApt.STR))))}C`,
+                      })
+                    }
+                    className="min-h-[50px] p-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-left cursor-pointer"
+                  >
+                    <div className="text-xs font-bold text-[var(--ink-main)]">Throw (+1D)</div>
+                    <div className="text-[10.5px] font-mono-num text-[var(--accent)]">
+                      {Math.max(1, derived.attrApt.STR)}m → {Math.max(1, Math.ceil(Math.sqrt(Math.max(1, derived.attrApt.STR))))}C Fall DV
+                    </div>
+                  </button>
+                </div>
+
+                {/* Secondary Melee Maneuvers Row */}
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { label: 'Grab', maneuver: 'grab' as const, limb: 'bothArms' as QuickCheckLimbMode },
+                      { label: 'Pin +2', maneuver: 'pin' as const, limb: 'bothArms' as QuickCheckLimbMode },
+                      { label: 'Feint', maneuver: 'feint' as const, limb: 'rArm' as QuickCheckLimbMode },
+                      { label: 'Charge', maneuver: 'moving_attack' as const, limb: 'rArm' as QuickCheckLimbMode },
+                    ] as const
+                  ).map((mn) => (
+                    <button
+                      key={mn.label}
+                      type="button"
+                      onClick={() =>
+                        onOpenQuickCheck({
+                          label: `Melee · ${mn.label}`,
+                          baseLevel: unarmedSkillInfo.level,
+                          kind: 'weapon',
+                          isPhysical: true,
+                          isUntrainedAptitude: unarmedSkillInfo.untrained,
+                          isMeleeWeapon: true,
+                          isUnarmed: true,
+                          damageClass: mn.maneuver === 'moving_attack' ? 'N' : 'C',
+                          defaultMeleeManeuver: mn.maneuver,
+                          defaultLimb: mn.limb,
+                          defaultDifficulty: 3,
+                          weaponDv: mn.maneuver === 'moving_attack' ? derived.punchDamageDisplay : undefined,
+                        })
+                      }
+                      className="min-h-[38px] px-2 text-xs font-bold border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      {mn.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -744,10 +1061,10 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      { label: 'Stun / KO (WIL)', level: derived.effectiveAttrs.WIL, phys: false, limb: 'head' as QuickCheckLimbMode },
+                      { label: 'Stun / KO (WIL)', level: derived.effectiveAttrs.WIL, phys: false, limb: 'none' as QuickCheckLimbMode },
                       { label: 'Perception (AWR)', level: derived.effectiveAttrs.AWR, phys: false, limb: 'head' as QuickCheckLimbMode },
                       { label: 'Agility / Balance (AGL)', level: derived.effectiveAttrs.AGL, phys: true, limb: 'rLeg' as QuickCheckLimbMode },
-                      { label: 'Grapple / Feat (STR)', level: derived.effectiveAttrs.STR, phys: true, limb: 'bothArms' as QuickCheckLimbMode },
+                      { label: 'Grapple / Break (STR)', level: derived.effectiveAttrs.STR, phys: true, limb: 'bothArms' as QuickCheckLimbMode },
                     ] as const
                   ).map((chk) => (
                     <button
@@ -763,7 +1080,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                           defaultDifficulty: 5,
                         })
                       }
-                      className="min-h-[44px] px-3 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer"
+                      className="min-h-[42px] px-3 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer"
                     >
                       <span className="truncate">{chk.label}</span>
                       <span className="font-mono-num font-bold text-[var(--accent)]">{chk.level}</span>
@@ -795,7 +1112,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                               defaultLimb: isPhys ? 'rArm' : 'head',
                             })
                           }
-                          className="min-h-[44px] px-3 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer"
+                          className="min-h-[42px] px-3 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] hover:border-[var(--accent)] flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer"
                         >
                           <span className="truncate">{sk.name}</span>
                           <span className="font-mono-num font-bold text-[var(--accent)]">{lvl}</span>
@@ -889,10 +1206,10 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 </select>
               </div>
 
-              {/* 2. Incoming DV & Attack Type */}
+              {/* 2. Incoming DV & Attack Type (L / C / N / AP / HP / Thrust / Energy) */}
               <div className="space-y-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                  2. Incoming DV & Attack Type
+                  2. Incoming DV &amp; Attack Type (L / C / N)
                 </div>
 
                 <div className="flex items-stretch gap-2">
@@ -991,7 +1308,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-[var(--ink-main)]">Trauma Preview</span>
                   <span className="text-[11px] text-[var(--ink-muted)]">
-                    Eff AV {hitPreview.effSoak}/{hitPreview.effBt}
+                    Eff AV {hitPreview.effSoak}/{attackType === 'combination' || attackType === 'non_lethal' ? '0 (no BT)' : hitPreview.effBt}
                     {toughPain.toughnessMult !== 1 ? ` · ×${toughPain.toughnessMult}` : ''}
                     {hitPreview.painIgnored > 0 ? ` · PT −${hitPreview.painIgnored}` : ''}
                   </span>
@@ -1030,10 +1347,17 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                       </span>
                     </div>
                   )}
-                  {(hitPreview.blowthrough || hitPreview.blowoff) && (
+                  {hitPreview.blowoff && (
                     <div className="text-red-600 dark:text-red-400 font-bold">
-                      {hitPreview.blowoff ? 'BLOWOFF!' : `BLOWTHROUGH (≥${hitPreview.blowthroughThreshold} DV)`} —{' '}
-                      {hitPreview.autoKillFromBlowthrough ? 'AUTOKILL!' : 'Automatic Eventually Fatal (Exp p. 9)'}
+                      BLOWOFF (&gt;10×STR) —{' '}
+                      {hitPreview.autoKillFromBlowthrough
+                        ? 'AUTOKILL (Head/Torso Blowoff, p. 48)!'
+                        : 'Location severed · Automatic Eventually Fatal'}
+                    </div>
+                  )}
+                  {hitPreview.blowthrough && !hitPreview.blowoff && (
+                    <div className="text-amber-700 dark:text-amber-300 font-semibold">
+                      Blowthrough (+{hitPreview.blowthroughExcessDv} excess DV exits target, p. 48 · optional Exp p. 9: Auto EF)
                     </div>
                   )}
                   {hitPreview.brokenBone && (
@@ -1137,7 +1461,7 @@ export const MobileCombatHudDrawer: React.FC<MobileCombatHudDrawerProps> = ({
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                     <Activity className="w-3.5 h-3.5 text-[var(--accent)]" />
-                    <span>Body Zones & Spillover Penalties</span>
+                    <span>Body Zones &amp; Spillover Penalties</span>
                   </div>
                   {anyTurnShock && !isLocked && (
                     <button

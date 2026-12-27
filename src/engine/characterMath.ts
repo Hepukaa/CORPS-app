@@ -5200,22 +5200,28 @@ export function calcIncomingHit(inp: {
   };
   const blowthroughThreshold =
     subLocBlowthroughMap[inp.calledShot] ?? (inp.locationKey === 'head' ? 10 : 5);
-  const blowthrough = inp.attackType !== 'non_lethal' && scaledPen >= blowthroughThreshold;
-  const blowoff = rawDv > 10 * str;
+  // CORPS Basic p. 48:
+  // - Blowthrough: "Any damage in excess of armor plus the maximum damage a location can take is assumed
+  //   to go through the character and continue on its normal path." (NOT an instant autokill!)
+  // - Blowoff: "hit by a beam or projectile for > 10 × STR in a single hit -> location no longer attached;
+  //   this DOES count as an autokill for torso or head hits" (Expansion p. 9 exempts Ear, Eye, Jaw/Mouth).
+  const blowthroughExcessDv =
+    inp.attackType !== 'non_lethal' ? Math.max(0, scaledPen - blowthroughThreshold) : 0;
+  const blowthrough = blowthroughExcessDv > 0;
+  const blowoff = inp.attackType !== 'non_lethal' && rawDv > 10 * str;
 
-  // Expansion p. 9: Any Blowthrough/Blowoff that isn't an Autokill is AUTOMATICALLY Eventually Fatal;
-  // Head (EXCEPT Ear, Eye, Jaw/Mouth) or Chest/Torso Blowthrough/Blowoff is an AUTOKILL!
   const nonAutokillHeadSubLoc =
     inp.calledShot === 'eye' || inp.calledShot === 'ear' || inp.calledShot === 'jaw';
   const autoKillFromBlowthrough =
-    (blowthrough || blowoff) &&
+    blowoff &&
     ((inp.locationKey === 'head' && !nonAutokillHeadSubLoc) || inp.locationKey === 'torso');
-  const autoEfFromBlowthrough = (blowthrough || blowoff) && !autoKillFromBlowthrough;
+  const autoEfFromBlowthrough = blowoff && !autoKillFromBlowthrough;
 
-  // Eventually Fatal target (Core pp. 47, 49) — kept uncapped so high lethal damage scales Autokill to 100% and sets First Aid Diff
+  // Eventually Fatal target (Core pp. 47, 49) — kept uncapped so high lethal damage scales Autokill to 100% and sets First Aid Diff.
+  // Blowoff automatically guarantees Eventually Fatal; normal Blowthrough uses standard Core p. 49 EF & Autokill rolls.
   const baseEvFatalTarget =
     lethal <= 0 ? 0 : Math.max(0, lethal + locEvFatalMod + atkEvFatalMod);
-  const evFatalTarget = blowthrough || blowoff ? Math.max(10, baseEvFatalTarget) : baseEvFatalTarget;
+  const evFatalTarget = blowoff ? Math.max(10, baseEvFatalTarget) : baseEvFatalTarget;
 
   // Autokill thresholds (Core p. 49) from uncapped evFatalTarget:
   // Head = EF - 3 (12+ dmg = 100%), Chest/Torso = EF - 5 (15+ dmg = 100%), Abdomen/Whole Body = EF - 7 (17+ dmg = 100%), Limbs = 0
@@ -5249,7 +5255,7 @@ export function calcIncomingHit(inp: {
 
   const brokenBone =
     rawLethalImpUnclamped > maxLocImp ||
-    (blowthrough && (isLimb || inp.locationKey === 'torso' || inp.calledShot === 'throat' || inp.calledShot === 'eye'));
+    (blowoff && (isLimb || inp.locationKey === 'torso' || inp.calledShot === 'throat' || inp.calledShot === 'eye'));
   const spineParalysisCheck = inp.calledShot === 'spine' && (brokenBone || lethal >= 3);
 
   return {
@@ -5269,6 +5275,7 @@ export function calcIncomingHit(inp: {
     evFatalTarget,
     autokillTarget,
     blowthroughThreshold,
+    blowthroughExcessDv,
     blowthrough,
     blowoff,
     autoEfFromBlowthrough,

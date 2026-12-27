@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Swords,
   Target,
   X,
 } from 'lucide-react';
@@ -42,6 +43,17 @@ export type QuickCheckLimbMode =
   | 'torso'
   | 'none';
 
+export type QuickCheckDamageClass = 'L' | 'C' | 'N';
+
+export type QuickCheckMeleeManeuver =
+  | 'normal_strike'
+  | 'lethal_blow'
+  | 'grab'
+  | 'throw'
+  | 'pin'
+  | 'feint'
+  | 'moving_attack';
+
 export interface QuickCheckRequest {
   label: string;
   baseLevel: number;
@@ -51,14 +63,28 @@ export interface QuickCheckRequest {
   isUntrainedAptitude?: boolean;
   /** Default limb for CORPS p. 48 wound/impairment calculation */
   defaultLimb?: QuickCheckLimbMode;
-  /** Default base Difficulty (defaults to 5 for checks, 3 for attacks if omitted) */
+  /** Default base Difficulty (defaults to 5 for checks, 3 for melee attacks, 2 for ranged) */
   defaultDifficulty?: number;
   weaponItem?: CharEquipmentItem;
   weaponDv?: string;
+  /** CORPS p. 45 damage class: L = Lethal, C = Combination (floor/ceil split, no BT), N = Non-Lethal */
+  damageClass?: QuickCheckDamageClass;
+  /** True for unarmed strikes (enables Lethal Blow -> Combination + Ow! self-damage warning) */
+  isUnarmed?: boolean;
   /** Optional explicit weapon Range Mod (parsed automatically from weaponItem if omitted) */
   weaponRm?: number;
-  /** Optional melee flag (skips ranged distance/dropoff controls when true) */
+  /** Optional melee flag (shows Melee Maneuver / Length / Move Attack controls instead of Range/RM) */
   isMeleeWeapon?: boolean;
+  /** Optional pre-selected melee maneuver */
+  defaultMeleeManeuver?: QuickCheckMeleeManeuver;
+}
+
+export interface LiveCombatTurnMods {
+  actionsTaken: number;
+  defenseAttackPenalty: number;
+  defenseLabel: string;
+  aimSeconds: number;
+  braced?: boolean;
 }
 
 interface CorpsQuickCheckBarProps {
@@ -66,6 +92,8 @@ interface CorpsQuickCheckBarProps {
   character: CorpsCharacter;
   derived: CharDerived;
   activeCombatant?: CorpsCombatantState | null;
+  liveTurnMods?: LiveCombatTurnMods | null;
+  onActionRolled?: () => void;
   onClose: () => void;
   onConsumeWeaponAmmo?: (itemId: string, rounds?: number) => void;
   onShareRollToParty?: (summaryText: string) => Promise<void> | void;
@@ -81,6 +109,16 @@ const LIMB_OPTIONS: { id: QuickCheckLimbMode; label: string; short: string }[] =
   { id: 'head', label: 'Head / AWR', short: 'Head' },
   { id: 'torso', label: 'Torso / Body', short: 'Body' },
   { id: 'none', label: 'Ignore Wounds', short: 'Off' },
+];
+
+const MELEE_MANEUVERS: { id: QuickCheckMeleeManeuver; label: string; short: string; diff: number; note: string }[] = [
+  { id: 'normal_strike', label: 'Normal Strike', short: 'Strike', diff: 0, note: 'Standard strike (Full / ½ / Graze)' },
+  { id: 'lethal_blow', label: 'Lethal Blow (+2D)', short: 'Lethal +2', diff: 2, note: 'Unarmed: NL→Comb (+STR Apt Ow! self-NL); Armed: +1 DV / Lethal' },
+  { id: 'moving_attack', label: 'Moving Atk (+v)', short: 'Charge', diff: 0, note: '+ceil(√v) Diff, +floor(v/3) DV (p. 59)' },
+  { id: 'grab', label: 'Grab / Hold', short: 'Grab', diff: 0, note: 'Holds target; STR/AGL contest to escape (p. 56)' },
+  { id: 'throw', label: 'Throw (+1D)', short: 'Throw +1', diff: 1, note: 'Throws STR Apt m → Combination Fall DV (p. 56)' },
+  { id: 'pin', label: 'Pin (+2D)', short: 'Pin +2', diff: 2, note: 'Immobilizes grabbed target (p. 56)' },
+  { id: 'feint', label: 'Feint', short: 'Feint', diff: 0, note: 'Opposed Melee/AWR; margin reduces next attack Diff (p. 59)' },
 ];
 
 const QUICK_CALLED_SHOTS: { key: string; label: string; mod: number }[] = [
@@ -123,15 +161,33 @@ function detectIsMelee(req: QuickCheckRequest): boolean {
   if (typeof req.isMeleeWeapon === 'boolean') return req.isMeleeWeapon;
   if (req.weaponItem?.sourceCategory === 'core:melee') return true;
   if (req.weaponItem?.ammo?.enabled) return false;
-  return /\b(punch|kick|knife|dagger|sword|axe|club|baton|spear|staff|unarmed|claw|bite|melee|mace|hammer)\b/i.test(
+  return /\b(punch|kick|knife|dagger|sword|axe|club|baton|spear|staff|unarmed|claw|bite|melee|mace|hammer|grab|throw|pin|feint|knuckle|tonfa|whip|slap|slam)\b/i.test(
     `${req.label} ${req.weaponItem?.name || ''}`
   );
+}
+
+function detectIsUnarmed(req: QuickCheckRequest): boolean {
+  if (typeof req.isUnarmed === 'boolean') return req.isUnarmed;
+  if (req.weaponItem) return false;
+  return /\b(punch|kick|unarmed|grab|throw|pin|feint|slap|slam|bite|elbow|knee|headbutt|strike)\b/i.test(req.label);
+}
+
+function detectDamageClass(req: QuickCheckRequest): QuickCheckDamageClass {
+  if (req.damageClass) return req.damageClass;
+  const dvStr = `${req.weaponDv || ''} ${req.weaponItem?.dvSummary || ''}`.trim();
+  if (/\d\s*C\b|\bcomb(?:ination)?\b/i.test(dvStr)) return 'C';
+  if (/\d\s*N\b|\bnon[-\s]?lethal\b|\bNL\b/i.test(dvStr)) return 'N';
+  if (/\d\s*L\b|\d\s*E\b|\blethal\b/i.test(dvStr)) return 'L';
+  const nm = `${req.label} ${req.weaponItem?.name || ''}`;
+  if (/\b(club|baton|mace|hammer|staff|tonfa|knuckle|blackjack|crowbar|throw|slam|tackle)\b/i.test(nm)) return 'C';
+  if (/\b(punch|kick|slap|taser|stun|rubber|beanbag|unarmed)\b/i.test(nm)) return 'N';
+  return 'L';
 }
 
 function detectDefaultLimb(req: QuickCheckRequest): QuickCheckLimbMode {
   if (req.defaultLimb) return req.defaultLimb;
   if (/kick|knee|stomp|run|jump|climb|swim/i.test(req.label)) return 'rLeg';
-  if (/rifle|carbine|shotgun|bow|two.?hand|2h|staff|greatsword|polearm/i.test(`${req.label} ${req.weaponItem?.name || ''}`)) {
+  if (/rifle|carbine|shotgun|bow|two.?hand|2h|staff|greatsword|polearm|grab|throw|pin/i.test(`${req.label} ${req.weaponItem?.name || ''}`)) {
     return 'bothArms';
   }
   if (req.kind === 'weapon') return 'rArm';
@@ -139,11 +195,26 @@ function detectDefaultLimb(req: QuickCheckRequest): QuickCheckLimbMode {
   return 'rArm';
 }
 
+function formatDamageTierLine(dv: number, dmgClass: QuickCheckDamageClass): string {
+  if (dv <= 0) return '0';
+  if (dmgClass === 'C') {
+    const lt = Math.floor(dv / 2);
+    const nl = Math.ceil(dv / 2);
+    return `${dv}C (${lt}L + ${nl}N, no BT)`;
+  }
+  if (dmgClass === 'N') {
+    return `${dv}N (Imp +${Math.ceil(dv / 10)}, Shock ${dv})`;
+  }
+  return `${dv}L`;
+}
+
 export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
   request,
   character,
   derived,
   activeCombatant,
+  liveTurnMods,
+  onActionRolled,
   onClose,
   onConsumeWeaponAmmo,
   onShareRollToParty,
@@ -151,24 +222,19 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
 }) => {
   const isWeapon = request.kind === 'weapon';
   const isMelee = useMemo(() => detectIsMelee(request), [request]);
+  const isUnarmed = useMemo(() => detectIsUnarmed(request), [request]);
   const weaponRm = useMemo(
     () => detectWeaponRm(request.weaponItem, request.weaponRm),
     [request.weaponItem, request.weaponRm]
   );
 
-  // Detect real CORPS traits from character.advDisads (NOT fake injury penalties!)
+  // Detect real CORPS traits from character.advDisads
   const hasAmbidexterity = useMemo(
-    () =>
-      (character.advDisads || []).some((ad) =>
-        /ambidex/i.test(ad.name || '')
-      ),
+    () => (character.advDisads || []).some((ad) => /ambidex/i.test(ad.name || '')),
     [character.advDisads]
   );
   const hasNaturalDebilityTrait = useMemo(
-    () =>
-      (character.advDisads || []).some((ad) =>
-        /natural\s+debility/i.test(ad.name || '')
-      ),
+    () => (character.advDisads || []).some((ad) => /natural\s+debility/i.test(ad.name || '')),
     [character.advDisads]
   );
 
@@ -178,28 +244,38 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
   const [extraDiffMod, setExtraDiffMod] = useState<number>(0);
   const [extraSkillMod, setExtraSkillMod] = useState<number>(0);
   const [limbMode, setLimbMode] = useState<QuickCheckLimbMode>(() => detectDefaultLimb(request));
+  const [damageClass, setDamageClass] = useState<QuickCheckDamageClass>(() => detectDamageClass(request));
   const [isUntrained, setIsUntrained] = useState<boolean>(Boolean(request.isUntrainedAptitude));
   const [riskRoll, setRiskRoll] = useState<boolean>(false);
   const [pointBlank, setPointBlank] = useState<boolean>(false);
 
-  // Auto-pulled sheet penalty toggles
+  // Auto-pulled sheet & live turn penalty toggles
   const [applyEncumbrance, setApplyEncumbrance] = useState<boolean>(Boolean(request.isPhysical));
   const [applySleep, setApplySleep] = useState<boolean>(true);
   const [applyExertion, setApplyExertion] = useState<boolean>(true);
   const [applyDebility, setApplyDebility] = useState<boolean>(false);
-  const [applyCombatMods, setApplyCombatMods] = useState<boolean>(Boolean(activeCombatant));
+  const [applyCombatMods, setApplyCombatMods] = useState<boolean>(
+    Boolean(activeCombatant || (liveTurnMods && (liveTurnMods.actionsTaken > 0 || liveTurnMods.defenseAttackPenalty > 0 || liveTurnMods.aimSeconds > 0)))
+  );
 
-  // Tactical modifiers drawer (for attacks / quick combat resolution)
+  // Tactical modifiers drawer
   const [tacticalOpen, setTacticalOpen] = useState<boolean>(isWeapon);
   const [rangeM, setRangeM] = useState<number>(0);
   const [calledShot, setCalledShot] = useState<string>('random');
   const [extraDmgDiff, setExtraDmgDiff] = useState<number>(0);
-  const [aimSec, setAimSec] = useState<number>(0);
-  const [braced, setBraced] = useState<boolean>(false);
+  const [aimSec, setAimSec] = useState<number>(liveTurnMods?.aimSeconds || 0);
+  const [braced, setBraced] = useState<boolean>(Boolean(liveTurnMods?.braced));
   const [laserSight, setLaserSight] = useState<boolean>(false);
   const [hipfire, setHipfire] = useState<boolean>(false);
   const [offHand, setOffHand] = useState<boolean>(false);
   const [outOfCombat, setOutOfCombat] = useState<boolean>(false);
+
+  // Melee-specific tactical state (CORPS Basic pp. 56–59)
+  const [meleeManeuver, setMeleeManeuver] = useState<QuickCheckMeleeManeuver>(
+    request.defaultMeleeManeuver || 'normal_strike'
+  );
+  const [meleeMoveMs, setMeleeMoveMs] = useState<number>(3);
+  const [weaponLenDiff, setWeaponLenDiff] = useState<number>(0); // +2 = attacker longer by 2 (reduces target def), -2 = defender longer / close quarters
 
   const [lastResult, setLastResult] = useState<CorpsCheckResult | null>(null);
   const [posting, setPosting] = useState(false);
@@ -209,14 +285,18 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     const melee = detectIsMelee(request);
     setBaseDifficulty(request.defaultDifficulty ?? (request.kind === 'weapon' ? (melee ? 3 : 2) : 5));
     setLimbMode(detectDefaultLimb(request));
+    setDamageClass(detectDamageClass(request));
     setIsUntrained(Boolean(request.isUntrainedAptitude));
     setApplyEncumbrance(Boolean(request.isPhysical));
     setTacticalOpen(request.kind === 'weapon');
+    setMeleeManeuver(request.defaultMeleeManeuver || 'normal_strike');
+    setMeleeMoveMs(3);
+    setWeaponLenDiff(0);
     setRangeM(0);
     setCalledShot('random');
     setExtraDmgDiff(0);
-    setAimSec(0);
-    setBraced(false);
+    setAimSec(liveTurnMods?.aimSeconds || 0);
+    setBraced(Boolean(liveTurnMods?.braced));
     setLaserSight(false);
     setHipfire(false);
     setOffHand(false);
@@ -225,9 +305,12 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     setExtraDiffMod(0);
     setExtraSkillMod(0);
     setLastResult(null);
-  }, [request]);
+    if (liveTurnMods && (liveTurnMods.actionsTaken > 0 || liveTurnMods.defenseAttackPenalty > 0 || liveTurnMods.aimSeconds > 0)) {
+      setApplyCombatMods(true);
+    }
+  }, [request, liveTurnMods]);
 
-  // Compute exact CORPS p. 48 limb impairment using shared engine (direct + adjacent half-spillover + whole-body + lost HLT)
+  // Compute exact CORPS p. 48 limb impairment using shared engine
   const limbImpairmentInfo = useMemo(() => {
     if (limbMode === 'none') {
       return { penalty: 0, note: 'Wounds ignored (0)' };
@@ -236,7 +319,6 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     const getImp = (k: keyof typeof locs): number => {
       const row = (derived.hitLocRows || []).find((r) => r.key === k);
       if (row) {
-        // Use ownEffImp (including turnShock) from computed row so 1-turn shock applies accurately
         const lethalPart = Math.max(0, row.imp - row.nl);
         return row.turnShock > 0 ? Math.min(10, Math.max(row.imp, lethalPart + row.turnShock)) : row.imp;
       }
@@ -264,25 +346,93 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     };
   }, [character.hitLocs, derived.hitLocRows, derived.effectiveAttrs.HLT, derived.currentHlt, limbMode]);
 
-  const combatMultiPen =
-    applyCombatMods && activeCombatant
-      ? computeMultiActionDiffPenalty(activeCombatant.actionsTakenThisTurn || 0)
-      : 0;
-  const combatDefAtkPen =
-    applyCombatMods && activeCombatant
-      ? computeCombatantDefenses(activeCombatant).attackPenaltyFromDefense
-      : 0;
+  const hasLiveOrTrackerCombatMods = Boolean(
+    activeCombatant ||
+      (liveTurnMods &&
+        (liveTurnMods.actionsTaken > 0 ||
+          liveTurnMods.defenseAttackPenalty > 0 ||
+          liveTurnMods.aimSeconds > 0))
+  );
+
+  const combatMultiPen = applyCombatMods
+    ? Math.max(
+        activeCombatant ? computeMultiActionDiffPenalty(activeCombatant.actionsTakenThisTurn || 0) : 0,
+        liveTurnMods ? computeMultiActionDiffPenalty(liveTurnMods.actionsTaken || 0) : 0
+      )
+    : 0;
+  const combatDefAtkPen = applyCombatMods
+    ? Math.max(
+        activeCombatant ? computeCombatantDefenses(activeCombatant).attackPenaltyFromDefense : 0,
+        liveTurnMods ? liveTurnMods.defenseAttackPenalty || 0 : 0
+      )
+    : 0;
   const combatAimBonus =
-    applyCombatMods && activeCombatant
-      ? computeAimBonus(activeCombatant.aimSeconds || 0, weaponRm, { braced })
+    applyCombatMods && !isMelee
+      ? Math.max(
+          activeCombatant ? computeAimBonus(activeCombatant.aimSeconds || 0, weaponRm, { braced }) : 0,
+          liveTurnMods ? computeAimBonus(liveTurnMods.aimSeconds || 0, weaponRm, { braced: liveTurnMods.braced || braced }) : 0
+        )
       : 0;
 
-  // Compute Tactical Ranged / Called Shot / Aim / Off-Hand modifiers (CORPS Basic pp. 38, 61–65; Exp p. 12)
+  // Compute Tactical Ranged OR Melee modifiers (CORPS Basic pp. 38, 56–65; Exp pp. 10–12)
   const tacticalBreakdown = useMemo(() => {
     let diffDelta = 0;
+    let meleeBonusDv = 0;
+    let owSelfNl = 0;
+    let effectiveDmgClass: QuickCheckDamageClass = damageClass;
+    let maneuverDealsNoDmg = false;
+    let throwFallDv: number | null = null;
     const notes: string[] = [];
 
-    // 1. Ranged distance + Range Mod (only when ranged weapon & rangeM > 0)
+    // 1. Melee Maneuvers & Weapon Length (Basic pp. 56–59)
+    if (isWeapon && isMelee) {
+      if (meleeManeuver === 'lethal_blow') {
+        diffDelta += 2;
+        if (isUnarmed) {
+          effectiveDmgClass = damageClass === 'L' ? 'L' : 'C';
+          owSelfNl = derived.attrApt.STR;
+          notes.push(`Lethal Blow +2D (${effectiveDmgClass}, Ow! ${owSelfNl} NL self)`);
+        } else {
+          meleeBonusDv += 1;
+          effectiveDmgClass = 'L';
+          notes.push('Lethal Blow +2D (+1 DV)');
+        }
+      } else if (meleeManeuver === 'grab') {
+        maneuverDealsNoDmg = true;
+        notes.push('Grab (holds target)');
+      } else if (meleeManeuver === 'throw') {
+        diffDelta += 1;
+        effectiveDmgClass = 'C';
+        const throwDist = Math.max(1, derived.attrApt.STR);
+        throwFallDv = Math.max(1, Math.ceil(Math.sqrt(throwDist)));
+        notes.push(`Throw +1D (${throwDist}m → ${throwFallDv}C Fall DV)`);
+      } else if (meleeManeuver === 'pin') {
+        diffDelta += 2;
+        maneuverDealsNoDmg = true;
+        notes.push('Pin +2D (immobilizes grabbed target)');
+      } else if (meleeManeuver === 'feint') {
+        maneuverDealsNoDmg = true;
+        notes.push('Feint (margin reduces next attack Diff)');
+      } else if (meleeManeuver === 'moving_attack') {
+        const movePen = meleeMoveMs > 0 ? Math.ceil(Math.sqrt(meleeMoveMs)) : 0;
+        const moveDv = Math.floor(Math.max(0, meleeMoveMs) / 3);
+        diffDelta += movePen;
+        meleeBonusDv += moveDv;
+        notes.push(`Moving Atk ${meleeMoveMs}m/s (+${movePen}D, +${moveDv} DV)`);
+      }
+
+      if (weaponLenDiff !== 0) {
+        // Basic p. 58: Longer reach reduces defender's base defense (-lenDiff to Diff); shorter/crowded increases Diff
+        diffDelta -= weaponLenDiff;
+        notes.push(
+          weaponLenDiff > 0
+            ? `Reach Advantage +${weaponLenDiff} (−${weaponLenDiff}D)`
+            : `Shorter/Crowded ${weaponLenDiff} (+${Math.abs(weaponLenDiff)}D)`
+        );
+      }
+    }
+
+    // 2. Ranged distance + Range Mod
     let rangeBand = 0;
     let dvDrop = 0;
     const effRm = weaponRm + (braced ? 1 : 0);
@@ -292,17 +442,14 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       const effMaxBand = Math.max(1, effRm + 8);
       const extraBeyond = rangeBand > effMaxBand ? rangeBand - effMaxBand : 0;
       const netRangeDiff = Math.max(0, baseRangeDiff - effRm) + extraBeyond;
-      // Since default baseDifficulty for ranged starts at 2 (0m), replace the 2m baseline cleanly:
-      const rangeDiffOffset = netRangeDiff - 2;
-      diffDelta += rangeDiffOffset;
+      diffDelta += netRangeDiff - 2;
       dvDrop = Math.floor(rangeBand / 6);
       notes.push(`Range ${rangeM}m (Band ${rangeBand}, RM ${effRm}${extraBeyond > 0 ? `, +${extraBeyond} past eff` : ''})`);
     } else if (isWeapon && !isMelee && braced && rangeM === 0) {
-      // Point-blank braced still grants RM bonus via Setting cap
       notes.push(`Braced (RM ${effRm})`);
     }
 
-    // 2. Called Shot + Extra Damage (CORPS Basic p. 62 & Expansion p. 12)
+    // 3. Called Shot + Extra Damage (CORPS Basic p. 62 & Expansion p. 12)
     const calledMod = getCorpsCalledShotMod(calledShot);
     if (calledMod > 0) {
       diffDelta += calledMod;
@@ -315,21 +462,22 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       notes.push(`Extra Dmg +${clampedExtraDmg}D (+${clampedExtraDmg} DV max)`);
     }
 
-    // 3. Laser Sight + Hipfire / One-Handed Longarm (CORPS Basic p. 65)
-    const laserNegatesHipfire = laserSight && hipfire;
-    if (hipfire && !laserNegatesHipfire) {
-      diffDelta += 3;
-      notes.push('Hipfire/1H Longarm +3');
-    } else if (laserNegatesHipfire) {
-      notes.push('Laser negates Hipfire (0 Diff, −1 Init)');
-    }
-
-    // 4. Setting / Bracing + Laser Sight Aim Bonus (CORPS Basic p. 65)
-    const effAimSec = aimSec + (laserSight && !laserNegatesHipfire ? 1 : 0);
-    const localAimBonus = computeAimBonus(effAimSec, weaponRm, { braced });
-    const combinedAimBonus = Math.max(combatAimBonus, localAimBonus);
-    if (localAimBonus > 0) {
-      notes.push(`Set/Aim ${effAimSec}s −${localAimBonus}`);
+    // 4. Ranged Laser Sight + Hipfire + Aim (CORPS Basic p. 65)
+    let combinedAimBonus = 0;
+    if (isWeapon && !isMelee) {
+      const laserNegatesHipfire = laserSight && hipfire;
+      if (hipfire && !laserNegatesHipfire) {
+        diffDelta += 3;
+        notes.push('Hipfire/1H Longarm +3');
+      } else if (laserNegatesHipfire) {
+        notes.push('Laser negates Hipfire (0 Diff, −1 Init)');
+      }
+      const effAimSec = aimSec + (laserSight && !laserNegatesHipfire ? 1 : 0);
+      const localAimBonus = computeAimBonus(effAimSec, weaponRm, { braced });
+      combinedAimBonus = Math.max(combatAimBonus, localAimBonus);
+      if (localAimBonus > 0) {
+        notes.push(`Set/Aim ${effAimSec}s −${localAimBonus}`);
+      }
     }
 
     // 5. Off-Hand (CORPS Basic p. 65, negated by Ambidexterity)
@@ -355,11 +503,22 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       clampedExtraDmg,
       rangeBand,
       dvDrop,
+      meleeBonusDv,
+      owSelfNl,
+      effectiveDmgClass,
+      maneuverDealsNoDmg,
+      throwFallDv,
       notes,
     };
   }, [
     isWeapon,
     isMelee,
+    isUnarmed,
+    meleeManeuver,
+    meleeMoveMs,
+    weaponLenDiff,
+    damageClass,
+    derived.attrApt.STR,
     rangeM,
     weaponRm,
     braced,
@@ -381,7 +540,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
         label: request.label,
         baseSkill: request.baseLevel,
         difficulty: baseDifficulty,
-        isAttack: isWeapon,
+        isAttack: isWeapon && !tacticalBreakdown.maneuverDealsNoDmg,
         isUntrainedAptitude: isUntrained,
         riskRollForSolidHit: riskRoll,
         pointBlank,
@@ -404,6 +563,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       request.baseLevel,
       baseDifficulty,
       isWeapon,
+      tacticalBreakdown.maneuverDealsNoDmg,
       isUntrained,
       riskRoll,
       pointBlank,
@@ -425,12 +585,24 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     ]
   );
 
-  // Compute live DV tier preview (Full / Half / Graze) adjusted for Range DV dropoff + Extra Damage
+  // Live L / C / N DV tier preview (Full / Half / Graze)
   const dvPreview = useMemo(() => {
-    if (!isWeapon || !request.weaponDv) return null;
+    if (!isWeapon || tacticalBreakdown.maneuverDealsNoDmg) return null;
+    if (tacticalBreakdown.throwFallDv !== null) {
+      const full = tacticalBreakdown.throwFallDv;
+      return {
+        baseNum: full,
+        atRange: full,
+        fullWithExtra: full,
+        half: Math.ceil(full / 2),
+        graze: 1,
+        dmgClass: 'C' as QuickCheckDamageClass,
+      };
+    }
+    if (!request.weaponDv) return null;
     const baseNum = parseBaseDvFromSummary(request.weaponDv);
     if (baseNum <= 0) return null;
-    const atRange = Math.max(0, baseNum - tacticalBreakdown.dvDrop);
+    const atRange = Math.max(0, baseNum - tacticalBreakdown.dvDrop + tacticalBreakdown.meleeBonusDv);
     const fullWithExtra = atRange + tacticalBreakdown.clampedExtraDmg;
     return {
       baseNum,
@@ -438,15 +610,25 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       fullWithExtra,
       half: Math.ceil(atRange / 2),
       graze: atRange > 0 ? 1 : 0,
+      dmgClass: tacticalBreakdown.effectiveDmgClass,
     };
-  }, [isWeapon, request.weaponDv, tacticalBreakdown.dvDrop, tacticalBreakdown.clampedExtraDmg]);
+  }, [
+    isWeapon,
+    tacticalBreakdown.maneuverDealsNoDmg,
+    tacticalBreakdown.throwFallDv,
+    tacticalBreakdown.dvDrop,
+    tacticalBreakdown.meleeBonusDv,
+    tacticalBreakdown.clampedExtraDmg,
+    tacticalBreakdown.effectiveDmgClass,
+    request.weaponDv,
+  ]);
 
   const runRoll = () => {
     const res = evaluateCorpsCheck({
       label: request.label,
       baseSkill: request.baseLevel,
       difficulty: baseDifficulty,
-      isAttack: isWeapon,
+      isAttack: isWeapon && !tacticalBreakdown.maneuverDealsNoDmg,
       isUntrainedAptitude: isUntrained,
       riskRollForSolidHit: riskRoll,
       pointBlank,
@@ -463,6 +645,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
       miscDiffMod: extraDiffMod + tacticalBreakdown.diffDelta,
     });
     setLastResult(res);
+    onActionRolled?.();
     return res;
   };
 
@@ -483,7 +666,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
     setPosting(true);
     try {
       const wpnNote = dvPreview
-        ? ` | DV ${dvPreview.atRange}${tacticalBreakdown.clampedExtraDmg > 0 ? ` (+${tacticalBreakdown.clampedExtraDmg} Called)` : ''}`
+        ? ` | DV ${formatDamageTierLine(dvPreview.fullWithExtra, dvPreview.dmgClass)}`
         : request.weaponDv
           ? ` | DV ${request.weaponDv}`
           : '';
@@ -517,19 +700,29 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
           : `≤ ${preview.targetRoll}`;
 
   return (
-    <div className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-4 sm:right-4 z-[85] w-full sm:w-[460px] max-h-[88dvh] flex flex-col border-t-2 sm:border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl rounded-t-xl sm:rounded-none text-xs">
+    <div className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-4 sm:right-4 z-[85] w-full sm:w-[465px] max-h-[88dvh] flex flex-col border-t-2 sm:border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl rounded-t-xl sm:rounded-none text-xs">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--accent)] text-[var(--accent-fg)] shrink-0 rounded-t-lg sm:rounded-none">
         <div className="flex items-center gap-2 min-w-0">
           {isWeapon ? (
-            <Crosshair className="w-4 h-4 shrink-0" />
+            isMelee ? (
+              <Swords className="w-4 h-4 shrink-0" />
+            ) : (
+              <Crosshair className="w-4 h-4 shrink-0" />
+            )
           ) : (
             <Dices className="w-4 h-4 shrink-0" />
           )}
           <div className="min-w-0">
             <div className="font-bold text-sm leading-tight truncate">{request.label}</div>
             <div className="text-[10px] opacity-85 truncate">
-              {isUntrained ? 'Untrained Aptitude (p. 37 · 10 fails)' : isWeapon ? (isMelee ? 'Melee Attack Check' : `Ranged Attack · RM ${weaponRm}`) : 'CORPS 1d10 Skill / Stat Check'}
+              {isUntrained
+                ? 'Untrained Aptitude (p. 37 · 10 fails)'
+                : isWeapon
+                  ? isMelee
+                    ? `Melee · ${tacticalBreakdown.effectiveDmgClass === 'C' ? 'Combination (C)' : tacticalBreakdown.effectiveDmgClass === 'N' ? 'Non-Lethal (N)' : 'Lethal (L)'}`
+                    : `Ranged · RM ${weaponRm} · ${tacticalBreakdown.effectiveDmgClass}`
+                  : 'CORPS 1d10 Skill / Stat Check'}
             </div>
           </div>
         </div>
@@ -582,7 +775,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
         <div className="grid grid-cols-3 gap-2">
           <div className="space-y-1">
             <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] text-center">
-              Base Diff
+              {isMelee && isWeapon ? 'Target Def' : 'Base Diff'}
             </div>
             <div className="flex items-stretch border border-[var(--border-line)] bg-[var(--bg-well)]">
               <button
@@ -774,7 +967,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
                 Nat. Debility +4D
               </button>
             )}
-            {activeCombatant && (
+            {hasLiveOrTrackerCombatMods && (
               <button
                 type="button"
                 onClick={() => setApplyCombatMods((v) => !v)}
@@ -784,7 +977,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
                     : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]'
                 }`}
               >
-                Combat{combatMultiPen > 0 ? ` +${combatMultiPen}D` : ''}
+                Turn{combatMultiPen > 0 ? ` +${combatMultiPen}D` : ''}
                 {combatDefAtkPen > 0 ? ` −${combatDefAtkPen}Sk` : ''}
                 {combatAimBonus > 0 ? ` −${combatAimBonus}Aim` : ''}
               </button>
@@ -801,7 +994,11 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
           >
             <span className="inline-flex items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>Tactical Combat Mods (Range, Called Shot, Aim)</span>
+              <span>
+                {isWeapon && isMelee
+                  ? 'Melee Maneuvers, Reach & Damage Class'
+                  : 'Tactical Combat Mods (Range, Called Shot, Aim)'}
+              </span>
             </span>
             <span className="font-mono-num text-[10px] text-[var(--accent)]">
               {tacticalBreakdown.diffDelta !== 0 || tacticalBreakdown.combinedAimBonus > 0
@@ -813,8 +1010,116 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
           </button>
 
           {tacticalOpen && (
-            <div className="p-2.5 pt-1 border-t border-[var(--border-line)] space-y-2.5">
-              {/* Ranged Distance Presets */}
+            <div className="p-2.5 pt-2 border-t border-[var(--border-line)] space-y-2.5">
+              {/* Damage Class Selector (L / C / N) for all weapon/unarmed attacks */}
+              {isWeapon && !tacticalBreakdown.maneuverDealsNoDmg && (
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                    Attack Damage Class (CORPS p. 45)
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'L', label: 'Lethal (L)' },
+                        { id: 'C', label: 'Comb (C · ½L/½N)' },
+                        { id: 'N', label: 'Non-Lethal (N)' },
+                      ] as const
+                    ).map((dc) => (
+                      <button
+                        key={dc.id}
+                        type="button"
+                        onClick={() => setDamageClass(dc.id)}
+                        className={`min-h-[34px] px-1.5 text-[10.5px] font-bold border cursor-pointer ${
+                          tacticalBreakdown.effectiveDmgClass === dc.id
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                        }`}
+                      >
+                        {dc.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* MELEE MANEUVERS, REACH & MOVING ATTACK */}
+              {isWeapon && isMelee && (
+                <div className="space-y-2">
+                  <div className="text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                    Melee Maneuver (CORPS Basic pp. 56–59)
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {MELEE_MANEUVERS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMeleeManeuver(m.id)}
+                        className={`min-h-[36px] px-1.5 text-[10.5px] font-bold border cursor-pointer ${
+                          meleeManeuver === m.id
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                        }`}
+                        title={m.note}
+                      >
+                        {m.short}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">
+                    {MELEE_MANEUVERS.find((m) => m.id === meleeManeuver)?.note}
+                  </div>
+
+                  {meleeManeuver === 'moving_attack' && (
+                    <div className="flex items-center justify-between gap-2 p-2 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                      <span className="text-[11px] font-semibold">Move Speed (m/s)</span>
+                      <div className="flex items-center gap-1">
+                        {[2, 3, 6, 9].map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => setMeleeMoveMs(v)}
+                            className={`min-h-[32px] px-2 text-[11px] font-mono-num font-bold border cursor-pointer ${
+                              meleeMoveMs === v
+                                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'border-[var(--border-line)] bg-[var(--bg-well)]'
+                            }`}
+                          >
+                            {v}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Weapon Length Differential (Basic p. 58) */}
+                  <div className="flex items-center justify-between gap-2 p-2 border border-[var(--border-line)] bg-[var(--bg-surface)]">
+                    <span className="text-[11px] font-semibold">
+                      Weapon Reach Diff (p. 58)
+                    </span>
+                    <div className="flex items-center gap-1 font-mono-num">
+                      <button
+                        type="button"
+                        onClick={() => setWeaponLenDiff((v) => Math.max(-4, v - 1))}
+                        className="min-h-[32px] w-8 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="w-10 text-center font-bold">
+                        {weaponLenDiff > 0 ? `+${weaponLenDiff}` : weaponLenDiff}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWeaponLenDiff((v) => Math.min(4, v + 1))}
+                        className="min-h-[32px] w-8 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-well)] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* RANGED DISTANCE PRESETS */}
               {isWeapon && !isMelee && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--ink-muted)]">
@@ -843,7 +1148,7 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
               )}
 
               {/* Called Shot & Extra Damage */}
-              {isWeapon && (
+              {isWeapon && !tacticalBreakdown.maneuverDealsNoDmg && (
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
                     <span className="text-[10px] uppercase font-semibold text-[var(--ink-muted)] flex items-center gap-1">
@@ -971,25 +1276,27 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
                 >
                   Out of Combat −2D
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setPointBlank((v) => !v)}
-                  className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
-                    pointBlank
-                      ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
-                  }`}
-                  title="CORPS p. 40: Ignores wound penalties; any roll except 10 succeeds"
-                >
-                  Point Blank (1–9)
-                </button>
+                {!isMelee && (
+                  <button
+                    type="button"
+                    onClick={() => setPointBlank((v) => !v)}
+                    className={`min-h-[36px] px-2.5 text-[11px] font-semibold border cursor-pointer ${
+                      pointBlank
+                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                        : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                    }`}
+                    title="CORPS p. 40: Ignores wound penalties; any roll except 10 succeeds"
+                  >
+                    Point Blank (1–9)
+                  </button>
+                )}
               </div>
             </div>
           )}
         </div>
 
         {/* Risk Solid Hit Prompt (CORPS p. 40) when marginal Auto-Success */}
-        {isWeapon && !isUntrained && !pointBlank && (preview.canRiskSolidHit || riskRoll) && (
+        {isWeapon && !tacticalBreakdown.maneuverDealsNoDmg && !isUntrained && !pointBlank && (preview.canRiskSolidHit || riskRoll) && (
           <button
             type="button"
             onClick={() => setRiskRoll((v) => !v)}
@@ -1007,35 +1314,42 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
           </button>
         )}
 
-        {/* Weapon DV & Ammo Preview Strip */}
+        {/* Weapon DV & Damage Class (L/C/N) Preview Strip */}
         {(dvPreview || request.weaponDv) && (
-          <div className="px-2.5 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-[11px] flex flex-wrap items-center justify-between gap-2">
-            {dvPreview ? (
-              <div className="flex flex-wrap items-center gap-2">
+          <div className="px-2.5 py-2 border border-[var(--border-line)] bg-[var(--bg-well)] font-mono-num text-[11px] space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {dvPreview ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>
+                    Full: <strong className="text-[var(--ink-main)]">{formatDamageTierLine(dvPreview.fullWithExtra, dvPreview.dmgClass)}</strong>
+                  </span>
+                  <span className="text-[var(--ink-muted)]">·</span>
+                  <span>
+                    ½: <strong className="text-[var(--ink-main)]">{dvPreview.half}{dvPreview.dmgClass}</strong>
+                  </span>
+                  <span className="text-[var(--ink-muted)]">·</span>
+                  <span>
+                    Grz: <strong className="text-[var(--ink-main)]">{dvPreview.graze}{dvPreview.dmgClass}</strong>
+                  </span>
+                </div>
+              ) : (
                 <span>
-                  Full: <strong className="text-[var(--ink-main)]">{dvPreview.fullWithExtra}</strong>
+                  DV: <strong className="text-[var(--ink-main)]">{request.weaponDv}</strong>
                 </span>
-                <span className="text-[var(--ink-muted)]">·</span>
+              )}
+              {typeof ammoMax === 'number' && ammoMax > 0 && (
                 <span>
-                  ½ Hit: <strong className="text-[var(--ink-main)]">{dvPreview.half}</strong>
+                  Ammo:{' '}
+                  <strong className={ammoCur === 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}>
+                    {ammoCur ?? 0}/{ammoMax}
+                  </strong>
                 </span>
-                <span className="text-[var(--ink-muted)]">·</span>
-                <span>
-                  Graze: <strong className="text-[var(--ink-main)]">{dvPreview.graze}</strong>
-                </span>
+              )}
+            </div>
+            {tacticalBreakdown.owSelfNl > 0 && (
+              <div className="text-[10px] text-amber-700 dark:text-amber-300">
+                Ow! Self-Damage (p. 58): {tacticalBreakdown.owSelfNl} NL to striking limb unless gloved/armored
               </div>
-            ) : (
-              <span>
-                DV: <strong className="text-[var(--ink-main)]">{request.weaponDv}</strong>
-              </span>
-            )}
-            {typeof ammoMax === 'number' && ammoMax > 0 && (
-              <span>
-                Ammo:{' '}
-                <strong className={ammoCur === 0 ? 'text-[var(--danger)]' : 'text-[var(--ink-main)]'}>
-                  {ammoCur ?? 0}/{ammoMax}
-                </strong>
-              </span>
             )}
           </div>
         )}
@@ -1086,6 +1400,8 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
               setRiskRoll(false);
               setPointBlank(false);
               setRangeM(0);
+              setMeleeManeuver('normal_strike');
+              setWeaponLenDiff(0);
               setLastResult(null);
             }}
             className="min-h-[44px] w-11 inline-flex items-center justify-center border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
@@ -1123,12 +1439,12 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
             </div>
             {dvPreview && lastResult.damageTier && lastResult.damageTier !== 'miss' && (
               <div className="text-[11px] font-bold">
-                Dealt Tier:{' '}
+                Dealt:{' '}
                 {lastResult.damageTier === 'full'
-                  ? `FULL DV ${dvPreview.fullWithExtra}`
+                  ? `FULL ${formatDamageTierLine(dvPreview.fullWithExtra, dvPreview.dmgClass)}`
                   : lastResult.damageTier === 'half'
-                    ? `HALF DV ${dvPreview.half} (ceil ½ after AV)`
-                    : `GRAZE (${dvPreview.graze} dmg if armor penetrated)`}
+                    ? `HALF ${formatDamageTierLine(dvPreview.half, dvPreview.dmgClass)} (ceil ½ after AV)`
+                    : `GRAZE (${dvPreview.graze}${dvPreview.dmgClass} if armor penetrated)`}
               </div>
             )}
             <div className="text-[10px] opacity-85 leading-snug">
