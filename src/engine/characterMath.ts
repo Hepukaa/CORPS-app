@@ -1855,6 +1855,8 @@ export interface PartyCarryAdjustment {
   extraMassKg?: number;
   /** Own equipment item IDs currently being carried by a teammate (subtracted from owner's carried mass) */
   excludedItemIds?: string[];
+  /** Character's monthly share of Shared Party Stash upkeep deducted automatically from CORPS Monthly Income */
+  extraMonthlyUpkeepCr?: number;
 }
 
 export interface CharJournalEntry {
@@ -2774,6 +2776,7 @@ export interface CharDerived {
   totalMissedLoanPayments: number;
   loanSpBonus: number;
   totalMonthlyUpkeepCr: number;
+  sharedPartyUpkeepCr: number;
   inTheBankCr: number;
   monthlyIncomeCr: number;
   materialGoodsCr: number;
@@ -3307,10 +3310,16 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const companionUpkeepCr = (ch.companions || [])
     .filter((c) => c.chargeMonthlyTo === 'income')
     .reduce((s, c) => s + Math.max(0, Number(c.monthlyUpkeepCr) || 0), 0);
+  const sharedPartyUpkeepCr = Math.max(
+    0,
+    Math.round(Number(carryAdjust?.extraMonthlyUpkeepCr) || 0)
+  );
   const totalMonthlyUpkeepCr = Math.round(
     equip
       .filter((it) => it.chargeMonthlyTo === 'income')
-      .reduce((s, it) => s + Math.max(0, Number(it.monthlyCostCr) || 0), 0) + companionUpkeepCr
+      .reduce((s, it) => s + Math.max(0, Number(it.monthlyCostCr) || 0), 0) +
+      companionUpkeepCr +
+      sharedPartyUpkeepCr
   );
 
   // Carrying Capacity (CORPS p. 5: STR^2 base, incorporating STR_lift sub-attribute mods)
@@ -3954,6 +3963,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     totalMissedLoanPayments,
     loanSpBonus,
     totalMonthlyUpkeepCr,
+    sharedPartyUpkeepCr,
     inTheBankCr,
     monthlyIncomeCr,
     materialGoodsCr,

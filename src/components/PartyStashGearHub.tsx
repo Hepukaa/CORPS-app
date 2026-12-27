@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -14,6 +15,7 @@ import {
   Split,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import {
   CharEquipmentItem,
@@ -53,11 +55,14 @@ import {
 } from '../lib/storage';
 import {
   ActiveSheetOverlay,
+  PartyMonthlyShareEntry,
   UnifiedMemberBalance,
   UnifiedPartyGearRow,
   buildStashPayloadFromUnifiedGear,
   extractUnifiedPartyMemberGear,
   findLinkedSplitPurchase,
+  getPartyMonthlyUpkeepSummary,
+  getStashItemTotalMonthlyCr,
   getUnifiedPartyMemberBalances,
   parsePartySharedMeta,
   parsePartyStashEquipStats,
@@ -169,6 +174,7 @@ const InlineStashSplitPanel: React.FC<{
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onLogActivity?: (kind: 'stash' | 'purchase' | 'carry', summary: string, detail?: string) => void;
+  onClose: () => void;
   onNotify: (msg: string) => void;
 }> = ({
   user,
@@ -182,6 +188,7 @@ const InlineStashSplitPanel: React.FC<{
   onApplyJournalEntry,
   onApplySpaceTimeWalletTx,
   onLogActivity,
+  onClose,
   onNotify,
 }) => {
   const defaultTotal = Math.max(
@@ -515,13 +522,38 @@ const InlineStashSplitPanel: React.FC<{
           {user && linkedSplit && (linkedSplit.createdByUid === user.uid || partyMeta.ownerId === user.uid) && (
             <button
               type="button"
-              onClick={() => void deletePartySplitPurchase(partyMeta.id, linkedSplit.id)}
-              title="Remove split bill"
-              className="px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer whitespace-nowrap"
+              disabled={busyKey === 'clear_bill'}
+              onClick={async () => {
+                setBusyKey('clear_bill');
+                try {
+                  await deletePartySplitPurchase(partyMeta.id, linkedSplit.id);
+                  await updatePartyStashItem(partyMeta.id, stashItem.id, {
+                    itemJson: withPartySharedMeta(stashItem.itemJson, {
+                      splitPurchaseId: '',
+                    }),
+                  });
+                  onNotify(`Cleared split bill for "${stashItem.name}".`);
+                  onClose();
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : 'Could not clear split bill.');
+                } finally {
+                  setBusyKey(null);
+                }
+              }}
+              title="Remove split bill and collapse"
+              className="px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer whitespace-nowrap disabled:opacity-40"
             >
               Clear Bill
             </button>
           )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Collapse split panel"
+            className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
@@ -748,6 +780,742 @@ const InlineStashSplitPanel: React.FC<{
   );
 };
 
+/** Inline Monthly Maintenance / Rent Split & Billing Cycle panel attached to any Party Stash item */
+const InlineStashMonthlyUpkeepPanel: React.FC<{
+  user: User | null;
+  partyMeta: PartyCollection;
+  stashItem: PartyStashItem;
+  memberBalances: UnifiedMemberBalance[];
+  activeCharRecordId: string | null;
+  activeSpaceTimeRecordId?: string | null;
+  onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
+  onLogActivity?: (kind: 'stash' | 'purchase' | 'carry', summary: string, detail?: string) => void;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}> = ({
+  user,
+  partyMeta,
+  stashItem,
+  memberBalances,
+  activeCharRecordId,
+  activeSpaceTimeRecordId,
+  onApplyJournalEntry,
+  onApplySpaceTimeWalletTx,
+  onLogActivity,
+  onClose,
+  onNotify,
+}) => {
+  const meta = useMemo(() => parsePartySharedMeta(stashItem), [stashItem]);
+  const stats = useMemo(() => parsePartyStashEquipStats(stashItem), [stashItem]);
+  const qty = Math.max(1, Math.round(Number(stashItem.qty) || 1));
+  const unitMonthlyCr = Math.max(0, Math.round(Number(meta.monthlyCr ?? stats.monthlyCr) || 0));
+  const totalMonthlyCr = unitMonthlyCr * qty;
+  const cycle = meta.monthlyCycle || 1;
+  const shares = meta.monthlyShares || [];
+
+  const [monthlyInput, setMonthlyInput] = useState(String(unitMonthlyCr));
+  const [draftAmounts, setDraftAmounts] = useState<Record<string, string>>({});
+  const [draftSources, setDraftSources] = useState<Record<string, SplitFundingSource>>({});
+  const [editingIncomeKey, setEditingIncomeKey] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMonthlyInput(String(unitMonthlyCr));
+  }, [unitMonthlyCr]);
+
+  const allocatedCr = shares.reduce((s, sh) => s + Math.max(0, Math.round(sh.amountCr || 0)), 0);
+  const incomeAutoCr = shares
+    .filter((sh) => sh.source === 'income')
+    .reduce((s, sh) => s + Math.max(0, Math.round(sh.amountCr || 0)), 0);
+  const manualPaidCr = shares
+    .filter((sh) => sh.source !== 'income' && (sh.paidCycle || 0) >= cycle)
+    .reduce((s, sh) => s + Math.max(0, Math.round(sh.amountCr || 0)), 0);
+  const manualDueCr = shares
+    .filter((sh) => sh.source !== 'income' && (sh.paidCycle || 0) < cycle)
+    .reduce((s, sh) => s + Math.max(0, Math.round(sh.amountCr || 0)), 0);
+  const unallocatedCr = totalMonthlyCr - allocatedCr;
+  const hasManualShares = shares.some((sh) => sh.source !== 'income' && sh.amountCr > 0);
+
+  const getShareFor = (key: string) => shares.find((s) => s.charId === key) || null;
+
+  const getDraftAmount = (key: string): string => {
+    if (draftAmounts[key] !== undefined) return draftAmounts[key];
+    const ex = getShareFor(key);
+    return ex ? String(ex.amountCr) : '';
+  };
+
+  const getDraftSource = (mem: UnifiedMemberBalance): SplitFundingSource => {
+    const key = mem.snap.id;
+    if (draftSources[key]) return draftSources[key];
+    const ex = getShareFor(key);
+    if (ex) return ex.source;
+    return mem.system === 'spacetime' ? 'st_wallet' : 'income';
+  };
+
+  const persistMonthlyPatch = async (
+    nextUnitMonthlyCr: number,
+    nextShares: PartyMonthlyShareEntry[],
+    nextCycle = cycle,
+    ensureShared = true
+  ) => {
+    const nextJson = withPartySharedMeta(stashItem.itemJson, {
+      sharedAcrossParty: ensureShared ? true : meta.sharedAcrossParty,
+      monthlyCr: nextUnitMonthlyCr,
+      monthlyCycle: nextCycle,
+      monthlyShares: nextShares.length > 0 ? nextShares : undefined,
+    });
+    await updatePartyStashItem(partyMeta.id, stashItem.id, { itemJson: nextJson });
+  };
+
+  const handleSaveMonthlyRate = async () => {
+    if (!user) return;
+    const cleanUnit = Math.max(0, Math.round(Number(monthlyInput) || 0));
+    setBusyKey('save_rate');
+    try {
+      await persistMonthlyPatch(cleanUnit, cleanUnit > 0 ? shares : [], cycle, true);
+      onNotify(
+        cleanUnit > 0
+          ? `Set monthly upkeep on "${stashItem.name}" to ${(cleanUnit * qty).toLocaleString()} Cr/mo.`
+          : `Cleared monthly upkeep on "${stashItem.name}".`
+      );
+      if (cleanUnit === 0) onClose();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update monthly upkeep.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSplitUpkeepEqually = async () => {
+    if (!user || memberBalances.length === 0) {
+      onNotify('Link at least one party member before splitting monthly upkeep.');
+      return;
+    }
+    const cleanUnit = Math.max(0, Math.round(Number(monthlyInput) || unitMonthlyCr));
+    const total = cleanUnit * qty;
+    if (total <= 0) {
+      onNotify('Enter a monthly upkeep greater than 0 Cr/mo first.');
+      return;
+    }
+    const count = memberBalances.length;
+    const base = Math.floor(total / count);
+    let remainder = total - base * count;
+
+    const nextShares: PartyMonthlyShareEntry[] = memberBalances.map((mem) => {
+      const existing = getShareFor(mem.snap.id);
+      const amt = base + (remainder > 0 ? 1 : 0);
+      if (remainder > 0) remainder -= 1;
+      const src: SplitFundingSource =
+        existing?.source || (mem.system === 'spacetime' ? 'st_wallet' : 'income');
+      return {
+        uid: mem.snap.ownerId,
+        charId: mem.snap.id,
+        charName: mem.snap.name,
+        source: src,
+        amountCr: amt,
+        paidCycle: existing?.paidCycle,
+      };
+    });
+
+    setBusyKey('split_equal');
+    try {
+      await persistMonthlyPatch(cleanUnit, nextShares, cycle, true);
+      setDraftAmounts({});
+      setEditingIncomeKey(null);
+      onNotify(
+        `Split ${total.toLocaleString()} Cr/mo upkeep equally across ${count} members (CORPS Monthly Income auto-synced).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not split monthly upkeep.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleStartNewMonth = async () => {
+    if (!user) return;
+    setBusyKey('new_month');
+    try {
+      await persistMonthlyPatch(unitMonthlyCr, shares, cycle + 1, true);
+      onLogActivity?.(
+        'stash',
+        `Started Month #${cycle + 1} upkeep cycle for "${stashItem.name}" (${totalMonthlyCr.toLocaleString()} Cr/mo)`
+      );
+      onNotify(`Advanced "${stashItem.name}" to Month #${cycle + 1}. Manual shares are ready to pay again.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not start next month.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveMonthlyRow = async (
+    targetKey: string,
+    mem: UnifiedMemberBalance | null,
+    amountCr: number,
+    source: SplitFundingSource,
+    payCurrentMonthNow: boolean
+  ) => {
+    if (!user) {
+      onNotify('Sign in with Google first.');
+      return;
+    }
+    const cleanUnit = Math.max(0, Math.round(Number(monthlyInput) || unitMonthlyCr));
+    const cleanAmt = Math.max(0, Math.round(amountCr || 0));
+
+    if (payCurrentMonthNow && targetKey === '__party_pool__' && cleanAmt > 0) {
+      if (partyMeta.partyCreditsCr < cleanAmt) {
+        onNotify(`Party Credits Pool only has ${partyMeta.partyCreditsCr.toLocaleString()} Cr.`);
+        return;
+      }
+    }
+
+    const existing = getShareFor(targetKey);
+    let nextShares = shares.filter((s) => s.charId !== targetKey);
+    let nextEntry: PartyMonthlyShareEntry | null = null;
+
+    if (cleanAmt > 0) {
+      if (targetKey === '__party_pool__') {
+        nextEntry = {
+          uid: '__party_pool__',
+          charId: '__party_pool__',
+          charName: 'Party Credits Pool',
+          source: 'party_credits',
+          amountCr: cleanAmt,
+          paidCycle: payCurrentMonthNow ? cycle : existing?.paidCycle,
+        };
+      } else if (mem) {
+        const canPaySelf = payCurrentMonthNow && mem.snap.ownerId === user.uid && source !== 'income';
+        nextEntry = {
+          uid: mem.snap.ownerId,
+          charId: mem.snap.id,
+          charName: mem.snap.name,
+          source,
+          amountCr: cleanAmt,
+          paidCycle: source === 'income' ? undefined : canPaySelf ? cycle : existing?.paidCycle,
+        };
+      }
+      if (nextEntry) nextShares = [...nextShares, nextEntry];
+    }
+
+    const effectiveUnitMo =
+      cleanUnit > 0
+        ? cleanUnit
+        : Math.ceil(
+            nextShares.reduce((s, sh) => s + sh.amountCr, 0) / Math.max(1, qty)
+          );
+
+    setBusyKey(targetKey);
+    try {
+      if (payCurrentMonthNow && targetKey === '__party_pool__' && cleanAmt > 0) {
+        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - cleanAmt);
+      }
+
+      await persistMonthlyPatch(effectiveUnitMo, nextShares, cycle, true);
+
+      if (payCurrentMonthNow && targetKey === '__party_pool__' && cleanAmt > 0) {
+        onLogActivity?.(
+          'purchase',
+          `Party Credits Pool paid Month #${cycle} upkeep (${cleanAmt.toLocaleString()} Cr) for "${stashItem.name}"`
+        );
+        onNotify(`Paid Month #${cycle} upkeep (${cleanAmt.toLocaleString()} Cr) from Party Credits Pool.`);
+      } else if (
+        nextEntry &&
+        payCurrentMonthNow &&
+        nextEntry.source !== 'income' &&
+        mem &&
+        nextEntry.uid === user.uid
+      ) {
+        if (mem.system === 'spacetime') {
+          onApplySpaceTimeWalletTx?.(
+            makeStWalletSplitTx(
+              partyMeta.name,
+              `${stashItem.name} (Month #${cycle} Upkeep)`,
+              nextEntry.amountCr,
+              false
+            )
+          );
+        } else {
+          onApplyJournalEntry?.(
+            makeDeductionJournalEntry(
+              partyMeta.name,
+              `${stashItem.name} (Month #${cycle} Upkeep)`,
+              {
+                uid: nextEntry.uid,
+                charId: nextEntry.charId,
+                charName: nextEntry.charName,
+                source: nextEntry.source,
+                amountCr: nextEntry.amountCr,
+                applied: true,
+              },
+              false
+            )
+          );
+        }
+        onLogActivity?.(
+          'purchase',
+          `${mem.snap.name} paid Month #${cycle} upkeep (${nextEntry.amountCr.toLocaleString()} Cr) for "${stashItem.name}"`
+        );
+        onNotify(`Paid Month #${cycle} upkeep (${nextEntry.amountCr.toLocaleString()} Cr) for "${stashItem.name}".`);
+      } else if (cleanAmt === 0) {
+        onNotify(`Cleared monthly upkeep share on "${stashItem.name}".`);
+      } else if (source === 'income') {
+        onNotify(
+          `Set ${cleanAmt.toLocaleString()} Cr/mo auto-upkeep on ${mem?.snap.name || 'member'}'s CORPS Monthly Income.`
+        );
+      } else {
+        onNotify(`Saved ${cleanAmt.toLocaleString()} Cr/mo share on "${stashItem.name}".`);
+      }
+
+      setEditingIncomeKey(null);
+      setDraftAmounts((prev) => {
+        const n = { ...prev };
+        delete n[targetKey];
+        return n;
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save monthly share.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRefundMonthlyRow = async (
+    entry: PartyMonthlyShareEntry,
+    mem: UnifiedMemberBalance | null
+  ) => {
+    if (!user) return;
+    if (entry.charId === '__party_pool__') {
+      setBusyKey('__party_pool__');
+      try {
+        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + entry.amountCr);
+        const nextShares = shares.map((s) =>
+          s.charId === '__party_pool__' ? { ...s, paidCycle: Math.max(0, cycle - 1) } : s
+        );
+        await persistMonthlyPatch(unitMonthlyCr, nextShares, cycle, true);
+        onNotify(`Refunded Month #${cycle} (${entry.amountCr.toLocaleString()} Cr) to Party Credits Pool.`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Refund failed.');
+      } finally {
+        setBusyKey(null);
+      }
+      return;
+    }
+
+    if (entry.uid !== user.uid) return;
+    setBusyKey(entry.charId);
+    try {
+      const nextShares = shares.map((s) =>
+        s.charId === entry.charId ? { ...s, paidCycle: Math.max(0, cycle - 1) } : s
+      );
+      await persistMonthlyPatch(unitMonthlyCr, nextShares, cycle, true);
+      if (mem?.system === 'spacetime') {
+        onApplySpaceTimeWalletTx?.(
+          makeStWalletSplitTx(
+            partyMeta.name,
+            `${stashItem.name} (Month #${cycle} Upkeep)`,
+            entry.amountCr,
+            true
+          )
+        );
+      } else {
+        onApplyJournalEntry?.(
+          makeDeductionJournalEntry(
+            partyMeta.name,
+            `${stashItem.name} (Month #${cycle} Upkeep)`,
+            {
+              uid: entry.uid,
+              charId: entry.charId,
+              charName: entry.charName,
+              source: entry.source,
+              amountCr: entry.amountCr,
+              applied: false,
+            },
+            true
+          )
+        );
+      }
+      onNotify(`Refunded Month #${cycle} upkeep (${entry.amountCr.toLocaleString()} Cr) for "${stashItem.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not refund monthly payment.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const poolShare = getShareFor('__party_pool__');
+  const poolDraftVal = getDraftAmount('__party_pool__');
+  const poolPaidThisMonth = Boolean(poolShare && (poolShare.paidCycle || 0) >= cycle);
+
+  return (
+    <div className="mt-2 pt-2.5 border-t border-[var(--border-line)] space-y-2.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num">
+          <span className="font-semibold text-[var(--ink-main)]">Monthly Maintenance / Rent</span>
+          <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+          <label className="inline-flex items-center gap-1">
+            <span className="text-[var(--ink-muted)]">{qty > 1 ? 'Unit Cr/mo' : 'Cr/mo'}</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={monthlyInput}
+              onChange={(e) => setMonthlyInput(e.target.value)}
+              className="w-20 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-right"
+            />
+          </label>
+          {user && Math.max(0, Math.round(Number(monthlyInput) || 0)) !== unitMonthlyCr && (
+            <button
+              type="button"
+              disabled={busyKey === 'save_rate'}
+              onClick={() => void handleSaveMonthlyRate()}
+              className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+            >
+              Save Rate
+            </button>
+          )}
+          {qty > 1 && totalMonthlyCr > 0 && (
+            <span className="text-[var(--ink-muted)]">
+              (Total {totalMonthlyCr.toLocaleString()} Cr/mo)
+            </span>
+          )}
+          {incomeAutoCr > 0 && (
+            <>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+              <span className="text-[var(--ok)]">
+                Auto Income {incomeAutoCr.toLocaleString()} Cr/mo
+              </span>
+            </>
+          )}
+          {hasManualShares && (
+            <>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+              <span className={manualDueCr === 0 ? 'text-[var(--ok)] font-semibold' : 'text-[var(--warn)]'}>
+                Month #{cycle}: {manualPaidCr.toLocaleString()} paid
+                {manualDueCr > 0 ? ` · ${manualDueCr.toLocaleString()} due` : ' (all paid)'}
+              </span>
+            </>
+          )}
+          {totalMonthlyCr > 0 && unallocatedCr !== 0 && (
+            <>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+              <span className={unallocatedCr > 0 ? 'text-[var(--ink-muted)]' : 'text-[var(--danger)]'}>
+                {unallocatedCr > 0
+                  ? `${unallocatedCr.toLocaleString()} Cr/mo unallocated`
+                  : `${Math.abs(unallocatedCr).toLocaleString()} Cr/mo over`}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {user && (
+            <button
+              type="button"
+              disabled={busyKey === 'split_equal' || memberBalances.length === 0}
+              onClick={() => void handleSplitUpkeepEqually()}
+              className="px-2.5 py-1 text-[11px] font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+            >
+              Split Equally ({memberBalances.length})
+            </button>
+          )}
+          {user && hasManualShares && (
+            <button
+              type="button"
+              disabled={busyKey === 'new_month'}
+              onClick={() => void handleStartNewMonth()}
+              title="Advance billing cycle to next month so manual Bank/Wallet/Pool shares can be paid again"
+              className="px-2.5 py-1 text-[11px] font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+            >
+              Start Month #{cycle + 1}
+            </button>
+          )}
+          {user && (unitMonthlyCr > 0 || shares.length > 0) && (
+            <button
+              type="button"
+              disabled={busyKey === 'clear_upkeep'}
+              onClick={async () => {
+                setBusyKey('clear_upkeep');
+                try {
+                  await persistMonthlyPatch(0, [], 1, false);
+                  onNotify(`Cleared monthly upkeep for "${stashItem.name}".`);
+                  onClose();
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : 'Could not clear monthly upkeep.');
+                } finally {
+                  setBusyKey(null);
+                }
+              }}
+              className="px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+            >
+              Clear Upkeep
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Collapse monthly upkeep panel"
+            className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Party Credits Pool Monthly Row */}
+      <div className="divide-y divide-[var(--border-line)] border border-[var(--border-line)] bg-[var(--bg-surface)]">
+        <div className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-medium text-[var(--ink-main)]">Party Credits Pool (Monthly)</div>
+            <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+              Available: {partyMeta.partyCreditsCr.toLocaleString()} Cr
+              {poolShare && (
+                <>
+                  {' '}· {poolShare.amountCr.toLocaleString()} Cr/mo ({poolPaidThisMonth ? `Month #${cycle} paid` : `Month #${cycle} due`})
+                </>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {poolPaidThisMonth && poolShare ? (
+              <>
+                <span className="text-[11px] font-mono-num font-semibold text-[var(--ok)] whitespace-nowrap">
+                  Month #{cycle} Paid ({poolShare.amountCr.toLocaleString()} Cr)
+                </span>
+                {user && (
+                  <button
+                    type="button"
+                    disabled={busyKey === '__party_pool__'}
+                    onClick={() => void handleRefundMonthlyRow(poolShare, null)}
+                    className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                  >
+                    Refund
+                  </button>
+                )}
+              </>
+            ) : (
+              user && (
+                <>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={poolDraftVal}
+                    onChange={(e) =>
+                      setDraftAmounts((prev) => ({ ...prev, __party_pool__: e.target.value }))
+                    }
+                    placeholder="0 Cr/mo"
+                    className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyKey === '__party_pool__'}
+                    onClick={() =>
+                      void handleSaveMonthlyRow(
+                        '__party_pool__',
+                        null,
+                        Number(poolDraftVal) || 0,
+                        'party_credits',
+                        false
+                      )
+                    }
+                    className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === '__party_pool__' || (Number(poolDraftVal) || 0) <= 0}
+                    onClick={() =>
+                      void handleSaveMonthlyRow(
+                        '__party_pool__',
+                        null,
+                        Number(poolDraftVal) || 0,
+                        'party_credits',
+                        true
+                      )
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                  >
+                    Pay Month #{cycle}
+                  </button>
+                </>
+              )
+            )}
+          </div>
+        </div>
+
+        {/* Per-Member Monthly Upkeep Rows */}
+        {memberBalances.length === 0 ? (
+          <div className="px-2.5 py-3 text-[11px] text-[var(--ink-muted)]">
+            No characters are linked to this Party yet. Link characters in the Roster tab to split monthly maintenance.
+          </div>
+        ) : (
+          memberBalances.map((mem) => {
+            const key = mem.snap.id;
+            const entry = getShareFor(key);
+            const isOwn = Boolean(user && mem.snap.ownerId === user.uid);
+            const isActiveChar =
+              (mem.system === 'corps' && activeCharRecordId === key) ||
+              (mem.system === 'spacetime' && activeSpaceTimeRecordId === key);
+            const draftVal = getDraftAmount(key);
+            const src = getDraftSource(mem);
+            const numVal = Math.max(0, Math.round(Number(draftVal) || 0));
+            const isIncomeAuto = Boolean(entry && entry.source === 'income' && entry.amountCr > 0);
+            const isManualPaid = Boolean(
+              entry && entry.source !== 'income' && (entry.paidCycle || 0) >= cycle
+            );
+            const isEditingRow = editingIncomeKey === key;
+
+            return (
+              <div
+                key={key}
+                className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="font-semibold text-[var(--ink-main)] truncate">
+                      {mem.snap.name}
+                    </span>
+                    <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                      · {mem.snap.ownerName}
+                    </span>
+                    <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                      · {mem.system === 'spacetime' ? 'SpaceTime' : 'CORPS'}
+                    </span>
+                    {isActiveChar && (
+                      <span className="text-[10.5px] text-[var(--accent)] font-medium whitespace-nowrap">
+                        · Active Sheet
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                    {mem.system === 'spacetime' ? (
+                      <>Wallet: {mem.stWallet.toLocaleString()} Cr</>
+                    ) : (
+                      <>
+                        Monthly Income {mem.income.toLocaleString()} Cr/mo · Bank {mem.bank.toLocaleString()} Cr
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {isIncomeAuto && entry && !isEditingRow ? (
+                    <>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-semibold text-[var(--ok)] whitespace-nowrap">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Auto −{entry.amountCr.toLocaleString()} Cr/mo (Income)</span>
+                      </span>
+                      {user && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingIncomeKey(key)}
+                          className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                        >
+                          Edit
+                        </button>
+                      )}
+                    </>
+                  ) : isManualPaid && entry ? (
+                    <>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-semibold text-[var(--ok)] whitespace-nowrap">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          Month #{cycle} Paid ({entry.amountCr.toLocaleString()} Cr ·{' '}
+                          {entry.source === 'st_wallet'
+                            ? 'Wallet'
+                            : entry.source === 'goods'
+                              ? 'Goods'
+                              : 'Bank'}
+                          )
+                        </span>
+                      </span>
+                      {isOwn && (
+                        <button
+                          type="button"
+                          disabled={busyKey === key}
+                          onClick={() => void handleRefundMonthlyRow(entry, mem)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Refund</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={draftVal}
+                        onChange={(e) =>
+                          setDraftAmounts((prev) => ({ ...prev, [key]: e.target.value }))
+                        }
+                        placeholder="0 Cr/mo"
+                        className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                      />
+                      {mem.system === 'corps' ? (
+                        <select
+                          aria-label={`Monthly funding source for ${mem.snap.name}`}
+                          value={src}
+                          onChange={(e) =>
+                            setDraftSources((prev) => ({
+                              ...prev,
+                              [key]: e.target.value as SplitFundingSource,
+                            }))
+                          }
+                          className="px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                        >
+                          <option value="income">Monthly Income (Auto)</option>
+                          <option value="bank">Bank (Pay/Mo)</option>
+                          <option value="goods">Goods (Pay/Mo)</option>
+                        </select>
+                      ) : (
+                        <span className="text-[11px] text-[var(--ink-muted)] px-1 whitespace-nowrap">
+                          Wallet (Pay/Mo)
+                        </span>
+                      )}
+                      {user && (
+                        <button
+                          type="button"
+                          disabled={busyKey === key}
+                          onClick={() =>
+                            void handleSaveMonthlyRow(key, mem, numVal, src, false)
+                          }
+                          className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                      )}
+                      {isOwn && src !== 'income' && (
+                        <button
+                          type="button"
+                          disabled={busyKey === key || numVal <= 0}
+                          onClick={() =>
+                            void handleSaveMonthlyRow(key, mem, numVal, src, true)
+                          }
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-40"
+                        >
+                          Pay Month #{cycle}
+                        </button>
+                      )}
+                      {!isOwn && entry && entry.source !== 'income' && entry.amountCr > 0 && (
+                        <span className="text-[10.5px] font-mono-num text-[var(--warn)] whitespace-nowrap">
+                          Due
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
   user,
   displayName,
@@ -792,6 +1560,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
   const [removeFromSheetOnDeposit, setRemoveFromSheetOnDeposit] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedSplitIds, setExpandedSplitIds] = useState<Record<string, boolean>>({});
+  const [expandedUpkeepIds, setExpandedUpkeepIds] = useState<Record<string, boolean>>({});
 
   // All Player Gear filters
   const [gearSearch, setGearSearch] = useState('');
@@ -880,13 +1649,17 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
 
     for (const eq of activeCharacter.equipment || []) {
       const isEq = Boolean(eq.equipped && eq.slot !== 'stowed');
+      const moCr = Math.max(
+        0,
+        Math.round(Number(eq.monthlyCostCr ?? (eq as { monthlyCr?: number }).monthlyCr) || 0)
+      );
       opts.push({
         key: `corps:${eq.id}`,
         system: 'corps',
-        label: `[CORPS · ${isEq ? eq.slot : 'stowed'}] ${eq.name} (${calcItemTotalMassKg(eq).toFixed(1)} kg · ${(eq.costCr || 0).toLocaleString()} Cr)`,
+        label: `[CORPS · ${isEq ? eq.slot : 'stowed'}] ${eq.name} (${calcItemTotalMassKg(eq).toFixed(1)} kg · ${(eq.costCr || 0).toLocaleString()} Cr${moCr > 0 ? ` · ${moCr.toLocaleString()} Cr/mo` : ''})`,
         name: eq.name,
         costCr: Math.max(0, Number(eq.costCr) || 0),
-        monthlyCr: Math.max(0, Number((eq as { monthlyCr?: number }).monthlyCr) || 0),
+        monthlyCr: moCr,
         massKg: Math.round(calcItemTotalMassKg(eq) * 100) / 100,
         isEquipped: isEq,
         corpsItem: eq,
@@ -1151,9 +1924,14 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
   };
 
   const handleOpenOrStartSplitOnStash = async (st: PartyStashItem) => {
+    // Always collapse cleanly if already expanded — even when no linkedSplit exists (e.g., after Clear Bill)
+    if (expandedSplitIds[st.id]) {
+      setExpandedSplitIds((prev) => ({ ...prev, [st.id]: false }));
+      return;
+    }
     const existing = findLinkedSplitPurchase(st, partySplitPurchases);
     if (existing) {
-      setExpandedSplitIds((prev) => ({ ...prev, [st.id]: !prev[st.id] }));
+      setExpandedSplitIds((prev) => ({ ...prev, [st.id]: true }));
       return;
     }
     const meta = parsePartySharedMeta(st);
@@ -1177,6 +1955,63 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not start split payment.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleUpkeepOnStash = (st: PartyStashItem) => {
+    setExpandedUpkeepIds((prev) => ({ ...prev, [st.id]: !prev[st.id] }));
+  };
+
+  const makeEqualMonthlyShares = (totalMonthlyCr: number): PartyMonthlyShareEntry[] => {
+    if (memberBalances.length === 0 || totalMonthlyCr <= 0) return [];
+    const base = Math.floor(totalMonthlyCr / memberBalances.length);
+    let rem = totalMonthlyCr - base * memberBalances.length;
+    return memberBalances.map((mem) => {
+      const amt = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem -= 1;
+      return {
+        uid: mem.snap.ownerId,
+        charId: mem.snap.id,
+        charName: mem.snap.name,
+        source: mem.system === 'spacetime' ? 'st_wallet' : 'income',
+        amountCr: amt,
+      };
+    });
+  };
+
+  const handleAdvanceAllUpkeepMonth = async () => {
+    if (!user) return;
+    const targets = partyStash.filter((st) => {
+      const m = parsePartySharedMeta(st);
+      return (
+        m.sharedAcrossParty &&
+        getStashItemTotalMonthlyCr(st, m) > 0 &&
+        (m.monthlyShares || []).some((sh) => sh.source !== 'income' && sh.amountCr > 0)
+      );
+    });
+    if (targets.length === 0) return;
+    setBusyId('advance_all_month');
+    try {
+      await Promise.all(
+        targets.map((st) => {
+          const m = parsePartySharedMeta(st);
+          const nextCycle = (m.monthlyCycle || 1) + 1;
+          return updatePartyStashItem(partyMeta.id, st.id, {
+            itemJson: withPartySharedMeta(st.itemJson, {
+              monthlyCycle: nextCycle,
+            }),
+          });
+        })
+      );
+      onLogActivity?.(
+        'stash',
+        `${displayName} started a new monthly upkeep billing cycle across ${targets.length} shared item${targets.length === 1 ? '' : 's'}`
+      );
+      onNotify(`Started a new monthly billing cycle for ${targets.length} item${targets.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not advance monthly billing cycle.');
     } finally {
       setBusyId(null);
     }
@@ -1262,11 +2097,21 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
       return;
     }
     const isShared = addAsShared || startSplitNow;
+    const unitMonthly = Math.max(0, Math.round(Number(payload.monthlyCr) || 0));
+    const totalUpfront = Math.round(
+      Math.max(0, payload.unitCostCr) * Math.max(1, Math.round(payload.qty))
+    );
+    const totalMonthly = unitMonthly * Math.max(1, Math.round(payload.qty));
+    const autoMonthlyShares =
+      startSplitNow && totalMonthly > 0 ? makeEqualMonthlyShares(totalMonthly) : undefined;
+
     setBusyId('add_stash');
     try {
       const enrichedJson = withPartySharedMeta(payload.itemJson, {
         sharedAcrossParty: isShared,
-        monthlyCr: payload.monthlyCr && payload.monthlyCr > 0 ? payload.monthlyCr : undefined,
+        monthlyCr: unitMonthly > 0 ? unitMonthly : undefined,
+        monthlyCycle: unitMonthly > 0 ? 1 : undefined,
+        monthlyShares: autoMonthlyShares && autoMonthlyShares.length > 0 ? autoMonthlyShares : undefined,
         sourceSystem: payload.sourceSystem || 'corps',
         holderCharId: isShared && payload.initialHolder && myHoldingMember ? myHoldingMember.snap.id : undefined,
         holderCharName: isShared && payload.initialHolder && myHoldingMember ? myHoldingMember.snap.name : undefined,
@@ -1284,10 +2129,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
         itemJson: enrichedJson,
       });
 
-      if (startSplitNow) {
-        const total = Math.round(
-          Math.max(0, payload.unitCostCr) * Math.max(1, Math.round(payload.qty))
-        );
+      if (startSplitNow && totalUpfront > 0) {
         const stubItem: PartyStashItem = {
           id: newId,
           partyId: partyMeta.id,
@@ -1305,13 +2147,26 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
         };
         await handleCreateLinkedSplitForStash(
           stubItem,
-          total,
-          makeEqualContributions(total)
+          totalUpfront,
+          makeEqualContributions(totalUpfront)
         );
+        if (totalMonthly > 0) {
+          setExpandedUpkeepIds((prev) => ({ ...prev, [newId]: true }));
+        }
         onNotify(
-          `Added "${payload.name}" as Shared Party Gear and opened a split bill (${total.toLocaleString()} Cr).`
+          totalMonthly > 0
+            ? `Added "${payload.name}" as Shared Party Gear with split cost (${totalUpfront.toLocaleString()} Cr) and monthly upkeep (${totalMonthly.toLocaleString()} Cr/mo).`
+            : `Added "${payload.name}" as Shared Party Gear and opened a split bill (${totalUpfront.toLocaleString()} Cr).`
+        );
+      } else if (startSplitNow && totalMonthly > 0) {
+        setExpandedUpkeepIds((prev) => ({ ...prev, [newId]: true }));
+        onNotify(
+          `Added "${payload.name}" as Shared Party Gear and split monthly upkeep (${totalMonthly.toLocaleString()} Cr/mo) across the party.`
         );
       } else {
+        if (isShared && totalMonthly > 0) {
+          setExpandedUpkeepIds((prev) => ({ ...prev, [newId]: true }));
+        }
         onNotify(
           isShared
             ? `Added "${payload.name}" as Shared Across Party — synced to every member's sheet!`
@@ -1346,6 +2201,8 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
       size: 1,
       massKg: unitMass,
       costCr: unitCost,
+      monthlyCostCr: monthlyCr > 0 ? monthlyCr : 0,
+      chargeMonthlyTo: 'none',
       equipped: true,
       slot: 'carried',
       av: 0,
@@ -1388,13 +2245,14 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
     const core = CORPS_CORE_ITEMS.find((c) => c.id === coreId);
     if (!core) return;
     const eq = coreItemToEquipment(core, false, 'free', false);
+    const coreMonthly = Math.max(0, Math.round(Number(core.monthlyCostCr ?? eq.monthlyCostCr) || 0));
     await handleAddItemToStash(
       {
         name: core.name,
         qty: 1,
         unitCostCr: core.costCr || 0,
         unitMassKg: core.massKg || 0,
-        monthlyCr: Number((eq as { monthlyCr?: number }).monthlyCr) || 0,
+        monthlyCr: coreMonthly,
         category: core.category,
         notes: core.notes || '',
         itemJson: JSON.stringify(eq),
@@ -1480,8 +2338,13 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
     if (!user) return;
     setBusyId(`promote:${row.rowKey}`);
     try {
+      const autoMonthlyShares =
+        startSplit && row.monthlyCr > 0 ? makeEqualMonthlyShares(row.monthlyCr) : undefined;
       const built = buildStashPayloadFromUnifiedGear(row, {
         sharedAcrossParty: true,
+        monthlyCr: row.monthlyCr > 0 ? row.monthlyCr : undefined,
+        monthlyCycle: row.monthlyCr > 0 ? 1 : undefined,
+        monthlyShares: autoMonthlyShares && autoMonthlyShares.length > 0 ? autoMonthlyShares : undefined,
         holderCharId: row.isEquipped ? row.ownerSnap.id : undefined,
         holderCharName: row.isEquipped ? row.ownerSnap.name : undefined,
         holderUid: row.isEquipped ? row.ownerSnap.ownerId : undefined,
@@ -1511,7 +2374,10 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
         onDepositItemFromActiveSpaceTime?.(row.stSubtype, row.itemId);
       }
 
-      if (startSplit) {
+      const shouldCreateUpfrontSplit = startSplit && (built.unitCostCr > 0 || row.monthlyCr <= 0);
+      const shouldOpenMonthlySplit = startSplit && row.monthlyCr > 0;
+
+      if (shouldCreateUpfrontSplit) {
         const stubItem: PartyStashItem = {
           id: newId,
           partyId: partyMeta.id,
@@ -1535,14 +2401,19 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
       }
 
       setSubView('stash');
-      setExpandedSplitIds((prev) => ({ ...prev, [newId]: startSplit }));
+      setExpandedSplitIds((prev) => ({ ...prev, [newId]: shouldCreateUpfrontSplit }));
+      if (shouldOpenMonthlySplit) {
+        setExpandedUpkeepIds((prev) => ({ ...prev, [newId]: true }));
+      }
       onLogActivity?.(
         'stash',
         `${row.ownerSnap.name} shared "${row.name}" across the party${startSplit ? ' with split cost' : ''}`
       );
       onNotify(
         startSplit
-          ? `Shared "${row.name}" across the party and opened split payment!`
+          ? shouldOpenMonthlySplit && !shouldCreateUpfrontSplit
+            ? `Shared "${row.name}" across the party and opened monthly upkeep split!`
+            : `Shared "${row.name}" across the party and opened split payment!`
           : `Shared "${row.name}" across the party — every member can now see it on their sheet!`
       );
     } catch (err) {
@@ -1651,11 +2522,30 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
       linkedSplit?.totalCostCr ?? Math.max(0, Number(st.unitCostCr) || 0) * Math.max(1, st.qty || 1)
     );
     const totalMass = Math.round(Math.max(0, Number(st.unitMassKg) || 0) * Math.max(1, st.qty || 1) * 100) / 100;
+    const totalMonthlyCr = getStashItemTotalMonthlyCr(st, meta, stats);
+    const monthlyCycle = meta.monthlyCycle || 1;
+    const monthlyShares = meta.monthlyShares || [];
+    const myUnpaidMonthlyShare = user
+      ? monthlyShares.find(
+          (sh) =>
+            sh.uid === user.uid &&
+            sh.source !== 'income' &&
+            sh.amountCr > 0 &&
+            (sh.paidCycle || 0) < monthlyCycle
+        ) || null
+      : null;
+    const myIncomeMonthlyShare = user
+      ? monthlyShares.find(
+          (sh) => sh.uid === user.uid && sh.source === 'income' && sh.amountCr > 0
+        ) || null
+      : null;
+    const monthlyAllocatedCr = monthlyShares.reduce((s, sh) => s + sh.amountCr, 0);
     const isMeHolding = Boolean(myHoldingMember && meta.holderCharId === myHoldingMember.snap.id);
     const isSplitExpanded = Boolean(expandedSplitIds[st.id]);
+    const isUpkeepExpanded = Boolean(expandedUpkeepIds[st.id]);
     const monthlyPerMember =
-      stats.monthlyCr > 0 && memberBalances.length > 0
-        ? Math.round(stats.monthlyCr / memberBalances.length)
+      totalMonthlyCr > 0 && memberBalances.length > 0
+        ? Math.round(totalMonthlyCr / memberBalances.length)
         : 0;
 
     return (
@@ -1695,12 +2585,24 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
               <span>{totalMass} kg</span>
               <span aria-hidden="true">·</span>
               <span>{totalCost.toLocaleString()} Cr</span>
-              {stats.monthlyCr > 0 && (
+              {totalMonthlyCr > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>
-                    {stats.monthlyCr.toLocaleString()} Cr/mo
-                    {monthlyPerMember > 0 ? ` (~${monthlyPerMember.toLocaleString()} Cr/ea)` : ''}
+                  <span className="text-[var(--ink-main)] font-medium">
+                    Upkeep {totalMonthlyCr.toLocaleString()} Cr/mo
+                    {monthlyShares.length > 0
+                      ? ` (${monthlyAllocatedCr.toLocaleString()} Cr allocated)`
+                      : monthlyPerMember > 0
+                        ? ` (~${monthlyPerMember.toLocaleString()} Cr/ea)`
+                        : ''}
+                  </span>
+                </>
+              )}
+              {myIncomeMonthlyShare && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[var(--ok)]">
+                    Your Income −{myIncomeMonthlyShare.amountCr.toLocaleString()} Cr/mo
                   </span>
                 </>
               )}
@@ -1745,27 +2647,57 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
 
             <button
               type="button"
+              disabled={!user}
+              onClick={() => handleToggleUpkeepOnStash(st)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] text-[11px] font-semibold border cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                myUnpaidMonthlyShare
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : totalMonthlyCr > 0 || isUpkeepExpanded
+                    ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)]'
+                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Calendar className="w-3 h-3" />
+              <span>
+                {isUpkeepExpanded
+                  ? 'Hide Upkeep'
+                  : myUnpaidMonthlyShare
+                    ? `Pay ${myUnpaidMonthlyShare.amountCr.toLocaleString()}/mo`
+                    : totalMonthlyCr > 0
+                      ? `Upkeep ${totalMonthlyCr.toLocaleString()}/mo`
+                      : 'Monthly Upkeep'}
+              </span>
+              {(totalMonthlyCr > 0 || isUpkeepExpanded) &&
+                (isUpkeepExpanded ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                ))}
+            </button>
+
+            <button
+              type="button"
               disabled={busyId === `split:${st.id}` || !user}
               onClick={() => void handleOpenOrStartSplitOnStash(st)}
               className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] text-[11px] font-semibold border cursor-pointer whitespace-nowrap disabled:opacity-40 ${
                 myUnpaidContrib
                   ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : linkedSplit
+                  : linkedSplit || isSplitExpanded
                     ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--bg-surface)]'
                     : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
               }`}
             >
               <Split className="w-3 h-3" />
               <span>
-                {myUnpaidContrib
-                  ? `Pay ${myUnpaidContrib.amountCr.toLocaleString()} Cr`
-                  : linkedSplit
-                    ? isSplitExpanded
-                      ? 'Hide Split'
-                      : 'Split Shares'
-                    : 'Split Cost'}
+                {isSplitExpanded
+                  ? 'Hide Split'
+                  : myUnpaidContrib
+                    ? `Pay ${myUnpaidContrib.amountCr.toLocaleString()} Cr`
+                    : linkedSplit
+                      ? 'Split Shares'
+                      : 'Split Cost'}
               </span>
-              {linkedSplit &&
+              {(linkedSplit || isSplitExpanded) &&
                 (isSplitExpanded ? (
                   <ChevronUp className="w-3 h-3" />
                 ) : (
@@ -1821,6 +2753,22 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
           </div>
         </div>
 
+        {isUpkeepExpanded && (
+          <InlineStashMonthlyUpkeepPanel
+            user={user}
+            partyMeta={partyMeta}
+            stashItem={st}
+            memberBalances={memberBalances}
+            activeCharRecordId={activeCharRecordId}
+            activeSpaceTimeRecordId={activeSpaceTimeRecordId}
+            onApplyJournalEntry={onApplyJournalEntry}
+            onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
+            onLogActivity={onLogActivity}
+            onClose={() => setExpandedUpkeepIds((prev) => ({ ...prev, [st.id]: false }))}
+            onNotify={onNotify}
+          />
+        )}
+
         {isSplitExpanded && (
           <InlineStashSplitPanel
             user={user}
@@ -1834,6 +2782,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
             onApplyJournalEntry={onApplyJournalEntry}
             onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
             onLogActivity={onLogActivity}
+            onClose={() => setExpandedSplitIds((prev) => ({ ...prev, [st.id]: false }))}
             onNotify={onNotify}
           />
         )}
@@ -1841,9 +2790,14 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
     );
   };
 
+  const monthlyUpkeepSummary = useMemo(
+    () => getPartyMonthlyUpkeepSummary(partyStash),
+    [partyStash]
+  );
+
   return (
     <div className="space-y-3 text-xs">
-      {/* Top Strip: Party Credits Pool + Segmented Sub-View Switcher */}
+      {/* Top Strip: Party Credits Pool + Monthly Upkeep Summary + Segmented Sub-View Switcher */}
       <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1892,6 +2846,56 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
             </div>
           )}
         </div>
+
+        {monthlyUpkeepSummary.itemCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-line)] text-[11px] font-mono-num">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[var(--ink-muted)]">
+              <Calendar className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              <span className="font-semibold text-[var(--ink-main)] font-sans">
+                Party Monthly Maintenance
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[var(--ink-main)] font-semibold">
+                {monthlyUpkeepSummary.totalMonthlyCr.toLocaleString()} Cr/mo
+              </span>
+              <span>({monthlyUpkeepSummary.itemCount} item{monthlyUpkeepSummary.itemCount === 1 ? '' : 's'})</span>
+              {monthlyUpkeepSummary.incomeAutoCr > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[var(--ok)]">
+                    Auto Income {monthlyUpkeepSummary.incomeAutoCr.toLocaleString()} Cr/mo
+                  </span>
+                </>
+              )}
+              {monthlyUpkeepSummary.hasManualShares && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={monthlyUpkeepSummary.manualDueCr > 0 ? 'text-[var(--warn)]' : 'text-[var(--ok)]'}>
+                    Manual: {monthlyUpkeepSummary.manualPaidCr.toLocaleString()} paid / {monthlyUpkeepSummary.manualDueCr.toLocaleString()} due
+                  </span>
+                </>
+              )}
+              {monthlyUpkeepSummary.unallocatedCr > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[var(--warn)]">
+                    {monthlyUpkeepSummary.unallocatedCr.toLocaleString()} Cr/mo unallocated
+                  </span>
+                </>
+              )}
+            </div>
+            {user && monthlyUpkeepSummary.hasManualShares && (
+              <button
+                type="button"
+                disabled={busyId === 'advance_all_month'}
+                onClick={() => void handleAdvanceAllUpkeepMonth()}
+                className="px-2.5 py-1 text-[11px] font-medium border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40 font-sans"
+              >
+                Start New Month (All)
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Unified Segmented Control */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-line)]">
@@ -2064,7 +3068,11 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
                         <div className="min-w-0 flex-1">
                           <span className="font-medium text-[var(--ink-main)]">{ci.name}</span>
                           <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)] ml-2">
-                            {ci.costCr.toLocaleString()} Cr · {ci.massKg} kg
+                            {ci.costCr.toLocaleString()} Cr
+                            {ci.monthlyCostCr && ci.monthlyCostCr > 0
+                              ? ` · ${ci.monthlyCostCr.toLocaleString()} Cr/mo`
+                              : ''}
+                            {' '}· {ci.massKg} kg
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">

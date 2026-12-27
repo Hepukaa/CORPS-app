@@ -147,9 +147,12 @@ import {
   upsertLocalSpaceTimeCharAsync,
 } from '../lib/storage';
 import {
+  PartyMonthlyShareEntry,
   findLinkedSplitPurchase,
   getSharedHeldMassKg,
   getSharedPartyStashItems,
+  getStashItemTotalMonthlyCr,
+  parsePartySharedMeta,
   parseSplitContributions,
   withPartySharedMeta,
 } from '../lib/partySharedGear';
@@ -693,6 +696,62 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
       onNotify(`Paid your ${contrib.amountCr.toLocaleString()} Cr share for "${sp.itemName}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not record payment.');
+    } finally {
+      setSharedGearBusyId(null);
+    }
+  };
+
+  const handlePayMyMonthlyUpkeepShare = async (
+    st: PartyStashItem,
+    share: PartyMonthlyShareEntry,
+    cycle: number
+  ) => {
+    if (!activePartyCode || !currentUserUid || locked) return;
+    if (share.source === 'party_credits') return;
+    if ((share.paidCycle || 0) >= cycle) return;
+    setSharedGearBusyId(st.id);
+    try {
+      const preferredAccount: STWalletAccount =
+        derived.walletBalances.debit_card >= share.amountCr
+          ? 'debit_card'
+          : derived.walletBalances.credit_card >= share.amountCr
+            ? 'credit_card'
+            : derived.walletBalances.last >= share.amountCr
+              ? 'last'
+              : 'debit_card';
+      const tx: STWalletTx = {
+        id: makeStId('wtx'),
+        date: new Date().toISOString().slice(0, 10),
+        kind: 'spend',
+        account: preferredAccount,
+        amountCr: Math.abs(share.amountCr),
+        netCr: Math.abs(share.amountCr),
+        lossCr: 0,
+        note: `Monthly Upkeep: ${st.name} (Month #${cycle})`,
+      };
+      if (onApplySpaceTimeWalletTx) {
+        onApplySpaceTimeWalletTx(tx);
+      } else {
+        onChangeCharacter((prev) => ({
+          ...prev,
+          walletTxs: [tx, ...(prev.walletTxs || [])],
+        }));
+      }
+      const meta = parsePartySharedMeta(st);
+      const nextShares = (meta.monthlyShares || []).map((s) =>
+        s.charId === share.charId && s.uid === share.uid && s.source === share.source
+          ? { ...s, paidCycle: cycle }
+          : s
+      );
+      const nextJson = withPartySharedMeta(st.itemJson, {
+        sharedAcrossParty: true,
+        monthlyCycle: cycle,
+        monthlyShares: nextShares,
+      });
+      await updatePartyStashItem(activePartyCode, st.id, { itemJson: nextJson });
+      onNotify(`Paid Month #${cycle} upkeep (${share.amountCr.toLocaleString()} Cr) for "${st.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not record monthly upkeep payment.');
     } finally {
       setSharedGearBusyId(null);
     }
@@ -7110,6 +7169,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                 const qty = Math.max(1, Math.round(Number(stash.qty) || 1));
                 const totalMassKg = Math.round((Number(stash.unitMassKg) || 0) * qty * 100) / 100;
                 const totalCostCr = Math.round((Number(stash.unitCostCr) || 0) * qty);
+                const totalMonthlyCr = getStashItemTotalMonthlyCr(stash, meta, stats);
+                const monthlyCycle = Math.max(1, Math.round(Number(meta.monthlyCycle) || 1));
+                const monthlyShares = meta.monthlyShares || [];
+                const myMonthlyShare = monthlyShares.find(
+                  (s) =>
+                    s.source !== 'party_credits' &&
+                    s.amountCr > 0 &&
+                    ((effectiveStCharId && s.charId === effectiveStCharId) ||
+                      (currentUserUid && s.uid === currentUserUid))
+                );
+                const myMonthlyPaid = Boolean(
+                  myMonthlyShare && (myMonthlyShare.paidCycle || 0) >= monthlyCycle
+                );
+                const myUnpaidMonthly =
+                  myMonthlyShare && !myMonthlyPaid ? myMonthlyShare : null;
                 const heldByMe = Boolean(effectiveStCharId && meta.holderCharId === effectiveStCharId);
                 const heldByOther = Boolean(meta.holderCharId && !heldByMe);
                 const linkedSplit = findLinkedSplitPurchase(stash, activePartySplitPurchases);
@@ -7155,6 +7229,10 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           stats.summary,
                           totalMassKg > 0 ? `${totalMassKg} kg` : '',
                           totalCostCr > 0 ? `${totalCostCr.toLocaleString()} Cr` : '',
+                          totalMonthlyCr > 0 ? `${totalMonthlyCr.toLocaleString()} Cr/mo upkeep` : '',
+                          myMonthlyPaid && myMonthlyShare
+                            ? `Month #${monthlyCycle} upkeep paid (${myMonthlyShare.amountCr.toLocaleString()} Cr)`
+                            : '',
                           linkedSplit
                             ? linkedSplit.status === 'settled'
                               ? 'Split paid in full'
@@ -7168,7 +7246,7 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                     </div>
 
                     {!locked && currentUserUid && (
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {linkedSplit && myUnpaidContrib && (
                           <button
                             type="button"
@@ -7178,6 +7256,21 @@ export const SpaceTimeSheetView: React.FC<SpaceTimeSheetViewProps> = ({
                           >
                             <Check className="w-3 h-3" />
                             <span>Pay My Share ({myUnpaidContrib.amountCr.toLocaleString()} Cr)</span>
+                          </button>
+                        )}
+                        {myUnpaidMonthly && (
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() =>
+                              void handlePayMyMonthlyUpkeepShare(stash, myUnpaidMonthly, monthlyCycle)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>
+                              Pay Month #{monthlyCycle} ({myUnpaidMonthly.amountCr.toLocaleString()} Cr)
+                            </span>
                           </button>
                         )}
                         <button

@@ -178,9 +178,13 @@ import {
   upsertPartyCarry,
 } from '../lib/storage';
 import {
+  PartyMonthlyShareEntry,
   findLinkedSplitPurchase,
   getSharedHeldMassKg,
+  getSharedMonthlyIncomeUpkeepCr,
   getSharedPartyStashItems,
+  getStashItemTotalMonthlyCr,
+  parsePartySharedMeta,
   parseSplitContributions,
   withPartySharedMeta,
 } from '../lib/partySharedGear';
@@ -1470,6 +1474,11 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     [activePartyStash, activeCarryCharId]
   );
 
+  const sharedMonthlyUpkeepCr = useMemo(
+    () => getSharedMonthlyIncomeUpkeepCr(activePartyStash || [], activeCarryCharId),
+    [activePartyStash, activeCarryCharId]
+  );
+
   const handleToggleHoldSharedItem = async (st: PartyStashItem, currentlyHeldByMe: boolean) => {
     if (!activePartyCode || !user?.uid || isSharedTab) return;
     if (!activeCarryCharId) {
@@ -1553,19 +1562,71 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     }
   };
 
+  const handlePayMyMonthlyUpkeepShare = async (
+    st: PartyStashItem,
+    share: PartyMonthlyShareEntry,
+    cycle: number
+  ) => {
+    if (!activePartyCode || !user?.uid || isSharedTab) return;
+    if (share.source === 'income' || share.source === 'party_credits') return;
+    if ((share.paidCycle || 0) >= cycle) return;
+    setSharedGearBusyId(st.id);
+    try {
+      const srcLabel = share.source === 'goods' ? 'Material Goods' : 'Bank';
+      const entry: CharJournalEntry = {
+        id: makeSafeId('jrn'),
+        date: new Date().toISOString().slice(0, 10),
+        title: `Monthly Upkeep: ${st.name} (Month #${cycle})`,
+        notes: `Paid ${share.amountCr.toLocaleString()} Cr monthly maintenance from ${srcLabel} in Party "${activePartyName || activePartyCode}".`,
+        apDelta: 0,
+        spDelta: 0,
+        aspDelta: 0,
+        bankDelta: share.source === 'goods' ? 0 : -Math.abs(share.amountCr),
+        goodsDelta: share.source === 'goods' ? -Math.abs(share.amountCr) : 0,
+        incomeDelta: 0,
+      };
+      if (onApplyJournalEntry) {
+        onApplyJournalEntry(entry);
+      } else {
+        setCharacter((prev) => ({
+          ...prev,
+          journal: [entry, ...(prev.journal || [])],
+        }));
+      }
+      const meta = parsePartySharedMeta(st);
+      const nextShares = (meta.monthlyShares || []).map((s) =>
+        s.charId === share.charId && s.uid === share.uid && s.source === share.source
+          ? { ...s, paidCycle: cycle }
+          : s
+      );
+      const nextJson = withPartySharedMeta(st.itemJson, {
+        sharedAcrossParty: true,
+        monthlyCycle: cycle,
+        monthlyShares: nextShares,
+      });
+      await updatePartyStashItem(activePartyCode, st.id, { itemJson: nextJson });
+      onNotify(`Paid Month #${cycle} upkeep (${share.amountCr.toLocaleString()} Cr) for "${st.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not record monthly upkeep payment.');
+    } finally {
+      setSharedGearBusyId(null);
+    }
+  };
+
   const derived = useMemo(() => {
     const totalExtraMassKg = Math.round(((activeCarryInfo?.extraMassKg || 0) + sharedHeldMassKg) * 100) / 100;
     const excludedItemIds = activeCarryInfo?.excludedItemIds || [];
     return calcCharacter(
       character,
-      totalExtraMassKg > 0 || excludedItemIds.length > 0
+      totalExtraMassKg > 0 || excludedItemIds.length > 0 || sharedMonthlyUpkeepCr > 0
         ? {
             extraMassKg: totalExtraMassKg,
             excludedItemIds,
+            extraMonthlyUpkeepCr: sharedMonthlyUpkeepCr,
           }
         : undefined
     );
-  }, [character, activeCarryInfo, sharedHeldMassKg]);
+  }, [character, activeCarryInfo, sharedHeldMassKg, sharedMonthlyUpkeepCr]);
 
   const liveCombatTurnMods = useMemo(
     () => computeLiveTurnMods(combatTurnState, derived),
@@ -11423,6 +11484,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                 <div className="text-[11px] uppercase text-[var(--ink-muted)] font-semibold">Monthly Income</div>
                 <div className="text-[11px] font-mono-num text-[var(--ink-muted)]">
                   Upkeep: −{derived.totalMonthlyUpkeepCr.toLocaleString()}/mo
+                  {derived.sharedPartyUpkeepCr > 0
+                    ? ` (incl. ${derived.sharedPartyUpkeepCr.toLocaleString()} shared)`
+                    : ''}
                   {derived.totalLoanMonthlyCr > 0 ? ` · Loans: −${derived.totalLoanMonthlyCr.toLocaleString()}/mo` : ''}
                 </div>
               </div>
@@ -11566,6 +11630,9 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   <span className="text-[11px] text-[var(--ink-muted)] font-mono-num">
                     {activePartyName || activePartyCode} · {sharedPartyItems.length} item{sharedPartyItems.length === 1 ? '' : 's'}
                     {sharedHeldMassKg > 0 ? ` · +${sharedHeldMassKg} kg held by you` : ''}
+                    {sharedMonthlyUpkeepCr > 0
+                      ? ` · −${sharedMonthlyUpkeepCr.toLocaleString()} Cr/mo auto-upkeep`
+                      : ''}
                   </span>
                 </div>
                 {onOpenPartyInSidebar && (
@@ -11584,6 +11651,25 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   const qty = Math.max(1, Math.round(Number(stash.qty) || 1));
                   const totalMassKg = Math.round((Number(stash.unitMassKg) || 0) * qty * 100) / 100;
                   const totalCostCr = Math.round((Number(stash.unitCostCr) || 0) * qty);
+                  const totalMonthlyCr = getStashItemTotalMonthlyCr(stash, meta, stats);
+                  const monthlyCycle = Math.max(1, Math.round(Number(meta.monthlyCycle) || 1));
+                  const monthlyShares = meta.monthlyShares || [];
+                  const myMonthlyShare = monthlyShares.find(
+                    (s) =>
+                      s.source !== 'party_credits' &&
+                      s.amountCr > 0 &&
+                      ((activeCarryCharId && s.charId === activeCarryCharId) ||
+                        (user?.uid && s.uid === user.uid))
+                  );
+                  const myMonthlyPaid = Boolean(
+                    myMonthlyShare &&
+                      myMonthlyShare.source !== 'income' &&
+                      (myMonthlyShare.paidCycle || 0) >= monthlyCycle
+                  );
+                  const myUnpaidManualMonthly =
+                    myMonthlyShare && myMonthlyShare.source !== 'income' && !myMonthlyPaid
+                      ? myMonthlyShare
+                      : null;
                   const heldByMe = Boolean(activeCarryCharId && meta.holderCharId === activeCarryCharId);
                   const heldByOther = Boolean(meta.holderCharId && !heldByMe);
                   const linkedSplit = findLinkedSplitPurchase(stash, activePartySplitPurchases);
@@ -11629,6 +11715,13 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             stats.summary,
                             totalMassKg > 0 ? `${totalMassKg} kg` : '',
                             totalCostCr > 0 ? `${totalCostCr.toLocaleString()} Cr` : '',
+                            totalMonthlyCr > 0 ? `${totalMonthlyCr.toLocaleString()} Cr/mo upkeep` : '',
+                            myMonthlyShare?.source === 'income'
+                              ? `Your upkeep: −${myMonthlyShare.amountCr.toLocaleString()} Cr/mo (Auto Income)`
+                              : '',
+                            myMonthlyPaid && myMonthlyShare
+                              ? `Month #${monthlyCycle} upkeep paid (${myMonthlyShare.amountCr.toLocaleString()} Cr)`
+                              : '',
                             linkedSplit
                               ? linkedSplit.status === 'settled'
                                 ? 'Split paid in full'
@@ -11642,7 +11735,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                       </div>
 
                       {!isSharedTab && user && (
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           {linkedSplit && myUnpaidContrib && (
                             <button
                               type="button"
@@ -11652,6 +11745,21 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                             >
                               <Check className="w-3 h-3" />
                               <span>Pay My Share ({myUnpaidContrib.amountCr.toLocaleString()} Cr)</span>
+                            </button>
+                          )}
+                          {myUnpaidManualMonthly && (
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() =>
+                                void handlePayMyMonthlyUpkeepShare(stash, myUnpaidManualMonthly, monthlyCycle)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>
+                                Pay Month #{monthlyCycle} ({myUnpaidManualMonthly.amountCr.toLocaleString()} Cr)
+                              </span>
                             </button>
                           )}
                           <button

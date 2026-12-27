@@ -19,10 +19,21 @@ import {
   PartyStashItem,
   SharedCharacterSnapshot,
   SplitContribution,
+  SplitFundingSource,
   getPayloadSystem,
   makeSafeId,
 } from './storage';
 import { parseSharedCharacterPayload } from '../components/LiveCharacterViewerModal';
+
+export interface PartyMonthlyShareEntry {
+  uid: string;
+  charId: string;
+  charName: string;
+  source: SplitFundingSource;
+  amountCr: number;
+  /** Matches meta.monthlyCycle when this member paid the current month (for manual pay sources like Bank/Wallet/Pool) */
+  paidCycle?: number;
+}
 
 export interface PartySharedItemMeta {
   sharedAcrossParty: boolean;
@@ -31,7 +42,12 @@ export interface PartySharedItemMeta {
   holderUid?: string;
   holderSystem?: 'corps' | 'spacetime';
   splitPurchaseId?: string;
+  /** Unit monthly maintenance / rent cost (Cr/month) */
   monthlyCr?: number;
+  /** Current monthly billing cycle index (1, 2, 3...) for manual-payment monthly bills */
+  monthlyCycle?: number;
+  /** Flexible per-member monthly upkeep shares */
+  monthlyShares?: PartyMonthlyShareEntry[];
   sourceSystem?: 'corps' | 'spacetime';
   itemKind?: 'equipment' | 'ranged_weapon' | 'hth_weapon' | 'armor' | 'gear';
   originOwnerCharId?: string;
@@ -92,12 +108,52 @@ export interface UnifiedMemberBalance {
   stWallet: number;
 }
 
+function sanitizeMonthlyShares(raw: unknown): PartyMonthlyShareEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const validSources: SplitFundingSource[] = [
+    'bank',
+    'goods',
+    'income',
+    'party_credits',
+    'st_wallet',
+  ];
+  const out: PartyMonthlyShareEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const charId = typeof r.charId === 'string' ? r.charId.trim() : '';
+    const uid = typeof r.uid === 'string' ? r.uid.trim() : '';
+    const amountCr = Math.max(0, Math.round(Number(r.amountCr) || 0));
+    if (!charId || !uid || amountCr <= 0) continue;
+    const rawSrc = typeof r.source === 'string' ? (r.source as SplitFundingSource) : 'income';
+    const source: SplitFundingSource = validSources.includes(rawSrc) ? rawSrc : 'income';
+    const paidCycle =
+      Number.isFinite(Number(r.paidCycle)) && Number(r.paidCycle) > 0
+        ? Math.floor(Number(r.paidCycle))
+        : undefined;
+    out.push({
+      uid,
+      charId,
+      charName: typeof r.charName === 'string' && r.charName.trim() ? r.charName.trim() : 'Member',
+      source,
+      amountCr,
+      paidCycle,
+    });
+  }
+  return out;
+}
+
 export function parsePartySharedMeta(st: PartyStashItem): PartySharedItemMeta {
   try {
     const raw = JSON.parse(st.itemJson || '{}') as Record<string, unknown>;
     const meta = raw.__partyShared;
+    const fallbackMonthly = Number(raw.monthlyCostCr ?? raw.monthlyCr);
     if (meta && typeof meta === 'object') {
       const m = meta as Record<string, unknown>;
+      const hasExplicitMonthly = m.monthlyCr !== undefined && m.monthlyCr !== null;
+      const parsedMonthly = hasExplicitMonthly ? Number(m.monthlyCr) : fallbackMonthly;
+      const cycleRaw = Number(m.monthlyCycle);
+      const monthlyShares = sanitizeMonthlyShares(m.monthlyShares);
       return {
         sharedAcrossParty: m.sharedAcrossParty === true,
         holderCharId: typeof m.holderCharId === 'string' && m.holderCharId ? m.holderCharId : undefined,
@@ -113,11 +169,11 @@ export function parsePartySharedMeta(st: PartyStashItem): PartySharedItemMeta {
         splitPurchaseId:
           typeof m.splitPurchaseId === 'string' && m.splitPurchaseId ? m.splitPurchaseId : undefined,
         monthlyCr:
-          Number.isFinite(Number(m.monthlyCr)) && Number(m.monthlyCr) > 0
-            ? Number(m.monthlyCr)
-            : Number.isFinite(Number(raw.monthlyCr)) && Number(raw.monthlyCr) > 0
-              ? Number(raw.monthlyCr)
-              : undefined,
+          Number.isFinite(parsedMonthly) && parsedMonthly > 0
+            ? Math.round(parsedMonthly)
+            : undefined,
+        monthlyCycle: Number.isFinite(cycleRaw) && cycleRaw >= 1 ? Math.floor(cycleRaw) : 1,
+        monthlyShares: monthlyShares.length > 0 ? monthlyShares : undefined,
         sourceSystem:
           m.sourceSystem === 'spacetime'
             ? 'spacetime'
@@ -142,13 +198,16 @@ export function parsePartySharedMeta(st: PartyStashItem): PartySharedItemMeta {
             : undefined,
       };
     }
-    const monthly = Number(raw.monthlyCr);
     return {
       sharedAcrossParty: false,
-      monthlyCr: Number.isFinite(monthly) && monthly > 0 ? monthly : undefined,
+      monthlyCr:
+        Number.isFinite(fallbackMonthly) && fallbackMonthly > 0
+          ? Math.round(fallbackMonthly)
+          : undefined,
+      monthlyCycle: 1,
     };
   } catch {
-    return { sharedAcrossParty: false };
+    return { sharedAcrossParty: false, monthlyCycle: 1 };
   }
 }
 
@@ -170,6 +229,16 @@ export function withPartySharedMeta(
       ? { ...(obj.__partyShared as Record<string, unknown>) }
       : {};
   const merged: Record<string, unknown> = { ...existing, ...patch };
+  // Keep raw.monthlyCostCr synchronized when monthlyCr is explicitly patched
+  if ('monthlyCr' in patch) {
+    const cleanMo = Math.max(0, Math.round(Number(patch.monthlyCr) || 0));
+    obj.monthlyCostCr = cleanMo;
+    if (cleanMo <= 0) {
+      merged.monthlyCr = 0;
+    } else {
+      merged.monthlyCr = cleanMo;
+    }
+  }
   // Strip undefined / empty string keys to keep Firestore payload compact
   for (const k of Object.keys(merged)) {
     if (merged[k] === undefined || merged[k] === '') {
@@ -197,7 +266,7 @@ export function parsePartyStashEquipStats(st: PartyStashItem): ParsedPartyStashS
   const bt = Number(raw.bt) || 0;
   const rmM = Number(raw.rmM) || 0;
   const rof = typeof raw.rof === 'string' ? raw.rof.trim() : '';
-  const monthlyCr = Math.max(0, Number(meta.monthlyCr ?? raw.monthlyCr) || 0);
+  const monthlyCr = Math.max(0, Math.round(Number(meta.monthlyCr ?? raw.monthlyCostCr ?? raw.monthlyCr) || 0));
 
   const parts: string[] = [];
   if (dvSummary) parts.push(`DV ${dvSummary}`);
@@ -206,7 +275,6 @@ export function parsePartyStashEquipStats(st: PartyStashItem): ParsedPartyStashS
   if (av > 0 || soak > 0) {
     parts.push(`AV ${av}${soak > 0 ? ` / Soak ${soak}` : ''}${bt > 0 ? ` / BT ${bt}` : ''}`);
   }
-  if (monthlyCr > 0) parts.push(`${monthlyCr.toLocaleString()} Cr/mo`);
   const summaryText =
     typeof raw.summaryText === 'string' && raw.summaryText.trim()
       ? raw.summaryText.trim()
@@ -225,6 +293,102 @@ export function parsePartyStashEquipStats(st: PartyStashItem): ParsedPartyStashS
     rmM,
     rof,
     rawPayload: raw,
+  };
+}
+
+export function getStashItemTotalMonthlyCr(
+  st: PartyStashItem,
+  meta?: PartySharedItemMeta,
+  stats?: ParsedPartyStashStats
+): number {
+  const m = meta ?? parsePartySharedMeta(st);
+  const s = stats ?? parsePartyStashEquipStats(st);
+  const unitMo = Math.max(0, Math.round(Number(m.monthlyCr ?? s.monthlyCr) || 0));
+  const qty = Math.max(1, Math.round(Number(st.qty) || 1));
+  return unitMo * qty;
+}
+
+/**
+ * Total automatic CORPS Monthly Income deduction (Cr/month) for a character across all
+ * Shared Party Stash items where their monthly share is funded from Monthly Income.
+ */
+export function getSharedMonthlyIncomeUpkeepCr(
+  stash: PartyStashItem[] | undefined | null,
+  charId: string | null | undefined
+): number {
+  if (!stash || stash.length === 0 || !charId) return 0;
+  let total = 0;
+  for (const st of stash) {
+    const meta = parsePartySharedMeta(st);
+    if (!meta.sharedAcrossParty) continue;
+    const itemTotalMo = getStashItemTotalMonthlyCr(st, meta);
+    if (itemTotalMo <= 0) continue;
+    for (const sh of meta.monthlyShares || []) {
+      if (sh.charId === charId && sh.source === 'income' && sh.amountCr > 0) {
+        total += Math.round(sh.amountCr);
+      }
+    }
+  }
+  return Math.round(total);
+}
+
+export interface PartyMonthlyUpkeepSummary {
+  totalMonthlyCr: number;
+  incomeAutoCr: number;
+  manualPaidCr: number;
+  manualDueCr: number;
+  unallocatedCr: number;
+  itemCount: number;
+  hasManualShares: boolean;
+}
+
+export function getPartyMonthlyUpkeepSummary(
+  stash: PartyStashItem[] | undefined | null
+): PartyMonthlyUpkeepSummary {
+  let totalMonthlyCr = 0;
+  let incomeAutoCr = 0;
+  let manualPaidCr = 0;
+  let manualDueCr = 0;
+  let unallocatedCr = 0;
+  let itemCount = 0;
+  let hasManualShares = false;
+
+  for (const st of stash || []) {
+    const meta = parsePartySharedMeta(st);
+    if (!meta.sharedAcrossParty) continue;
+    const itemMo = getStashItemTotalMonthlyCr(st, meta);
+    if (itemMo <= 0) continue;
+    itemCount += 1;
+    totalMonthlyCr += itemMo;
+    const cycle = meta.monthlyCycle || 1;
+    let allocated = 0;
+    for (const sh of meta.monthlyShares || []) {
+      if (sh.amountCr <= 0) continue;
+      allocated += sh.amountCr;
+      if (sh.source === 'income') {
+        incomeAutoCr += sh.amountCr;
+      } else {
+        hasManualShares = true;
+        if ((sh.paidCycle || 0) >= cycle) {
+          manualPaidCr += sh.amountCr;
+        } else {
+          manualDueCr += sh.amountCr;
+        }
+      }
+    }
+    if (itemMo > allocated) {
+      unallocatedCr += itemMo - allocated;
+    }
+  }
+
+  return {
+    totalMonthlyCr,
+    incomeAutoCr,
+    manualPaidCr,
+    manualDueCr,
+    unallocatedCr,
+    itemCount,
+    hasManualShares,
   };
 }
 
@@ -551,7 +715,10 @@ export function extractUnifiedPartyMemberGear(
               (Number(item.soak) || 0) > 0
             ? 'armor'
             : 'gear';
-      const monthlyCr = Math.max(0, Number((item as { monthlyCr?: number }).monthlyCr) || 0);
+      const monthlyCr = Math.max(
+        0,
+        Math.round(Number(item.monthlyCostCr ?? (item as { monthlyCr?: number }).monthlyCr) || 0)
+      );
       const summaryParts: string[] = [];
       if (item.dvSummary) summaryParts.push(`DV ${item.dvSummary}`);
       if ((Number(item.rmM) || 0) > 0) summaryParts.push(`RM ${item.rmM}m`);
